@@ -592,7 +592,9 @@ async fn a_saved_key_never_reaches_the_page_or_an_operation_output() {
         Some("https://other.example.test/v1"),
     );
     settle(&mut dom, "the key field for the new address", |html| {
-        html.contains("tern-settings-key\"") && html.contains("belongs to the old address")
+        html.contains("tern-settings-key\"")
+            && html.contains("belongs to the old address")
+            && ready(html, "tern-settings-save")
     })
     .await;
     interact(&mut dom, "tern-settings-save", None);

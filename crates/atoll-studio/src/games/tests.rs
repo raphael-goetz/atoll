@@ -1,6 +1,14 @@
 use super::{Route, game_route};
 
 #[test]
+fn a_new_game_starts_with_the_template_for_one_and_ends_with_the_example() {
+    let mut names = ["ghost-house", "sumo", "ring", "capture", "arena", "parkour"];
+    names.sort_by_key(|name| super::place(name));
+    let order = ["parkour", "capture", "ring", "sumo", "arena", "ghost-house"];
+    assert_eq!(names, order);
+}
+
+#[test]
 fn an_address_says_who_can_use_it() {
     use super::reach;
     let local = Some("Only from this computer.");

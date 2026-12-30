@@ -490,7 +490,8 @@ fn instance_routes_round_trip_with_views_and_paths() {
         assert_eq!(parsed, route);
         assert_eq!(parsed.network(), Ok(Some(network)));
     }
-    assert!("/groups/..%2Fx".parse::<Route>().is_err());
+    let odd = "/groups/..%2Fx".parse::<Route>();
+    assert!(matches!(odd, Ok(Route::Missing { .. })));
 }
 
 fn scales() -> Value {

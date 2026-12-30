@@ -36,7 +36,7 @@ atoll-types.workspace = true
 atoll-ui.workspace = true
 atoll-wire.workspace = true
 atoll-world.workspace = true
-axum = { workspace = true, features = ["tokio", "http1"] }
+axum = { workspace = true, features = ["tokio", "http1", "matched-path"] }
 axum-server = { workspace = true, features = ["tls-rustls-no-provider"] }
 base64.workspace = true
 blake3.workspace = true

@@ -561,7 +561,7 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
             if matches!(&*found, Some(Err(_))) {
                 Button { label: "Try loading reports again", on_press: move |_| reports.restart() }
             }
-            if let Some(latest) = cases.first() {
+            if !cases.is_empty() {
                 section { class: "ui-stack",
                     if cases.iter().any(|row| row.case.notes().next().is_some()) { h3 { "Staff notes" } }
                     for row in cases {
@@ -569,7 +569,7 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
                             p { "{text}" br {} span { class: "ui-caption", "{accounts::name(&accounts, by)} · " When { at: at.to_string() } } }
                         }
                     }
-                    NoteEditor { key: "{latest.case.id}", id: latest.case.id, revision: latest.case.revision, prefix: "profile" }
+                    NoteEditor { reports: cases.iter().map(|row| (row.case.id, row.case.revision)).collect::<Vec<_>>(), prefix: "profile" }
                 }
             }
             if let Some(t) = ticket {

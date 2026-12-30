@@ -36,15 +36,18 @@ fn failed(_: impl std::fmt::Display) -> ApiError {
 pub(super) struct Node {
     child: Child,
     pipe: ChildStdin,
+    /// Its log goes to the same terminal and looks like the one of `up`.
+    pub(super) calm: bool,
 }
 
 impl Node {
-    pub(super) async fn start(seed: &Seed, api: SocketAddr) -> Result<Self, ApiError> {
+    pub(super) async fn start(seed: &Seed, api: SocketAddr, calm: bool) -> Result<Self, ApiError> {
         let mut command = Command::new(std::env::current_exe().map_err(failed)?);
         #[cfg(unix)]
         command.process_group(0);
         let mut child = command
             .args(["node", "local"])
+            .args(calm.then_some("--calm"))
             .env_clear()
             .env("TOKIO_WORKER_THREADS", "1")
             .stdin(Stdio::piped())
@@ -63,7 +66,7 @@ impl Node {
         .map_err(failed)?;
         bytes.push(b'\n');
         pipe.write_all(&bytes).await.map_err(failed)?;
-        Ok(Self { child, pipe })
+        Ok(Self { child, pipe, calm })
     }
 
     pub(super) fn pid(&self) -> Option<u32> {

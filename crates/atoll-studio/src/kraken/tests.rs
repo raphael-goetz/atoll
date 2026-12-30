@@ -7,7 +7,7 @@ use atoll_api::Limits;
 use atoll_client::Client;
 use atoll_kraken::{
     Kraken as Domain,
-    distribution::{Acknowledgement, ClientMessage, ConsumerKind, Grant, Hub, Phase},
+    distribution::{Acknowledgement, ClientMessage, ConsumerKind, Grant, Hub, Phase, Rollout},
 };
 use atoll_store::Store;
 use atoll_types::{ApiError, ErrorCode, Scope};
@@ -438,6 +438,55 @@ async fn author_review_publish_and_promote_a_pinned_message() {
         .await;
         assert!(html.contains(expected), "{expected}");
     }
+}
+
+/// Somebody else can end a trial while its page is open.
+#[tokio::test]
+async fn refreshing_the_versions_reads_the_delivery_again() {
+    use dioxus_history::{History, MemoryHistory};
+    use std::rc::Rc;
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(temp.path()).unwrap();
+    let (base, server, _, _) = serve_raw(&store, Limits::default()).await;
+    let network = change(
+        &base,
+        "network.create",
+        json!({"name":"trial-fixture","budget":{"cpu_millis":1000,"memory_mib":1024}}),
+    )
+    .await;
+    let n = serde_json::from_value(network["id"].clone()).unwrap();
+    let hub = Hub::new(Domain::new(store.clone(), n), "dev", 4).unwrap();
+    hub.schedule(Rollout {
+        generation: 1,
+        start_at: None,
+        groups: Default::default(),
+        reject_at: std::num::NonZeroU32::MIN,
+    })
+    .unwrap();
+    let versions = View::Release {
+        draft: String::new(),
+    };
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(
+        versions.route(Some(n), "dev").to_string(),
+    ));
+    let mut dom = dioxus::prelude::VirtualDom::new(crate::App)
+        .with_root_context(history)
+        .with_root_context(base);
+    dom.rebuild_in_place();
+    settle(&mut dom, "the trial", |html| {
+        html.contains("Trial scheduled")
+    })
+    .await;
+    hub.finish_rollout(1).unwrap();
+    interact(&mut dom, "kr-publish-options-trigger", None);
+    interact(&mut dom, "kr-publish-options-menu-item-1", None);
+    settle(&mut dom, "the versions without the trial", |html| {
+        html.contains("Your first published version")
+            && !html.contains("Checking delivery settings")
+            && !html.contains("Trial scheduled")
+    })
+    .await;
+    server.abort();
 }
 
 #[tokio::test]

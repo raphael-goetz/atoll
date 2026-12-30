@@ -98,7 +98,8 @@ async fn every_address_has_one_title_and_at_most_one_blue_action_and_one_technic
             .replace(":group", &group.to_string())
             .replace(":instance", &instance.to_string())
             .replace(":game_key", "hill")
-            .replace(":name", "system.info");
+            .replace(":name", "system.info")
+            .replace(":..path", "servers/old");
         assert!(!path.contains(':'), "Add a fixture for {pattern}");
         let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(format!(
             "{path}?network={network}"
@@ -154,4 +155,29 @@ async fn every_address_has_one_title_and_at_most_one_blue_action_and_one_technic
         "Checked {visited} addresses. {}",
         failures.join("\n")
     );
+}
+
+/// The host answers an address that no page has with Studio itself.
+#[tokio::test]
+async fn an_unknown_address_says_so_and_leads_home_after_the_sign_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let (client, host) = with_templates(&store).await;
+    let network = sample_network(&client, &store).await;
+    let path = "/servers/old";
+    let stranger = client.clone().cookie("ended");
+    open(&stranger, path, &["id=\"sign-in-form\""]).await;
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(path));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(client);
+    dom.rebuild_in_place();
+    let html = settle(&mut dom, "the missing page", |html| {
+        html.contains("This page doesn’t exist</h1>")
+    })
+    .await;
+    let home = format!("href=\"/overview?network={network}\"");
+    assert!(page(&html).unwrap().contains(&home));
+    assert!(!html.contains("aria-current"), "no place holds this page");
+    host.abort();
 }

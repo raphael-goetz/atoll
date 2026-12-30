@@ -721,29 +721,32 @@ fn Editor(state: State, pictures: bool, way: Way, door: bool) -> Element {
             div {
                 span { class: "ui-file-pick",
                     if reading() { "Reading the picture…" } else { "Choose a PNG picture" }
-                    input { key: "{selection}", id: "listing-picture", r#type: "file", accept: ".png",
-                        aria_label: "Choose a PNG picture", disabled: busy || reading(),
-                        onchange: move |event| {
-                            let files = event.files();
-                            selection += 1;
-                            let Some(file) = files.into_iter().next() else { return };
-                            if file.size() > content::MAX_MODEL_BYTES {
-                                picture_error.set("Choose a PNG smaller than 16 MiB.".into());
-                                return;
-                            }
-                            reading.set(true);
-                            picture_error.set(String::new());
-                            spawn(async move {
-                                let result = match file.read_bytes().await {
-                                    Ok(bytes) => picture::cut(&bytes),
-                                    Err(_) => Err("Couldn’t read this picture. Choose it again.".into()),
-                                };
-                                match result {
-                                    Ok(picture) => edit(&|form| form.picture = Some(picture.clone())),
-                                    Err(message) => picture_error.set(message),
+                    // A new input takes the same file again after a repair.
+                    for visit in [selection()] {
+                        input { key: "{visit}", id: "listing-picture", r#type: "file", accept: ".png",
+                            aria_label: "Choose a PNG picture", disabled: busy || reading(),
+                            onchange: move |event| {
+                                let files = event.files();
+                                selection += 1;
+                                let Some(file) = files.into_iter().next() else { return };
+                                if file.size() > content::MAX_MODEL_BYTES {
+                                    picture_error.set("Choose a PNG smaller than 16 MiB.".into());
+                                    return;
                                 }
-                                reading.set(false);
-                            });
+                                reading.set(true);
+                                picture_error.set(String::new());
+                                spawn(async move {
+                                    let result = match file.read_bytes().await {
+                                        Ok(bytes) => picture::cut(&bytes),
+                                        Err(_) => Err("Couldn’t read this picture. Choose it again.".into()),
+                                    };
+                                    match result {
+                                        Ok(picture) => edit(&|form| form.picture = Some(picture.clone())),
+                                        Err(message) => picture_error.set(message),
+                                    }
+                                    reading.set(false);
+                                });
+                            }
                         }
                     }
                 }

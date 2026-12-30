@@ -33,13 +33,7 @@ async fn packaged_studio_and_api_share_a_listener() {
 fn studio_refuses_an_index_from_another_build() {
     let dir = tempfile::tempdir().unwrap();
     let js = support::studio_fixture(dir.path());
-    let load = || {
-        studio::router(
-            axum::Router::new(),
-            "https://example.test".into(),
-            Some(dir.path()),
-        )
-    };
+    let load = || studio::load("https://example.test".into(), Some(dir.path()));
     assert!(load().is_ok());
     fs::remove_file(dir.path().join(js)).unwrap();
     let other = b" ";
@@ -67,20 +61,7 @@ async fn development_directory_and_api_share_a_listener() {
     check_host(Some(dir.path())).await;
 
     // An immutable URL cannot be used to serve different bytes.
-    let data = tempfile::tempdir().unwrap();
-    let router = Api::new(
-        atoll_auth::registry().unwrap(),
-        Store::open(data.path()).unwrap(),
-    )
-    .router();
-    let invalid = || {
-        studio::router(
-            router.clone(),
-            "https://example.test".into(),
-            Some(dir.path()),
-        )
-        .is_err()
-    };
+    let invalid = || studio::load("https://example.test".into(), Some(dir.path())).is_err();
     let stale = dir.path().join(format!("{js}.gz"));
     fs::copy(dir.path().join("index.html.gz"), &stale).unwrap();
     assert!(invalid());
@@ -99,7 +80,8 @@ async fn check_host(dir: Option<&Path>) {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let api = Api::new(atoll_auth::registry().unwrap(), store).with_origin(base.clone());
-    let router = studio::router(api.router(), base.clone(), dir).unwrap();
+    let studio = studio::load(base.clone(), dir).unwrap();
+    let router = studio(api.router());
     let server = tokio::spawn(async move {
         axum::serve(
             listener,
@@ -195,6 +177,8 @@ fn declared_pages() -> Vec<String> {
     source
         .lines()
         .filter_map(|line| line.trim().strip_prefix("#[route(\""))
+        // The page for every other address has none of its own.
+        .filter(|line| !line.contains(":.."))
         .map(|line| {
             let path = line.split(['"', '?']).next().unwrap();
             let parts = path.split('/').map(|part| match part {
@@ -361,9 +345,26 @@ async fn check_assets(http: &Client, base: &str) {
         "/groups/example/instances",
         "/groups/example/instances/replica/other",
     ] {
-        let response = http.get(format!("{base}{route}")).send().await.unwrap();
+        let url = format!("{base}{route}");
+        let response = http.get(&url).send().await.unwrap();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(response.headers()["cache-control"], "no-store");
+        // Studio tells a person that the page doesn't exist.
+        let browser = "text/html,application/xhtml+xml,*/*;q=0.8";
+        let response = http.get(&url).header("accept", browser).send().await;
+        let response = response.unwrap();
+        if route.starts_with("/v1/") {
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            assert_eq!(response.headers()["cache-control"], "no-store");
+        } else {
+            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+            assert_eq!(response.headers()["cache-control"], "no-cache");
+            assert_eq!(response.headers()["content-security-policy"], csp);
+            assert_eq!(response.text().await.unwrap(), html);
+        }
+        let response = http.post(&url).header("accept", browser).send().await;
+        let error: Value = response.unwrap().json().await.unwrap();
+        assert!(error["code"].is_string());
     }
     let denied = http
         .get(base)

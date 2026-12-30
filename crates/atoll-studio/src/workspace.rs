@@ -257,6 +257,7 @@ fn ScopedWorkspace(
         Route::RetentionSettings { .. } => "Data retention",
         Route::Groups { .. } | Route::Group { .. } | Route::Instance { .. } => "Servers",
         Route::Operations { .. } | Route::Operation { .. } => "Developer console",
+        Route::Missing { .. } => "This page doesn’t exist",
     };
     let topics = if overview || changes_open() {
         live::topics(&catalog.read())

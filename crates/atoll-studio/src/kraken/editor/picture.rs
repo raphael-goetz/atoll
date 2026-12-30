@@ -247,11 +247,14 @@ pub(super) fn Choices(mut body: Signal<Body>) -> Element {
             if (picker.enabled)() {
                 span { class:"ui-file-pick ce-picture-pick",
                     "{label}"
-                    input { key:"{selection}", id:"kr-picture", r#type:"file", accept:".png", aria_label:label, disabled:busy,
-                        onchange:move |event| {
-                            let files = event.files();
-                            selection += 1;
-                            if !files.is_empty() { picker.choose.call(files); }
+                    // A new input takes the same file again after a repair.
+                    for visit in [selection()] {
+                        input { key:"{visit}", id:"kr-picture", r#type:"file", accept:".png", aria_label:label, disabled:busy,
+                            onchange:move |event| {
+                                let files = event.files();
+                                selection += 1;
+                                if !files.is_empty() { picker.choose.call(files); }
+                            }
                         }
                     }
                 }

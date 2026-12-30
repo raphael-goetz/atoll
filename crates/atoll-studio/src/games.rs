@@ -183,9 +183,21 @@ fn use_templates() -> Resource<Result<Vec<Template>, ApiError>> {
     use_resource(move || async move {
         let mut templates: Vec<Template> =
             read(&(session.client)(), "game.template.list", &json!({})).await?;
-        templates.sort_by_key(|t| t.template != "ghost-house");
+        templates.sort_by_key(|t| place(&t.template));
         Ok(templates)
     })
+}
+
+/// The first template is already picked for a new game. That is Parkour, since
+/// one person can play it. The example comes after everything else.
+fn place(template: &str) -> u8 {
+    match template {
+        "parkour" => 0,
+        "capture" => 1,
+        "ring" => 2,
+        "ghost-house" => 4,
+        _ => 3,
+    }
 }
 
 #[cfg(test)]

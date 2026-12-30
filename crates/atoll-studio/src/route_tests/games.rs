@@ -60,8 +60,8 @@ async fn with_lab(store: &Store, lab: Lab) -> (Client, tokio::task::JoinHandle<(
     (client, server, base)
 }
 
-/// Match a button title or a link destination, then dispatch to the nearest
-/// mounted click listener.
+/// Match a button title, a link destination or the text on a card, then
+/// dispatch to the nearest mounted click listener.
 fn press(dom: &mut VirtualDom, title: &str) {
     use dioxus_html::{
         PlatformEventData, SerializedHtmlEventConverter, SerializedMouseData, set_event_converter,
@@ -105,6 +105,7 @@ fn press(dom: &mut VirtualDom, title: &str) {
                 DynamicNode::Fragment(children) => children
                     .iter()
                     .find_map(|child| find(dom, child, title, button)),
+                DynamicNode::Text(text) if text.value == title => button,
                 _ => None,
             })
     }
@@ -151,16 +152,24 @@ async fn the_gallery_leads_to_three_decisions_and_keeps_the_name_when_going_back
         html.contains("Step 1 of 3")
     })
     .await;
-    for choice in [
-        "Ghost House",
-        "Capture",
-        "Ring",
-        "Parkour",
-        "1 to 16 players",
-        "2 to 16 players",
-    ] {
+    for choice in ["1 to 16 players", "2 to 16 players"] {
         assert!(html.contains(choice), "missing {choice}");
     }
+    let choices = html.split("ui-choice\"").skip(1).map(|choice| {
+        let (button, rest) = choice.split_once("<strong>").unwrap();
+        let title = rest.split('<').next().unwrap();
+        (title, button.contains("aria-pressed=\"true\""))
+    });
+    assert_eq!(
+        choices.collect::<Vec<_>>(),
+        [
+            ("Parkour", true),
+            ("Capture", false),
+            ("Ring", false),
+            ("Ghost House", false),
+        ]
+    );
+    press(&mut dom, "Ghost House");
     press(&mut dom, "Next: name it");
     settle(&mut dom, "the name step", |html| {
         html.contains("Step 2 of 3")

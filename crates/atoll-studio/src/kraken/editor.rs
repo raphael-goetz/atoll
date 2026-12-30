@@ -831,7 +831,7 @@ fn History(
                         CopyField { label:"Key", value:text(&row["key"]), compact:true }
                         p { {format!("Type version {}",row["schema_version"])} }
                         CopyField { label:"Digest", value:text(&row["digest"]), compact:true }
-                        StructuredView { key:"{number}", id:"kr-history-payload", label:"Version {number}",
+                        StructuredView { id:"kr-history-payload", label:"Version {number}",
                             value:entry["payload"].clone(), initially_expanded:true }
                     }
                 }

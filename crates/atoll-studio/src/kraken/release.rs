@@ -314,10 +314,14 @@ fn Versions() -> Element {
             if let (Some((env,history)),Some(checked)) = (&state.value,state.last_success) {
                 fieldset { class:"k-stack k-form-root",
                     disabled:state.error.is_some() || request.state().cloned() != UseResourceState::Ready,
-                    Workspace { key: "{checked}", env:env.clone(), history:history.clone(), on_change: move |message| {
-                        notice.set(message);
-                        request.restart();
-                    } }
+                    // The parts of the page read more on their own. Start
+                    // them again, or they keep what was true before.
+                    for checked in [checked] {
+                        Workspace { key: "{checked}", env:env.clone(), history:history.clone(), on_change: move |message| {
+                            notice.set(message);
+                            request.restart();
+                        } }
+                    }
                 }
             } else if let Some(error)=&state.error {
                 p { class:"ui-field-error", role:"alert", "{error.message}" }

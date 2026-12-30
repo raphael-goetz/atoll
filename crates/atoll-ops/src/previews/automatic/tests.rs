@@ -391,3 +391,29 @@ fn maintenance_forgets_the_pictures_of_old_states_and_keeps_the_current_one() {
             .unwrap();
     }
 }
+
+/// The templates lay their floor at y = 63, the last block of a section. Their
+/// maps store no light for the open sky above it.
+#[test]
+fn the_floor_of_a_template_map_is_drawn_in_full_daylight() {
+    use crate::games::{Template, starter};
+    use atoll_mapgen::wire::Detail;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let world = starter(&store, Template::Ring).unwrap().world;
+    let report = atoll_mapgen::render(&store, world, &RenderConfig::default()).unwrap();
+    let mut seen = 0;
+    for tile in report.tiles.iter().filter(|tile| tile.tile.level == 0) {
+        let detail = Detail::decode(&store.blobs().get(tile.blob).unwrap()).unwrap();
+        // Nothing stands on the ring. The top of a floor block and its four
+        // sides end at y = 64.
+        for face in detail.passes.iter().flatten() {
+            if face.vertices.iter().any(|v| v.position[1] == 64.) {
+                seen += 1;
+                assert_eq!(face.vertices[0].light >> 4, 15, "{face:?}");
+            }
+        }
+    }
+    assert!(seen > 22 * 22, "{seen} faces");
+}

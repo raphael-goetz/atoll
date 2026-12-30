@@ -11,6 +11,7 @@ mod status;
 
 use std::{
     collections::HashMap,
+    io::IsTerminal,
     net::{Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
     sync::Arc,
@@ -23,6 +24,7 @@ use atoll_control::{
     Assignment, Group, GroupRef, Instance, Intent, Phase, PortRange, RoutingPublication, Shutdown,
 };
 use atoll_node::Orphan;
+use atoll_observe::{LogFormat, ObserveConfig};
 use atoll_ops::{Applied, Registry};
 use atoll_proxy::{
     Backend, DirectoryPublisher, MojangVerifier, Proxy, ProxyConfig, Snapshot,
@@ -180,15 +182,24 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
     if !api.ip().is_loopback() {
         return Err(invalid("--listen-api requires a loopback address"));
     }
-    let _logs = atoll_observe::try_init(atoll_observe::ObserveConfig {
-        // MCP libraries log client-supplied metadata at info level.
-        filter: Some(std::env::var("RUST_LOG").unwrap_or_else(|_| "warn,atoll=info".into())),
-        format: if args.get_flag("json") {
-            atoll_observe::LogFormat::Json
-        } else {
-            atoll_observe::LogFormat::Pretty
-        },
-        ..Default::default()
+    // A person who reads along in a terminal only needs to know of problems.
+    // A service, a container and a pipe keep the whole log.
+    let calm = !args.get_flag("json")
+        && std::env::var_os("RUST_LOG").is_none()
+        && std::io::stderr().is_terminal();
+    let _logs = atoll_observe::try_init(if calm {
+        ObserveConfig::calm()
+    } else {
+        ObserveConfig {
+            // MCP libraries log client-supplied metadata at info level.
+            filter: Some(std::env::var("RUST_LOG").unwrap_or_else(|_| "warn,atoll=info".into())),
+            format: if args.get_flag("json") {
+                LogFormat::Json
+            } else {
+                LogFormat::Pretty
+            },
+            ..Default::default()
+        }
     })
     .map_err(|_| unavailable("Cannot initialize logging"))?;
     let store = bootstrap::open_store(args)?;
@@ -248,7 +259,7 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
     if !cfg!(feature = "embed-studio") && dir.is_none() {
         dir = Some(Path::new("target/studio"));
     }
-    let studio = studio::router(axum::Router::new(), browser, dir)?;
+    let studio = studio::load(browser, dir)?;
     let seed = seed::provision(&bootstrap::directory(args)?, &store, &auth, &registry).await?;
     let appeals = appeals::open(args, &store, &seed).await?;
     // A new network can hold every kind of content at once. Later runs add the
@@ -273,7 +284,7 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
     let players = Arc::new(build::Guests::new(auth.clone(), seed.network_id));
     let builds = build::host(&bootstrap::directory(args)?, &store, &seed, players.clone())?;
     let games = crate::games::lab(&store)?;
-    let router = service
+    let service = service
         .with_java_listener(atoll_ops::control::JavaListener {
             network: seed.network_id,
             address: public,
@@ -282,12 +293,10 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
         })
         .with_builds(atoll_ops::build::Builds(builds.clone()))
         .with_games(games.clone())
-        .with_chat_history(chat.history())
-        .router()
-        .merge(studio);
+        .with_chat_history(chat.history());
     let (authority, token) =
         local_authority_with(auth.clone(), store.clone(), seed.network_id, proxy_id);
-    let router = router
+    let router = studio(service.router())
         .merge(authority)
         .into_make_service_with_connect_info::<SocketAddr>();
     let sanctions = EdgeConfig {
@@ -358,7 +367,7 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
 
     // Subscribe before the first snapshot so no concurrent heartbeat is missed.
     let changes = DirectoryChanges::new(&store)?;
-    let mut node = Node::start(&seed, api).await?;
+    let mut node = Node::start(&seed, api, calm).await?;
     let mut server = tokio::spawn(async move { axum::serve(http, router).await });
     let catalog = atoll_pack::host::PackHost::new(store.clone());
     let pack_door = async {
@@ -662,7 +671,7 @@ async fn supervise(
             }
             tracing::warn!("Restarting local node and adopting its existing monitors");
             sleep(Duration::from_millis(250 << failures)).await;
-            *node = Node::start(seed, status.api).await?;
+            *node = Node::start(seed, status.api, node.calm).await?;
             launched = Instant::now();
             failures += 1;
         }

@@ -177,7 +177,7 @@ pub fn StudioFrame(
     rsx! {
         div { class: "ui-shell ui-studio",
             SkipLink {}
-            StudioHeader { key: "{location}", home, network, tools, notice, open: menu(), waiting,
+            StudioHeader { home, network, tools, notice, open: menu(), waiting,
                 on_menu: move |_| menu.set(true), on_search: move |_| palette.set(true) }
             div { class: "ui-permanent",
                 Places { links: links.clone(), current: current.clone(), settings: settings.clone(),

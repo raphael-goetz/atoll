@@ -19,7 +19,7 @@ pub use render::{render, render_step};
 pub use vanilla::{VanillaError, VanillaSource};
 
 /// Bump whenever a resolver, downsampler or meshing rule changes.
-pub const RENDERER_VERSION: u32 = 2;
+pub const RENDERER_VERSION: u32 = 3;
 
 /// Server-side configuration. Never deserialize this from a remote render request.
 #[derive(Clone, Debug, Serialize, Deserialize)]

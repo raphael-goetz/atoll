@@ -197,8 +197,11 @@ body.ui, body:has(.ui) { margin: 0; background: var(--canvas) }
 /* A grid or flex item must not inherit its minimum from a table, SVG or
    unbroken label. Zero specificity keeps explicit control target sizes. */
 :where(.ui, .ui *) { min-inline-size: 0 }
+/* macOS thickens letters. That blurs the pixel fonts and lets a heading reach
+   out of its box, where a thin line stays behind when the page changes. */
 .ui { --ui-target: var(--size-sm); max-inline-size:100%; color: var(--text); background: var(--canvas);
-  font: var(--type-body); letter-spacing: var(--tracking-body); overflow-wrap: anywhere }
+  font: var(--type-body); letter-spacing: var(--tracking-body); overflow-wrap: anywhere;
+  -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale }
 .ui-page { background:var(--canvas); color:var(--text) }
 .ui-band { background:var(--canvas-band); color:var(--text) }
 .ui :where(h1,h2,h3,h4,h5,h6,p,figure,pre,dl,dd) { margin: 0 }
