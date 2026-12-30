@@ -345,6 +345,7 @@ mod tests {
         }
         let name = text(7, &body, &json!({"text": "Guide"})).unwrap();
         assert_eq!(data(&name).name.as_deref(), Some("Guide"));
+        assert_eq!(data(&head(7, 192).unwrap()).head_yaw, Some(-90.));
     }
 
     #[test]

@@ -218,6 +218,22 @@ async fn figures(server: &RunningEngine, address: SocketAddr) -> Result<()> {
     let mut scene = Scene::show(server, address, body, 70.).await?;
     let [west, east] = scene.players();
     let id = scene.id;
+    // The guide turns independently for viewers on opposite sides.
+    let display = scene.display;
+    scene
+        .pair
+        .java
+        .wait_for(
+            |event| {
+                let BotEvent::Figure(FigurePacket::Data { entity, data }) = event else {
+                    return false;
+                };
+                *entity == display && data.head_yaw.is_some_and(|yaw| (150.0..156.0).contains(&yaw))
+            },
+            WAIT,
+        )
+        .await
+        .context("guide turning to the Java viewer")?;
     for player in [west, east] {
         scene
             .figures
