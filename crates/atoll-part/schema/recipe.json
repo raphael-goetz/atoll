@@ -1,0 +1,205 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Recipe",
+  "description": "A versioned public signature and its replaceable implementation.",
+  "type": "object",
+  "properties": {
+    "connections": {
+      "description": "Typed edges, each with a stable ID.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Connection"
+      }
+    },
+    "inputs": {
+      "description": "Values available as input.name.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "on": {
+      "description": "Absent for an inner recipe called by a parent.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Subscription"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "outputs": {
+      "description": "Values required at output.name.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "steps": {
+      "description": "Stable presentation order. Connections determine data dependencies.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Step"
+      }
+    },
+    "version": {
+      "description": "Positive contract revision.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 1
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "inputs",
+    "outputs",
+    "steps",
+    "connections"
+  ],
+  "$defs": {
+    "Concept": {
+      "description": "The public vocabulary shared by games, services and views.",
+      "oneOf": [
+        {
+          "description": "An immutable typed value or reference.",
+          "type": "string",
+          "const": "definition"
+        },
+        {
+          "description": "Who is involved.",
+          "type": "string",
+          "const": "subject"
+        },
+        {
+          "description": "A named point, region or destination.",
+          "type": "string",
+          "const": "place"
+        },
+        {
+          "description": "A scoped, conditional value.",
+          "type": "string",
+          "const": "state"
+        },
+        {
+          "description": "An authenticated fact.",
+          "type": "string",
+          "const": "event"
+        },
+        {
+          "description": "A read-only decision.",
+          "type": "string",
+          "const": "condition"
+        },
+        {
+          "description": "A proposed change with an outcome.",
+          "type": "string",
+          "const": "action"
+        },
+        {
+          "description": "Authority checked at execution.",
+          "type": "string",
+          "const": "right"
+        },
+        {
+          "description": "An authorized presentation.",
+          "type": "string",
+          "const": "view"
+        }
+      ]
+    },
+    "Connection": {
+      "description": "A single edge in an acyclic graph.",
+      "type": "object",
+      "properties": {
+        "from": {
+          "description": "input.name or step.name.",
+          "type": "string"
+        },
+        "id": {
+          "description": "Permanent within the recipe.",
+          "type": "string"
+        },
+        "to": {
+          "description": "step.name or output.name.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "from",
+        "to"
+      ]
+    },
+    "Step": {
+      "description": "A replaceable use of a concept.",
+      "type": "object",
+      "properties": {
+        "concept": {
+          "description": "How to present and constrain this step.",
+          "$ref": "#/$defs/Concept"
+        },
+        "function": {
+          "description": "Named function of a service, when applicable.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Permanent within the recipe.",
+          "type": "string"
+        },
+        "inputs": {
+          "description": "Caller-visible inputs.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "outputs": {
+          "description": "Caller-visible outputs.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "uses": {
+          "description": "Named inner recipe, service, game or host primitive.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "concept",
+        "uses",
+        "inputs",
+        "outputs"
+      ]
+    },
+    "Subscription": {
+      "description": "A subscription is indexed without starting the guest.",
+      "type": "object",
+      "properties": {
+        "event": {
+          "description": "Host or contributed event.",
+          "type": "string"
+        },
+        "version": {
+          "description": "Exact event schema.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "event",
+        "version"
+      ]
+    }
+  }
+}
