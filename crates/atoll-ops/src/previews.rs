@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 mod automatic;
+mod settings;
 pub(crate) use automatic::{SYSTEM, is_automatic};
 
 use crate::{
@@ -494,6 +495,7 @@ impl ReadOperation for Thumbnail {
 }
 
 pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
+    settings::register(registry)?;
     registry.maintenance.push(Box::new(automatic::maintain));
     registry.register_job(Render)?;
     registry.register_read(Inspect)?;
