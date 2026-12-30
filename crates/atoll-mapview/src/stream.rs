@@ -196,6 +196,22 @@ impl<R, T> Stream<R, T> {
         }
     }
 
+    /// Charge the report-wide texture and pick data once, before requesting
+    /// any tiles. Switching light settings keeps the same resident resources.
+    pub fn with_atlas(mut self, atlas: Option<&crate::atlas::Atlas>) -> Self {
+        self.budget = (GEOMETRY_BYTES - crate::gpu::UPLOAD_BYTES)
+            .saturating_sub(atlas.map_or(0, crate::atlas::Atlas::bytes));
+        // Even a late attachment must not leave the cache over budget or
+        // let a mesh retain references to an earlier report's image.
+        if !self.cache.is_empty() || !self.requests.is_empty() {
+            self.hide();
+            self.cache.clear();
+            self.limited.clear();
+            self.used = 0;
+        }
+        self
+    }
+
     /// Recompute coverage only when the camera or viewport changes. The first
     /// request wave covers the scene. Children refine the nearest areas next.
     pub fn update(&mut self, camera: Camera, width: u32, height: u32) {
@@ -495,6 +511,18 @@ mod tests {
             distance: 180.,
             ..Camera::default()
         }
+    }
+
+    #[test]
+    fn the_shared_atlas_is_charged_once_across_tiles() -> Result<(), crate::atlas::AtlasError> {
+        let (atlas, _) = crate::atlas::tests::fixture([1, 1], &[55, 66, 77, 255])?;
+        let sources = [tile(0, -1), tile(1, -1), tile(2, -1)];
+        let stream = Stream::<(), ()>::new(&sources, "test");
+        let full = stream.budget;
+        let stream = stream.with_atlas(Some(&atlas));
+        assert_eq!(stream.budget, full - atlas.bytes());
+        assert_eq!(stream.with_atlas(None).budget, full);
+        Ok(())
     }
 
     #[test]

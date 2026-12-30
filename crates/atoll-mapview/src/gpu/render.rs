@@ -9,7 +9,10 @@ use wgpu::{self as w, BufferUsages, ShaderStages, TextureUsages};
 use super::{
     CELL, INDICES, Layout, QUAD, Translucent, UNIFORMS, UPLOAD_BYTES, View, packing, shader,
 };
-use crate::tile::{Detail, Tile, TileId};
+use crate::{
+    atlas::{Atlas, AtlasError},
+    tile::{Detail, Tile, TileId},
+};
 
 const DEPTH: w::TextureFormat = w::TextureFormat::Depth24Plus;
 // Enough for the worst legal tile (250,000 translucent quads). Smaller tiles
@@ -43,8 +46,44 @@ pub struct Renderer {
     corners: w::Buffer,
     layout: w::BindGroupLayout,
     sampler: w::Sampler,
+    originals: Originals,
     pipelines: [w::RenderPipeline; 4],
     redraw: bool,
+}
+
+// All tile bind groups reference the same image. Allocate a single dummy
+// texel when this report uses only embedded sprites and offline swatches.
+struct Originals {
+    atlas: Option<Atlas>,
+    texture: w::Texture,
+    view: w::TextureView,
+    sampler: w::Sampler,
+    row: usize,
+}
+
+impl Originals {
+    fn new(device: &w::Device, atlas: Option<Atlas>) -> Self {
+        let size = atlas.as_ref().map_or([1; 2], |a| a.size.map(|n| n as u32));
+        let texture = texture(
+            device,
+            size,
+            w::TextureFormat::Rgba8Unorm,
+            TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        );
+        let view = texture.create_view(&Default::default());
+        let sampler = device.create_sampler(&w::SamplerDescriptor {
+            mag_filter: w::FilterMode::Linear,
+            min_filter: w::FilterMode::Linear,
+            ..Default::default()
+        });
+        Self {
+            atlas,
+            texture,
+            view,
+            sampler,
+            row: 0,
+        }
+    }
 }
 
 /// Resident resources for a single verified tile. Drop on eviction.
@@ -65,6 +104,7 @@ pub struct Mesh {
 pub struct Upload {
     mesh: Mesh,
     atlas: w::Texture,
+    rectangles: Option<Vec<[u16; 4]>>,
     row: usize,
     face: usize,
     ready: bool,
@@ -155,6 +195,20 @@ fn bindings(device: &w::Device) -> w::BindGroupLayout {
                 2,
                 ShaderStages::FRAGMENT,
                 w::BindingType::Sampler(w::SamplerBindingType::NonFiltering),
+            ),
+            entry(
+                3,
+                ShaderStages::FRAGMENT,
+                w::BindingType::Texture {
+                    sample_type: w::TextureSampleType::Float { filterable: true },
+                    view_dimension: w::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+            ),
+            entry(
+                4,
+                ShaderStages::FRAGMENT,
+                w::BindingType::Sampler(w::SamplerBindingType::Filtering),
             ),
         ],
     })
@@ -293,6 +347,7 @@ impl Renderer {
             usage: BufferUsages::VERTEX,
         });
         let sampler = device.create_sampler(&Default::default());
+        let originals = Originals::new(&device, None);
         let pipelines = pipelines(&device, &layout, config.format);
         if errors.pop().await.is_some() {
             return Err(GpuError::Pipeline);
@@ -307,6 +362,7 @@ impl Renderer {
             corners,
             layout,
             sampler,
+            originals,
             pipelines,
             redraw: true,
         })
@@ -315,6 +371,52 @@ impl Renderer {
     /// Backend name for the viewport status.
     pub fn backend(&self) -> &'static str {
         self.backend
+    }
+
+    /// Validate the single shared atlas before beginning any tile uploads.
+    /// A renderer belongs to exactly one authorized report.
+    pub fn begin_atlas(&mut self, digest: &str, data: &[u8]) -> Result<(), AtlasError> {
+        if self.originals.atlas.is_some() {
+            return Err(AtlasError::Format);
+        }
+        let atlas = Atlas::decode(digest, data)?;
+        self.originals = Originals::new(&self.device, Some(atlas));
+        Ok(())
+    }
+
+    /// Upload at most 2 MiB per frame. Finish this before streaming tiles.
+    pub fn advance_atlas(&mut self) -> bool {
+        let originals = &mut self.originals;
+        let Some(atlas) = &mut originals.atlas else {
+            return true;
+        };
+        let [width, height] = atlas.size;
+        if originals.row == height {
+            return true;
+        }
+        upload_rows(
+            &self.queue,
+            &originals.texture,
+            &atlas.pixels,
+            width,
+            height,
+            &mut originals.row,
+        );
+        self.queue.submit([]);
+        if originals.row == height {
+            atlas.pixels = Vec::new();
+            self.redraw = true;
+            return true;
+        }
+        false
+    }
+
+    /// Fully uploaded atlas for CPU picking and stream memory accounting.
+    pub fn atlas(&self) -> Option<&Atlas> {
+        self.originals
+            .atlas
+            .as_ref()
+            .filter(|a| a.pixels.is_empty())
     }
 
     /// Retry after a temporarily unavailable frame or deferred depth sort.
@@ -369,6 +471,14 @@ impl Renderer {
                     binding: 2,
                     resource: w::BindingResource::Sampler(&self.sampler),
                 },
+                w::BindGroupEntry {
+                    binding: 3,
+                    resource: w::BindingResource::TextureView(&self.originals.view),
+                },
+                w::BindGroupEntry {
+                    binding: 4,
+                    resource: w::BindingResource::Sampler(&self.originals.sampler),
+                },
             ],
         });
         let mut end = 0;
@@ -403,6 +513,10 @@ impl Renderer {
         Upload {
             mesh,
             atlas,
+            rectangles: match tile {
+                Tile::Detail(d) => self.atlas().map(|atlas| packing::rectangles(d, atlas)),
+                Tile::Surface(_) => None,
+            },
             row: 0,
             face: 0,
             ready: false,
@@ -418,7 +532,7 @@ impl Renderer {
         upload.ready = match tile {
             Tile::Surface(surface) => {
                 let mut data = Vec::with_capacity(upload.mesh.cells as usize * CELL);
-                packing::cells(surface, &mut data);
+                packing::cells(surface, &mut data, self.atlas().is_some());
                 if !data.is_empty() {
                     self.queue.write_buffer(&upload.mesh.vertices, 0, &data);
                 }
@@ -450,13 +564,14 @@ impl Renderer {
         };
         self.redraw = false;
         let srgb = self.config.format.has_srgb_suffix();
+        let real = self.atlas().is_some();
         let axis =
             Vec3::new(view.matrix[0][2], view.matrix[1][2], view.matrix[2][2]).normalize_or_zero();
         let mut transparent = Vec::new();
         let mut allowance = SORT_BYTES;
         for &(mesh, mask) in tiles {
             let origin = mesh.id.origin();
-            let data = packing::uniforms(view, origin, mesh.id.level, mask, srgb);
+            let data = packing::uniforms(view, origin, mesh.id.level, mask, srgb, real);
             self.queue.write_buffer(&mesh.uniforms, 0, &data);
             if mesh.ends[2] > mesh.ends[1] {
                 self.redraw |= !mesh.order(&self.queue, axis, &mut allowance);
@@ -468,7 +583,7 @@ impl Renderer {
         transparent.sort_unstable_by(|a, b| b.1.total_cmp(&a.1));
         let color = frame.texture.create_view(&Default::default());
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        let [r, g, b] = packing::sky(view.light).map(|value| {
+        let [r, g, b] = packing::sky(view, real).map(|value| {
             let c = f64::from(value);
             if srgb {
                 ((c + 0.055) / 1.055).powf(2.4)
@@ -524,29 +639,47 @@ impl Renderer {
     }
 }
 
+fn upload_rows(
+    queue: &w::Queue,
+    texture: &w::Texture,
+    pixels: &[u8],
+    width: usize,
+    height: usize,
+    row: &mut usize,
+) {
+    let stride = width * 4;
+    let rows = (UPLOAD_BYTES / stride).min(height - *row);
+    let mut target = texture.as_image_copy();
+    target.origin.y = *row as u32;
+    queue.write_texture(
+        target,
+        &pixels[*row * stride..(*row + rows) * stride],
+        w::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(stride as u32),
+            rows_per_image: None,
+        },
+        w::Extent3d {
+            width: width as u32,
+            height: rows as u32,
+            depth_or_array_layers: 1,
+        },
+    );
+    *row += rows;
+}
+
 impl Upload {
     fn detail(&mut self, queue: &w::Queue, tile: &Detail) -> bool {
         if !tile.atlas.is_empty() && self.row < usize::from(tile.size[1]) {
             let [width, height] = tile.size.map(usize::from);
-            let stride = width * 4;
-            let rows = (UPLOAD_BYTES / stride).min(height - self.row);
-            let mut target = self.atlas.as_image_copy();
-            target.origin.y = self.row as u32;
-            queue.write_texture(
-                target,
-                &tile.atlas[self.row * stride..(self.row + rows) * stride],
-                w::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(stride as u32),
-                    rows_per_image: None,
-                },
-                w::Extent3d {
-                    width: width as u32,
-                    height: rows as u32,
-                    depth_or_array_layers: 1,
-                },
+            upload_rows(
+                queue,
+                &self.atlas,
+                &tile.atlas,
+                width,
+                height,
+                &mut self.row,
             );
-            self.row += rows;
             return false;
         }
         let count = self.mesh.ends[2] as usize / 6;
@@ -554,7 +687,13 @@ impl Upload {
         if chunk == 0 {
             return true;
         }
-        let (vertices, indices) = packing::batch(tile, self.face, chunk, self.mesh.faces.get_mut());
+        let (vertices, indices) = packing::batch(
+            tile,
+            self.face,
+            chunk,
+            self.mesh.faces.get_mut(),
+            self.rectangles.as_deref(),
+        );
         queue.write_buffer(&self.mesh.vertices, (self.face * QUAD) as u64, &vertices);
         queue.write_buffer(&self.mesh.indices, (self.face * INDICES) as u64, &indices);
         self.face += chunk;

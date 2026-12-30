@@ -1,18 +1,35 @@
 //! Explicit little-endian packing avoids native struct padding and unsafe casts.
 
 use super::{Translucent, View};
-use crate::tile::{Detail, Face, Material, OCCUPIED, Surface};
+use crate::{
+    atlas::Atlas,
+    tile::{Detail, Face, Material, OCCUPIED, Surface},
+};
 use glam::Vec3;
 
-pub(super) fn sky(light: bool) -> [f32; 3] {
-    if light {
+pub(super) fn sky(view: View, real: bool) -> [f32; 3] {
+    if real {
+        return if view.night {
+            [0.09, 0.11, 0.20]
+        } else {
+            [0.66, 0.81, 0.98]
+        };
+    }
+    if view.light {
         [0.83, 0.88, 0.97]
     } else {
         [0.17, 0.16, 0.25]
     }
 }
 
-pub(super) fn uniforms(view: View, origin: [f64; 3], level: u8, mask: u64, srgb: bool) -> Vec<u8> {
+pub(super) fn uniforms(
+    view: View,
+    origin: [f64; 3],
+    level: u8,
+    mask: u64,
+    srgb: bool,
+    real: bool,
+) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(super::UNIFORMS);
     for n in view.matrix.into_iter().flatten() {
         bytes.extend(n.to_le_bytes());
@@ -21,7 +38,7 @@ pub(super) fn uniforms(view: View, origin: [f64; 3], level: u8, mask: u64, srgb:
         bytes.extend(((world - eye) as f32).to_le_bytes());
     }
     bytes.extend(view.clip.to_le_bytes());
-    for c in sky(view.light) {
+    for c in sky(view, real) {
         bytes.extend(c.to_le_bytes());
     }
     bytes.extend(view.fog.max(1.).to_le_bytes());
@@ -31,7 +48,8 @@ pub(super) fn uniforms(view: View, origin: [f64; 3], level: u8, mask: u64, srgb:
         1 => 8.,
         _ => 2.,
     };
-    for n in [stride, side, f32::from(srgb), 0.] {
+    let lighting = if real { f32::from(view.night) } else { -1. };
+    for n in [stride, side, f32::from(srgb), lighting] {
         bytes.extend(n.to_le_bytes());
     }
     bytes.extend(mask.to_le_bytes());
@@ -43,7 +61,7 @@ fn illumination(light: u8) -> f32 {
     0.36 + 0.64 * f32::from((light >> 4).max(light & 15)) / 15.
 }
 
-pub(super) fn cells(surface: &Surface, data: &mut Vec<u8>) {
+pub(super) fn cells(surface: &Surface, data: &mut Vec<u8>, real: bool) {
     for z in 0..256 {
         for x in 0..256 {
             let i = z * 257 + x;
@@ -64,19 +82,52 @@ pub(super) fn cells(surface: &Surface, data: &mut Vec<u8>) {
                 };
                 data.extend(height.to_le_bytes());
             }
-            for c in &sample.rgba[..3] {
-                data.push((f32::from(*c) * illumination(sample.light)).round() as u8);
+            if real {
+                data.extend(&sample.rgba[..3]);
+                data.push(sample.light);
+            } else {
+                for c in &sample.rgba[..3] {
+                    data.push((f32::from(*c) * illumination(sample.light)).round() as u8);
+                }
+                data.push(255);
             }
-            data.push(255);
         }
     }
 }
 
-pub(super) fn face(data: &mut Vec<u8>, face: &Face, material: &Material) -> [f32; 3] {
+// Resolve each ID once per tile. The high bit selects the report texture.
+// The original sprite dimensions also tell the shader if it was transposed.
+pub(super) fn rectangles(tile: &Detail, atlas: &Atlas) -> Vec<[u16; 4]> {
+    tile.materials
+        .iter()
+        .map(|m| {
+            if m.vanilla_path.is_none() {
+                return m.rect;
+            }
+            match atlas.rect(&m.id) {
+                Some([x, y, w, h]) => [x | 0x8000, y, w, h],
+                None => [u16::from(m.average[3]), 0, 0, 0],
+            }
+        })
+        .collect()
+}
+
+fn face(
+    data: &mut Vec<u8>,
+    face: &Face,
+    material: &Material,
+    shared: Option<[u16; 4]>,
+) -> [f32; 3] {
     let [a, b, c, d] = face.vertices.each_ref().map(|v| Vec3::from(v.position));
     let normal = (b - a).cross(c - a).normalize_or_zero();
-    let shade = 0.79 + normal.dot(Vec3::new(-0.09, 0.17, -0.07));
-    let swatch = if material.rect[2] == 0 {
+    let shade = if shared.is_some() {
+        let up = if normal.y >= 0. { 1. } else { 0.58 };
+        (normal * normal).dot(Vec3::new(0.68, up, 0.83))
+    } else {
+        0.79 + normal.dot(Vec3::new(-0.09, 0.17, -0.07))
+    };
+    let rect = shared.unwrap_or(material.rect);
+    let swatch = if rect[2] == 0 {
         material.average
     } else {
         [255; 4]
@@ -85,12 +136,22 @@ pub(super) fn face(data: &mut Vec<u8>, face: &Face, material: &Material) -> [f32
         for n in vertex.position.into_iter().chain(vertex.uv) {
             data.extend(n.to_le_bytes());
         }
-        let multiplier = shade * illumination(vertex.light) / 255.;
+        let multiplier = if shared.is_some() {
+            shade
+        } else {
+            shade * illumination(vertex.light)
+        } / 255.;
         for (tint, color) in vertex.tint.into_iter().zip(swatch) {
             data.push((f32::from(tint) * f32::from(color) * multiplier).round() as u8);
         }
-        data.push(swatch[3]);
-        for n in material.rect {
+        // Keep both light channels in the existing vertex stride. The shader
+        // applies illumination before interpolation, without a mesh re-upload.
+        data.push(if shared.is_some() {
+            vertex.light
+        } else {
+            swatch[3]
+        });
+        for n in rect {
             data.extend(n.to_le_bytes());
         }
     }
@@ -110,6 +171,7 @@ pub(super) fn batch(
     offset: usize,
     count: usize,
     translucent: &mut Vec<Translucent>,
+    rectangles: Option<&[[u16; 4]]>,
 ) -> (Vec<u8>, Vec<u8>) {
     let mut vertices = Vec::with_capacity(count * super::QUAD);
     let mut elements = Vec::with_capacity(count * super::INDICES);
@@ -119,8 +181,13 @@ pub(super) fn batch(
         let end = (offset + count).saturating_sub(base).min(faces.len());
         for (i, quad) in faces[start..end].iter().enumerate() {
             let first = ((base + start + i) * 4) as u32;
-            let material = &tile.materials[usize::from(quad.material)];
-            let center = face(&mut vertices, quad, material);
+            let slot = usize::from(quad.material);
+            let center = face(
+                &mut vertices,
+                quad,
+                &tile.materials[slot],
+                rectangles.map(|r| r[slot]),
+            );
             indices(&mut elements, first);
             if pass == 2 {
                 translucent.push(Translucent {
@@ -156,12 +223,18 @@ mod tests {
             clip: 48.,
             fog: 1024.,
             light: false,
+            night: false,
         };
-        let data = uniforms(view, [30_000_000., 0., 0.], 1, 1 << 63, false);
+        let data = uniforms(view, [30_000_000., 0., 0.], 1, 1 << 63, false, false);
         assert_eq!(data.len(), UNIFORMS);
         assert_eq!(&data[64..68], &0.125_f32.to_le_bytes());
         assert_eq!(&data[76..80], &48_f32.to_le_bytes());
         assert_eq!(data[119], 128);
+        assert_eq!(&data[108..112], &(-1_f32).to_le_bytes());
+        for night in [false, true] {
+            let data = uniforms(View { night, ..view }, [0.; 3], 0, 0, false, true);
+            assert_eq!(&data[108..112], &f32::from(night).to_le_bytes());
+        }
     }
 
     #[test]
@@ -184,12 +257,59 @@ mod tests {
         surface.samples[256].flags = OCCUPIED;
         surface.samples[256].height = 45.;
         let mut data = Vec::new();
-        cells(&surface, &mut data);
+        cells(&surface, &mut data, false);
         assert_eq!(data.len(), CELL);
         assert_eq!(&data[8..12], &40_f32.to_le_bytes());
         assert_eq!(&data[16..20], &45_f32.to_le_bytes());
         // A surface uses a placeholder index buffer and a 1×1 texture.
         assert_eq!(bytes(&Tile::Surface(surface)), CELL + 4 + 4 + UNIFORMS);
+    }
+
+    #[test]
+    fn real_mesh_keeps_light_channels_and_selects_only_matching_references()
+    -> Result<(), crate::atlas::AtlasError> {
+        let (atlas, id) = crate::atlas::tests::fixture([2, 1], &[50; 8])?;
+        let quad = Face {
+            material: 0,
+            placement: TERRAIN,
+            vertices: [[0., 0., 0.], [0., 0., 1.], [1., 0., 1.], [1., 0., 0.]].map(|position| {
+                Vertex {
+                    position,
+                    tint: [80, 140, 212],
+                    light: 0x3e,
+                    ..Vertex::default()
+                }
+            }),
+        };
+        let original = |id| Material {
+            id,
+            rect: [0; 4],
+            average: [45; 4],
+            vanilla_path: Some("assets/test/textures/block/brick.png".into()),
+        };
+        let tile = Detail {
+            passes: [vec![quad], vec![], vec![]],
+            materials: vec![
+                original(id.clone()),
+                original("missing".into()),
+                Material {
+                    id,
+                    rect: [8, 2, 16, 16],
+                    average: [0; 4],
+                    vanilla_path: None,
+                },
+            ],
+            ..Detail::default()
+        };
+        let rects = rectangles(&tile, &atlas);
+        assert_eq!(rects, [[0x8000, 0, 2, 1], [45, 0, 0, 0], [8, 2, 16, 16]]);
+        let (vertices, _) = batch(&tile, 0, 1, &mut Vec::new(), Some(&rects));
+        assert_eq!(vertices.len(), QUAD);
+        for v in vertices.chunks_exact(32) {
+            assert_eq!(&v[20..24], &[80, 140, 212, 0x3e]);
+            assert_eq!(&v[24..32], &[0, 128, 0, 0, 2, 0, 1, 0]);
+        }
+        Ok(())
     }
 
     #[test]
@@ -212,7 +332,7 @@ mod tests {
             vanilla_path: None,
         };
         let mut data = Vec::new();
-        face(&mut data, &quad, &material);
+        face(&mut data, &quad, &material, None);
         assert_eq!(data.len(), QUAD);
         assert_eq!(data[23], 127);
         assert!(data[20] > data[21]);
@@ -235,13 +355,13 @@ mod tests {
             ..Default::default()
         };
         let mut transparent = Vec::new();
-        let (vertices, elements) = batch(&tile, 1, 3, &mut transparent);
+        let (vertices, elements) = batch(&tile, 1, 3, &mut transparent, None);
         assert_eq!(vertices.len(), 3 * QUAD);
         assert_eq!(elements.len(), 3 * INDICES);
         assert_eq!(elements[0], 4);
         assert_eq!(elements[INDICES], 8);
         assert_eq!(transparent[0].first, 12);
-        let (_, tail) = batch(&tile, 4, 1, &mut transparent);
+        let (_, tail) = batch(&tile, 4, 1, &mut transparent, None);
         assert_eq!(tail[0], 16);
         assert_eq!(transparent.len(), 2);
         assert_eq!(
