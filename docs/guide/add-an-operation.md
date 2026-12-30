@@ -1,16 +1,17 @@
 # Add an operation
 
-You'll add two operations to save and read a practice team size.
+You'll save a practice team size from a terminal and read it back with
+an MCP tool. The example stores a number without changing a game.
 
-**You need** [Rust and a checkout](first-change.md). Work from its root.
-For live calls, [run Atoll from source](quickstart.md#start-from-source).
+**You need** [Rust and a copy of Atoll](first-change.md). Work from the
+repository root. For live calls, [start a test network](first-change.md#build-studio-and-start-a-test-network)
+and use the [terminal commands for a source build](terminal.md).
 
 ## 1. Follow one operation
 
-An operation is one thing you can ask Atoll to do. The registry pairs each
-name with a Rust handler. In [system.rs](../../crates/atoll-ops/src/system.rs),
-`SystemInfo` requires the `system.read` permission. Its `execute` takes an empty object
-and returns `SystemInfoOutput`. All four clients use that definition.
+Find `SystemInfo` in [system.rs](../../crates/atoll-ops/src/system.rs).
+All four clients use this [registry entry](../architecture/operations.md).
+It requires `system.read`, takes an empty object and returns `SystemInfoOutput`.
 
 | Where | How to ask for the same information |
 | --- | --- |
@@ -19,9 +20,8 @@ and returns `SystemInfoOutput`. All four clients use that definition.
 | Model Context Protocol (MCP) | Call the AI tool `system_info` with `{}`. |
 | Studio | In **Settings**, open **Developer console**, find `system.info` and choose **Run query**. |
 
-**It worked if you see `version`, `build` and `uptime_seconds`.** Without a
-host the CLI has only `system.read`. It shows `"operation_count": 1` and `"data_folder": null`.
-The registry lists what you can use and checks permission again on each call.
+**It worked if you see `version`, `build` and `uptime_seconds`.**
+Without a host the terminal has only `system.read`.
 
 ## 2. Choose a read or a write
 
@@ -32,15 +32,16 @@ The registry lists what you can use and checks permission again on each call.
 | `Risk::Production` | Change a live deployment | A plan confirmed by staff with the operation permission and `ops.production` |
 | `Risk::Destructive` | Stop an instance | The same staff confirmation as production |
 
+A **scope** limits where a permission applies, for example to one network.
 Permission changes, sanctions and outbound support replies also need staff
 confirmation. Set `Mutation::HUMAN_CONFIRMATION` to protect another write.
-An agent can't approve its own plan. Staff use [`plan.approve`](../architecture/ai.md#authority-and-review)
-with `plans.approve` and the operation grant in the same scope, such as one network.
+Only staff can [approve an agent's plan](../architecture/ai.md#authority-and-review)
+with `plan.approve`. They need `plans.approve` and the operation permission in that scope.
 
 **It worked if only `practice.set` changes the number for that scope.**
-`practice.get` reads it. These examples don't ship with Atoll or change a game.
+`practice.get` reads it.
 
-## 3. Write the read
+## 3. Read the team size
 
 Create `crates/atoll-ops/src/practice.rs`. Keep local types here. Put types
 shared with Rust clients in the [atoll-types crate](../../crates/atoll-types/src/operations.rs).
@@ -88,8 +89,8 @@ impl ReadOperation for Get {
 }
 ```
 
-Use the verified scope as the key. For games, check the target in the game's
-Rust service. Omit `JsonSchema` and the compiler reports an unsatisfied trait bound.
+Key the row by the verified scope. For a game, check the target in its
+Rust service too. A missing `JsonSchema` gives a trait bound error.
 
 **It worked if the first read in step 6 returns `{"players":2}`.**
 
@@ -138,18 +139,14 @@ impl Mutation for Set {
 }
 ```
 
-A dry run returns `impact`. A plan adds an ID, expiration and a digest
-that identifies the request, effects and dependencies. On apply the registry
-rechecks access and expiration and reruns `preview` in the write transaction.
-Including the revision in `observed` catches edits back to the same value.
+A dry run shows `impact`. A [plan](../architecture/operations.md#changes-that-require-a-plan)
+binds it to the request and the revision in `observed`. On apply the registry
+rechecks access, expiration and `preview` in the write transaction.
+Even changing the size back to its old value makes the plan stale (`conflict`).
 
-Choose an [error code](../../crates/atoll-types/src/error.rs) like `invalid_input` for a bad value
-or `conflict` for a stale plan. Name the valid range or add a next step with `with_guidance`.
-
-**It worked if a dry run shows both sizes without saving.** Apply commits the
-change, audit record, retry receipt and `operation.applied` event together.
-A page can [subscribe to `practice.set`](../architecture/operations.md#publishing-changes)
-and read again because the event omits the size.
+**It worked if a dry run shows both sizes without saving.** Apply saves
+the change, audit record, retry receipt and `operation.applied` event together.
+[Subscribers](../architecture/operations.md#publishing-changes) read the new size with `practice.get`.
 
 ## 5. Register both and grant access
 
@@ -217,7 +214,7 @@ async fn practice_size() {
 }
 ```
 
-Run the tests and renew the [OpenAPI document](../api/openapi.json).
+Run the tests and [review the OpenAPI snapshot](test-a-change.md#review-a-changed-snapshot).
 
 ```sh
 cargo test -p atoll-ops --test all registry::
@@ -228,8 +225,8 @@ git diff -- docs/api/openapi.json
 ```
 
 **It worked if `practice_size` sees two replies and one event.** The role test
-names missing grants. A stale file fails `openapi_snapshot` with `OpenAPI drift`.
-Check both paths and the 1 to 16 range. Include the updated file with a real change.
+names missing grants. Check both new paths and the 1 to 16 range in the
+diff. Include the updated snapshot with the change.
 
 ## 7. Try the commands
 
@@ -250,11 +247,14 @@ Include `--capability practice.manage` when issuing its token. Ask it to call
 After review, call `practice_set` with `"mode":"apply"`, the same `players`
 and the returned `plan_id` and `approval_token`. Repeat the terminal read.
 
-For a real operation, add a line to the [terminal guide](terminal.md).
-For example, “With `practice.manage`, read the team size with `practice.get`
-or review a change with `practice.set` and `{"players":4}`.”
+In Studio, find both names in **Developer console**. Each network has its
+own size. If a name is missing, check `practice.manage` in that scope.
+Add a line to the [terminal guide](terminal.md), for example “With
+`practice.manage`, read the size with `practice.get` or change it with
+`practice.set` and `{"players":4}`.”
 
-**It worked if MCP reads 4 and the terminal then reads 6.** In Studio, find
-both names in **Developer console**. A network has its own size. If a name
-is missing, check `practice.manage` in that scope. For a dedicated screen,
-[add a Studio page](add-a-studio-page.md).
+**It worked if MCP reads 4 and the terminal then reads 6.**
+
+## Next
+
+[Add a page to Studio](add-a-studio-page.md) for an existing operation.
