@@ -158,6 +158,7 @@ impl BedrockClient {
             world_template_id_and_version: PackIdVersion::new(uuid::Uuid::nil(), String::new()),
             resource_packs: entries,
         };
+        self.pack_login.offer();
         self.enqueue_client_packet(&packs_info).await;
 
         let new_config = PlayerConfig {

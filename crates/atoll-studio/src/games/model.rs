@@ -7,6 +7,7 @@ use serde_json::Value;
 
 use super::{
     form::{Form, Problem, Template},
+    source::{Selection, Source},
     versions::History,
 };
 
@@ -59,6 +60,7 @@ pub(super) struct Game {
     pub template: String,
     pub values: Value,
     pub seed: u64,
+    pub source_map: Option<Source>,
     pub entries: Vec<Entry>,
     pub component: String,
     pub pushed: bool,
@@ -154,14 +156,31 @@ pub(super) struct Counts {
 }
 
 impl Game {
+    /// Old games keep their deployed build. Their saved key switch cannot
+    /// be edited as the new number of keys per player.
+    pub(super) fn earlier_ghost_house(&self) -> bool {
+        self.template == "ghost-house" && self.values["numbers"].get("hunt_minutes").is_some()
+    }
+
+    pub(super) fn has_problems(&self) -> bool {
+        self.problems
+            .iter()
+            .any(|issue| issue.path != "/settings/hunt_minutes" || !self.earlier_ghost_house())
+    }
+
     pub(super) fn form(&self) -> Form {
-        Form::saved(
+        let mut form = Form::saved(
             &self.template,
             &self.key,
             &self.name,
             self.seed,
             self.values.clone(),
-        )
+        );
+        if let Some(source) = &self.source_map {
+            form.saved_map = Some(source.pin.clone());
+            form.map = Selection::Saved(source.pin.clone());
+        }
+        form
     }
 
     pub(super) fn template<'a>(&self, templates: &'a [Template]) -> Option<&'a Template> {
@@ -238,11 +257,14 @@ impl Game {
         versions: Option<&History>,
     ) -> (Mood, String) {
         let failed = self.current_report().is_some_and(|report| !report.passed());
-        let broken = !self.problems.is_empty() || self.candidate.is_none();
+        let broken =
+            self.has_problems() || (self.candidate.is_none() && !self.earlier_ghost_house());
         let review = versions.is_some_and(|versions| versions.in_review);
         let Some(live) = self.live.as_ref().filter(|live| live.host.is_some()) else {
             return if broken {
                 (Mood::Bad, "Game files need repair".into())
+            } else if self.earlier_ghost_house() {
+                (Mood::Idle, "Earlier Ghost House".into())
             } else if let Some(report) = self.current_report().filter(|report| !report.passed()) {
                 (
                     Mood::Attention,
@@ -380,6 +402,27 @@ pub(super) mod tests {
             .unwrap(),
         );
         game
+    }
+
+    #[test]
+    fn a_pinned_ghost_house_still_shows_its_players_when_the_rules_change() {
+        let mut game = open("first", "first");
+        game.template = "ghost-house".into();
+        game.values = json!({"players":16,"numbers":{"hunt_minutes":6,"keys":1}});
+        game.problems.push(Problem::new(
+            "/settings/hunt_minutes",
+            "Earlier Ghost House",
+        ));
+        game.candidate = None;
+        assert!(game.earlier_ghost_house());
+        let counts = Counts {
+            playing: Some(3),
+            ..Counts::default()
+        };
+        assert_eq!(game.state(counts, true, None).1, "Open, 3 are playing");
+        assert_eq!(game.form().values["numbers"]["keys"], 1);
+        game.values = json!({"players":16,"numbers":{"night_minutes":8,"keys":1}});
+        assert!(!game.earlier_ghost_house());
     }
 
     #[test]

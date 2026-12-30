@@ -33,6 +33,8 @@ mod chat;
 mod commands;
 mod input;
 mod limbo;
+pub mod packs;
+pub mod resources;
 
 pub use chat::{incoming_chat, player_chat};
 pub use commands::{Arguments, command_list, is_command_list};
@@ -40,7 +42,7 @@ pub use input::{
     command, disconnected, initialize, initialized, keep_alive, latency, message, pack_response,
     play_input, radius, request_radius, spawned, transfer,
 };
-pub use limbo::{limbo, limbo_chunks, limbo_spawn, login, pack_stack};
+pub use limbo::{limbo, limbo_chunks, limbo_spawn, limbo_with, login, pack_stack};
 
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "Invalid Bedrock world data")
@@ -210,6 +212,7 @@ pub fn initial_only(packet: &[u8]) -> io::Result<bool> {
             | CCreakingPropertySchema::PACKET_ID
             | CBiomeDefinitionList::PACKET_ID
             | CItemRegistry::PACKET_ID
+            | 119
     ))
 }
 

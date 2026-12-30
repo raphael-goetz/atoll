@@ -15896,7 +15896,7 @@
                 "type": "string"
               },
               "scenario": {
-                "description": "Digest of the bots' steps.",
+                "description": "Digest of the bot script, including the world, rules and seed for a Ghost House template walk.",
                 "type": "string"
               },
               "seed": {
@@ -16118,6 +16118,10 @@
               "detail"
             ],
             "type": "object"
+          },
+          "MapId": {
+            "pattern": "^map_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
           },
           "Marker": {
             "description": "A place on the map: where players stand, or a box of blocks.",
@@ -16384,7 +16388,7 @@
               },
               {
                 "const": "ghost-house",
-                "description": "Escape a haunted manor before the ghosts catch everyone.",
+                "description": "Turn keys to light the manor and fight the ghosts.",
                 "type": "string"
               }
             ]
@@ -16468,6 +16472,37 @@
               "kits",
               "rewards",
               "markers"
+            ],
+            "type": "object"
+          },
+          "View": {
+            "properties": {
+              "branch": {
+                "type": "string"
+              },
+              "map": {
+                "$ref": "#/components/schemas/game.get.Output/$defs/MapId"
+              },
+              "minimum": {
+                "description": "Minimum roster supported by the pinned revision.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "newer": {
+                "description": "The branch has moved since this version was selected.",
+                "type": "boolean"
+              },
+              "revision": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "map",
+              "branch",
+              "revision",
+              "minimum",
+              "newer"
             ],
             "type": "object"
           }
@@ -16612,6 +16647,17 @@
               "$ref": "#/components/schemas/game.get.Output/$defs/ServerView"
             },
             "type": "array"
+          },
+          "source_map": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/game.get.Output/$defs/View"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Saved branch and exact pinned revision, when using a creator's map."
           },
           "template": {
             "$ref": "#/components/schemas/game.get.Output/$defs/Template"
@@ -16851,7 +16897,7 @@
               },
               {
                 "const": "ghost-house",
-                "description": "Escape a haunted manor before the ghosts catch everyone.",
+                "description": "Turn keys to light the manor and fight the ghosts.",
                 "type": "string"
               }
             ]
@@ -17247,7 +17293,7 @@
                 "type": "string"
               },
               "scenario": {
-                "description": "Digest of the bots' steps.",
+                "description": "Digest of the bot script, including the world, rules and seed for a Ghost House template walk.",
                 "type": "string"
               },
               "seed": {
@@ -18067,6 +18113,43 @@
       },
       "game.scaffold.Input": {
         "$defs": {
+          "Built": {
+            "enum": [
+              "template"
+            ],
+            "type": "string"
+          },
+          "Choice": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "description": "Use the last save on this branch.",
+                "properties": {
+                  "branch": {
+                    "type": "string"
+                  },
+                  "map": {
+                    "$ref": "#/components/schemas/game.scaffold.Input/$defs/MapId"
+                  },
+                  "revision": {
+                    "description": "Refuse a newer save than the one the creator saw.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "map",
+                  "branch"
+                ],
+                "type": "object"
+              },
+              {
+                "$ref": "#/components/schemas/game.scaffold.Input/$defs/Built"
+              }
+            ]
+          },
           "KitItem": {
             "additionalProperties": false,
             "description": "One stack of a kit.",
@@ -18096,6 +18179,10 @@
               "slot"
             ],
             "type": "object"
+          },
+          "MapId": {
+            "pattern": "^map_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
           },
           "Marker": {
             "description": "A place on the map: where players stand, or a box of blocks.",
@@ -18183,7 +18270,7 @@
               },
               {
                 "const": "ghost-house",
-                "description": "Escape a haunted manor before the ghosts catch everyone.",
+                "description": "Turn keys to light the manor and fight the ghosts.",
                 "type": "string"
               }
             ]
@@ -18266,6 +18353,17 @@
             "maxLength": 32,
             "minLength": 1,
             "type": "string"
+          },
+          "map": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/game.scaffold.Input/$defs/Choice"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Choose a saved branch or \"template\". Omit to keep the current choice and revision."
           },
           "name": {
             "description": "Display name.",
@@ -18660,6 +18758,29 @@
             ],
             "type": "object"
           },
+          "MapId": {
+            "pattern": "^map_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Pin": {
+            "properties": {
+              "branch": {
+                "type": "string"
+              },
+              "map": {
+                "$ref": "#/components/schemas/game.scaffold.Output/$defs/MapId"
+              },
+              "revision": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "map",
+              "branch",
+              "revision"
+            ],
+            "type": "object"
+          },
           "Place": {
             "additionalProperties": false,
             "description": "A position taken from a setting of the game.",
@@ -18770,7 +18891,7 @@
               },
               {
                 "const": "ghost-house",
-                "description": "Escape a haunted manor before the ghosts catch everyone.",
+                "description": "Turn keys to light the manor and fight the ghosts.",
                 "type": "string"
               }
             ]
@@ -18829,6 +18950,17 @@
           "manifest_digest": {
             "description": "Digest of the manifest's JSON.",
             "type": "string"
+          },
+          "source_map": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/game.scaffold.Output/$defs/Pin"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Saved source used for this game, even if the branch later moves."
           }
         },
         "required": [
@@ -19015,6 +19147,73 @@
               }
             ]
           },
+          "PlaceKind": {
+            "description": "Collection in a map description.",
+            "oneOf": [
+              {
+                "const": "spawn",
+                "description": "A player starting position.",
+                "type": "string"
+              },
+              {
+                "const": "objective",
+                "description": "A block with a game-specific purpose.",
+                "type": "string"
+              },
+              {
+                "const": "marker",
+                "description": "A named point.",
+                "type": "string"
+              }
+            ]
+          },
+          "PlaceRequirement": {
+            "description": "A family of places with numbered names, such as `lamp_1`.",
+            "properties": {
+              "description": {
+                "description": "Where to put the place.",
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/components/schemas/game.template.list.Output/$defs/PlaceKind",
+                "description": "Collection to edit."
+              },
+              "label": {
+                "description": "Singular name for a builder.",
+                "type": "string"
+              },
+              "max": {
+                "description": "Most distinct places.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "min": {
+                "description": "Fewest distinct places.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "description": "Prefix before the underscore and number. Also the objective kind.",
+                "type": "string"
+              },
+              "paired": {
+                "description": "An adjacent standing marker with the same name is also required.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "name",
+              "label",
+              "description",
+              "kind",
+              "min",
+              "max",
+              "paired"
+            ],
+            "type": "object"
+          },
           "Template": {
             "description": "A game that Atoll ships as a ready component with its source.",
             "oneOf": [
@@ -19035,7 +19234,7 @@
               },
               {
                 "const": "ghost-house",
-                "description": "Escape a haunted manor before the ghosts catch everyone.",
+                "description": "Turn keys to light the manor and fight the ghosts.",
                 "type": "string"
               }
             ]
@@ -19047,6 +19246,13 @@
                 "description": "Numbers with their bounds.",
                 "items": {
                   "$ref": "#/components/schemas/game.template.list.Output/$defs/Number"
+                },
+                "type": "array"
+              },
+              "places": {
+                "description": "Places a saved map needs. Empty when only the generated map is supported.",
+                "items": {
+                  "$ref": "#/components/schemas/game.template.list.Output/$defs/PlaceRequirement"
                 },
                 "type": "array"
               },
@@ -19076,6 +19282,7 @@
               "title",
               "summary",
               "teams",
+              "places",
               "numbers",
               "values"
             ],
@@ -57164,12 +57371,48 @@
           "MapId": {
             "pattern": "^map_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
+          },
+          "Template": {
+            "description": "A game that Atoll ships as a ready component with its source.",
+            "oneOf": [
+              {
+                "const": "capture",
+                "description": "Two teams hold a hill to score points.",
+                "type": "string"
+              },
+              {
+                "const": "ring",
+                "description": "Two teams push each other out of a ring, best of several rounds.",
+                "type": "string"
+              },
+              {
+                "const": "parkour",
+                "description": "Players run a course with checkpoints against the clock.",
+                "type": "string"
+              },
+              {
+                "const": "ghost-house",
+                "description": "Turn keys to light the manor and fight the ghosts.",
+                "type": "string"
+              }
+            ]
           }
         },
         "additionalProperties": false,
         "properties": {
           "branch": {
             "type": "string"
+          },
+          "game": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/map.metadata.Input/$defs/Template"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Check places and standing room on this saved version. Requires copy access."
           },
           "map": {
             "$ref": "#/components/schemas/map.metadata.Input/$defs/MapId"
@@ -57869,6 +58112,12 @@
           }
         },
         "properties": {
+          "game_problem": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "metadata": {
             "$ref": "#/components/schemas/map.metadata.Output/$defs/MapMetadata"
           },
@@ -59330,6 +59579,154 @@
           "profile"
         ],
         "title": "CheckedMetadata",
+        "type": "object"
+      },
+      "map.pictures.configure.Input": {
+        "$defs": {
+          "Source": {
+            "enum": [
+              "disabled",
+              "local",
+              "mojang"
+            ],
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "accept_minecraft_eula": {
+            "default": false,
+            "description": "Required for Mojang downloads. Only an interactive staff session may agree.",
+            "type": "boolean"
+          },
+          "check_again": {
+            "default": false,
+            "description": "Verify the selected source and retry missing pictures without changing consent.",
+            "type": "boolean"
+          },
+          "expected_generation": {
+            "description": "Reject changes made since map.pictures.get, even before planning.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "path": {
+            "description": "Absolute client JAR path on the computer running Atoll. Omit for launcher discovery.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "writeOnly": true
+          },
+          "source": {
+            "$ref": "#/components/schemas/map.pictures.configure.Input/$defs/Source",
+            "description": "Use the palette, a local Minecraft Java client, or a verified download."
+          }
+        },
+        "required": [
+          "source"
+        ],
+        "title": "Choice",
+        "type": "object"
+      },
+      "map.pictures.configure.Output": {
+        "$defs": {
+          "Source": {
+            "enum": [
+              "disabled",
+              "local",
+              "mojang"
+            ],
+            "type": "string"
+          }
+        },
+        "properties": {
+          "automatic": {
+            "description": "Atoll found the local client in the launcher's versions folder.",
+            "type": "boolean"
+          },
+          "generation": {
+            "description": "Changes when the picture settings change. Zero before the first choice.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "problem": {
+            "description": "A selected local file that needs attention. The path remains private.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "$ref": "#/components/schemas/map.pictures.configure.Output/$defs/Source"
+          },
+          "version": {
+            "description": "Minecraft Java Edition version required by this installation.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "version",
+          "generation",
+          "automatic"
+        ],
+        "title": "State",
+        "type": "object"
+      },
+      "map.pictures.get.Input": {
+        "additionalProperties": false,
+        "title": "Empty",
+        "type": "object"
+      },
+      "map.pictures.get.Output": {
+        "$defs": {
+          "Source": {
+            "enum": [
+              "disabled",
+              "local",
+              "mojang"
+            ],
+            "type": "string"
+          }
+        },
+        "properties": {
+          "automatic": {
+            "description": "Atoll found the local client in the launcher's versions folder.",
+            "type": "boolean"
+          },
+          "generation": {
+            "description": "Changes when the picture settings change. Zero before the first choice.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "problem": {
+            "description": "A selected local file that needs attention. The path remains private.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "$ref": "#/components/schemas/map.pictures.get.Output/$defs/Source"
+          },
+          "version": {
+            "description": "Minecraft Java Edition version required by this installation.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "version",
+          "generation",
+          "automatic"
+        ],
+        "title": "State",
         "type": "object"
       },
       "map.release.configure.Input": {
@@ -95730,6 +96127,59 @@
         "title": "Revision",
         "type": "object"
       },
+      "tiles.atlas.Input": {
+        "$defs": {
+          "MapId": {
+            "pattern": "^map_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "map": {
+            "$ref": "#/components/schemas/tiles.atlas.Input/$defs/MapId"
+          },
+          "report": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "revision": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "map",
+          "revision"
+        ],
+        "title": "Selection",
+        "type": "object"
+      },
+      "tiles.atlas.Output": {
+        "properties": {
+          "data_base64": {
+            "type": "string"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "media_type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "digest",
+          "media_type",
+          "data_base64"
+        ],
+        "title": "Artifact",
+        "type": "object"
+      },
       "tiles.get.Input": {
         "$defs": {
           "MapId": {
@@ -95982,6 +96432,17 @@
         },
         "description": "Immutable preview manifest published after all work is complete.",
         "properties": {
+          "atlas": {
+            "description": "Private atlas of client sprites used in this report. Absent for\npalette previews and reports from before the installation switch.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "can_render": {
+            "description": "Whether this caller may request a new picture of this revision.",
+            "type": "boolean"
+          },
           "changed_chunks": {
             "description": "Changes compared with the first parent, or all saved chunks on import.",
             "items": {
@@ -95998,6 +96459,13 @@
           },
           "isometric": {
             "description": "Isometric PNG. Old reports have only the overhead preview.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "refresh": {
+            "description": "While enabling real blocks, the palette stays available until publication.",
             "type": [
               "string",
               "null"
@@ -96030,6 +96498,7 @@
         },
         "required": [
           "report",
+          "can_render",
           "revision",
           "renderer",
           "tiles",
@@ -98877,6 +99346,69 @@
           }
         ],
         "summary": "Authorize one WebSocket subscription"
+      }
+    },
+    "/v1/maps/{map}/{revision}/atlas/{report}": {
+      "get": {
+        "operationId": "downloadMapAtlas",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "in": "path",
+            "name": "map",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "revision",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "report",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {}
+            },
+            "description": "Authorized map artifact",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "Quoted BLAKE3 digest",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "summary": "Read the private Minecraft sprites for a pinned preview",
+        "x-capability": "maps.read"
       }
     },
     "/v1/maps/{map}/{revision}/thumbnail": {
@@ -108298,7 +108830,7 @@
     },
     "/v1/operations/game.scaffold": {
       "post": {
-        "description": "Write the game, its map, kits, items and rewards to a Kraken draft and pin the template's ready component. Nothing is compiled and nothing reaches players. Repeat with the same key to change values. The plan lists every entry and the manifest, which is the same for the same input on every surface.",
+        "description": "Write a game and its dependencies to a Kraken draft. Choose a saved map branch to pin its current revision, omit map to keep the chosen revision, or pass \"template\" to return to the generated map. Nothing reaches players until launch.",
         "operationId": "game.scaffold",
         "parameters": [
           {
@@ -121086,6 +121618,222 @@
         "x-version": 1
       }
     },
+    "/v1/operations/map.pictures.configure": {
+      "post": {
+        "description": "Set the source for every network. Local paths are on the Atoll host. Mojang downloads require a person to accept the Minecraft EULA. Map pictures refresh in the background.",
+        "operationId": "map.pictures.configure",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/map.pictures.configure.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/map.pictures.configure.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Choose real blocks or palette colors for map pictures",
+        "x-capability": "maps.pictures.manage",
+        "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/map.pictures.get": {
+      "post": {
+        "description": "Show the shared texture source and required Minecraft Java version. Never returns the local path.",
+        "operationId": "map.pictures.get",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/map.pictures.get.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/map.pictures.get.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Show how this installation draws map pictures",
+        "x-capability": "maps.pictures.manage",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
     "/v1/operations/map.release.configure": {
       "post": {
         "description": "Set runtime and game validation inputs and invalidate outstanding approvals",
@@ -121659,7 +122407,7 @@
     },
     "/v1/operations/map.render": {
       "post": {
-        "description": "Pin the current branch revision. Poll job.get for progress and tiles.status for the published preview.",
+        "description": "Pin a branch head or a retained revision of this map. Poll job.get for progress and tiles.status for the published preview.",
         "operationId": "map.render",
         "parameters": [
           {
@@ -137686,6 +138434,92 @@
         "x-idempotent": false,
         "x-risk": "write",
         "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/tiles.atlas": {
+      "post": {
+        "description": "Select a published map revision. Omit report for its latest build, or pin an exact report digest.",
+        "operationId": "tiles.atlas",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/tiles.atlas.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/tiles.atlas.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Read the private Minecraft sprites used by a map preview",
+        "x-capability": "maps.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
         "x-version": 1
       }
     },

@@ -60,7 +60,7 @@ fn axis(d: Direction) -> Point {
 }
 
 // Top-left, bottom-left, bottom-right, top-right as seen from outside.
-fn corners(d: Direction, [x, y, z]: Point, [u, v, w]: Point) -> [Point; 4] {
+pub(super) fn corners(d: Direction, [x, y, z]: Point, [u, v, w]: Point) -> [Point; 4] {
     match d {
         North => [[u, v, z], [u, y, z], [x, y, z], [x, v, z]],
         South => [[x, v, w], [x, y, w], [u, y, w], [u, v, w]],
@@ -82,7 +82,7 @@ fn projection(d: Direction, [x, y, z]: Point) -> [f32; 2] {
     }
 }
 
-fn turn(mut p: Point, angles: Point) -> Point {
+pub(super) fn turn(mut p: Point, angles: Point) -> Point {
     for (i, degrees) in angles.into_iter().enumerate() {
         let a = (i + 1) % 3;
         let b = (i + 2) % 3;

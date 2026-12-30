@@ -96,6 +96,8 @@ use pumpkin_util::version::BedrockMinecraftVersion;
 use pumpkin_world::{CURRENT_BEDROCK_MC_PROTOCOL, level::SyncChunk};
 pub use versions::BedrockVersions;
 
+const MAX_PENDING_INPUTS: usize = 4096;
+
 tokio::task_local! {
     static PACKET_WRITER: u64;
 }
@@ -207,7 +209,22 @@ impl BedrockLink {
     }
 }
 
+/// Additional definitions for this player's negotiated resource pack.
+pub trait BedrockResources: Send + Sync + std::any::Any {
+    fn blocks(&self, entries: &mut Vec<pumpkin_protocol::bedrock::client::BlockProperty>);
+    fn items(&self, entries: &mut Vec<pumpkin_protocol::bedrock::client::ItemData>);
+    fn actor_identifiers(&self) -> Option<Bytes>;
+    fn item(
+        &self,
+        _stack: &pumpkin_data::item_stack::ItemStack,
+    ) -> Option<pumpkin_protocol::bedrock::network_item::ItemStackWrapper> {
+        None
+    }
+}
+
 pub struct BedrockClient {
+    /// Set once before joining the world, absent on ordinary connections.
+    pub resources: std::sync::OnceLock<Arc<dyn BedrockResources>>,
     pub id: u64,
     /// Sub-client slot (`Main` for the primary player, `SubClient0..=2` for split-screen players).
     pub sub_client_id: SubClient,
@@ -251,6 +268,7 @@ pub struct BedrockClient {
 
     /// The next form ID to use for custom forms.
     pub next_form_id: AtomicU32,
+    pending_forms: play::modal_form_response::PendingForms,
     pub inventory_opened: AtomicBool,
     /// Last processed `PlayerAuthInput` tick. Motion for the own player must carry it.
     pub input_tick: AtomicU64,
@@ -274,6 +292,7 @@ pub struct BedrockClient {
     pub ever_loaded: AtomicBool,
     pub client_cache_supported: AtomicBool,
     pub blob_cache: std::sync::Mutex<blob_cache::BlobCache>,
+    pack_login: login::resource_pack_response::PackLogin,
     pub streaming_packs: std::sync::Mutex<HashMap<String, BedrockStreamingPack>>,
     /// An notifier that is triggered when this client is closed.
     close_token: CancellationToken,
@@ -299,6 +318,7 @@ impl BedrockClient {
         let rt_handle = tokio::runtime::Handle::current();
         Self {
             id,
+            resources: Default::default(),
             sub_client_id: SubClient::Main,
             parent: None,
             sub_clients: std::sync::Mutex::new(HashMap::new()),
@@ -324,6 +344,7 @@ impl BedrockClient {
             writer_callback: Arc::new(Mutex::new(())),
             pending_bytes: Arc::new(AtomicUsize::new(0)),
             next_form_id: AtomicU32::new(0),
+            pending_forms: Default::default(),
             inventory_opened: AtomicBool::new(false),
             input_tick: AtomicU64::new(0),
             client_delta: AtomicCell::new(pumpkin_util::math::vector3::Vector3::default()),
@@ -338,6 +359,7 @@ impl BedrockClient {
             ever_loaded: AtomicBool::new(false),
             client_cache_supported: AtomicBool::new(false),
             blob_cache: std::sync::Mutex::new(blob_cache::BlobCache::new()),
+            pack_login: Default::default(),
             streaming_packs: std::sync::Mutex::new(HashMap::new()),
             close_token: CancellationToken::new(),
             last_seen: Arc::new(AtomicCell::new(std::time::Instant::now())),
@@ -366,6 +388,7 @@ impl BedrockClient {
         );
         Arc::new(Self {
             id,
+            resources: Default::default(),
             sub_client_id,
             parent: Some(Arc::downgrade(self)),
             sub_clients: std::sync::Mutex::new(HashMap::new()),
@@ -391,6 +414,7 @@ impl BedrockClient {
             writer_callback: Arc::clone(&self.writer_callback),
             pending_bytes: self.pending_bytes.clone(),
             next_form_id: AtomicU32::new(0),
+            pending_forms: Default::default(),
             inventory_opened: AtomicBool::new(false),
             input_tick: AtomicU64::new(0),
             client_delta: AtomicCell::new(pumpkin_util::math::vector3::Vector3::default()),
@@ -405,6 +429,7 @@ impl BedrockClient {
             ever_loaded: AtomicBool::new(false),
             client_cache_supported: AtomicBool::new(false),
             blob_cache: std::sync::Mutex::new(blob_cache::BlobCache::new()),
+            pack_login: Default::default(),
             streaming_packs: std::sync::Mutex::new(HashMap::new()),
             close_token: CancellationToken::new(),
             last_seen: self.last_seen.clone(),
@@ -528,6 +553,11 @@ impl BedrockClient {
         if self.should_skip_stale_sub_client_packet(packet, packet_id) {
             return true;
         }
+        if i32::from(packet_id) == pumpkin_protocol::bedrock::client::CModalFormRequest::PACKET_ID
+            && let Ok(id) = VarUInt::read(&mut &payload[..])
+        {
+            self.record_form(packet, id.0);
+        }
 
         let session = match &self.session {
             BedrockLink::NetherNet(session) => session,
@@ -621,7 +651,7 @@ impl BedrockClient {
         if !matches!(self.session, BedrockLink::Forwarded { .. })
             || id > 0x3ff
             || !self.packet_limiter.check_packet()
-            || player.inbound_packets.len() >= 4096
+            || player.inbound_packets.len() >= MAX_PENDING_INPUTS
         {
             return Err(Error::other("Bedrock input refused"));
         }
@@ -786,17 +816,22 @@ impl BedrockClient {
             && self.client_cache_supported.load(Ordering::Relaxed);
 
         let world = player.world();
+        let viewer = player.client.bedrock().cloned();
         let (tx, rx) = tokio::sync::oneshot::channel();
         server.compute_pool.spawn(move || {
             let mut encoded_payloads = Vec::with_capacity(valid_chunks.len());
             let mut new_blobs = Vec::new();
             for chunk in valid_chunks {
                 let block_actors = world.bedrock_chunk_block_actors(&chunk);
-                match CLevelChunk::encode_chunk(
+                match CLevelChunk::encode_for(
                     &chunk,
                     bedrock_dimension,
                     cache_enabled,
                     &block_actors,
+                    || match (viewer.as_ref(), world.bedrock_blocks.get()) {
+                        (Some(client), Some(view)) => view.chunk(client, chunk.x, chunk.z),
+                        _ => Vec::new(),
+                    },
                 ) {
                     Ok((payload, blobs)) => {
                         encoded_payloads.push((Vector2::new(chunk.x, chunk.z), Some(payload)));
@@ -1373,7 +1408,6 @@ impl BedrockClient {
     }
 
     pub async fn close(&self) {
-        let already_cancelled = self.close_token.is_cancelled();
         self.close_token.cancel();
         if self.parent.is_some() {
             // Always detach the slot even when `try_kick()` already cancelled the token.
@@ -1392,13 +1426,18 @@ impl BedrockClient {
         for sub in active_subs {
             sub.close_token.cancel();
         }
-        if already_cancelled {
-            return;
-        }
+        // A kick or a peer disconnect cancels the reader before teardown.
+        // The session has its own close guard. Only remove our own visit.
         if let BedrockLink::NetherNet(session) = &self.session {
             session.close().await;
         }
-        self.be_clients.lock().await.remove(&self.address);
+        let mut clients = self.be_clients.lock().await;
+        if clients
+            .get(&self.address)
+            .is_some_and(|c| std::ptr::eq(c.as_ref(), self))
+        {
+            clients.remove(&self.address);
+        }
     }
 
     pub async fn await_tasks(&self) {
@@ -1841,6 +1880,13 @@ impl BedrockClient {
 
     pub async fn progress_player_packets(self: &Arc<Self>, player: &Arc<Player>) {
         while let Some(packet) = self.get_packet().await {
+            if player.inbound_packets.len() >= MAX_PENDING_INPUTS {
+                self.try_kick(
+                    DisconnectReason::BadPacket,
+                    "Too many pending packets".into(),
+                );
+                break;
+            }
             player.inbound_packets.push(packet);
         }
     }
@@ -1866,6 +1912,9 @@ impl BedrockClient {
             }
             SResourcePackClientResponse::PACKET_ID => {
                 let packet = SResourcePackClientResponse::read(reader)?;
+                if !self.pack_login.accept(packet.response) {
+                    return Err(Error::other("Unexpected resource pack response"));
+                }
                 let client = self.clone();
                 let server_c = server.clone();
                 server.spawn_task(async move {

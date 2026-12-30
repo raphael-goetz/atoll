@@ -480,6 +480,13 @@ impl GameMatch {
 
     /// Return the accepted observations, in order, for a scenario timeline.
     pub fn inputs(&mut self, inputs: impl IntoIterator<Item = MatchInput>) -> Vec<MatchInput> {
+        let accepted = self.admit_inputs(inputs);
+        // A result from an earlier hit cannot cut off the rest of the batch.
+        self.settle();
+        accepted
+    }
+
+    fn admit_inputs(&mut self, inputs: impl IntoIterator<Item = MatchInput>) -> Vec<MatchInput> {
         let mut inputs = inputs.into_iter().peekable();
         let mut accepted = Vec::new();
         while let Some(first) = inputs.next() {
@@ -496,9 +503,17 @@ impl GameMatch {
                 accepted.extend(second);
             }
         }
-        // A result from an earlier hit cannot cut off the rest of the batch.
-        self.settle();
         accepted
+    }
+
+    /// Spend one engine boundary on combat while more observations wait.
+    /// Renew the budget without advancing the guest clock or due timers.
+    pub fn continue_combat(&mut self, inputs: impl IntoIterator<Item = MatchInput>, gone: &[Uuid]) {
+        self.discard_clicks(gone);
+        self.admit_inputs(inputs);
+        self.drain_inputs();
+        self.data_mut().play.reset_work();
+        self.finish_step();
     }
 
     fn pair(first: &MatchInput, next: Option<&MatchInput>) -> bool {
@@ -518,8 +533,8 @@ impl GameMatch {
         {
             return false;
         }
-        // Eligibility is decided at admission. A deferred victim may be
-        // seated before replay, but departure purges their queued events.
+        // Eligibility is decided at admission. A deferred victim may have
+        // become a watcher by the time the engine can replay this batch.
         if let MatchInput::Hit { player, .. } | MatchInput::Down { player, .. } = &first
             && play.watching.contains(player)
         {
@@ -997,16 +1012,29 @@ impl GameMatch {
         Some(handle)
     }
 
-    /// Remove a player from the roster and deliver `player-left`.
-    pub fn player_left(&mut self, uuid: Uuid) {
-        self.players_left(&[uuid]);
+    fn discard_clicks(&mut self, gone: &[Uuid]) {
+        self.data_mut().play.deferred.retain(|input| {
+            !matches!(input,
+                MatchInput::ItemUsed { player, .. } | MatchInput::BlockUsed { player, .. }
+                if gone.contains(player))
+        });
+    }
+
+    /// Remove a player and deliver `player-left`. Retry after the next
+    /// engine boundary if pending damage still needs callback fuel.
+    pub fn player_left(&mut self, uuid: Uuid) -> bool {
+        self.players_left(&[uuid])
     }
 
     /// Retire the entire sampled set before any departure can decide a
-    /// winner. Preserve each callback and settle once after the last one.
-    pub fn players_left(&mut self, gone: &[Uuid]) {
+    /// winner. Return false with all handles intact if replay needs more fuel.
+    pub fn players_left(&mut self, gone: &[Uuid]) -> bool {
         if gone.is_empty() {
-            return;
+            return true;
+        }
+        self.discard_clicks(gone);
+        if !self.drain_inputs() {
+            return false;
         }
         let data = self.data_mut();
         let mut handles = Vec::new();
@@ -1049,6 +1077,7 @@ impl GameMatch {
         if self.staged.is_none() {
             self.data_mut().departing.clear();
         }
+        true
     }
 
     /// Start the next round. Returns false if the guest stopped, an assigned
@@ -1100,6 +1129,10 @@ impl GameMatch {
     /// Advance one match tick: deliver `tick`, then due timers in order.
     pub fn tick(&mut self) {
         self.run_tick();
+        self.finish_step();
+    }
+
+    fn finish_step(&mut self) {
         if let Some(staged) = &mut self.staged {
             // A replacement may still run match-created during publication.
             staged.ticked = true;
@@ -1121,11 +1154,9 @@ impl GameMatch {
         }
     }
 
-    fn run_tick(&mut self) {
-        if self.status != MatchStatus::Running {
-            return;
-        }
-        // Replay the previous batch before a tick or timer can end its round.
+    /// Replay accepted observations against their original roster. A live
+    /// driver must keep those handles until the whole batch has run.
+    fn drain_inputs(&mut self) -> bool {
         while self.round_active() && self.accepts_input() && self.input_room() {
             let queue = &mut self.data_mut().play.deferred;
             let Some(first) = queue.pop_front() else {
@@ -1138,7 +1169,14 @@ impl GameMatch {
             };
             self.deliver_inputs(first, second);
         }
-        if !self.data().play.deferred.is_empty() {
+        self.data().play.deferred.is_empty()
+    }
+
+    fn run_tick(&mut self) {
+        if self.status != MatchStatus::Running {
+            return;
+        }
+        if !self.drain_inputs() {
             // An engine boundary renews the budget, but a guest deadline
             // must not advance past a hit we have already accepted.
             self.data_mut().play.reset_work();
@@ -1468,10 +1506,12 @@ fn shared_fuel_defers_the_tail_without_a_trap_or_a_reconnect_leak()
         attacker: Some(gone)
     }));
     assert!(!game.ready_for_input_batch());
-    game.player_left(gone);
-    game.player_joined(gone, "Again");
+    assert!(!game.player_left(gone));
+    assert!(game.players().contains(&gone));
     game.tick();
     assert!(!game.ready_for_input_batch());
+    assert!(game.player_left(gone));
+    assert!(game.player_joined(gone, "Again").is_some());
     game.tick();
     let messages: Vec<_> = game
         .take_effects()
@@ -1541,6 +1581,46 @@ mod tests {
             assert_eq!(record.stats[&player]["runs"], 1);
             assert_eq!(record.stats[&player]["closing"], 1);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn replay_renews_a_busy_combat_batch_without_spending_the_last_tick()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let host = GameHost::new(HostPolicy::default())?;
+        let mut guest = GameManifest::new("burst", "1").with_setting("round_ticks", "1");
+        guest.capabilities.extend(Capability::ALL);
+        host.activate(guest, &std::fs::read(guests()?.play)?)?;
+        let mut game = host.create_match(1, 1, "burst")?;
+        let player = Uuid::from_u128(1);
+        let pursuer = Uuid::from_u128(2);
+        game.player_joined(player, "Runner");
+        game.player_joined(pursuer, "Chaser");
+        assert!(game.start_round());
+        game.data_mut().play.fuel_spent = game.budget.fuel_per_callback * 2;
+        game.continue_combat(
+            [MatchInput::Hit {
+                player,
+                attacker: None,
+                damage: 1.,
+            }],
+            &[],
+        );
+        assert!(!game.ready_for_input_batch());
+        game.continue_combat([], &[]);
+        assert!(game.ready_for_input_batch());
+        assert_eq!(game.tick_count(), 0);
+        assert!(game.round_active());
+        assert!(game.input(MatchInput::Hit {
+            player,
+            attacker: Some(pursuer),
+            damage: 3.
+        }));
+        game.tick();
+        let results = game.take_unsettled();
+        assert_eq!(results.len(), 1);
+        let outcome = results[0].result.as_ref().ok_or("missing verdict")?;
+        assert_eq!(outcome.winner.as_deref(), Some("pursuer"));
         Ok(())
     }
 
@@ -1703,7 +1783,8 @@ mod tests {
     }
 
     #[test]
-    fn a_pending_hit_keeps_its_victim_until_departure() -> Result<(), Box<dyn std::error::Error>> {
+    fn a_pending_hit_scores_before_departure_without_reaching_the_returning_player()
+    -> Result<(), Box<dyn std::error::Error>> {
         let host = GameHost::new(HostPolicy::default())?;
         let mut guest = GameManifest::new("seats", "1").with_setting("round_ticks", "1");
         guest.capabilities.extend(Capability::ALL);
@@ -1730,8 +1811,8 @@ mod tests {
             assert!(game.data().play.watching.contains(&player));
             assert!(game.inputs(pair).is_empty());
             if reconnect {
-                game.player_left(player);
-                game.player_joined(player, "Runner");
+                assert!(game.player_left(player));
+                assert!(game.player_joined(player, "Runner").is_some());
             }
             game.take_effects();
             game.tick();
@@ -1753,7 +1834,7 @@ mod tests {
                 .pop()
                 .and_then(|r| r.result)
                 .ok_or("missing verdict")?;
-            assert_eq!(result.winner.as_deref(), (!reconnect).then_some("pursuer"));
+            assert_eq!(result.winner.as_deref(), Some("pursuer"));
         }
         Ok(())
     }

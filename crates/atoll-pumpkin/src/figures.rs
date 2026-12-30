@@ -2,14 +2,14 @@
 //!
 //! A figure is packet-only: it never joins the world or its save. The host
 //! names a place, and every world of that place shows the figure to the
-//! players in range. An NPC is the client's mannequin entity, a hologram its
-//! text display. The host supplies the text per viewer.
+//! players in range. The host supplies the text per viewer. Only the packet
+//! adapter chooses how to show a character, caption or dialogue.
 //!
 //! A click names an entity ID. The ID only selects the figure to test, and
 //! the same box check as for [actors](crate::actors) decides at the tick
-//! boundary. A dialogue is the client's own dialog screen. Its buttons send
-//! an ID with a random token, which is valid once, for the player and the
-//! dialogue it was made for, and only while the figure is shown to them.
+//! boundary. Java dialogue buttons send a random token
+//! and Bedrock answers name a per-connection form. Both identify one screen
+//! on one visit, and only while the player can see its figure.
 
 mod wire;
 
@@ -29,12 +29,14 @@ use pumpkin_core::{
     plugin::{
         BoxFuture, EventPriority, EventRwHandler,
         api::events::dialog::dialog_click_action::DialogClickActionEvent,
-        player::player_interact_unknown_entity_event::PlayerInteractUnknownEntityEvent,
+        player::{
+            bedrock_form_response::BedrockFormResponseEvent,
+            player_interact_unknown_entity_event::PlayerInteractUnknownEntityEvent,
+        },
         server::server_tick_end::ServerTickEndEvent,
     },
     server::Server,
 };
-use pumpkin_protocol::ConnectionState;
 use pumpkin_util::{
     GameMode,
     math::{pack_degrees, vector2::Vector2},
@@ -45,7 +47,7 @@ use uuid::Uuid;
 
 use crate::{
     EngineError, RunningEngine,
-    actors::{MAX_CLICKS, sight, viewer_id},
+    actors::{MAX_CLICKS, sight},
     arena::Arena,
 };
 
@@ -204,6 +206,7 @@ struct Inner {
 
 #[derive(Default)]
 struct State {
+    skins: wire::Skins,
     visits: Arc<crate::transport::Visits>,
     release: Option<ReleaseId>,
     tick: u64,
@@ -225,10 +228,18 @@ struct State {
     stats: FigureStats,
 }
 
+#[derive(Clone, Copy)]
+enum Reply<'a> {
+    Dialog(&'a str),
+    Form(u32, Option<&'a str>),
+}
+
 struct Open {
     token: DialogueToken,
     figure: FigureId,
     choices: usize,
+    viewer: ViewerId,
+    form: Option<u32>,
 }
 
 struct Click {
@@ -290,6 +301,16 @@ struct Session {
     world: Uuid,
     position: [f64; 3],
     pack: bool,
+}
+
+// A managed Bedrock visitor can return with the same actor ID. Key the
+// pairing and any outstanding reply to this socket, even on a fast return.
+// Java viewer IDs occupy only the low 32 bits.
+fn viewer_id(player: &Player) -> ViewerId {
+    player.client.bedrock().map_or_else(
+        || crate::actors::viewer_id(player),
+        |client| ViewerId(client.id | (1 << 63)),
+    )
 }
 
 fn floor(value: f64) -> i32 {
@@ -366,13 +387,18 @@ impl Shown {
         &mut self,
         id: FigureId,
         sessions: &BTreeMap<ViewerId, Session>,
+        skins: &mut wire::Skins,
         near: &[ViewerId],
         packets: &mut BTreeMap<ViewerId, Vec<Bytes>>,
         events: &mut Vec<FigureEvent>,
     ) {
         let viewers: BTreeSet<_> = near
             .iter()
-            .filter(|viewer| sessions.get(viewer).is_some_and(|s| self.sees(s)))
+            .filter(|viewer| {
+                sessions
+                    .get(viewer)
+                    .is_some_and(|s| self.sees(s) && skins.ready(s, &self.spec.body))
+            })
             .copied()
             .collect();
         let (entered, left) = self.boxes.pair(viewers);
@@ -385,29 +411,18 @@ impl Shown {
             if let Some(paired) = self.viewers.remove(&viewer) {
                 events.push(FigureEvent::Unpaired(paired.player, id));
             }
-            packets
-                .entry(viewer)
-                .or_default()
-                .extend(crate::actors::remove(&self.entities()));
+            if let Some(session) = sessions.get(&viewer) {
+                packets
+                    .entry(viewer)
+                    .or_default()
+                    .extend(wire::leave(self, session));
+            }
         }
         for viewer in entered {
             let Some(session) = sessions.get(&viewer) else {
                 continue;
             };
-            let queue = packets.entry(viewer).or_default();
-            queue.extend(wire::spawn(
-                self.entity,
-                self.uuid,
-                &self.spec,
-                session.pack,
-            ));
-            if let Some((entity, uuid, volume)) = &self.child {
-                queue.extend(
-                    crate::actors::interaction(*entity, *uuid, volume)
-                        .into_iter()
-                        .flatten(),
-                );
-            }
+            wire::enter(packets.entry(viewer).or_default(), self, session, skins);
             let player = PlayerId(session.player.gameprofile.id);
             let skinned = session.pack;
             let head = pack_degrees(self.spec.yaw);
@@ -440,10 +455,11 @@ impl Shown {
                 );
                 if head != paired.head {
                     paired.head = head;
-                    packets
-                        .entry(*viewer)
-                        .or_default()
-                        .extend(wire::head(self.entity, head));
+                    packets.entry(*viewer).or_default().extend(wire::turn(
+                        &session.player,
+                        self.entity,
+                        head,
+                    ));
                 }
                 // The pack often finishes loading while the figure is in view.
                 let pack = session.pack;
@@ -452,6 +468,7 @@ impl Shown {
                 {
                     paired.skinned = pack;
                     packets.entry(*viewer).or_default().extend(wire::skin(
+                        &session.player,
                         self.entity,
                         pack.then_some(skin.as_str()),
                         *slim,
@@ -476,10 +493,7 @@ impl Inner {
         let mut sessions = BTreeMap::new();
         for world in server.worlds.load().iter() {
             for player in world.players.load().iter() {
-                let Some(java) = player.client.java() else {
-                    continue;
-                };
-                if java.is_closed() || java.connection_state.load() != ConnectionState::Play {
+                if !wire::connected(player) {
                     continue;
                 }
                 let at = player.position();
@@ -487,10 +501,8 @@ impl Inner {
                 // packs cannot know and assumes that players have the pack.
                 let pack = server.pack_channel.get().is_none()
                     || release.is_some_and(|release| {
-                        let gate = java.pack_state.load();
-                        gate.as_deref()
-                            .and_then(|state| state.downcast_ref::<crate::PackGate>())
-                            .is_some_and(|gate| crate::packs::usable(gate, release))
+                        crate::packs::on_connection(server, player)
+                            .is_some_and(|gate| crate::packs::usable(&gate, release))
                     });
                 sessions.insert(
                     viewer_id(player),
@@ -651,11 +663,19 @@ impl Inner {
         // Before the figures change: a click refers to what its viewer had.
         Self::judge(&mut state, &sessions, &mut events);
         for (id, mut shown) in self.settle(server, &mut state) {
-            shown.step(id, &sessions, &[], &mut packets, &mut events);
+            shown.step(
+                id,
+                &sessions,
+                &mut state.skins,
+                &[],
+                &mut packets,
+                &mut events,
+            );
         }
-        for ((id, world), shown) in &mut state.shown {
+        let State { shown, skins, .. } = &mut *state;
+        for ((id, world), shown) in shown {
             let near = worlds.get(world).map(Vec::as_slice).unwrap_or_default();
-            shown.step(*id, &sessions, near, &mut packets, &mut events);
+            shown.step(*id, &sessions, skins, near, &mut packets, &mut events);
         }
         for event in &events {
             if let FigureEvent::Unpaired(player, figure) = event
@@ -663,20 +683,19 @@ impl Inner {
                     .dialogues
                     .get(player)
                     .is_some_and(|open| open.figure == *figure)
+                && let Some(open) = state.dialogues.remove(player)
+                && let Some(session) = sessions.get(&open.viewer)
             {
-                state.dialogues.remove(player);
-                let viewer = sessions
-                    .iter()
-                    .find(|(_, session)| session.player.gameprofile.id == player.0);
-                if let Some((viewer, _)) = viewer {
-                    packets.entry(*viewer).or_default().extend(wire::clear());
-                }
+                packets
+                    .entry(open.viewer)
+                    .or_default()
+                    .extend(wire::close(&session.player, &open));
             }
         }
         // Sending under the lock keeps the order with texts and dialogues.
         for (viewer, packets) in packets {
             if let Some(session) = sessions.get(&viewer) {
-                send(&session.player, packets);
+                wire::send(&session.player, packets);
             }
         }
         for event in events {
@@ -710,26 +729,48 @@ impl Inner {
     /// Take the answer to a dialogue. It counts once, only for the screen this
     /// player was sent last, and not from the dead or from spectators. The
     /// distance counted when the dialogue opened.
-    fn answer(&self, connection: &Player, reply: &str) {
-        let able = able(connection);
+    fn answer(&self, connection: &Player, reply: Reply<'_>) {
         let player = PlayerId(connection.gameprofile.id);
-        let parsed = reply.split_once('/').and_then(|(token, choice)| {
-            Some((
-                DialogueToken(Uuid::try_parse(token).ok()?),
-                choice.parse::<usize>().ok()?,
-            ))
-        });
         let mut state = lock(&self.state);
-        let accepted = parsed.and_then(|(token, choice)| {
-            let open = state.dialogues.get(&player)?;
-            let valid = able && open.token == token && choice < open.choices;
-            valid.then_some((open.figure, token, choice))
+        let available = state
+            .dialogues
+            .get(&player)
+            .filter(|open| open.viewer == viewer_id(connection));
+        let choice = match reply {
+            Reply::Dialog(id) => id.split_once('/').and_then(|(token, choice)| {
+                let open = available?;
+                if open.form.is_some() || open.token.0 != Uuid::try_parse(token).ok()? {
+                    return None;
+                }
+                choice.parse::<usize>().ok()
+            }),
+            Reply::Form(id, data) => {
+                let Some(open) = available.filter(|open| open.form == Some(id)) else {
+                    // Another form owner, or a reply to a replaced screen.
+                    return;
+                };
+                if data.is_none() || open.choices == 0 || !wire::latest_form(connection, id) {
+                    state.dialogues.remove(&player);
+                    return;
+                }
+                data.and_then(|json| serde_json::from_str::<usize>(json).ok())
+            }
+        };
+        let accepted = available.zip(choice).filter(|(open, choice)| {
+            able(connection)
+                && *choice < open.choices
+                && state.paired(connection, open.figure).is_some()
         });
-        let Some((figure, token, choice)) = accepted else {
+        let Some((open, choice)) = accepted else {
+            if matches!(reply, Reply::Form(..)) {
+                // Pumpkin consumes a form response even for a malformed choice.
+                state.dialogues.remove(&player);
+            }
             tracing::debug!("Dialogue answer refused");
             state.stats.refused += 1;
             return;
         };
+        let (figure, token) = (open.figure, open.token);
         state.dialogues.remove(&player);
         state.stats.accepted += 1;
         let arrival = state.visits.arrival(connection);
@@ -761,10 +802,13 @@ impl Figures {
         state.stats.refused += state.clicks.len() as u64;
         state.clicks.clear();
         if let Some(server) = self.inner.server.upgrade() {
-            let clear = wire::clear();
-            for player in state.dialogues.keys().filter(|player| !talks_on(**player)) {
+            for (player, open) in state
+                .dialogues
+                .iter()
+                .filter(|(player, _)| !talks_on(**player))
+            {
                 if let Some(player) = server.get_player_by_uuid(player.0) {
-                    send(&player, clear.clone());
+                    wire::send(&player, wire::close(&player, open));
                 }
             }
         }
@@ -785,6 +829,13 @@ impl Figures {
             .upgrade()
             .filter(|server| !server.stop_token.is_cancelled())
             .ok_or(FigureError::Stopped)
+    }
+
+    /// Supply the pinned release's PNGs by texture name before showing any
+    /// figures. The loader runs once off the tick, only for a client which
+    /// needs native player profiles. Missing textures use the default look.
+    pub fn skin_source(&self, load: impl FnOnce() -> BTreeMap<String, Vec<u8>> + Send + 'static) {
+        lock(&self.inner.state).skins = wire::Skins::Waiting(Box::new(load));
     }
 
     /// Show a figure in every world of its place from the next tick on.
@@ -852,11 +903,14 @@ impl Figures {
         figure: FigureId,
         text: &Json,
     ) -> Result<(), FigureError> {
-        let target = self.server()?.get_player_by_uuid(player.0);
+        let target = self
+            .server()?
+            .get_player_by_uuid(player.0)
+            .ok_or(FigureError::NotShown)?;
         let state = lock(&self.inner.state);
-        let shown = state.paired(player, figure).ok_or(FigureError::NotShown)?;
-        let packet = wire::text(shown.entity, &shown.spec.body, text)?;
-        send(&*target.ok_or(FigureError::NotShown)?, [packet]);
+        let shown = state.paired(&target, figure).ok_or(FigureError::NotShown)?;
+        let packet = wire::caption(&target, shown, text)?;
+        wire::send(&target, [packet]);
         Ok(())
     }
 
@@ -871,20 +925,23 @@ impl Figures {
         if dialogue.choices.len() > MAX_CHOICES {
             return Err(FigureError::Invalid("number of replies"));
         }
-        let target = self.server()?.get_player_by_uuid(player.0);
+        let target = self
+            .server()?
+            .get_player_by_uuid(player.0)
+            .ok_or(FigureError::NotShown)?;
         let token = DialogueToken(Uuid::new_v4());
-        let packet = wire::dialogue(dialogue, |choice| {
-            format!("{PREFIX}{}/{choice}", token.0.simple())
-        })?;
         let mut state = lock(&self.inner.state);
-        if !state.figures.contains_key(&figure) || state.paired(player, figure).is_none() {
+        if !state.figures.contains_key(&figure) || state.paired(&target, figure).is_none() {
             return Err(FigureError::NotShown);
         }
-        send(&*target.ok_or(FigureError::NotShown)?, [packet]);
+        let previous = state.dialogues.get(&player);
+        let form = wire::open(&target, dialogue, token, previous)?;
         let open = Open {
             token,
             figure,
             choices: dialogue.choices.len(),
+            viewer: viewer_id(&target),
+            form,
         };
         state.dialogues.insert(player, open);
         Ok(token)
@@ -897,11 +954,10 @@ impl Figures {
 }
 
 impl State {
-    fn paired(&self, player: PlayerId, figure: FigureId) -> Option<&Shown> {
+    fn paired(&self, player: &Player, figure: FigureId) -> Option<&Shown> {
         self.shown
-            .range((figure, Uuid::nil())..=(figure, Uuid::max()))
-            .map(|(_, shown)| shown)
-            .find(|shown| shown.viewers.values().any(|paired| paired.player == player))
+            .get(&(figure, player.world().uuid))
+            .filter(|shown| shown.viewers.contains_key(&viewer_id(player)))
     }
 }
 
@@ -944,8 +1000,24 @@ impl EventRwHandler<DialogClickActionEvent> for Hooks {
         if let Some(inner) = self.0.upgrade()
             && let Some(reply) = event.id.strip_prefix(PREFIX)
         {
-            inner.answer(&event.player, reply);
+            inner.answer(&event.player, Reply::Dialog(reply));
             event.cancelled = true;
+        }
+        Box::pin(async {})
+    }
+}
+
+impl EventRwHandler<BedrockFormResponseEvent> for Hooks {
+    fn handle<'a>(
+        &'a self,
+        _: &'a Arc<Server>,
+        event: &'a mut BedrockFormResponseEvent,
+    ) -> BoxFuture<'a, ()> {
+        if let Some(inner) = self.0.upgrade() {
+            inner.answer(
+                &event.player,
+                Reply::Form(event.form_id, event.response_data.as_deref()),
+            );
         }
         Box::pin(async {})
     }
@@ -983,6 +1055,11 @@ impl RunningEngine {
             None,
         );
         manager.register_blocking::<PlayerInteractUnknownEntityEvent, _>(
+            hooks.clone(),
+            EventPriority::Normal,
+            None,
+        );
+        manager.register_blocking::<BedrockFormResponseEvent, _>(
             hooks.clone(),
             EventPriority::Normal,
             None,

@@ -305,6 +305,14 @@ async fn the_right_hat_and_shield_can_be_equipped_in_a_saved_kit() {
     .await;
     interact(&mut dom, "kr-cell-40", None);
     interact(&mut dom, "kr-stack-item", None);
+    settle(&mut dom, "the shield first in the item picker", |html| {
+        let Some((_, first)) = html.split_once("id=\"kr-stack-pick-0\"") else {
+            return false;
+        };
+        assert!(first.split_once("</button>").unwrap().0.contains("Buckler"));
+        true
+    })
+    .await;
     interact(&mut dom, "kr-stack-pick-0", None);
     saved(&mut dom, "the shield equipped", |html| {
         html.contains("One item goes in this slot.") && html.contains("Buckler")
@@ -414,6 +422,10 @@ async fn a_background_uses_a_bitmap_in_the_chosen_font_in_this_draft() {
     })
     .await;
     interact(&mut dom, "kr-font", None);
+    settle(&mut dom, "the named font", |html| {
+        html.contains("kr-background-pick-0") && html.contains("Panels")
+    })
+    .await;
     interact(&mut dom, "kr-background-pick-0", None);
     let html = settle(&mut dom, "the two pictures in the font", |html| {
         html.contains("kr-glyph") && html.contains("value=\"light\"")

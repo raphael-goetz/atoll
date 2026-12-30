@@ -15,26 +15,48 @@ For block comparisons, the fixture maps a Java block state to the two Bedrock
 layer IDs expected by the pinned engine. That checks what was sent. It cannot
 independently validate the engine's block mapping against a retail client.
 
-The rain comparison is an ignored regression test. Run it explicitly with
-`cargo test -p atoll-testkit --test all bedrock_and_java_receive_rain -- --ignored`.
-The border test checks movement inside a resized border and the Java size
-notification. It does not check the Bedrock border display or crossing.
-Water and ladders are compared as blocks, without swimming or climbing.
+The first mixed run passed the offline guard, version rejection, terrain,
+player movement, containers, doors, clock and game mode changes, crafting,
+moving stacks, dropping and picking up items, and walking inside a small
+border. The border check reads the size notification on Java. Water and
+ladders are compared as blocks. Swimming and climbing remain untested.
+
+The chat, fall, melee and respawn scenarios failed in that run. It ended
+before their assertion messages were available. The changes below address
+differences found in the code. Their effect on those failures still needs
+a mixed run. The weather test now runs by default and checks rain, thunder
+and clearing skies.
+
+The [figure scenes](../../crates/atoll-testkit/tests/all/bedrock/things.rs)
+place two viewers on opposite sides of a guide. They check the skin, the
+two head angles, clicks, dialogue choices, a late reply and withdrawal.
+A second scene changes a bound number on a clickable sign in two languages.
+These checks observe packets and host events. They cannot establish how a
+phone draws the text, positions the nameplate or applies its skin settings.
 
 ## Differences
 
-Paths below start in `vendor/pumpkin/crates/pumpkin-core/src`. A source
-observation describes a code path. It does not imply a live test passed.
+Paths start in `vendor/pumpkin/crates/pumpkin-core/src` unless noted.
+Patch numbers refer to the [engine patch log](../../vendor/PATCHES.md).
+“Changed” describes the implementation and does not imply a passing test.
 
 | What happens | Where | Status |
 | --- | --- | --- |
-| A repeated pack completion has no explicit guard in the response handler. | `net/bedrock/login/resource_pack_response.rs` | Open, source observation |
-| A block click can use the item described in the request when it differs from the selected stack. The server must decide which item the player holds. | `net/bedrock/play/inventory_action.rs` | Open, source observation |
-| An interaction listener can change the held item before the old result is written back. | `net/bedrock/play/inventory_action.rs` | Open, source observation |
-| The form response handler forwards a reply without checking for a pending question in that handler. | `net/bedrock/play/modal_form_response.rs` | Open, source observation |
-| Survival block reach has a five-block minimum for Bedrock. Java uses the interaction range attribute directly. | `entity/player.rs`, `block_interaction_range` | Open, source observation |
-| The first player position and later movement use different vertical offsets. | `entity/player.rs`, `world/entity_tracker.rs` | Open, source observation |
-| Rain and thunder changes go to Java clients. | `world/weather.rs` | Open, source observation |
-| Border initialization, size changes and warnings use Java packets. Physical enforcement is a separate check. | `world/border.rs` | Open, source observation |
-| A day time update does not tell a Bedrock client whether the clock has stopped. | `world/time.rs` | Open, source observation |
-| Bedrock chat is delivered to Java as a system message without a player signature. | `net/bedrock/play/chat_message.rs` | Open, source observation |
+| Bedrock use on an actor absent from the world used to stop before the host's reach and visibility checks. Both editions now reach the same figure handler. | `net/bedrock/play/inventory_action.rs`, [figures](../../crates/atoll-pumpkin/src/figures.rs) | Changed in P278 |
+| Java resolves a mannequin texture from the pack. Bedrock needs pixels in a temporary player profile. Older builds and visitors without the pack get a default look. | `entity/player.rs`, [figure packets](../../crates/atoll-pumpkin/src/figures/wire/bedrock.rs) | Changed in P279 and the release compiler |
+| Bedrock signs use a stationary nameplate. It faces the viewer even for a fixed Java display. Line wrapping and text height can differ. | [Figure packets](../../crates/atoll-pumpkin/src/figures/wire/bedrock.rs) | Open visual difference |
+| The standalone chat pipeline used to skip Bedrock recipients. Both editions now receive the same approved text. | [Atoll chat delivery](../../crates/atoll-pumpkin/src/chat.rs) | Changed, mixed test pending |
+| A whole-block landing could round above the floor when converting eye height to feet. Restore a sixteenth-block surface only if it encodes to the same eye coordinate. | `net/bedrock/play/player_auth_input.rs` | Changed in P271 |
+| Bedrock attacks had separate target and permission checks and always used full charge. Both editions now share target resolution, cooldowns and sweep eligibility. | `entity/combat.rs`, `entity/player.rs`, `net/bedrock/play/inventory_action.rs` | Changed in P268 and P269 |
+| A respawn could omit unchanged vitals or bypass the guard against overlapping requests. Both editions now reset the last sent values and share the request path. | `world/mod.rs`, `entity/player.rs`, `net/bedrock/play/player_action.rs` | Changed in P266 and P267 |
+| Only Java received weather transitions after joining. Bedrock now receives level changes and explicit stop events. | `world/weather.rs` | Changed in P265 |
+| Block use could skip distance checks. Bedrock also had higher minimum reach for blocks and entities. Both editions now use the same range attributes. | `entity/player.rs`, `net/bedrock/play/inventory_action.rs` | Changed in P275 |
+| A stationary player appeared lower before the first move. Spawn and movement now use the same vertical offset. | `entity/player.rs`, `world/entity_tracker.rs` | Changed in P276 |
+| A late window close could dismiss a new chest. The server now checks the current window ID before closing or syncing the cursor. | `net/bedrock/play/container_close.rs`, `entity/player.rs` | Changed in P277 |
+| Empty or incomplete staged archives could cause an invalid slice. A repeated pack completion could start another spawn. Direct login now checks byte ranges and accepts one completion. | `net/bedrock/login/resource_pack_response.rs` | Changed in P263 and P264 |
+| A reply could reach a handler without a matching dialog. Each player now has up to 64 pending form IDs. A reply or cancellation consumes the ID. | `net/bedrock/play/modal_form_response.rs` | Changed in P273 |
+| A cancelled connection could skip cleanup. Invalid play packets could leave the connection running. Direct play now also uses the forwarded limit of 4,096 queued inputs per player. | `net/bedrock/mod.rs`, `entity/player.rs` | Changed in P270, P272 and P274 |
+| A client can name a different item from the selected stack. A listener can also change the hand before an interaction writes its result back. | `net/bedrock/play/inventory_action.rs` | Open here, tracked separately with item handling |
+| Border initialization, size changes and warnings use Java packets. Border crossing has no mixed test. | `world/border.rs` | Open |
+| A time update does not tell a Bedrock client whether the clock has stopped. | `world/time.rs` | Open |
+| Bedrock chat has no Java player signature. The direct host sends approved text as a system message. | `net/bedrock/play/chat_message.rs`, Atoll chat delivery | Protocol difference |

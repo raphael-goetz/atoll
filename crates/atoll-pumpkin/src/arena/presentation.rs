@@ -80,6 +80,8 @@ pub(super) struct GamePresentation {
 
 // Guest writes and automatic display catch-up share the same boundary.
 // Cleanup is unconditional: exhausting a budget must never strand a viewer.
+const DELIVERY_LIMIT: usize = 1024;
+
 #[derive(Default)]
 struct Delivery {
     tick: u64,
@@ -89,7 +91,7 @@ struct Delivery {
 
 impl Delivery {
     fn reserve(&mut self, cost: usize) -> bool {
-        if cost > 1024 - self.used {
+        if cost > DELIVERY_LIMIT - self.used {
             return false;
         }
         self.used += cost;
@@ -206,6 +208,16 @@ impl GamePresentation {
     pub(super) fn reserve(&self, cost: usize) -> bool {
         let mut state = lock(&self.state);
         !state.retired && state.delivery.reserve(cost)
+    }
+
+    // Keep room for a full tick of condition changes. Deferred body changes
+    // can use the remainder after the batch, before display catch-up.
+    pub(super) fn reserve_visibility(&self, cost: usize) -> bool {
+        const PLAYER_RESERVE: usize = 128;
+        let mut state = lock(&self.state);
+        !state.retired
+            && cost.saturating_add(PLAYER_RESERVE) <= DELIVERY_LIMIT - state.delivery.used
+            && state.delivery.reserve(cost)
     }
 
     pub(super) fn figure(&self, viewers: usize) -> bool {

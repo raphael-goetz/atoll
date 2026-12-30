@@ -354,12 +354,12 @@ fn overlay_respects_dimension_and_height_clip() {
 
 #[test]
 fn game_references_respect_typed_id_namespaces() {
-    let source = arena();
-    let metadata = json!({
-        "fields": {"flag": {"type":"marker","value":"flag"}},
-        "objectives": {"goal": {"fields":{"area":{"type":"region","value":"safe"}}}}
-    });
-    let mut layers = source.layers;
+    let mut metadata = document();
+    metadata["fields"] = json!({"flag": {"type":"marker","value":"flag"}});
+    metadata["objectives"]["goal"] = json!({
+        "kind":"goal", "position":metadata["markers"]["flag"]["position"],
+        "fields":{"area":{"type":"region","value":"safe"}}});
+    let mut layers = Metadata::deserialize(&metadata).unwrap().layers;
     assert_eq!(
         reference(&metadata, &layers, Kind::Marker, "flag").as_deref(),
         Some("game field flag")

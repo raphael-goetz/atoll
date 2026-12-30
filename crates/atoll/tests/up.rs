@@ -21,6 +21,8 @@ mod hot_reload;
 mod live;
 #[path = "up/live_games.rs"]
 mod live_games;
+#[path = "up/map_picture.rs"]
+mod map_picture;
 #[path = "up/recovery.rs"]
 mod recovery;
 #[path = "up/redaction.rs"]

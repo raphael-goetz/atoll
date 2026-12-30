@@ -3,6 +3,8 @@
 
 #[path = "bedrock/rejoin.rs"]
 mod rejoin;
+#[path = "bedrock/resources.rs"]
+mod resources;
 
 use std::{
     net::{Ipv4Addr, SocketAddr},
@@ -97,6 +99,16 @@ struct Server {
 
 impl Server {
     async fn start(root: &Path, key: &str, a: Assignment, x: i32) -> Result<Self> {
+        Self::start_in(root, key, a, x, Distro::Lobby.settings()).await
+    }
+
+    async fn start_in(
+        root: &Path,
+        key: &str,
+        a: Assignment,
+        x: i32,
+        settings: EngineConfig,
+    ) -> Result<Self> {
         let config = forwarded_config(root, key, Ipv4Addr::LOCALHOST.into())?;
         let config = EngineConfig {
             data_dir: config.data_dir,
@@ -107,11 +119,11 @@ impl Server {
             april_fools: false,
             view_distance: 3,
             simulation_distance: 2,
-            lobby: Some(LobbyConfig {
+            lobby: settings.lobby.map(|_| LobbyConfig {
                 spawn: [x, 64, 0],
                 ..Default::default()
             }),
-            ..Distro::Lobby.settings()
+            ..settings
         };
         let refuse = Arc::new(AtomicBool::new(false));
         let lose_proof = Arc::new(AtomicBool::new(false));
@@ -280,6 +292,8 @@ impl Pair {
                 edge.addr,
                 BotOptions {
                     connect_timeout: WAIT,
+                    observe_blocks: true,
+                    pack_responses: vec![vec![atoll_wire::packs::Status::Loaded]],
                     ..BotOptions::named("Walker")
                 }
             ),
@@ -436,6 +450,30 @@ impl Pair {
     }
 }
 
+async fn authenticated(
+    proxy: Proxy,
+    node: &Node,
+    store: &Store,
+    root: &Path,
+) -> Result<(Proxy, tokio::task::JoinHandle<std::io::Result<()>>)> {
+    let (router, token) = local_authority(store.clone(), node.network, InstanceId::generate());
+    let control = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let endpoint = format!("http://{}", control.local_addr()?);
+    let api = tokio::spawn(async move { axum::serve(control, router).await });
+    let edge = proxy
+        .with_sanctions(EdgeConfig {
+            network: node.network,
+            endpoint,
+            token,
+            data_dir: root.join("edge"),
+            freshness: Duration::from_secs(15),
+            address_key: [31; 32],
+            channels: Default::default(),
+        })
+        .await?;
+    Ok((edge, api))
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bedrock_walks_past_java_and_returns_on_the_same_connection() -> Result {
     let root = tempfile::tempdir()?;
@@ -449,10 +487,6 @@ async fn bedrock_walks_past_java_and_returns_on_the_same_connection() -> Result 
     game.backend.lobby = false;
     timeout(WAIT, report(&node, &store, [&lobby, &game])).await??;
     let seats = Authority::managed(store.clone(), node.network);
-    let (router, token) = local_authority(store.clone(), node.network, InstanceId::generate());
-    let control = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-    let endpoint = format!("http://{}", control.local_addr()?);
-    let api = tokio::spawn(async move { axum::serve(control, router).await });
     let (mut publish, directory) =
         DirectoryPublisher::new(Snapshot::new(1, vec![lobby.backend.clone()])?);
     let proxy = Proxy::new(
@@ -462,17 +496,8 @@ async fn bedrock_walks_past_java_and_returns_on_the_same_connection() -> Result 
         Arc::new(Sessions::default()),
     )
     .await?
-    .with_authority(seats.clone())
-    .with_sanctions(EdgeConfig {
-        network: node.network,
-        endpoint,
-        token,
-        data_dir: root.path().join("edge"),
-        freshness: Duration::from_secs(15),
-        address_key: [31; 32],
-        channels: Default::default(),
-    })
-    .await?;
+    .with_authority(seats.clone());
+    let (proxy, api) = authenticated(proxy, &node, &store, root.path()).await?;
     let (edge, address) = listen(proxy, root.path()).await?;
     let run = async {
         let entry = bedrock::server_info(address).await?;

@@ -23,7 +23,7 @@ connections = 0
 # every backend. Keep the replica name for /server and /send.
 # group = "<group id>"
 # instance = "<instance id>"
-# With [packs] enabled, pin a published Java release for this destination.
+# With [packs] enabled, pin one published release for both editions.
 # release = "<release id>"
 
 # Optional standalone ZIP host. Use an exclusively owned catalog with
@@ -31,6 +31,8 @@ connections = 0
 # [packs]
 # catalog = "data/pack-catalog"
 # scope = "local"
+# For Bedrock delivery over the game port alone, omit listen and public_base.
+# Java packs need public_base. Omit listen if another host serves the ZIPs.
 # listen = "localhost:8080"
 # public_base = "http://localhost:8080"
 # prompt = "Load the island resources?"

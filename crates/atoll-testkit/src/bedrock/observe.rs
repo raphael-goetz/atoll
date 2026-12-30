@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use super::{Error, Result, Terrain, actions::EYE_HEIGHT, codec::Reader};
 
-pub use actors::Entity;
+pub use actors::{Entity, SkinShape};
 pub use hud::{Bar, Score, Sidebar, Sound, Titles};
 pub use inventory::{Item, Recipe};
 
@@ -72,8 +72,12 @@ pub struct State {
     pub terrain: Terrain,
     /// Tracked actors by runtime ID, excluding this player.
     pub entities: BTreeMap<i32, Entity>,
+    /// Visible armor in head, chest, leg, foot and body order by actor.
+    pub armor: BTreeMap<i32, Vec<Item>>,
     /// Pause-screen player list. Players can be listed without being in view.
     pub players: BTreeMap<Uuid, String>,
+    /// Dimensions and arm shape advertised with each active list entry.
+    pub skins: BTreeMap<Uuid, SkinShape>,
     /// Current hotbar slot, starting at zero.
     pub selected: u8,
     /// Slots by window ID. Main inventory, offhand and armor use 0, 119 and 120.
@@ -82,6 +86,10 @@ pub struct State {
     pub stack_ids: BTreeMap<(u8, u8), i32>,
     /// Item identifiers announced by this server.
     pub item_names: Arc<BTreeMap<i16, String>>,
+    /// Data-driven block names and their encoded definitions from StartGame.
+    pub block_definitions: Arc<BTreeMap<String, Vec<u8>>>,
+    /// Actor types by resource pack runtime identifier.
+    pub actor_names: Arc<BTreeMap<i32, String>>,
     /// Shaped and shapeless recipes by network ID.
     pub recipes: Arc<BTreeMap<u32, Recipe>>,
     /// Active container, if any.
@@ -181,6 +189,8 @@ pub enum Event {
     Window(Option<Window>),
     /// A form was presented.
     Form(Form),
+    /// The server closed the form stack.
+    FormsClosed,
     /// The active hotbar slot changed.
     Selected(u8),
     /// Day time update.
@@ -276,7 +286,7 @@ impl State {
                 self.start_game(input)?;
                 Event::Position(self.position)
             }
-            12..=15 | 17..=19 | 27 | 29 | 31 | 39 | 40 | 63 | 111 | 161 => {
+            12..=15 | 17..=19 | 27 | 29 | 31 | 32 | 39 | 40 | 63 | 111 | 161 => {
                 return self.observe_actor(id, input);
             }
             25 => {
@@ -307,6 +317,10 @@ impl State {
                 }
                 Event::Respawn { state, position }
             }
+            119 => {
+                self.actor_names = Arc::new(inventory::actor_names(input)?);
+                return Ok(None);
+            }
             46..=50 | 52 | 148 | 162 => return self.observe_inventory(id, input),
             61 => {
                 self.dimension = input.signed()?;
@@ -331,6 +345,10 @@ impl State {
                 self.form = Some(form.clone());
                 Event::Form(form)
             }
+            310 => {
+                self.form = None;
+                Event::FormsClosed
+            }
             _ => return Ok(None),
         };
         Ok(Some(event))
@@ -339,6 +357,7 @@ impl State {
     fn clear_world(&mut self) {
         self.terrain = Terrain::default();
         self.entities.clear();
+        self.armor.clear();
         self.window = None;
         self.form = None;
         self.time = None;
@@ -371,6 +390,9 @@ impl State {
         input.bytes()?; // education product
         self.rain = input.f32()?;
         self.thunder = input.f32()?;
+        if !input.remaining().is_empty() {
+            self.block_definitions = Arc::new(inventory::blocks(input)?);
+        }
         Ok(())
     }
 }

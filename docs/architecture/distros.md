@@ -265,6 +265,11 @@ border. Set the integer map field `lobby_time` to a tick from 0 to 23999
 to override the group clock. For example, the
 [Ghost House forecourt](../guide/lobby.md#open-the-ghost-house-gate) uses 18000 for midnight.
 
+For scenery beyond the first few chunks, set the integer map field
+`lobby_view_distance` to a radius of 2 to 8 chunks. A wider view sends more
+terrain on arrival. The client can still choose a shorter distance. Omitting
+the field keeps the server setting. The simulation distance stays the same.
+
 Generated maps get sky and block light during staging. The plan shows the
 reviewed and delivered digests. If the light is incomplete or stale, the
 controller bakes it into a private copy and caches the result by source

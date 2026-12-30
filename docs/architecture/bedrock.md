@@ -12,8 +12,8 @@ needs a test name and a path so another contributor can repeat it.
 | --- | --- | --- |
 | Join by address and sign in | — | — |
 | See the name, player count and picture on the server list | — | — |
-| Walk in the lobby and see a Java player who can see them too | — | — |
-| Visit a second server and return on the same connection | — | — |
+| Walk in the lobby and see a Java player who can see them too | ✅ | `bedrock_walks_past_java_and_returns_on_the_same_connection` in [`proxy/bedrock.rs`](../../crates/atoll-testkit/tests/all/proxy/bedrock.rs) |
+| Visit a second server and return on the same connection | ✅ | `bedrock_walks_past_java_and_returns_on_the_same_connection` in [`proxy/bedrock.rs`](../../crates/atoll-testkit/tests/all/proxy/bedrock.rs) |
 | Wait for a place, see the queue move and cancel | — | — |
 | Join a party and move together | — | — |
 | See figures and read signs | — | — |
@@ -96,9 +96,11 @@ skin), seat epoch, expiry and spectator role. Login tokens stay at the edge.
 
 The waiting room uses the same entity number and registries as a game
 server. It supplies a small area of empty sky, exchanges live connection
-checks and uses the ordinary queue. The current pack offer is empty. The
-proxy handles its own commands and withholds ordinary chat until the
-Bedrock chat path can enforce the same rules as Java.
+checks and uses the ordinary queue. For a first join it uses the configured
+lobby pack or the release shared by all listed lobbies. If no such release
+exists, it starts with built-in tables. The proxy handles its own commands
+and withholds ordinary chat until the Bedrock chat path can enforce the
+same rules as Java.
 
 ## Joining a game server
 
@@ -122,14 +124,17 @@ If the destination has gone away or filled up, ordinary login routing
 applies. A failed transfer does not report a successful move. Draining
 listeners and follow requests tied to the old session cannot start a reload.
 
-The fingerprints currently cover Pumpkin's built-in tables. A server that
-adds custom entries must include them in the fingerprints of the tables
-it sends. The pack compiler's custom index is not yet installed in the
-game server.
+Both fingerprints cover Pumpkin's built-in data, the private index and the
+Bedrock ZIP. The proxy uses the [same release selection](bedrock-pack.md#delivery-and-integrity)
+as Java. On first entry the destination waits for the pack decision before
+creating the player. It requests a verified copy of the index over the
+private connection only when needed. A matching destination can reuse the
+decision without another download. A required offer cannot reuse a refusal.
 
 ## Checks
 
-The Engine job includes the [mixed proxy scenarios](../../crates/atoll-testkit/tests/all/proxy/bedrock.rs)
+The Engine job includes the [mixed proxy scenarios](../../crates/atoll-testkit/tests/all/proxy/bedrock.rs),
+[pack, inventory and block scenarios](../../crates/atoll-testkit/tests/all/proxy/bedrock/resources.rs)
 and the [table change scenario](../../crates/atoll-testkit/tests/all/proxy/bedrock/rejoin.rs).
 Use `cargo test -p atoll-testkit --test all proxy::bedrock` to run this group.
 Two embedded servers exercise ordinary moves. Two small signed peers

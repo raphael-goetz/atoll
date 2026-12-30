@@ -125,6 +125,7 @@ pub(super) struct Passport {
     entity: i32,
     dimension: AtomicI32,
     tables: OnceLock<atoll_wire::bedrock::link::Tables>,
+    resources: OnceLock<crate::packs::bedrock::Decision>,
     returns: Arc<rejoin::Returns>,
     receipt: std::sync::Mutex<Option<rejoin::Receipt>>,
 }
@@ -230,7 +231,7 @@ impl Proxy {
             .map_err(reject)?;
             attempt.mark(
                 "sign_in",
-                "The resource pack offer did not reach Minecraft.",
+                "The network did not admit the player to a world.",
             );
             let profile = Profile {
                 id: identity.player.0,
@@ -245,15 +246,27 @@ impl Proxy {
                 entity: (rand::random::<i32>() & i32::MAX) | (1 << 30),
                 dimension: AtomicI32::new(-1),
                 tables: OnceLock::new(),
+                resources: OnceLock::new(),
                 returns: login.returns,
                 receipt: Default::default(),
             });
             let mut client = Client::new(socket.clone(), passport.clone());
-            client.packs().await?;
             let (registration, (target, _)) = self
                 .admit_player(&profile, ip, &mut host, &deadline, Entry::Bedrock(passport))
                 .await?;
-            attempt.mark("admitted", "The game server did not send the world.");
+            attempt.mark(
+                "admitted",
+                "The resource pack offer did not reach Minecraft.",
+            );
+            self.offer_bedrock(
+                &mut client,
+                &target,
+                &host,
+                ip,
+                socket.advertised_addr().ip(),
+                &deadline,
+            )
+            .await?;
             Session::start(
                 self,
                 Peer::Bedrock(Box::new(client)),
@@ -418,6 +431,7 @@ mod tests {
             entity: 1 << 30,
             dimension: AtomicI32::new(-1),
             tables: OnceLock::new(),
+            resources: OnceLock::new(),
             returns: Arc::default(),
             receipt: Default::default(),
         });

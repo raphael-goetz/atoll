@@ -4,6 +4,51 @@ use pumpkin_config::resource_pack::BedrockPack;
 
 const BEDROCK_PACK_CHUNK_SIZE: u32 = 1024 * 1024;
 
+// Only direct primary logins receive an offer. Claim transitions in packet
+// order before dispatching asynchronous file reads or world initialization.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Phase {
+    #[default]
+    Inactive,
+    Offered,
+    Downloading,
+    Stack,
+}
+
+#[derive(Default)]
+pub(in crate::net::bedrock) struct PackLogin(crossbeam::atomic::AtomicCell<Phase>);
+
+impl PackLogin {
+    pub(super) fn offer(&self) {
+        self.0.store(Phase::Offered);
+    }
+
+    pub(in crate::net::bedrock) fn accept(&self, response: u8) -> bool {
+        use SResourcePackClientResponse as Reply;
+        let current = self.0.load();
+        let next = match (current, response) {
+            (Phase::Inactive, _) => return false,
+            (Phase::Offered, Reply::STATUS_SEND_PACKS) => Phase::Downloading,
+            (Phase::Offered | Phase::Downloading, Reply::STATUS_HAVE_ALL_PACKS) => Phase::Stack,
+            (Phase::Stack, Reply::STATUS_COMPLETED) | (_, Reply::STATUS_REFUSED) => Phase::Inactive,
+            _ => return false,
+        };
+        self.0.compare_exchange(current, next).is_ok()
+    }
+}
+
+fn pack_chunk(pack: &BedrockStreamingPack, index: u32) -> Option<(u64, &[u8])> {
+    if index >= pack.chunk_count || pack.chunk_size == 0 {
+        return None;
+    }
+    let size = u64::from(pack.chunk_size);
+    let offset = u64::from(index) * size;
+    let end = (offset + size).min(pack.total_size);
+    let range = usize::try_from(offset).ok()?..usize::try_from(end).ok()?;
+    let data = pack.data.get(range)?;
+    (!data.is_empty()).then_some((offset, data))
+}
+
 fn resolve_pack_path(pack: &BedrockPack) -> Option<std::path::PathBuf> {
     pack.path.as_ref().map_or_else(
         || {
@@ -28,8 +73,9 @@ impl BedrockClient {
         packet: SResourcePackClientResponse,
         server: &Arc<Server>,
     ) {
-        // TODO: warn & ignore if the player is already spawned in
-
+        if self.is_closed() {
+            return;
+        }
         match packet.response {
             SResourcePackClientResponse::STATUS_REFUSED => {
                 debug!("Bedrock: SResourcePackResponse::STATUS_REFUSED");
@@ -41,15 +87,18 @@ impl BedrockClient {
             }
             SResourcePackClientResponse::STATUS_SEND_PACKS => {
                 debug!(
-                    "Bedrock: SResourcePackResponse::STATUS_SEND_PACKS for {} packs: {:?}",
-                    packet.pack_ids.len(),
-                    packet.pack_ids
+                    pack_count = packet.pack_ids.len(),
+                    "Bedrock pack download requested"
                 );
                 self.handle_status_send_packs(&packet.pack_ids, server)
                     .await;
             }
             SResourcePackClientResponse::STATUS_HAVE_ALL_PACKS => {
                 debug!("Bedrock: SResourcePackResponse::STATUS_HAVE_ALL_PACKS");
+                self.streaming_packs
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clear();
                 let br_config = &server.advanced_config.resource_pack.bedrock;
                 // Convert your config packs into protocol stack entries
                 let resource_packs = if br_config.enabled {
@@ -209,6 +258,10 @@ impl BedrockClient {
                 .streaming_packs
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // A file read may finish after the client reported its cache hit.
+            if self.pack_login.0.load() != Phase::Downloading {
+                return false;
+            }
             lock.insert(requested_id.to_string(), streaming_pack.clone());
             lock.insert(pack.uuid.to_string(), streaming_pack.clone());
             lock.insert(format!("{}_{}", pack.uuid, pack.version), streaming_pack);
@@ -253,26 +306,16 @@ impl BedrockClient {
             return;
         };
 
-        let offset = u64::from(packet.chunk_index) * u64::from(pack.chunk_size);
-        if offset >= pack.total_size && pack.total_size > 0 {
-            tracing::warn!(
-                "Bedrock: Chunk request out of bounds: chunk {} offset {} size {}",
-                packet.chunk_index,
-                offset,
-                pack.total_size
-            );
+        let Some((offset, data)) = pack_chunk(&pack, packet.chunk_index) else {
+            self.try_kick(DisconnectReason::BadPacket, "Invalid pack chunk".into());
             return;
-        }
-
-        let start = offset as usize;
-        let end = (start + pack.chunk_size as usize).min(pack.data.len());
-        let chunk_data = pack.data[start..end].to_vec();
+        };
 
         self.enqueue_client_packet(&CResourcePackChunkData {
             pack_id: packet.pack_id,
             chunk_index: packet.chunk_index,
             data_offset: offset,
-            data: chunk_data,
+            data: data.to_vec(),
         })
         .await;
     }
@@ -282,6 +325,42 @@ impl BedrockClient {
 mod tests {
     use super::*;
     use uuid::Uuid;
+
+    #[test]
+    fn only_a_direct_pack_exchange_can_finish_login_once() {
+        use SResourcePackClientResponse as Reply;
+        for download in [false, true] {
+            let login = PackLogin::default();
+            assert!(!login.accept(Reply::STATUS_HAVE_ALL_PACKS));
+            login.offer();
+            assert!(!login.accept(Reply::STATUS_COMPLETED));
+            if download {
+                assert!(login.accept(Reply::STATUS_SEND_PACKS));
+            }
+            assert!(login.accept(Reply::STATUS_HAVE_ALL_PACKS));
+            assert!(login.accept(Reply::STATUS_COMPLETED));
+            assert!(!login.accept(Reply::STATUS_COMPLETED));
+            assert!(!login.accept(Reply::STATUS_HAVE_ALL_PACKS));
+        }
+    }
+
+    #[test]
+    fn pack_chunks_end_at_the_last_byte_and_an_empty_pack_has_none() {
+        let mut pack = BedrockStreamingPack {
+            pack_id: String::new(),
+            chunk_size: 2,
+            chunk_count: 2,
+            total_size: 3,
+            data: Arc::new(vec![1, 2, 3]),
+        };
+        assert_eq!(pack_chunk(&pack, 1), Some((2, &[3][..])));
+        assert_eq!(pack_chunk(&pack, 2), None);
+        pack.total_size = 0;
+        pack.chunk_count = 0;
+        pack.data = Arc::default();
+        assert_eq!(pack_chunk(&pack, 0), None);
+        assert_eq!(pack_chunk(&pack, u32::MAX), None);
+    }
 
     #[test]
     fn resolve_pack_path_custom_file() {

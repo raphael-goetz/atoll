@@ -802,16 +802,20 @@ impl LivingEntity {
                     0
                 };
 
-                let be_packet = self.bedrock_hand_packet(stack, window_id);
-                world.send_to_tracking_players_bedrock(&self.entity, &be_packet);
+                if let Some(tracked) = world.entity_tracker.get_tracked_entity(self.entity_id()) {
+                    tracked.send_equipment_to_viewers(|client| {
+                        self.bedrock_hand_for(client, stack, window_id)
+                    });
+                }
             } else if slot.is_armor_slot() || matches!(slot, EquipmentSlot::Body(_)) {
                 armor_changed = true;
             }
         }
 
-        if armor_changed {
-            let armor_packet = self.bedrock_armor_packet(equipment);
-            world.send_to_tracking_players_bedrock(&self.entity, &armor_packet);
+        if armor_changed
+            && let Some(tracked) = world.entity_tracker.get_tracked_entity(self.entity_id())
+        {
+            tracked.send_equipment_to_viewers(|client| self.bedrock_armor_for(client, equipment));
         }
 
         if !any_changed {
@@ -886,6 +890,17 @@ impl LivingEntity {
         self.refreshing_location_effects.store(false, Relaxed);
     }
 
+    pub(crate) fn bedrock_hand_for(
+        &self,
+        client: &crate::net::bedrock::BedrockClient,
+        stack: &ItemStack,
+        container_id: u8,
+    ) -> pumpkin_protocol::bedrock::client::CMobEquipment {
+        let mut hand = self.bedrock_hand_packet(stack, container_id);
+        hand.item = client.item_descriptor(stack);
+        hand
+    }
+
     pub(crate) fn bedrock_hand_packet(
         &self,
         stack: &ItemStack,
@@ -909,21 +924,40 @@ impl LivingEntity {
             .entity_equipment
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.bedrock_armor_from_equipment(&equipment_guard, overrides)
+        self.bedrock_armor_from_equipment(&equipment_guard, overrides, None)
+    }
+
+    pub(crate) fn bedrock_armor_for(
+        &self,
+        client: &crate::net::bedrock::BedrockClient,
+        overrides: &[(EquipmentSlot, ItemStack)],
+    ) -> pumpkin_protocol::bedrock::client::CMobArmorEquipment {
+        let gear = self
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.bedrock_armor_from_equipment(&gear, overrides, Some(client))
     }
 
     pub(crate) fn bedrock_armor_from_equipment(
         &self,
         equipment_guard: &EntityEquipment,
         overrides: &[(EquipmentSlot, ItemStack)],
+        viewer: Option<&crate::net::bedrock::BedrockClient>,
     ) -> pumpkin_protocol::bedrock::client::CMobArmorEquipment {
         use pumpkin_protocol::bedrock::network_item::NetworkItemStackDescriptor;
+        let describe = |stack: &ItemStack| {
+            viewer.map_or_else(
+                || NetworkItemStackDescriptor::from(stack),
+                |c| c.item_descriptor(stack),
+            )
+        };
         let slot_desc = |target: &EquipmentSlot| -> NetworkItemStackDescriptor {
             if let Some((_, stack)) = overrides.iter().rfind(|(slot, _)| slot == target) {
-                NetworkItemStackDescriptor::from(stack)
+                describe(stack)
             } else {
                 let stack = equipment_guard.get(target);
-                NetworkItemStackDescriptor::from(&stack)
+                describe(&stack)
             }
         };
 

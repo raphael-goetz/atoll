@@ -30,6 +30,14 @@ fn deliverable() -> MutexGuard<'static, HashSet<(PathBuf, BlobId)>> {
     DELIVERABLE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The bounded native files for a game, read before any editor history.
+/// This handle cannot be supplied by an API caller.
+pub struct ArenaSnapshot {
+    pub(crate) revision: BlobId,
+    pub(crate) epoch: atoll_types::OperationId,
+    pub(crate) objects: HashMap<BlobId, Vec<u8>>,
+}
+
 impl MapStore {
     fn delivery_key(&self, revision: BlobId) -> (PathBuf, BlobId) {
         (self.store.data_dir().to_path_buf(), revision)
@@ -81,6 +89,65 @@ impl MapStore {
         self.arena_graph(revision, false, None)
     }
 
+    /// Read and authenticate one native snapshot within the delivery budget.
+    pub fn arena_snapshot(&self, revision: BlobId) -> Result<ArenaSnapshot> {
+        Ok(ArenaSnapshot {
+            revision,
+            epoch: self.epoch()?,
+            objects: self.arena_tree(revision)?,
+        })
+    }
+}
+
+impl ArenaSnapshot {
+    /// Visit the saved Overworld once, within the match delivery limits.
+    /// Use the checked payloads, without reopening the index for each chunk.
+    pub fn visit_terrain(
+        &self,
+        mut visit: impl FnMut([i32; 2], crate::chunk::ChunkData),
+    ) -> Result<()> {
+        let object = |id| {
+            self.objects
+                .get(&id)
+                .map(Vec::as_slice)
+                .ok_or(WorldError::Conflict)
+        };
+        let manifest: crate::Manifest = serde_json::from_slice(object(self.revision)?)?;
+        for (path, id) in manifest.regions {
+            let index: crate::RegionIndex = serde_json::from_slice(object(id)?)?;
+            if index.dimension != "minecraft:overworld" || index.kind != ChunkKind::Terrain {
+                continue;
+            }
+            let [rx, rz] = index.region;
+            if rx.unsigned_abs() > 58_594 || rz.unsigned_abs() > 58_594 {
+                continue;
+            }
+            for (slot, entry) in index.slots {
+                let slot = i32::from(slot);
+                let (x, z) = (rx * 32 + slot % 32, rz * 32 + slot / 32);
+                if !(-1_875_000..1_875_000).contains(&x) || !(-1_875_000..1_875_000).contains(&z) {
+                    continue;
+                }
+                let unreadable = || {
+                    invalid(
+                        "map",
+                        "Cannot read the terrain. Open the map in Build and save it again.",
+                    )
+                };
+                let bytes = crate::region::expand(&path, entry.compression, object(entry.blob)?)
+                    .map_err(|_| unreadable())?;
+                let data =
+                    crate::chunk::Chunk::decode(bytes, x, z, manifest.data_version, index.kind)
+                        .into_data()
+                        .map_err(|_| unreadable())?;
+                visit([x, z], data);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl MapStore {
     /// Refuse to release a map that no match could load, because it has too
     /// much in it. An import may still be in the Anvil format at this point.
     pub(crate) fn check_arena_size(&self, revision: BlobId) -> Result<()> {
@@ -114,7 +181,12 @@ impl MapStore {
                 }
                 bytes.clone()
             } else {
-                let store = self.store.blobs().clone().with_max_bytes(remaining as u64);
+                let store = self
+                    .store
+                    .blobs()
+                    .clone()
+                    .with_verify_on_read(true)
+                    .with_max_bytes(remaining as u64);
                 store.get(id).map_err(|error| match error {
                     BlobError::TooLarge { .. } => invalid(
                         "map",
@@ -165,6 +237,16 @@ impl MapStore {
         Ok(objects)
     }
 
+    /// Materialize a local bot trial from the same bounded snapshot a match
+    /// receives. No editor history is needed to play this saved version.
+    pub fn export_arena(&self, revision: BlobId, destination: &Path) -> Result<()> {
+        if destination.try_exists()? || destination.is_symlink() {
+            return Err(WorldError::Conflict);
+        }
+        self.arena_tree(revision)?;
+        self.write_arena(revision, destination).map(drop)
+    }
+
     /// Rebuild the private tree from content-addressed bytes under a trusted
     /// launch directory. Only the exact deployment graph is accepted. Return
     /// the spawn blocks the engine must load before acknowledging the pin, and
@@ -204,10 +286,18 @@ impl MapStore {
         if maps.arena_tree(revision)?.len() != count {
             return Err(invalid("map", "unexpected arena objects"));
         }
-        let metadata = maps.metadata(revision)?;
+        maps.write_arena(revision, destination)
+    }
+
+    fn write_arena(
+        &self,
+        revision: BlobId,
+        destination: &Path,
+    ) -> Result<(Vec<[i32; 3]>, crate::MapMetadata)> {
+        let metadata = self.metadata(revision)?;
         metadata.validate()?;
         let spawns = arena_starts(&metadata)?;
-        maps.write_snapshot(&maps.manifest(revision)?, destination)?;
+        self.write_snapshot(&self.manifest(revision)?, destination)?;
         Ok((spawns, metadata))
     }
 }
@@ -236,6 +326,36 @@ pub(crate) fn arena_starts(metadata: &crate::MapMetadata) -> Result<Vec<[i32; 3]
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_trial_reads_only_the_bounded_snapshot_and_never_replaces_a_world() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let maps = MapStore::new(Store::open(dir.path())?);
+        let world = maps.stage_platform(&crate::manor::generate(1))?;
+        let mut m = maps.manifest(world.id())?;
+        m.parents
+            .push(BlobId::digest(b"editor history is elsewhere"));
+        let revision = maps.put(&m)?;
+        let destination = dir.path().join("trial");
+        maps.export_arena(revision, &destination)?;
+        assert!(destination.join("level.dat").is_file());
+        assert!(matches!(
+            maps.export_arena(revision, &destination),
+            Err(WorldError::Conflict)
+        ));
+        let index = *m.regions.values().next().unwrap();
+        for i in 0..257 {
+            m.regions.insert(format!("region/r.{i}.0.pump"), index);
+        }
+        let oversized = maps.put(&m)?;
+        let other = dir.path().join("other");
+        assert!(matches!(
+            maps.export_arena(oversized, &other),
+            Err(WorldError::Invalid { reason, .. }) if reason.contains("256 region")
+        ));
+        assert!(!other.exists());
+        Ok(())
+    }
 
     #[test]
     fn a_checked_revision_is_not_read_again_before_its_delivery() -> Result<()> {

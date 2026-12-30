@@ -157,9 +157,9 @@ impl Picture {
         match self {
             Self::Ready => "",
             Self::Working => "The picture is being made",
-            Self::Large => "This map has more than 1,024 chunks.",
-            Self::Failed => "The picture couldn’t be made.",
-            Self::Manual => "No picture for this version.",
+            Self::Large(_) => "This map has more than 1,024 chunks.",
+            Self::Failed(_) => "The picture couldn’t be made.",
+            Self::Manual(_) => "No picture for this version.",
             #[cfg(target_arch = "wasm32")]
             Self::Unavailable => "Couldn’t load the picture.",
         }
@@ -203,8 +203,35 @@ struct Diagnostic {
 struct Report {
     revision: String,
     report: String,
+    atlas: Option<String>,
+    refresh: Option<String>,
+    #[serde(default)]
+    can_render: bool,
     tiles: Vec<Source>,
     diagnostics: Vec<Diagnostic>,
+}
+
+impl Report {
+    fn matches(&self, selection: &Selection) -> bool {
+        self.revision == selection.revision
+            && digest(&self.revision)
+            && selection.map.parse::<Segment>().is_ok()
+            && digest(&self.report)
+            && self.atlas.as_deref().is_none_or(digest)
+            && self.tiles.iter().all(Source::valid)
+    }
+
+    #[cfg(any(test, target_arch = "wasm32"))]
+    fn atlas_request(&self, selection: &Selection) -> Option<(String, &str)> {
+        let expected = self.atlas.as_deref()?;
+        // The digest checks the bytes. Only the map, revision and report
+        // identify the authorized route, never an address in the blob store.
+        let url = format!(
+            "/v1/maps/{}/{}/atlas/{}",
+            selection.map, selection.revision, self.report
+        );
+        Some((url, expected))
+    }
 }
 
 #[derive(PartialEq)]
@@ -234,13 +261,26 @@ async fn read_page(client: &Client, selection: &Selection) -> Result<Rc<Page>, A
         record,
         metadata,
         report: None,
-        picture: Picture::Manual,
+        picture: Picture::Manual(false),
     }
     .with_preview(client, selection)
     .await
 }
 
 impl Page {
+    fn private(&self) -> bool {
+        self.report
+            .as_ref()
+            .is_some_and(|report| report.atlas.is_some())
+    }
+
+    // Drop the private canvas if discovery withdraws access while it is open.
+    fn can_show_textures(&self, session: Session) -> bool {
+        self.report
+            .as_ref()
+            .is_none_or(|report| report.atlas.is_none() || allowed(session, "tiles.atlas"))
+    }
+
     // Render completion can race an edit on another client. Refresh only
     // the pinned preview, keeping the editor and its original base alive.
     async fn with_preview(
@@ -259,18 +299,19 @@ impl Page {
                 let data = result.output;
                 // The renderer version only names its cached tiles. Each
                 // tile states its own format, which the decoder checks.
-                if data.revision != selection.revision
-                    || !digest(&data.report)
-                    || data.tiles.iter().any(|tile| !tile.valid())
-                {
+                if !data.matches(selection) {
                     return Err(ApiError::new(
                         ErrorCode::InvalidInput,
                         "Unsupported or mismatched map preview.",
                     ));
                 }
-                (Some(Rc::new(data)), Picture::Ready)
+                let picture = Picture::refresh(data.refresh.as_deref(), data.can_render);
+                (Some(Rc::new(data)), picture)
             }
-            Err(e) if e.code == ErrorCode::NotFound && self.metadata.is_some() => {
+            Err(e)
+                if e.code == ErrorCode::NotFound
+                    && (self.metadata.is_some() || e.details["preview"].is_string()) =>
+            {
                 (None, Picture::missing(&e))
             }
             Err(e) => return Err(e),
@@ -324,9 +365,16 @@ fn Revision(selection: Selection, link: Option<String>) -> Element {
         let target = target.clone();
         async move {
             crate::live::wait_until_visible().await;
-            read_page(&(session.client)(), &target)
-                .await
-                .map_err(|e| failure(session, e))
+            crate::map_picture::watch(
+                session,
+                &target.map,
+                &target.revision,
+                false,
+                read_page(&(session.client)(), &target),
+                |page| page.private(),
+            )
+            .await
+            .map_err(|e| failure(session, e))
         }
     });
     let mut refreshing = use_signal(|| false);
@@ -347,10 +395,21 @@ fn Revision(selection: Selection, link: Option<String>) -> Element {
             let selection = selection.clone();
             spawn(async move {
                 crate::live::wait_until_visible().await;
-                match data.with_preview(&client, &selection).await {
+                match crate::map_picture::watch(
+                    session,
+                    &selection.map,
+                    &selection.revision,
+                    data.private(),
+                    data.with_preview(&client, &selection),
+                    |page| page.private(),
+                )
+                .await
+                {
                     Ok(updated) => {
                         missed.set(None);
-                        page.set(Some(Ok(updated)));
+                        if updated != data {
+                            page.set(Some(Ok(updated)));
+                        }
                     }
                     Err(err)
                         if matches!(
@@ -370,6 +429,7 @@ fn Revision(selection: Selection, link: Option<String>) -> Element {
             });
         }
     });
+    crate::map_picture::use_recheck(move || refresh.call(()));
     crate::actions::use_actions(if matches!(&*page.read(), Some(Ok(_))) {
         vec![
             crate::actions::Action::callback(
@@ -405,6 +465,10 @@ fn Revision(selection: Selection, link: Option<String>) -> Element {
         None => return rsx! { Spinner { label:"Opening map revision…" } },
     };
     let current = page_data.metadata.is_some();
+    if !page_data.can_show_textures(session) {
+        return rsx! { Alert { title:"This preview is unavailable.", tone:AlertTone::Danger,
+        body:"Ask an administrator for access to map pictures." } };
+    }
     let editable = current && !page_data.record.archived;
     rsx! {
         section { class:"ui-stack map-page", aria_label:"Map revision",
@@ -433,7 +497,7 @@ fn Revision(selection: Selection, link: Option<String>) -> Element {
                 }
                 if page_data.report.is_some() {
                     render::Status { selection:selection.clone(), report:page_data.report.clone(),
-                        picture:page_data.picture, writable:editable && allowed(session,"map.render"),
+                        picture:page_data.picture, writable:page_data.report.as_ref().is_some_and(|report|report.can_render) && allowed(session,"map.render"),
                         on_refresh:refresh }
                 }
             }

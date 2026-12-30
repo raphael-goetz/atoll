@@ -28,7 +28,6 @@ use pumpkin_core::{
         hooks::{ItemAction, ItemHook},
         items::projectile_weapon::ProjectileWeaponItem,
     },
-    net::ClientPlatform,
     plugin::{
         BoxFuture, EventPriority, EventRwHandler,
         player::{
@@ -1348,16 +1347,13 @@ impl ItemHook for Hook {
 
 /// Show the acting client what it really holds, in case it predicted a change.
 pub(crate) fn show_held(player: &Player, hand: Hand) {
-    let ClientPlatform::Java(client) = player.client.as_ref() else {
-        return;
-    };
     let inventory = player.inventory();
     let slot = match hand {
         Hand::Right => i32::from(inventory.get_selected_slot()),
         Hand::Left => PlayerInventory::OFF_HAND_SLOT as i32,
     };
     let held = ItemStackSerializer::from(inventory.get_stack_in_hand(hand));
-    client.try_send_packet(&CSetPlayerInventory::new(slot.into(), &held));
+    player.try_send_slot_set_packet(&CSetPlayerInventory::new(slot.into(), &held));
 }
 
 /// Right clicks on entities. The item hook of the engine does not cover them,

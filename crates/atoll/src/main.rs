@@ -8,6 +8,7 @@ mod friendly;
 mod games;
 mod mcp;
 mod node;
+mod picture;
 mod remote;
 mod serve;
 mod session;
@@ -262,6 +263,12 @@ fn command(registry: &Registry, ctx: &Context) -> Command {
         )
         .subcommand(backup::command())
         .subcommand(backup::restore_command())
+        .subcommand(
+            Command::new("map")
+                .about("Browse map operations and draw local pictures")
+                .subcommand_required(true)
+                .subcommand(picture::command()),
+        )
         .subcommand(remote::options(ops, &remote::OPTIONS))
         .subcommand(games::project::command())
         .subcommand(mcp::agent_command())
@@ -323,6 +330,12 @@ async fn execute(
         return tokio::task::spawn_blocking(move || backup::restore(&args))
             .await
             .map_err(|_| ApiError::new(ErrorCode::Internal, "Restore worker stopped"))?;
+    }
+    if let Some(args) = matches
+        .subcommand_matches("map")
+        .and_then(|map| map.subcommand_matches("picture"))
+    {
+        return picture::run(registry, args).await;
     }
     if let Some(result) = games::project::run(matches).await {
         return result;

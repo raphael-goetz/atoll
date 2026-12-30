@@ -1,13 +1,14 @@
 //! One animation-frame loop per mounted canvas. A dropped worker aborts the
 //! browser fetch even while it is reading the response body.
 use atoll_mapview::{
+    atlas::MAX_BYTES,
     gpu::{self, Mesh, Renderer, Upload},
-    pick::pick_complete,
+    pick::pick_with_atlas,
     stream::{Source, Stream},
     tile::{Decoder, Tile, TileId},
 };
 use atoll_types::Scope;
-use dioxus::prelude::{ReadableExt, WritableExt};
+use dioxus::prelude::{EventHandler, ReadableExt, WritableExt};
 use futures_channel::oneshot;
 use js_sys::{ArrayBuffer, Uint8Array};
 use wasm_bindgen_futures::JsFuture;
@@ -18,9 +19,9 @@ use web_sys::{
 
 use super::{
     Report, Selection, Session,
-    viewport::{Extent, View, tile_extent, union},
+    viewport::{Extent, LOADING_TEXTURES, View, tile_extent, union},
 };
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, ops::RangeInclusive, rc::Rc};
 
 struct Abort(AbortController);
 impl Drop for Abort {
@@ -46,10 +47,69 @@ async fn get(url: &str, session: Session, abort: &AbortController) -> Result<Res
     let response: Response = JsFuture::from(win.fetch_with_request(&request))
         .await?
         .dyn_into()?;
+    if abort.signal().aborted() {
+        return Err(JsValue::NULL);
+    }
     if response.status() == 401 {
         session.expired.call(());
+    } else if response.status() == 403 {
+        session.memory.refused("map tiles");
     }
     Ok(response)
+}
+
+#[derive(Default)]
+struct Downloads {
+    resume: Cell<f64>,
+    denied: Cell<bool>,
+}
+
+impl Downloads {
+    async fn read(
+        &self,
+        url: &str,
+        session: Session,
+        handle: &AbortController,
+        size: RangeInclusive<usize>,
+    ) -> Result<ArrayBuffer, JsValue> {
+        // Share backoff across the queue. Studio's other reads and writes
+        // use the same quota. Keep retries in their original request slot.
+        let mut response = get(url, session, handle).await?;
+        for delay in [3_000., 6_000., 12_000.] {
+            if response.status() != 429 {
+                break;
+            }
+            self.resume
+                .set(self.resume.get().max(js_sys::Date::now() + delay));
+            while !handle.signal().aborted() {
+                let remaining = self.resume.get() - js_sys::Date::now();
+                if remaining <= 0. {
+                    break;
+                }
+                crate::live::wait(remaining.ceil() as u32).await;
+            }
+            if handle.signal().aborted() {
+                return Err(JsValue::NULL);
+            }
+            response = get(url, session, handle).await?;
+        }
+        if matches!(response.status(), 401 | 403 | 404 | 410) {
+            self.denied.set(true);
+        }
+        if !response.ok()
+            || response
+                .headers()
+                .get("content-length")?
+                .is_some_and(|n| !n.parse::<usize>().is_ok_and(|len| len <= *size.end()))
+        {
+            return Err(JsValue::NULL);
+        }
+        let buffer: ArrayBuffer = JsFuture::from(response.array_buffer()?).await?.dyn_into()?;
+        if !size.contains(&(buffer.byte_length() as usize)) {
+            return Err(JsValue::NULL);
+        }
+        Ok(buffer)
+    }
 }
 
 struct Geometry {
@@ -79,44 +139,16 @@ enum Work {
 
 type Scene = Stream<Option<Work>, Geometry>;
 
-fn fetch(base: &str, session: Session, source: &Source, resume: Rc<Cell<f64>>) -> Option<Work> {
+fn fetch(base: &str, session: Session, source: &Source, downloads: Rc<Downloads>) -> Option<Work> {
     let guard = Abort(AbortController::new().ok()?);
     let handle = guard.0.clone();
     let url = format!("{base}/{}", source.key);
     let (tx, rx) = oneshot::channel();
     let expected = source.bytes;
     dioxus::prelude::spawn(async move {
-        let result = async {
-            // Share backoff across the queue. Studio's other reads and writes
-            // use the same quota. Keep retries in their original request slot.
-            let mut response = get(&url, session, &handle).await?;
-            for delay in [3_000., 6_000., 12_000.] {
-                if response.status() != 429 {
-                    break;
-                }
-                resume.set(resume.get().max(js_sys::Date::now() + delay));
-                while !handle.signal().aborted() {
-                    let remaining = resume.get() - js_sys::Date::now();
-                    if remaining <= 0. {
-                        break;
-                    }
-                    crate::live::wait(remaining.ceil() as u32).await;
-                }
-                if handle.signal().aborted() {
-                    return Err(JsValue::NULL);
-                }
-                response = get(&url, session, &handle).await?;
-            }
-            if !response.ok() {
-                return Err(JsValue::NULL);
-            }
-            let buffer: ArrayBuffer = JsFuture::from(response.array_buffer()?).await?.dyn_into()?;
-            if buffer.byte_length() as usize != expected {
-                return Err(JsValue::NULL);
-            }
-            Ok(buffer)
-        }
-        .await;
+        let result = downloads
+            .read(&url, session, &handle, expected..=expected)
+            .await;
         let _ = tx.send(result);
     });
     Some(Work::Fetch {
@@ -262,21 +294,53 @@ pub(super) async fn run(
     report: Rc<Report>,
     session: Session,
     mut view: View,
+    on_refresh: Option<EventHandler<()>>,
 ) -> Result<(), String> {
     let window = web_sys::window().ok_or("Browser unavailable.")?;
     let canvas = canvas(&window, "map-canvas").ok_or("Canvas unavailable.")?;
     let mut gpu = Renderer::new(canvas.clone())
         .await
         .map_err(|e| e.to_string())?;
-    let mut scene = Scene::new(&report.tiles, &view.dimension.peek());
+    let downloads = Rc::new(Downloads::default());
+    let changed = || {
+        if let Some(refresh) = on_refresh {
+            refresh.call(());
+        }
+        "This preview has changed or you no longer have access to the map.".to_owned()
+    };
+    if let Some((url, expected)) = report.atlas_request(&selection) {
+        view.status.set(LOADING_TEXTURES.into());
+        // Finish and drop the transfer before starting the tile queue. The
+        // renderer checks the digest and format before uploading any pixels.
+        {
+            let guard = Abort(AbortController::new().map_err(|_| "Couldn’t load block textures.")?);
+            let buffer = downloads
+                .read(&url, session, &guard.0, 1..=MAX_BYTES)
+                .await
+                .map_err(|_| {
+                    if downloads.denied.get() {
+                        changed()
+                    } else {
+                        "Couldn’t load block textures. Try again.".to_owned()
+                    }
+                })?;
+            gpu.begin_atlas(expected, &Uint8Array::new(&buffer).to_vec())
+                .map_err(|e| e.to_string())?;
+        }
+        while !gpu.advance_atlas() {
+            frame(&window).await?;
+        }
+    }
+    let mut dimension = view.dimension.peek().clone();
+    let mut scene = Scene::new(&report.tiles, &dimension).with_atlas(gpu.atlas());
     let base = format!(
         "/v1/maps/{}/{}/tiles/{}",
         selection.map, selection.revision, report.report
     );
     let mut active = None;
     let mut blocks = None;
-    let resume = Rc::new(Cell::new(0.));
     let mut previous = None;
+    let mut lighting = None;
     let root = window.document().and_then(|d| d.document_element());
     let system = window
         .match_media("(prefers-color-scheme: light)")
@@ -286,13 +350,33 @@ pub(super) async fn run(
     let mut loading = true;
     loop {
         frame(&window).await?;
-        let theme = root
-            .as_ref()
-            .and_then(|root| root.get_attribute("data-theme"));
-        let light = match theme.as_deref() {
-            Some("light") => true,
-            Some("system") => system.as_ref().is_some_and(|m| m.matches()),
-            _ => false,
+        if report.atlas.is_some() && downloads.denied.get() {
+            // Drop this canvas and its private atlas on a rejected tile read,
+            // even if the request left the visible queue before completion.
+            return Err(changed());
+        }
+        if *view.dimension.peek() != dimension {
+            // Dimensions share the same atlas. Only the tile queue, geometry
+            // and the frame of the previous dimension need to be discarded.
+            dimension = view.dimension.peek().clone();
+            scene = Scene::new(&report.tiles, &dimension).with_atlas(gpu.atlas());
+            active = None;
+            previous = None;
+            blocks = None;
+            view.blocks.set(None);
+        }
+        let night = report.atlas.is_some() && *view.night.peek();
+        let light = if report.atlas.is_some() {
+            !night
+        } else {
+            let theme = root
+                .as_ref()
+                .and_then(|root| root.get_attribute("data-theme"));
+            match theme.as_deref() {
+                Some("light") => true,
+                Some("system") => system.as_ref().is_some_and(|m| m.matches()),
+                _ => false,
+            }
         };
         let w = f64::from(canvas.client_width()).max(1.);
         let h = f64::from(canvas.client_height()).max(1.);
@@ -311,11 +395,12 @@ pub(super) async fn run(
             let draw = scene.draw();
             let meshes = draw.iter().filter_map(|(g, _)| g.detail.as_deref());
             if visible
-                && let Some(hit) = pick_complete(
+                && let Some(hit) = pick_with_atlas(
                     camera.ray(cursor, aspect),
                     meshes,
                     camera.clip,
                     scene.missing(),
+                    gpu.atlas(),
                 )
             {
                 camera.zoom_at(factor, hit.point);
@@ -324,8 +409,12 @@ pub(super) async fn run(
             }
             view.camera.set(camera);
         }
-        let state = (camera, width, height, light, visible);
-        let mut redraw = previous != Some(state);
+        // A change of light redraws the same meshes without rebuilding the
+        // visible set or disturbing downloads already in progress.
+        let state = (camera, width, height, visible);
+        let moved = previous != Some(state);
+        let mut redraw = moved || lighting != Some((light, night));
+        lighting = Some((light, night));
         if !redraw
             && !loading
             && !gpu.needs_redraw()
@@ -334,7 +423,7 @@ pub(super) async fn run(
         {
             continue;
         }
-        if redraw {
+        if moved {
             previous = Some(state);
             if *view.aspect.peek() != aspect {
                 view.aspect.set(aspect);
@@ -350,9 +439,9 @@ pub(super) async fn run(
             view.retry.set(false);
             scene.retry();
         }
-        let throttled = js_sys::Date::now() < resume.get();
+        let throttled = js_sys::Date::now() < downloads.resume.get();
         if !throttled {
-            scene.fill(|source| fetch(&base, session, source, resume.clone()));
+            scene.fill(|source| fetch(&base, session, source, downloads.clone()));
         }
         // Share a short time slice across small copy/decode steps, with a
         // hard cap even on coarse clocks and only one GPU upload per frame.
@@ -416,11 +505,12 @@ pub(super) async fn run(
             let draw = if visible { scene.draw() } else { Vec::new() };
             if let Some(cursor) = cursor {
                 let tiles = draw.iter().filter_map(|(g, _)| g.detail.as_deref());
-                let hit = pick_complete(
+                let hit = pick_with_atlas(
                     camera.ray(cursor, aspect),
                     tiles,
                     camera.clip,
                     scene.missing(),
+                    gpu.atlas(),
                 );
                 view.block.set(hit.map(|h| h.block));
                 view.notice.set(if hit.is_some() { String::new() } else {
@@ -438,6 +528,7 @@ pub(super) async fn run(
                     clip: camera.clip.unwrap_or(f64::INFINITY) as f32,
                     fog: (camera.distance * 3.5).max(500.) as f32,
                     light,
+                    night,
                 },
                 &tiles,
             )

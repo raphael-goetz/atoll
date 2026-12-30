@@ -115,7 +115,7 @@ pub(crate) fn resync(
     positions: impl IntoIterator<Item = BlockPos>,
     hand: Hand,
 ) {
-    if player.client.java().is_none() || !Arc::ptr_eq(&player.world(), world) {
+    if !Arc::ptr_eq(&player.world(), world) {
         return;
     }
     for position in positions {
@@ -203,6 +203,7 @@ impl Hooks {
         let mut held = inventory.get_stack_in_hand(hand);
         held.decrement_unless_creative(player.gamemode.load(), 1);
         inventory.set_stack_in_hand(hand, held);
+        crate::items::show_held(player, hand);
         self.play(world, &target, block.block.sounds.place);
         items.placed(player, accepted);
     }

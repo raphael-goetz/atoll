@@ -110,6 +110,19 @@ fn directory(data: &[u8]) -> Option<(u64, u64)> {
     ))
 }
 
+pub(crate) fn open(data: &[u8]) -> Result<ZipArchive<Cursor<&[u8]>>, Error> {
+    let invalid = || Error::Resource("invalid resource archive");
+    let (count, bytes) = directory(data).ok_or_else(invalid)?;
+    if count > MAX_FILES || bytes > 16 * MIB as u64 {
+        return Err(Error::Budget);
+    }
+    let zip = ZipArchive::new(Cursor::new(data)).map_err(|_| invalid())?;
+    if zip.len() as u64 != count || zip.has_duplicate_names() {
+        return Err(invalid());
+    }
+    Ok(zip)
+}
+
 impl Assets {
     pub(super) fn start_tile(&mut self) {
         self.observed = Observed::default();
@@ -150,20 +163,17 @@ impl Assets {
 
     pub(super) fn layer(&mut self, data: &[u8], vanilla: bool) -> Result<(), Error> {
         let invalid = || Error::Resource("invalid resource archive");
-        let (count, bytes) = directory(data).ok_or_else(invalid)?;
-        if count > MAX_FILES || bytes > 16 * MIB as u64 {
-            return Err(Error::Budget);
-        }
-        let mut zip = ZipArchive::new(Cursor::new(data)).map_err(|_| invalid())?;
-        if zip.len() as u64 != count || zip.has_duplicate_names() {
-            return Err(invalid());
-        }
+        let mut zip = open(data)?;
         for index in 0..zip.len() {
             let name = zip
                 .name_for_index(index)
                 .ok_or_else(invalid)?
                 .map_err(|_| invalid())?;
-            if !wanted(&name) {
+            let climate = vanilla
+                && name.starts_with("data/minecraft/worldgen/biome/")
+                && name.ends_with(".json")
+                && name.len() <= 256;
+            if !climate && !wanted(&name) {
                 continue;
             }
             let name = name.into_owned();
@@ -227,13 +237,7 @@ impl Assets {
         }
         self.observed.record(path);
         let source = self.files.get(path)?;
-        let mut reader = ImageReader::with_format(Cursor::new(&source.bytes), ImageFormat::Png);
-        let mut limits = Limits::default();
-        limits.max_image_width = Some(2048);
-        limits.max_image_height = Some(2048);
-        limits.max_alloc = Some(32 * MIB as u64);
-        reader.limits(limits);
-        let mut image = reader.decode().ok()?.into_rgba8();
+        let mut image = decode_sprite(&source.bytes)?;
         let mut id = blake3::Hasher::new();
         id.update(source.hash.as_bytes());
         id.update(&[u8::from(source.vanilla)]);
@@ -311,6 +315,16 @@ impl Assets {
         self.textures.insert(path.to_owned(), texture.clone());
         Some(texture)
     }
+}
+
+pub(crate) fn decode_sprite(bytes: &[u8]) -> Option<image::RgbaImage> {
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), ImageFormat::Png);
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(2048);
+    limits.max_image_height = Some(2048);
+    limits.max_alloc = Some(32 * MIB as u64);
+    reader.limits(limits);
+    Some(reader.decode().ok()?.into_rgba8())
 }
 
 #[derive(Deserialize)]

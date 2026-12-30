@@ -71,7 +71,21 @@ fn finish(registry: &Registry, store: &Store, job: JobRef) -> State {
 }
 
 async fn preview_error(registry: &Registry, store: &Store, key: &Target) -> ApiError {
-    let mut actor = Principal::new("reader", ["maps.read"]);
+    preview_as(
+        registry,
+        store,
+        key,
+        Principal::new("reader", ["maps.read"]),
+    )
+    .await
+}
+
+async fn preview_as(
+    registry: &Registry,
+    store: &Store,
+    key: &Target,
+    mut actor: Principal,
+) -> ApiError {
     actor.scope.clone_from(&key.0);
     let ctx = Context::new(actor).with_service(WriteServices::new(store.clone(), Audit));
     registry
@@ -281,18 +295,7 @@ async fn cap_includes_one_full_region_and_excludes_the_next_chunk() {
     );
 }
 
-#[tokio::test]
-async fn an_ordinary_job_overtakes_an_earlier_preview() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
-    let registry = host();
-    world(&store, "other", 1);
-    registry
-        .queue_preview(&store, &mut HashSet::new())
-        .await
-        .unwrap()
-        .unwrap();
-    let key = world(&store, "local", 1);
+async fn manual(registry: &Registry, store: &Store, key: &Target) -> Context {
     let ctx = Context::new(Principal::new("builder", [Render::CAPABILITY]))
         .with_service(WriteServices::new(store.clone(), Audit));
     let input = serde_json::json!({"map": key.1, "revision": key.2, "branch": "main"});
@@ -321,6 +324,168 @@ async fn an_ordinary_job_overtakes_an_earlier_preview() {
         )
         .await
         .unwrap();
+    ctx
+}
+
+#[tokio::test]
+async fn picture_for_an_archived_head_is_manual_until_somebody_starts_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let registry = host();
+    let key = world(&store, "local", 1);
+    let maps = MapStore::new(store.clone());
+    let archive = atoll_world::MapEdit::Archive {
+        map: key.1,
+        archived: true,
+    }
+    .prepare(&maps, &key.0)
+    .unwrap();
+    store.write(|tx| Ok(archive.commit(&maps, tx)?)).unwrap();
+    assert!(candidate(&store, &mut HashSet::new()).unwrap().is_none());
+    let reader = preview_error(&registry, &store, &key).await;
+    assert_eq!(reader.details["preview"], "manual");
+    assert_eq!(reader.details["can_render"], false);
+    let editor = Principal::new("builder", ["maps.read", "maps.write"]);
+    assert_eq!(
+        preview_as(&registry, &store, &key, editor).await.details["can_render"],
+        true
+    );
+    manual(&registry, &store, &key).await;
+    assert_eq!(
+        preview_error(&registry, &store, &key).await.details["preview"],
+        "working"
+    );
+}
+
+#[tokio::test]
+async fn picture_for_a_retained_large_revision_can_be_rebuilt_after_the_head_moves() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let registry = host();
+    let key = world(&store, "local", 1025);
+    let maps = MapStore::new(store.clone());
+    let mut metadata = maps.metadata(key.2).unwrap();
+    metadata.players.max += 1;
+    maps.update_metadata("local", key.1, "main", key.2, &metadata)
+        .unwrap();
+    let ctx = Context::new(Principal::new("builder", [Render::CAPABILITY]))
+        .with_service(WriteServices::new(store.clone(), Audit));
+    let unkept = Call {
+        input: serde_json::json!({"map":key.1,"revision":key.2,"branch":"main"}),
+        mode: Mode::Plan,
+        plan_id: None,
+    };
+    assert_eq!(
+        registry
+            .dispatch(&ctx, Render::NAME, unkept)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Conflict
+    );
+    store
+        .write(|tx| {
+            tx.put(BUILDS, &key, &vec![BlobId::digest(b"retained")], None)?;
+            settings::set_policy(tx, VanillaSource::Disabled, 1)?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        preview_error(&registry, &store, &key).await.details["preview"],
+        "large"
+    );
+    manual(&registry, &store, &key).await;
+    assert_eq!(
+        preview_error(&registry, &store, &key).await.details["preview"],
+        "working"
+    );
+}
+
+#[tokio::test]
+async fn picture_retry_requeues_only_missing_pictures_and_versions_stamp_both_products_and_attempts()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let registry = host();
+    let failed = world(&store, "failed", 1);
+    let ready = world(&store, "ready", 1);
+    let next = || candidate(&store, &mut HashSet::new()).unwrap();
+    store
+        .write(|tx| {
+            settings::set_policy(
+                tx,
+                VanillaSource::Mojang {
+                    accept_minecraft_eula: true,
+                },
+                1,
+            )?;
+            // A terminal attempt whose job history has been pruned.
+            tx.put(ATTEMPTS, &failed, &jobs::JobId::generate(), None)?;
+            tx.put(ATTEMPTED_WITH, &failed, &Stamp::new(1), None)?;
+            tx.put(BUILDS, &ready, &vec![BlobId::digest(b"ready")], None)?;
+            tx.put(BUILT_WITH, &ready, &Stamp::new(1), None)?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(next(), None);
+    settings::check_again(&registry, &store).await;
+    assert_eq!(next(), Some(failed.clone()));
+    let old = Stamp::Versioned {
+        game: "previous".into(),
+        generation: 1,
+    };
+    store
+        .write(|tx| {
+            tx.put(ATTEMPTED_WITH, &failed, &Stamp::new(2), None)?;
+            tx.put(BUILT_WITH, &ready, &old, None)?;
+            tx.put(ATTEMPTS, &ready, &jobs::JobId::generate(), None)?;
+            tx.put(
+                ATTEMPTED_WITH,
+                &ready,
+                &Stamp::Versioned {
+                    game: "previous".into(),
+                    generation: 2,
+                },
+                None,
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(next(), Some(ready));
+}
+
+#[tokio::test]
+async fn refreshing_skips_a_map_still_held_by_a_manual_job() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let registry = host();
+    let held = world(&store, "local", 1);
+    manual(&registry, &store, &held).await;
+    store
+        .write(|tx| {
+            settings::set_policy(tx, VanillaSource::Disabled, 1)?;
+            Ok(())
+        })
+        .unwrap();
+    let mut skipped = HashSet::new();
+    assert!(candidate(&store, &mut skipped).unwrap().is_none());
+    let free = world(&store, "other", 1);
+    assert_eq!(candidate(&store, &mut skipped).unwrap(), Some(free));
+}
+
+#[tokio::test]
+async fn an_ordinary_job_overtakes_an_earlier_preview() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let registry = host();
+    world(&store, "other", 1);
+    registry
+        .queue_preview(&store, &mut HashSet::new())
+        .await
+        .unwrap()
+        .unwrap();
+    let key = world(&store, "local", 1);
+    let ctx = manual(&registry, &store, &key).await;
     let mut foreground = false;
     registry
         .run_job_step(&store, |owner| {
@@ -416,4 +581,91 @@ fn the_floor_of_a_template_map_is_drawn_in_full_daylight() {
         }
     }
     assert!(seen > 22 * 22, "{seen} faces");
+}
+
+#[tokio::test]
+async fn a_source_change_refreshes_current_cards_then_comparisons_and_fences_old_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let old = world(&store, "local", 1);
+    let registry = host();
+    let mut skipped = HashSet::new();
+    let queue = async |skipped: &mut HashSet<BlobId>| {
+        registry
+            .queue_preview(&store, skipped)
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(
+        finish(&registry, &store, queue(&mut skipped).await),
+        State::Committed
+    );
+    let old_report = store
+        .read(|tx| Ok(tx.get(BUILDS, &old)?.unwrap().value[0]))
+        .unwrap();
+    let maps = MapStore::new(store.clone());
+    let mut metadata = maps.metadata(old.2).unwrap();
+    metadata.players.max += 1;
+    maps.update_metadata("local", old.1, "main", old.2, &metadata)
+        .unwrap();
+    let revision = store
+        .read(|tx| Ok(MapStore::main_head(tx, "local", old.1)?))
+        .unwrap();
+    let head = ("local".to_owned(), old.1, revision);
+    let stale = queue(&mut skipped).await;
+    store
+        .write(|tx| {
+            settings::set_policy(
+                tx,
+                VanillaSource::Local {
+                    path: dir.path().join("missing.jar"),
+                },
+                1,
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let ctx = Context::new(Principal::new("reader", ["maps.read"]))
+        .with_service(WriteServices::new(store.clone(), Audit));
+    let pinned = serde_json::json!({"map":old.1,"revision":old.2,"report":old_report});
+    let error = registry
+        .dispatch(
+            &ctx,
+            "tiles.thumbnail",
+            Call {
+                input: pinned,
+                ..Call::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::NotFound);
+    assert_eq!(finish(&registry, &store, stale), State::Failed);
+    assert_eq!(candidate(&store, &mut skipped).unwrap(), Some(head.clone()));
+    let failed = queue(&mut skipped).await;
+    assert!(
+        registry
+            .queue_preview(&store, &mut skipped)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(finish(&registry, &store, failed), State::Failed);
+    assert_eq!(candidate(&store, &mut skipped).unwrap(), Some(old.clone()));
+    // Turning it back off lets the next generation retry both targets. The
+    // earlier failed attempts must not cause a second job for either target.
+    store
+        .write(|tx| {
+            settings::set_policy(tx, VanillaSource::Disabled, 2)?;
+            Ok(())
+        })
+        .unwrap();
+    for key in [head, old] {
+        assert_eq!(candidate(&store, &mut skipped).unwrap(), Some(key.clone()));
+        let job = queue(&mut skipped).await;
+        assert_eq!(finish(&registry, &store, job), State::Committed);
+        assert!(store.read(|tx| current(tx, &key, 2)).unwrap());
+    }
+    assert!(candidate(&store, &mut skipped).unwrap().is_none());
 }

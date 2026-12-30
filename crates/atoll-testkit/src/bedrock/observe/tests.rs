@@ -39,10 +39,11 @@ fn teleport_changes_feet_and_facing_but_a_remote_move_does_not() -> Result<()> {
     receive(&mut state, 12, &other)?;
     let mut delta = vec![2, 0, 1];
     delta.extend(12.62f32.to_le_bytes());
-    delta.push(0);
+    delta.extend([0, 0, 0, 1, 192]); // only Y and head yaw changed
     receive(&mut state, 111, &delta)?;
     let actor = &state.entities[&2];
     assert_eq!(actor.name, "Walker");
+    assert_eq!(actor.head_yaw, -90.);
     assert_eq!(actor.position[0], 4.0);
     assert!((actor.position[1] - 11.0).abs() < 0.00001);
     assert_eq!(state.position, local);
@@ -177,6 +178,11 @@ fn sidebar_removal_is_scoped_and_form_json_is_preserved() -> Result<()> {
     };
     assert_eq!(form.id, 7);
     assert_eq!(form.content["buttons"][0]["text"], "Play");
+    assert!(matches!(
+        receive(&mut state, 310, &[])?,
+        Some(Event::FormsClosed)
+    ));
+    assert!(state.form.is_none());
     Ok(())
 }
 

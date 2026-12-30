@@ -127,6 +127,14 @@ pub(super) fn drop_for(item: &Value) -> Value {
 #[component]
 pub(super) fn Drops(form: Form) -> Element {
     let rows = at(&form, "/drops");
+    picker::use_names(
+        &form,
+        rows.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|row| row["item"].as_str().map(str::to_owned))
+            .collect(),
+    );
     let names = rows
         .as_array()
         .into_iter()

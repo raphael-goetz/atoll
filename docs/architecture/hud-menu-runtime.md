@@ -415,20 +415,20 @@ entry that cannot be shown is logged and left out, and the server starts with
 the rest. The engine part is `crates/atoll-pumpkin/src/figures.rs`, the content
 part `crates/atoll-server/src/menus/cast.rs`.
 
-- **NPC.** The client's own player-like display entity (`mannequin`), with a
-  nameplate in the viewer's language. The skin is an image in the release's
-  pack. The server sends neither a name nor an account ID for it, so the client
-  asks no account service. A viewer whose pack is not loaded sees the default
-  look, and the skin as soon as the pack is there.
-- **Hologram.** A text display. Each viewer gets the lines in their language.
-  With `on_click` an interaction entity covers the text. Its size is estimated
-  from the widest translation. A [destination sign](../development/kraken-interactions.md#hologram)
+- **NPC.** Java shows a mannequin with a texture from the pack. Bedrock shows
+  a player actor with a temporary list entry for its skin. Both use the same
+  64 × 64 image and arm style. No account lookup is needed. A visitor without
+  the pack sees the default look. Head turns are calculated per viewer.
+- **Hologram.** Java shows a text display with a separate interaction entity
+  for `on_click`. Bedrock shows the nameplate of an invisible stationary
+  actor that also receives the click. Both use the same box, sized from
+  the widest translation. A [destination sign](../development/kraken-interactions.md#hologram)
   gets the player count for the group named by its published route.
 - **Text.** Names, lines and dialogues take the same [bindings](#bound-text) as
   menus. The server looks once a second and sends only what changed.
-- **Dialogue.** The client's dialog screen, with a button for each reply. A
-  button answers with an ID that is random for each screen, never with a
-  command. The server takes one answer to the screen it sent last. The screen
+- **Dialogue.** Java buttons send a random screen token and a choice. Bedrock
+  buttons send a connection's form ID and a choice. The server takes one
+  answer to the screen it sent last on that visit. The screen
   closes when the NPC goes out of view or is withdrawn. A node without replies
   shows only the button to close it.
 

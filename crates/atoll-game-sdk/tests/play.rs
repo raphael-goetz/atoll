@@ -82,6 +82,14 @@ fn prepare(ctx: &Ctx) -> Result<(), HostError> {
     ctx.sound(None, bell)?;
     ctx.stop_sound(Some(right), None, Some(Category::Block))?;
     ctx.hold(right, false)?;
+    ctx.leap(
+        left,
+        Vec3 {
+            x: 0.,
+            y: 1.,
+            z: 0.,
+        },
+    )?;
     ctx.push(
         left,
         Vec3 {
@@ -152,10 +160,11 @@ fn a_round_uses_the_health_snapshot_and_keeps_each_viewer_distinct() -> Result<(
             Action::Sound(None, bell),
             Action::StopSound(Some(8), None, Some(Category::Block)),
             Action::Hold(8, false),
+            Action::Leap(3, jump),
             Action::Push(3, push),
         ] if *gate == GATE && *end == GATE && *home == HOME && card.text == "Go"
             && hp.current == 13.0 && hp.maximum == 20.0 && *amount == 4.0
-            && push.x == 1.0 && push.y == 0.2 && push.z == 0.0
+            && jump.y == 1. && push.x == 1.0 && push.y == 0.2 && push.z == 0.0
             && bar.color == BarColor::Purple && bar.progress == 0.75
             && dust.start == HOME && dust.end == Some(GATE) && dust.count == 9
             && bell.at == Some(GATE) && bell.channel == Category::Block

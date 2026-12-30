@@ -1,5 +1,7 @@
 //! A work plan contains spatial addresses and frozen inputs. Each replayable
 //! batch stages only small cache records. Large products live in the blob pool.
+mod photographs;
+use photographs::{Extent, Photographs};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Mutex,
@@ -37,6 +39,7 @@ static RESOURCES: Mutex<Option<(BlobId, Resources)>> = Mutex::new(None);
 pub(super) fn digest(value: &impl Serialize) -> Result<BlobId> {
     Ok(BlobId::digest(&serde_json::to_vec(&(
         RENDERER_VERSION,
+        atoll_world::GAME_VERSION,
         value,
     ))?))
 }
@@ -47,10 +50,12 @@ pub(super) struct Built {
     pub core: BlobId,
     pub samples: BlobId,
     pub messages: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extent: Option<Extent>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-struct Stamp {
+pub(super) struct Stamp {
     blob: BlobId,
     codec: u8,
     native: bool,
@@ -58,7 +63,7 @@ struct Stamp {
 
 type Inventory = BTreeMap<ChangedChunk, Stamp>;
 
-fn inventory(maps: &MapStore, manifest: &Manifest) -> Result<Inventory> {
+pub(super) fn inventory(maps: &MapStore, manifest: &Manifest) -> Result<Inventory> {
     let mut chunks = BTreeMap::new();
     for &id in manifest.regions.values() {
         let region = maps.index(id)?;
@@ -100,7 +105,7 @@ fn inventory(maps: &MapStore, manifest: &Manifest) -> Result<Inventory> {
     Ok(chunks)
 }
 
-fn anchor(p: &Placement) -> TileId {
+pub(super) fn anchor(p: &Placement) -> TileId {
     let [x, _, z] = p.position.xyz;
     TileId {
         level: 0,
@@ -201,6 +206,8 @@ struct Cursor {
     done: usize,
     pages: Vec<BlobId>,
     thumbnail_parts: Vec<BlobId>,
+    #[serde(default)]
+    pictures: Photographs,
 }
 
 // Immutable pages make progress replayable without retaining a permanent
@@ -233,7 +240,7 @@ impl Cursor {
     }
 }
 
-fn budget(config: &RenderConfig, manifest: &Manifest) -> Result<()> {
+pub(super) fn budget(config: &RenderConfig, manifest: &Manifest) -> Result<()> {
     if !(3..=16).contains(&config.levels) || !(6..=wire::MAX_QUADS).contains(&config.max_quads) {
         return Err(Error::Budget);
     }
@@ -297,7 +304,7 @@ impl Batch<'_> {
                     .stamp(&tile.dimension, 2 * tile.x + dx, 2 * tile.z + dz);
                 if x && z {
                     own.push(stamp);
-                } else if x || z {
+                } else {
                     apron.push(stamp);
                 }
             }
@@ -373,6 +380,7 @@ impl Batch<'_> {
             core: key,
             samples,
             messages: product.messages.into_iter().collect(),
+            extent: self.plan.client.and_then(|_| Extent::of(&product.detail)),
         };
         Ok((lookup, built))
     }
@@ -405,6 +413,21 @@ impl Batch<'_> {
         Ok((lookup, surface::build(self.store.blobs(), tile, &inputs)?))
     }
 
+    fn resources<'a>(
+        &self,
+        pool: &'a mut Option<(BlobId, Resources)>,
+        binding: BlobId,
+    ) -> Result<&'a mut Resources> {
+        if pool.as_ref().map(|(id, _)| *id) != Some(binding) {
+            *pool = None;
+            *pool = Some((
+                binding,
+                read_pack(self.store, self.manifest, self.plan.client)?,
+            ));
+        }
+        Ok(&mut pool.as_mut().ok_or(Error::Format)?.1)
+    }
+
     fn run(&self, cursor: &mut Cursor, pool: &mut Option<(BlobId, Resources)>) -> Result<()> {
         let start = Instant::now();
         let level = self.plan.tasks[cursor.done].level;
@@ -415,13 +438,7 @@ impl Batch<'_> {
         ))?;
         let mut placements: BTreeMap<TileId, BTreeMap<String, Placement>> = BTreeMap::new();
         if level == 0 {
-            if pool.as_ref().map(|(id, _)| *id) != Some(binding) {
-                *pool = None;
-                *pool = Some((
-                    binding,
-                    read_pack(self.store, self.manifest, self.plan.client)?,
-                ));
-            }
+            self.resources(pool, binding)?;
             for (id, p) in MapStore::new(self.store.clone())
                 .metadata(self.plan.revision)?
                 .placements
@@ -472,7 +489,16 @@ impl Batch<'_> {
             }
             Ok(())
         })?;
+        if level == 0
+            && self.plan.client.is_some()
+            && let Some(dim) = self.plan.picture_dimension()
+        {
+            for (_, tile) in &completed {
+                cursor.pictures.include(tile, dim);
+            }
+        }
         if level > 0
+            && self.plan.client.is_none()
             && let Some(part) =
                 surface::project_batch(self.store.blobs(), &self.plan.tasks, &completed)?
         {
@@ -483,6 +509,12 @@ impl Batch<'_> {
 
     fn finish(&self, cursor: &Cursor) -> Result<BlobId> {
         let mut diagnostics = Vec::new();
+        if cursor.pictures.omitted {
+            diagnostics.push(Diagnostic {
+                tile: None,
+                message: "Some textures did not fit in the 3D view. These blocks use their average color.".into(),
+            });
+        }
         if self.plan.client.is_none() {
             diagnostics.push(Diagnostic {
                 tile: None,
@@ -519,8 +551,10 @@ impl Batch<'_> {
                 message: "Diagnostic limit reached".into(),
             });
         }
-        let [thumbnail, isometric] =
-            surface::thumbnails(self.store.blobs(), &cursor.thumbnail_parts)?;
+        let [thumbnail, isometric] = match cursor.pictures.images() {
+            Some(images) => images,
+            None => surface::thumbnails(self.store.blobs(), &cursor.thumbnail_parts)?,
+        };
         let report = RenderReport {
             revision: self.plan.revision,
             renderer: RENDERER_VERSION,
@@ -528,6 +562,7 @@ impl Batch<'_> {
             diagnostics,
             thumbnail,
             isometric: Some(isometric),
+            atlas: cursor.pictures.atlas(),
             changed_chunks: self.plan.changed.clone(),
         };
         Ok(self.store.blobs().put(&serde_json::to_vec(&report)?)?)
@@ -565,6 +600,7 @@ pub fn render_step(
             done: 0,
             pages: Vec::new(),
             thumbnail_parts: Vec::new(),
+            pictures: Photographs::default(),
         };
         return Ok((blobs.put(&serde_json::to_vec(&cursor)?)?, 1));
     };
@@ -581,6 +617,9 @@ pub fn render_step(
         manifest: &manifest,
     };
     if cursor.done == plan.tasks.len() {
+        if batch.photograph(&mut cursor, &mut pool)? {
+            return Ok((blobs.put(&serde_json::to_vec(&cursor)?)?, 99));
+        }
         *pool = None;
         return Ok((batch.finish(&cursor)?, 100));
     }

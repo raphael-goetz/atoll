@@ -1,60 +1,29 @@
-//! The release and vanilla props live together here. Kit IDs are permanent
-//! content identities, while sounds and HUDs use their namespaced keys.
+//! Each published item has one vanilla stand-in, including the eight powers
+//! in choice order. The figure's extra pair of eyes needs a pack.
 
-pub(super) const SCOREBOARD: [&str; 5] = ["keys", "locks", "escapes", "kills", "deaths"];
-
-pub(super) const KEY: [&str; 4] = [
-    "minecraft:red_dye",
-    "minecraft:blue_dye",
-    "minecraft:yellow_dye",
-    "minecraft:green_dye",
-];
-pub(super) const SWORD: &str = "minecraft:iron_sword";
-pub(super) const WEAPON: [&str; 3] = [SWORD, "minecraft:iron_axe", "minecraft:iron_hoe"];
-pub(super) const BOW: &str = "minecraft:bow";
-pub(super) const ARROW: &str = "minecraft:arrow";
-pub(super) const KNOCK: &str = "minecraft:bone";
-// Distinct from the gifts in these slots, even without the pack.
-pub(super) const WISH_ITEMS: [(&str, &str); 2] = [
-    ("minecraft:ghast_tear", "ghost_house:haunt"),
-    ("minecraft:gold_nugget", "ghost_house:be_haunted"),
-];
-pub(super) const KIND_ITEMS: [&str; 6] = [
-    "minecraft:feather",
-    "minecraft:gray_dye",
-    "minecraft:echo_shard",
-    "minecraft:gold_nugget",
-    "minecraft:ghast_tear",
-    "minecraft:string",
-];
-pub(super) const GHOST_ITEMS: [&str; 4] = [
-    "minecraft:amethyst_shard",
-    "minecraft:prismarine_crystals",
-    "minecraft:blaze_powder",
-    "minecraft:phantom_membrane",
-];
-
+pub(super) const KEY: &str = "minecraft:tripwire_hook";
+pub(super) const SICKLE: &str = "minecraft:iron_hoe";
+pub(super) const CANDLESTICK: &str = "minecraft:iron_sword";
+pub(super) const SKULL: &str = "minecraft:skeleton_skull";
 pub(super) const HEAD: &str = "ghost_house:ghost";
 pub(super) const EYES: &str = "ghost_house:eyes";
-pub(super) const SKULL: &str = "minecraft:skeleton_skull";
-pub(super) const ITEMS: [(&str, &str); 17] = [
-    (KEY[0], "ghost_house:key_red"),
-    (KEY[1], "ghost_house:key_blue"),
-    (KEY[2], "ghost_house:key_yellow"),
-    (KEY[3], "ghost_house:key_green"),
-    (WEAPON[0], "ghost_house:poker"),
-    (WEAPON[1], "ghost_house:axe"),
-    (WEAPON[2], "ghost_house:sickle"),
-    (KIND_ITEMS[0], "ghost_house:runner"),
-    (KIND_ITEMS[1], "ghost_house:shade"),
-    (KIND_ITEMS[2], "ghost_house:medium"),
-    (KIND_ITEMS[3], "ghost_house:locksmith"),
-    (KIND_ITEMS[4], "ghost_house:medic"),
-    (KIND_ITEMS[5], "ghost_house:trapper"),
-    (GHOST_ITEMS[0], "ghost_house:shriek"),
-    (GHOST_ITEMS[1], "ghost_house:soul_sight"),
-    (GHOST_ITEMS[2], "ghost_house:frenzy"),
-    (GHOST_ITEMS[3], "ghost_house:phantom_step"),
+
+pub(super) const POWERS: [(&str, &str); 8] = [
+    ("minecraft:sugar", "ghost_house:sprint"),
+    ("minecraft:feather", "ghost_house:leap"),
+    ("minecraft:gray_dye", "ghost_house:vanish"),
+    ("minecraft:gunpowder", "ghost_house:smoke"),
+    ("minecraft:prismarine_shard", "ghost_house:dash"),
+    ("minecraft:blaze_powder", "ghost_house:rush"),
+    ("minecraft:phantom_membrane", "ghost_house:mist"),
+    ("minecraft:echo_shard", "ghost_house:shriek"),
+];
+
+pub(super) const ITEMS: [(&str, &str); 4] = [
+    (SKULL, HEAD),
+    (KEY, "ghost_house:key"),
+    (SICKLE, "ghost_house:sickle"),
+    (CANDLESTICK, "ghost_house:candlestick"),
 ];
 
 pub(super) const SHRIEK: &str = "minecraft:block.sculk_shrieker.shriek";

@@ -3,8 +3,10 @@
 
 use std::{error::Error, num::NonZero, time::Duration};
 
+mod collision;
 mod condition;
 mod items;
+mod round_blocks;
 mod view;
 use atoll_wire::hud::HudPacket;
 use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
@@ -299,20 +301,57 @@ fn ordinary_clicks_and_reservations_keep_capture_order_when_they_fit() {
             click(player),
             MatchInput::Hit {
                 player,
-                attacker: None,
+                attacker: Some(bystander),
                 damage: 21.
             },
             MatchInput::Down {
                 player,
-                attacker: None
+                attacker: Some(bystander)
             },
             click(player),
         ]
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn departure_keeps_damage_on_the_old_connection_but_discards_clicks() -> Result {
+    let f = Fixture::new().await?;
+    let victim = f.bot(4.)?;
+    let source = f.bot(5.)?;
+    let player = victim.id();
+    let attacker = Some(source.id());
+    f.apply(PlayerAction::Intercept { enabled: true });
+    f.game.state().inputs.push(MatchInput::BlockUsed {
+        player,
+        pos: [0; 3],
+    });
+    assert!(f.game.hit(&victim.player, Some(&source.player), 25., true));
+    f.game.departed(&f.world, &victim.player);
+    f.game.departed(&f.world, &source.player);
+    // A replacement body can already be in the world's player list.
+    f.game.state().inputs.sessions.insert(player, -1);
+    let (events, sessions, pending) = f.game.capture(&f.world, Some((1, 0)), true);
+    assert!(!pending);
+    assert_eq!(sessions[&player], victim.player.entity_id());
+    assert_eq!(sessions[&source.id()], source.player.entity_id());
+    assert_eq!(
+        events,
+        [
+            MatchInput::Hit {
+                player,
+                attacker,
+                damage: 25.
+            },
+            MatchInput::Down { player, attacker },
+        ]
+    );
+    assert!(f.game.state().inputs.departing.is_empty());
+    assert!(f.game.tick(&f.world, Some((1, 0))).is_empty());
+    Ok(())
+}
+
 #[test]
-fn a_prioritised_down_never_replays_the_victims_old_clicks_or_hits() {
+fn combat_keeps_its_order_and_a_down_discards_the_victims_overtaken_click() {
     let owner = Some((1, 0));
     let mut inputs = Inputs::default();
     inputs.drain(owner);
@@ -334,7 +373,22 @@ fn a_prioritised_down_never_replays_the_victims_old_clicks_or_hits() {
     let mut got = inputs.drain(owner);
     got.extend(inputs.drain(owner));
     assert_eq!(
-        got[0],
+        got[..2],
+        [
+            MatchInput::Hit {
+                player,
+                attacker: Some(other),
+                damage: 1.
+            },
+            MatchInput::Hit {
+                player: other,
+                attacker: Some(player),
+                damage: 2.
+            },
+        ]
+    );
+    assert_eq!(
+        got[2],
         MatchInput::Hit {
             player,
             attacker: Some(other),
@@ -342,15 +396,95 @@ fn a_prioritised_down_never_replays_the_victims_old_clicks_or_hits() {
         }
     );
     assert_eq!(
-        got[1],
+        got[3],
         MatchInput::Down {
             player,
             attacker: Some(other)
         }
     );
-    assert_eq!(&got[2..18], normal.as_slice());
-    assert_eq!(&got[18..], [click(player, 2)]);
+    assert_eq!(&got[4..20], normal.as_slice());
+    assert_eq!(&got[20..], [click(player, 2)]);
     assert!(inputs.shares.is_empty());
+}
+
+#[test]
+fn eight_double_clicks_cannot_delay_a_hit_or_displace_it_from_a_full_queue() {
+    let owner = Some((1, 0));
+    for clicks in [8, BACKLOG / 2] {
+        let mut inputs = Inputs::default();
+        inputs.drain(owner);
+        for i in 0..clicks {
+            let player = Uuid::from_u128(1 + (i % 8) as u128);
+            inputs.push(MatchInput::BlockUsed {
+                player,
+                pos: [0; 3],
+            });
+            inputs.push(MatchInput::ItemUsed {
+                player,
+                item: "minecraft:stick".into(),
+                slot: 1,
+            });
+        }
+        let player = Uuid::from_u128(9);
+        let attacker = Some(Uuid::from_u128(1));
+        inputs.hit(player, attacker, 1., false);
+        inputs.hit(player, None, 2., false);
+        assert!(inputs.ordinary.len() <= BACKLOG);
+        let first = inputs.drain(owner);
+        assert_eq!(first.len(), INPUTS_PER_TICK);
+        assert_eq!(
+            first[..2],
+            [
+                MatchInput::Hit {
+                    player,
+                    attacker,
+                    damage: 1.
+                },
+                MatchInput::Hit {
+                    player,
+                    attacker: None,
+                    damage: 2.
+                },
+            ]
+        );
+        assert!(!inputs.combat_pending());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_full_batch_reports_combat_until_the_last_pair_can_be_delivered() -> Result {
+    let f = Fixture::new().await?;
+    let owner = Some((1, 0));
+    let victim = Uuid::new_v4();
+    {
+        let mut state = f.game.state();
+        for _ in 0..INPUTS_PER_TICK - 1 {
+            state.inputs.hit(Uuid::new_v4(), None, 2., false);
+        }
+        state.inputs.reserve(victim, None, 21.);
+    }
+    let (hits, _, pending) = f.game.capture(&f.world, owner, true);
+    assert_eq!(hits.len(), INPUTS_PER_TICK - 1);
+    assert!(pending);
+    let (none, _, pending) = f.game.capture(&f.world, owner, false);
+    assert!(none.is_empty() && pending);
+    let (pair, _, pending) = f.game.capture(&f.world, owner, true);
+    assert!(!pending);
+    assert_eq!(
+        pair,
+        [
+            MatchInput::Hit {
+                player: victim,
+                attacker: None,
+                damage: 21.
+            },
+            MatchInput::Down {
+                player: victim,
+                attacker: None
+            },
+        ]
+    );
+    Ok(())
 }
 
 #[test]

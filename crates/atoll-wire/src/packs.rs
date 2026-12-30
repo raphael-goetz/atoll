@@ -159,13 +159,26 @@ pub(crate) fn read_response(packet: &[u8], in_play: bool) -> Result<(Uuid, Statu
     Ok((uuid, status))
 }
 
-/// Explain a required pack refusal or application failure in the client's own language.
-pub fn disconnect(declined: bool, in_play: bool) -> Result<Vec<u8>, WireError> {
-    let key = if declined {
+fn disconnect_key(declined: bool) -> &'static str {
+    if declined {
         java::MULTIPLAYER_REQUIREDTEXTUREPROMPT_DISCONNECT
     } else {
         java::MULTIPLAYER_TEXTUREPROMPT_FAILURE_LINE1
-    };
+    }
+}
+
+/// Render the same reason for a Bedrock disconnect, which takes plain text.
+pub fn disconnect_text(declined: bool, language: &str) -> String {
+    use pumpkin_util::translation::{Locale, get_translation};
+    get_translation(
+        &format!("minecraft:{}", disconnect_key(declined)),
+        language.parse().unwrap_or(Locale::EnUs),
+    )
+}
+
+/// Explain a required pack refusal or application failure in the client's own language.
+pub fn disconnect(declined: bool, in_play: bool) -> Result<Vec<u8>, WireError> {
+    let key = disconnect_key(declined);
     #[allow(deprecated)] // The replacement macro requires a direct pumpkin-macros dependency.
     let reason = TextComponent::translate(key, []);
     if in_play {
