@@ -206,8 +206,8 @@ pub(in crate::kraken::editor) fn say(body: &mut Body, path: &str, code: &str, wo
     }
     body.set(path, text);
     let words = format!("{path}/translations");
-    body.touched.insert(child(&words, code));
-    body.touched.insert(format!("{path}/packaged"));
+    body.form.touched.insert(child(&words, code));
+    body.form.touched.insert(format!("{path}/packaged"));
 }
 
 /// Texts below a place that the host refuses: empty ones, and names or
