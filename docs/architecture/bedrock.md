@@ -68,6 +68,14 @@ how the client draws them.
   world point. It checks the Bedrock timing, angles, title and fade, both
   players skipping and cleanup after a mid-scene disconnect.
 
+- **Receive and apply a pack** — [`both_editions_receive_the_same_release_and_require_the_same_choice`,
+  `the_game_port_alone_delivers_the_published_bytes` and
+  `the_opening_world_registers_the_same_release_for_both_players`](../../crates/atoll-testkit/tests/all/proxy/bedrock/resources.rs)
+  check the offer, refusal, ZIP bytes, completed stack and active tables.
+  The bot uses game packets. The test fetches the web URL separately.
+  [`chat_shifted_title_and_menu_use_their_own_published_pictures`](../../crates/atoll-testkit/tests/all/bedrock/screens/pictures.rs)
+  checks use of that release's distinct glyphs and button image after login.
+
 ## Connection plan
 
 The optional listener belongs to the proxy. The usual Bedrock port is 19132
