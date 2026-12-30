@@ -316,6 +316,9 @@ impl Client {
             }
         }
         let packet = self.pending.pop_front().ok_or(ProxyError::Denied)?;
+        if packet.len() > atoll_wire::bedrock::link::MAX_INPUT {
+            return Err(ProxyError::Limit);
+        }
         if world::disconnected(&packet) {
             return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
         }

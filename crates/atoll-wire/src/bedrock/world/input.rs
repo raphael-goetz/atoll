@@ -107,6 +107,9 @@ pub fn command(packet: &[u8]) -> io::Result<Option<&str>> {
 /// Forward only known play input. Login, split-screen, resource packs, cache,
 /// chat, commands and the one-time load acknowledgement belong to the edge.
 pub fn play_input(packet: &[u8]) -> bool {
+    if packet.len() > super::super::link::MAX_INPUT {
+        return false;
+    }
     split(packet).is_ok_and(|(id, _)| {
         matches!(
             id,

@@ -15,7 +15,8 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 pub const MARKER: u8 = 0;
 const MAGIC: [u8; 4] = [MARKER, b'B', b'E', 2];
 const MAX_HEADER: usize = 8 << 20;
-const MAX_INPUT: usize = 256 << 10;
+/// Largest single play input the proxy may forward, including its packet ID.
+pub const MAX_INPUT: usize = 256 << 10;
 const MAX_OUTPUT: usize = 8 << 20;
 const TAG: usize = 32;
 type Signer = Hmac<Sha256>;

@@ -271,6 +271,9 @@ fn an_authenticated_link_only_carries_play_input() -> io::Result<()> {
         assert!(!play_input(&bytes));
     }
     assert!(play_input(&request_radius(2)?));
+    let mut oversized = request_radius(2)?;
+    oversized.resize(crate::bedrock::link::MAX_INPUT + 1, 0);
+    assert!(!play_input(&oversized));
     assert!(play_input(&dimension_ack(42)?));
     assert!(play_input(&keep_alive(7)?));
     let mut request = vec![SCommandRequest::PACKET_ID as u8];
