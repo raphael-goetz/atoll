@@ -156,7 +156,7 @@ once more. To take the pages offline, use **Settings → Pages** and set
    the host added no other scripts. Turn scripts off and confirm the text,
    pictures and links still work.
 7. Open the browser’s developer tools and check that the site has set no cookie.
-   Check there too that the response has the headers from `_headers`.
+   If your host reads `_headers`, check there too that the response has them.
 8. Try a narrow screen, keyboard navigation and reduced motion. Check that
    the source link opens the public repository.
 
