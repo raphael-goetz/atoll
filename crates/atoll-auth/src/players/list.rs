@@ -361,10 +361,9 @@ fn page(
         });
     }
     let prefix = input.prefix.unwrap_or_default().to_ascii_lowercase();
-    if prefix.len() > 16
-        || !prefix
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || c == b'_')
+    if !prefix.is_empty()
+        && !atoll_types::access::is_player_name(&prefix)
+        && !super::marked_name(&prefix, true)
     {
         return Err(invalid("Enter the beginning of a Minecraft name."));
     }
