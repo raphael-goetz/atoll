@@ -85768,7 +85768,7 @@
                 "type": "null"
               }
             ],
-            "description": "Omit to inspect every role."
+            "description": "Omit to inspect every role. Otherwise each role shows the rights that\nit gives there."
           }
         },
         "title": "ListRoles",
@@ -124844,7 +124844,7 @@
     },
     "/v1/operations/moderation.staff.candidates": {
       "post": {
-        "description": "List other moderators for the limits form in this network",
+        "description": "List other staff who can issue sanctions in this network, to set their limits",
         "operationId": "moderation.staff.candidates",
         "parameters": [
           {
@@ -124917,7 +124917,7 @@
             "session": []
           }
         ],
-        "summary": "List other moderators for the limits form in this network",
+        "summary": "List other staff who can issue sanctions in this network, to set their limits",
         "x-capability": "moderation.staff",
         "x-idempotent": true,
         "x-risk": "read",
