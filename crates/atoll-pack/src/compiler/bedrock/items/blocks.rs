@@ -1,28 +1,12 @@
 use std::collections::btree_map::Entry;
 
+pub use atoll_content::block_state_token;
 use atoll_content::{Block, BlockRotation, CollisionClass};
-use atoll_store::BlobId;
 
 use super::{
     BTreeMap, BlockDefinition, Builder, ContentId, Diagnostic, Renderer, Value, java, json,
 };
 use crate::compiler::bedrock::media::{decode_rgba, encode_rgba};
-
-/// Encode an authored property name or value without injecting it into Molang.
-/// Prefix the result with `atoll:` for names only. The reserved escape prefix
-/// prevents a literal name from impersonating an encoded one.
-pub fn block_state_token(value: &str) -> String {
-    if (1..=64).contains(&value.len())
-        && !value.starts_with("z_")
-        && value
-            .bytes()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
-    {
-        value.to_owned()
-    } else {
-        format!("z_{}", &BlobId::digest(value.as_bytes()).to_string()[..32])
-    }
-}
 
 fn appearance_components(geometry: &str, texture: &str, rotation: BlockRotation) -> Value {
     // Java turns a north-facing block to the east with +90 degrees.
