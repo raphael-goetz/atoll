@@ -15896,7 +15896,7 @@
                 "type": "string"
               },
               "scenario": {
-                "description": "Digest of the bot script or the versioned inputs to a saved map's route.",
+                "description": "Digest of the bot script, including the world, rules and seed for a Ghost House template walk.",
                 "type": "string"
               },
               "seed": {
@@ -17293,7 +17293,7 @@
                 "type": "string"
               },
               "scenario": {
-                "description": "Digest of the bot script or the versioned inputs to a saved map's route.",
+                "description": "Digest of the bot script, including the world, rules and seed for a Ghost House template walk.",
                 "type": "string"
               },
               "seed": {
