@@ -10,9 +10,17 @@ pub(crate) const CSS: &str = r#"
 .site .ui-section-content { gap:56px }
 .site :where(section,#load,#main,#status) { scroll-margin-block-start:var(--layout-bar) }
 .site .voyage>.ui-section { scroll-margin-block-start:calc(var(--layout-bar) + 32px - var(--section-space)) }
+/* From page to page the content fades shortly. The bar is the same on all of
+   them and stays. */
+html { scrollbar-gutter:stable }
 @media (prefers-reduced-motion:no-preference) {
+  @view-transition { navigation:auto }
   html:has(a:focus) { scroll-behavior:smooth }
 }
+::view-transition { pointer-events:none }
+::view-transition-group(*) { animation-duration:.14s }
+::view-transition-old(site-bar) { display:none }
+::view-transition-group(site-bar),::view-transition-new(site-bar) { animation:none }
 .site .ui-skip:focus { position:fixed; z-index:12; left:12px; top:12px; padding:12px; background:var(--canvas) }
 .site :where(h1,h2,h3,.ui-footer-heading,.ui-stats-band dd) { font:400 3.125rem/1 var(--font-display); color:var(--text); text-wrap:balance }
 .site h1 { font-size:5rem; line-height:.9 }
@@ -52,7 +60,7 @@ pub(crate) const CSS: &str = r#"
 /* Keep navigation centred independently of button width. The bar has the same
    width on every page, wherever the content below begins. */
 .brand { display:flex; gap:8px; align-items:center; width:fit-content; color:var(--text) }
-.topbar { position:sticky; top:0; z-index:10; background:var(--canvas); container-type:inline-size; container-type:inline-size scroll-state }
+.topbar { view-transition-name:site-bar; position:sticky; top:0; z-index:10; background:var(--canvas); container-type:inline-size; container-type:inline-size scroll-state }
 @container scroll-state(stuck:top) {
   .topbar .wide::after { content:""; position:absolute; inset:auto 0 0; border-bottom:1px solid var(--border) }
 }

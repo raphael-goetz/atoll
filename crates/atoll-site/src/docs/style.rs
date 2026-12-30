@@ -129,15 +129,13 @@ pub(super) const CSS: &str = r#"
 .found-text { font-size:.875rem; color:var(--edge-strong) }
 .found mark { background:var(--tag-yellow); color:var(--on-tag-yellow) }
 
-/* Going to another page exchanges the content only. The header and the list
-   of all pages show their new state at once, without a fade of their own. */
-.topbar { view-transition-name:site-bar }
+/* From one docs page to another the list of all pages shows its new state at
+   once, without a fade of its own. Next to a page without it, it fades too. */
 @media (width >= 1024px) { .doc-side { view-transition-name:page-list } }
-::view-transition { pointer-events:none }
-::view-transition-old(root),::view-transition-new(root) { animation-duration:.14s }
-::view-transition-old(site-bar),::view-transition-old(page-list) { display:none }
-::view-transition-group(site-bar),::view-transition-new(site-bar),
+::view-transition-old(page-list) { display:none }
 ::view-transition-group(page-list),::view-transition-new(page-list) { animation:none }
+::view-transition-old(page-list):only-child { display:block; animation:content-in .14s reverse both }
+::view-transition-new(page-list):only-child { animation:content-in .14s both }
 [data-fade] :is(main>*,.doc-toc) { animation:content-in .14s }
 @keyframes content-in { from { opacity:0 } }
 

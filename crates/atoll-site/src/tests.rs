@@ -734,8 +734,32 @@ fn every_page_has_the_same_bar() -> Result<()> {
     assert_eq!(bars.len(), 1);
     // It has one width too, and the sheet of the docs does not change it.
     let docs = std::str::from_utf8(&files["docs/docs.css"])?;
-    assert!(!docs.contains(".topbar .wide") && !docs.contains(".brand"));
+    assert!(!docs.contains("topbar") && !docs.contains(".brand"));
     assert!(std::str::from_utf8(&files["site.css"])?.contains(".site .topbar .wide{inline-size:"));
+    Ok(())
+}
+
+/// Both ends of a transition need the rule. All pages share the sheet with it.
+#[test]
+fn the_content_fades_from_page_to_page_and_the_bar_stays() -> Result<()> {
+    let files = export::build(root(), None, Vec::new())?;
+    for (name, bytes) in files.iter().filter(|(name, _)| name.ends_with(".html")) {
+        assert!(std::str::from_utf8(bytes)?.contains("site.css\""), "{name}");
+    }
+    let css = std::str::from_utf8(&files["site.css"])?;
+    let docs = std::str::from_utf8(&files["docs/docs.css"])?;
+    // Browsers skip it for people who asked for less motion.
+    assert!(css.contains(
+        "@media (prefers-reduced-motion:no-preference){\n@view-transition{navigation:auto}"
+    ));
+    assert_eq!(css.matches("navigation:auto").count(), 1);
+    assert!(!docs.contains("@view-transition"));
+    assert_eq!(css.matches("view-transition-name:").count(), 1);
+    assert!(css.contains(".topbar{view-transition-name:site-bar;"));
+    assert!(css.contains(
+        "::view-transition-group(site-bar),::view-transition-new(site-bar){animation:none}"
+    ));
+    assert!(!docs.contains("site-bar"));
     Ok(())
 }
 
