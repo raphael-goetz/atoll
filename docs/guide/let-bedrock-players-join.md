@@ -62,6 +62,22 @@ contact staff. The live **Players** list shows the edition beside each
 player's location. [Bedrock support](../architecture/bedrock.md) lists
 the features covered by tests.
 
+## Play together
+
+Friends can form a party across editions. Use `/friend request <name>`
+and have the other player answer with `/friend accept <name>`. Remember
+the name mark when inviting a Bedrock player.
+
+1. The leader uses `/party create` and then `/party invite <name>`.
+2. The invited player types `/party accept` followed by a space. Choose
+   the code from the Bedrock suggestions or copy it from the invitation.
+3. Check `/party list` to see who is leading. Use `/party chat <message>`
+   to talk to the group.
+
+When the leader moves between lobbies or games waiting to start, friends
+can follow automatically if there is space and their settings allow it.
+Players already in a queue, watching a game or playing a round stay put.
+
 ## If joining stops
 
 Look under **Bedrock** for the most recent failed attempts. Studio keeps

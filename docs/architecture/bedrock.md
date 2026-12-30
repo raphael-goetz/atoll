@@ -124,10 +124,17 @@ A local Xbox sender's verified ID accompanies the display. Java senders
 and messages relayed from another proxy have no Xbox ID attached.
 
 Minecraft receives a command list after the seat is established. Player
-arguments use the client's visible targets. Social actions and reachable
-game names use dynamic choices. The proxy still checks each submitted
-command. The live directory reports the edition and counts before
+arguments use the client's visible targets. Social actions, pending party
+invitations and reachable game names use dynamic choices. Only the recipient
+gets suggestions for an invitation. The proxy checks each command against the
+current session. The live directory reports the edition and counts before
 pagination. Visit history does not retain edition.
+
+The [mixed party scenario](../../crates/atoll-testkit/tests/all/proxy/bedrock/party.rs)
+requests one move per leg, for the current leader. The other player follows
+through the existing [social policy](../../crates/atoll-proxy/README.md#player-social-commands).
+It checks both players' identities, new sessions, seats and movement in the
+waiting game and after a change of leader on the way home.
 
 ## Joining a game server
 
