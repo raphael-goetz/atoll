@@ -201,12 +201,16 @@ fn png(color: [u8; 4], cutout: bool) -> Result<Vec<u8>> {
 }
 
 fn pack(store: &Store, color: [u8; 4]) -> Result<CompiledPack> {
+    pack_with_solid(store, png(color, false)?)
+}
+
+fn pack_with_solid(store: &Store, solid: Vec<u8>) -> Result<CompiledPack> {
     let mut overlay = Overlay::default();
     let faces = ["up", "down", "north", "south", "west", "east"]
         .map(|side| (side, json!({"texture":"#image","cullface":side})));
     let faces = BTreeMap::from(faces);
     for (name, pixels) in [
-        ("solid", png(color, false)?),
+        ("solid", solid),
         ("mask", png([74, 166, 29, 255], true)?),
         ("glass", png([3, 186, 233, 128], false)?),
     ] {
@@ -488,6 +492,74 @@ fn corrupt_unsupported_absent_and_air_are_distinct_through_the_pyramid() -> Resu
     Ok(())
 }
 
+fn client_archive(pack: CompiledPack) -> Result<Vec<u8>> {
+    let mut jar = zip::ZipWriter::new_append(std::io::Cursor::new(pack.zip))?;
+    for (name, value) in [
+        ("version.json", json!({"id": atoll_world::GAME_VERSION})),
+        (
+            "assets/minecraft/blockstates/stone.json",
+            json!({"variants":{"":{"model":"block/stone"}}}),
+        ),
+        (
+            "assets/minecraft/models/block/stone.json",
+            json!({"textures":{"all":"block/stone"}}),
+        ),
+    ] {
+        jar.start_file(name, zip::write::SimpleFileOptions::DEFAULT)?;
+        serde_json::to_writer(&mut jar, &value)?;
+    }
+    jar.start_file(
+        "assets/minecraft/textures/block/stone.png",
+        zip::write::SimpleFileOptions::DEFAULT,
+    )?;
+    jar.write_all(&png([117, 119, 123, 255], false)?)?;
+    Ok(jar.finish()?.into_inner())
+}
+
+#[test]
+fn picture_atlas_leaves_out_a_large_sprite_without_losing_the_cards() -> Result {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let mut large = Vec::new();
+    let mut encoder = png::Encoder::new(&mut large, 256, 256);
+    encoder.set_color(png::ColorType::Rgba);
+    let mut writer = encoder.write_header()?;
+    writer.write_image_data(&COLOR.repeat(256 * 256))?;
+    writer.finish()?;
+    let pack = pack_with_solid(&store, large)?;
+    let base = stage(&store, &[(0, &[(4, SOLID)])], &pack, None)?;
+    let revision = MapStore::new(store.clone())
+        .stage_dependencies(base, Dependencies::default())?
+        .id();
+    let path = dir.path().join("client.jar");
+    fs::write(&path, client_archive(pack)?)?;
+    let report = render(
+        &store,
+        revision,
+        &RenderConfig {
+            vanilla: VanillaSource::Local { path },
+            ..Default::default()
+        },
+    )?;
+    assert!(report.isometric.is_some());
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("average color"))
+    );
+    assert_eq!(
+        store.blobs().get(report.atlas.ok_or("missing atlas")?)?,
+        b"ATMA\x01\0\0\0"
+    );
+    let tile = detail(&store, &report, 0)?;
+    assert_eq!(
+        tile.materials[usize::from(tile.passes[0][0].material)].average,
+        COLOR
+    );
+    Ok(())
+}
+
 #[test]
 fn local_client_pixels_stay_private_and_project_overrides_win() -> Result {
     let dir = tempfile::tempdir()?;
@@ -497,12 +569,26 @@ fn local_client_pixels_stay_private_and_project_overrides_win() -> Result {
     let base = stage(&store, &[(0, &[(4, SOLID)])], &pack(&store, project)?, None)?;
     let client_only = maps.stage_dependencies(base, Dependencies::default())?.id();
     let path = dir.path().join("original-fixture.jar");
-    fs::write(&path, pack(&store, COLOR)?.zip)?;
+    fs::write(&path, client_archive(pack(&store, COLOR)?)?)?;
     let config = RenderConfig {
         vanilla: VanillaSource::Local { path },
         ..Default::default()
     };
-    let private = detail(&store, &render(&store, client_only, &config)?, 0)?;
+    let report = render(&store, client_only, &config)?;
+    for image in [report.thumbnail, report.isometric.ok_or("missing angle")?] {
+        let png = store.blobs().get(image)?;
+        let rgba = image::load_from_memory(&png)?.into_rgba8();
+        assert_eq!(rgba.dimensions(), (512, 512));
+        assert!(rgba.pixels().any(|p| p[3] == 0));
+        assert!(
+            rgba.pixels()
+                .any(|p| p[2] > p[0] && p[0] > p[1] && p[3] == 255)
+        );
+    }
+    let cached = render(&store, client_only, &config)?;
+    assert_eq!(cached.thumbnail, report.thumbnail);
+    assert_eq!(cached.isometric, report.isometric);
+    let private = detail(&store, &report, 0)?;
     let sprite = &private.materials[usize::from(private.passes[0][0].material)];
     assert_eq!(
         sprite.vanilla_path.as_deref(),
@@ -510,7 +596,28 @@ fn local_client_pixels_stay_private_and_project_overrides_win() -> Result {
     );
     assert_eq!(sprite.rect, [0; 4]);
     assert!(!private.atlas.as_chunks::<4>().0.contains(&COLOR));
-    let overridden = detail(&store, &render(&store, base, &config)?, 0)?;
+    let atlas = store
+        .blobs()
+        .get(report.atlas.ok_or("missing private atlas")?)?;
+    // All six faces share one 2x2 sprite. Neither of the other two sprites
+    // present in this client should appear in the report.
+    assert_eq!(&atlas[..8], b"ATMA\x01\0\x01\0");
+    assert_eq!(&atlas[8..72], sprite.id.to_string().as_bytes());
+    assert_eq!(&atlas[72..76], &[2, 0, 2, 0]);
+    assert_eq!(&atlas[76..], &COLOR.repeat(4));
+    let replaced = render(&store, base, &config)?;
+    assert_eq!(
+        store
+            .blobs()
+            .get(replaced.atlas.ok_or("missing empty atlas")?)?,
+        b"ATMA\x01\0\0\0"
+    );
+    assert!(
+        render(&store, base, &RenderConfig::default())?
+            .atlas
+            .is_none()
+    );
+    let overridden = detail(&store, &replaced, 0)?;
     let sprite = &overridden.materials[usize::from(overridden.passes[0][0].material)];
     assert!(sprite.vanilla_path.is_none());
     assert!(overridden.atlas.as_chunks::<4>().0.contains(&project));
@@ -774,7 +881,13 @@ fn render_local_corpus() -> Result {
     for root in env::split_paths(&paths) {
         let dir = tempfile::tempdir()?;
         let store = Store::open(dir.path())?;
-        let revision = MapStore::new(store.clone()).stage_directory(&root)?.id();
+        let maps = MapStore::new(store.clone());
+        let revision = if root.is_dir() {
+            maps.stage_directory(&root)?
+        } else {
+            maps.stage_zip(fs::File::open(&root)?)?
+        }
+        .id();
         let start = Instant::now();
         let report = render(&store, revision, &config)?;
         let elapsed = start.elapsed();
@@ -788,6 +901,17 @@ fn render_local_corpus() -> Result {
             target.join("thumbnail.png"),
             store.blobs().get(report.thumbnail)?,
         )?;
+        fs::write(
+            target.join("isometric.png"),
+            store
+                .blobs()
+                .get(report.isometric.ok_or("missing angle")?)?,
+        )?;
+        let atlas = store
+            .blobs()
+            .get(report.atlas.ok_or("missing private atlas")?)?;
+        assert_eq!(&atlas[..6], b"ATMA\x01\0");
+        let sprites = u16::from_le_bytes([atlas[6], atlas[7]]);
         let mut details: Vec<_> = report.tiles.iter().filter(|r| r.tile.level == 0).collect();
         details.sort_by_key(|r| std::cmp::Reverse(r.coverage.occupied));
         assert!(!details.is_empty(), "expected at least one detailed tile");
@@ -803,7 +927,8 @@ fn render_local_corpus() -> Result {
             *bytes += reference.bytes;
         }
         println!(
-            "world {worlds}, render {elapsed:.3?}, tiles and bytes per level {levels:?}, {} diagnostics",
+            "world {worlds}, render {elapsed:.3?}, tiles and bytes per level {levels:?}, {sprites} sprites in {} bytes, {} diagnostics",
+            atlas.len(),
             report.diagnostics.len()
         );
         worlds += 1;

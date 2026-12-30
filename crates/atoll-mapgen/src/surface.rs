@@ -120,6 +120,7 @@ pub(crate) fn build(
         core,
         samples: blob,
         messages: Vec::new(),
+        extent: None,
     })
 }
 

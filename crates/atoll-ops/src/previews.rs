@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 mod automatic;
+mod settings;
 pub(crate) use automatic::{SYSTEM, is_automatic};
 
 use crate::{
@@ -57,6 +58,17 @@ impl RenderService {
         static DEFAULT: LazyLock<RenderService> = LazyLock::new(RenderService::default);
         ctx.service::<Self>().unwrap_or(&DEFAULT)
     }
+
+    // Admission, restarted workers and publication all use the same durable
+    // installation setting. No network or filesystem work in this transaction.
+    fn configured(&self, tx: &impl ReadTransaction) -> Result<(u64, RenderConfig), ApiError> {
+        let policy = settings::policy(tx)?;
+        let mut config = self.config.clone();
+        if let Some(source) = policy.source {
+            config.vanilla = source;
+        }
+        Ok((policy.generation, config))
+    }
 }
 
 // One process owns the embedded store. Even if it runs multiple job loops,
@@ -67,6 +79,46 @@ static PERMIT: Mutex<()> = Mutex::new(());
 // builds associated with their exact scope, map and source revision.
 const BUILDS: Table<(String, MapId, BlobId), Vec<BlobId>> = Table::new("ops.map_builds", 1);
 const ROOTS: Table<(), Vec<BlobId>> = Table::new("ops.map_render_roots", 1);
+type Target = (String, MapId, BlobId);
+// The first implementation stored only the setting number. Keep those rows
+// readable, but rebuild them once because their game version is unknown.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum Stamp {
+    Versioned { game: String, generation: u64 },
+    Legacy(u64),
+}
+
+impl Stamp {
+    fn new(generation: u64) -> Self {
+        Self::Versioned {
+            game: atoll_world::GAME_VERSION.into(),
+            generation,
+        }
+    }
+
+    fn generation(&self) -> Option<u64> {
+        match self {
+            Self::Versioned { game, generation } if game == atoll_world::GAME_VERSION => {
+                Some(*generation)
+            }
+            _ => None,
+        }
+    }
+}
+
+const BUILT_WITH: Table<Target, Stamp> = Table::new("ops.map_build_generation", 1);
+
+fn built_with(tx: &impl ReadTransaction, key: &Target) -> atoll_store::Result<Option<u64>> {
+    // Pre-settings palette reports have no stamp at all.
+    Ok(tx
+        .get(BUILT_WITH, key)?
+        .map_or(Some(0), |row| row.value.generation()))
+}
+
+fn current(tx: &impl ReadTransaction, key: &Target, generation: u64) -> atoll_store::Result<bool> {
+    Ok(built_with(tx, key)? == Some(generation))
+}
 
 /// Include this callback among the non-world roots of [MapStore::collect].
 /// Defer collection on conflict while a render can publish staged or reused
@@ -84,6 +136,7 @@ pub fn mark_render_roots(
             let report: RenderReport = serde_json::from_slice(&store.blobs().get(id)?)?;
             live.extend([id, report.thumbnail]);
             live.extend(report.isometric);
+            live.extend(report.atlas);
             live.extend(report.tiles.into_iter().map(|tile| tile.blob));
         }
     }
@@ -113,7 +166,7 @@ impl Operation for Render {
     type Output = JobRef;
     const NAME: &'static str = "map.render";
     const SUMMARY: &'static str = "Render an immutable map revision in the background";
-    const DESCRIPTION: &'static str = "Pin the current branch revision. Poll job.get for progress and tiles.status for the published preview.";
+    const DESCRIPTION: &'static str = "Pin a branch head or a retained revision of this map. Poll job.get for progress and tiles.status for the published preview.";
     const CAPABILITY: &'static str = "maps.write";
     const RISK: Risk = Risk::Write;
     const IDEMPOTENT: bool = false;
@@ -125,6 +178,12 @@ fn unavailable() -> ApiError {
 
 fn missing() -> ApiError {
     ApiError::new(ErrorCode::NotFound, "Map preview not found")
+}
+
+fn pending(state: &str, can_render: bool) -> ApiError {
+    let mut error = missing();
+    error.details = serde_json::json!({"preview": state, "can_render": can_render});
+    error
 }
 
 fn conflict() -> ApiError {
@@ -140,22 +199,43 @@ impl JobOperation for Render {
     ) -> Result<Preview, ApiError> {
         // Check the branch and all affected regions again at publication.
         let store = &ctx.service::<WriteServices>()?.store;
-        let revision = if automatic::requested(ctx) && input.branch == "main" {
-            MapStore::main_head(tx, &ctx.principal.scope, input.map)?
+        let maps = MapStore::new(store.clone());
+        let scope = &ctx.principal.scope;
+        let automatic = automatic::requested(ctx) && input.branch == "main";
+        let head = if automatic {
+            MapStore::main_head(tx, scope, input.map)?
         } else {
-            MapStore::new(store.clone()).authorize_branch(
+            maps.authorize_branch(
                 tx,
-                &ctx.principal.scope,
+                scope,
                 input.map,
                 &input.branch,
                 &ctx.principal.id,
-                MapAction::Edit,
+                MapAction::Read,
             )?
         };
-        if revision != input.revision {
+        // A digest from a different map or a pruned build is never a target.
+        // Bind the plan to whether this was a head, so a moving branch still
+        // invalidates a job that was started against the current revision.
+        let retained = head != input.revision;
+        if retained
+            && tx
+                .get(BUILDS, &(scope.clone(), input.map, input.revision))?
+                .is_none()
+        {
             return Err(conflict());
         }
-        let config = &RenderService::from_context(ctx).config;
+        if !automatic {
+            maps.authorize_map(
+                tx,
+                scope,
+                input.map,
+                &ctx.principal.id,
+                MapAction::Edit,
+                input.revision,
+            )?;
+        }
+        let (generation, config) = RenderService::from_context(ctx).configured(tx)?;
         let warnings = match &config.vanilla {
             VanillaSource::Disabled => {
                 vec!["The server uses a flat-color palette for missing vanilla resources.".into()]
@@ -171,7 +251,11 @@ impl JobOperation for Render {
             _ => Vec::new(),
         };
         Ok(Preview {
-            observed: encode((input.revision, digest(config)?))?,
+            observed: encode((
+                input.revision,
+                retained,
+                digest((atoll_world::GAME_VERSION, generation, &config))?,
+            ))?,
             impact: Impact {
                 resources: vec![input.map.to_string()],
                 changes: encode(input)?,
@@ -214,19 +298,32 @@ impl JobOperation for Render {
         };
         let previous: Option<Checkpoint> =
             serde_json::from_value(value).map_err(|_| unavailable())?;
-        let config = digest(&service.config)?;
+        let key = (ctx.principal.scope.clone(), input.map, input.revision);
+        let (generation, options) = store.read(|tx| {
+            let config = service.configured(tx)?;
+            // Check again advances the attempt number without retiring the
+            // source generation. A job already running can still finish.
+            if automatic::attempt(tx, &key)?.is_none_or(|round| round < config.0) {
+                return Err(conflict().into());
+            }
+            Ok(config)
+        })?;
+        let config = digest((atoll_world::GAME_VERSION, generation, &options))?;
         if previous.as_ref().is_some_and(|p| p.config != config) {
             return Err(conflict());
         }
         let (state, percent) = render_step(
             store,
             input.revision,
-            &service.config,
+            &options,
             previous.as_ref().map(|p| p.state),
         )
         .map_err(|error| match error {
             atoll_mapgen::Error::Budget => {
                 ApiError::new(ErrorCode::RateLimited, "Map render budget exceeded")
+            }
+            atoll_mapgen::Error::Vanilla(reason) => {
+                ApiError::new(ErrorCode::Unavailable, reason.to_string())
             }
             _ => unavailable(),
         })?;
@@ -259,13 +356,32 @@ impl JobOperation for Render {
     ) -> Result<Option<BlobId>, ApiError> {
         let report = serde_json::from_value(ready).map_err(|_| unavailable())?;
         let key = (ctx.principal.scope.clone(), input.map, input.revision);
+        let generation = settings::policy(tx)?.generation;
         let mut builds = tx.get(BUILDS, &key)?.map(|r| r.value).unwrap_or_default();
+        let mut retired = HashSet::new();
+        if !current(tx, &key, generation)? {
+            retired.extend(builds.drain(..));
+        }
         builds.retain(|id| *id != report);
         builds.push(report);
         tx.put(BUILDS, &key, &builds, None)?;
+        tx.put(BUILT_WITH, &key, &Stamp::new(generation), None)?;
         let mut roots = tx.get(ROOTS, &())?.map(|r| r.value).unwrap_or_default();
-        if !roots.contains(&report) {
+        if !retired.is_empty() {
+            // Two maps can share the same report. Only drop the last root.
+            tx.visit(BUILDS, |_, row| {
+                for id in row.value {
+                    retired.remove(&id);
+                }
+                Ok(())
+            })?;
+            roots.retain(|id| !retired.contains(id));
+        }
+        let new_root = !roots.contains(&report);
+        if new_root {
             roots.push(report);
+        }
+        if !retired.is_empty() || new_root {
             tx.put(ROOTS, &(), &roots, None)?;
         }
         Ok(Some(report))
@@ -310,6 +426,11 @@ struct TileInput {
 struct Status {
     #[schemars(with = "String")]
     report: BlobId,
+    /// While enabling real blocks, the palette stays available until publication.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    refresh: Option<&'static str>,
+    /// Whether this caller may request a new picture of this revision.
+    can_render: bool,
     #[serde(flatten)]
     data: RenderReport,
 }
@@ -342,35 +463,86 @@ fn artifact(
 async fn read<T: Send + 'static>(
     ctx: &Context,
     selection: Selection,
+    check_edit: bool,
     consume: impl FnOnce(&Store, Status) -> Result<T, ApiError> + Send + 'static,
 ) -> Result<T, ApiError> {
     let store = ctx.service::<WriteServices>()?.store.clone();
     let scope = ctx.principal.scope.clone();
     let actor = ctx.principal.id.clone();
+    let editor = check_edit && ctx.principal.allows(Render::CAPABILITY);
+    let staff =
+        ctx.principal.kind() == crate::PrincipalKind::Staff && ctx.agent_surface().is_none();
     tokio::task::spawn_blocking(move || {
         let key = (scope, selection.map, selection.revision);
-        let builds = store.read(|tx| {
+        let maps = MapStore::new(store.clone());
+        let (builds, real, refresh, can_render) = store.read(|tx| {
             let builds = tx.get(BUILDS, &key)?;
-            if builds.is_none()
-                && (selection.report.is_some()
-                    || MapStore::main_head(tx, &key.0, selection.map).ok()
-                        != Some(selection.revision))
-            {
-                return Err(missing().into());
+            if builds.is_none() {
+                if selection.report.is_some()
+                    || maps.authorize_branch(
+                        tx,
+                        &key.0,
+                        selection.map,
+                        "main",
+                        &actor,
+                        MapAction::Read,
+                    )? != selection.revision
+                {
+                    return Err(missing().into());
+                }
+            } else {
+                // A historical preview is still subject to the live access policy.
+                maps.authorize_map(
+                    tx,
+                    &key.0,
+                    selection.map,
+                    &actor,
+                    MapAction::Read,
+                    selection.revision,
+                )?;
             }
-            // A historical preview is still subject to the live access policy.
-            MapStore::new(store.clone()).authorize_map(
-                tx,
-                &key.0,
-                selection.map,
-                &actor,
-                MapAction::Read,
-                selection.revision,
-            )?;
-            match builds {
-                Some(builds) => Ok(builds.value),
-                None => Err(automatic::pending(tx, &key, &MapStore::new(store.clone()))?.into()),
+            let can_render = editor
+                && maps
+                    .authorize_map(
+                        tx,
+                        &key.0,
+                        selection.map,
+                        &actor,
+                        MapAction::Edit,
+                        selection.revision,
+                    )
+                    .is_ok();
+            let policy = settings::policy(tx)?;
+            let real = matches!(
+                policy.source,
+                Some(
+                    VanillaSource::Local { .. }
+                        | VanillaSource::Pinned { .. }
+                        | VanillaSource::Mojang { .. }
+                )
+            );
+            let built = built_with(tx, &key)?;
+            let current = built == Some(policy.generation);
+            let refresh = if !current || builds.is_none() {
+                if selection.report.is_some() && (built.is_none() || !real || !staff) {
+                    return Err(missing().into());
+                }
+                let state = automatic::state(tx, &key, &maps)?;
+                if builds.is_none() || built.is_none() || !real || !staff {
+                    return Err(pending(state, can_render).into());
+                }
+                Some(state)
+            } else {
+                None
+            };
+            if real && !staff {
+                return Err(ApiError::new(
+                    ErrorCode::Forbidden,
+                    "Sign in as staff to open real block pictures",
+                )
+                .into());
             }
+            Ok((builds.ok_or_else(missing)?.value, real, refresh, can_render))
         })?;
         let report = match selection.report {
             Some(id) if builds.contains(&id) => id,
@@ -382,7 +554,31 @@ async fn read<T: Send + 'static>(
         if data.revision != selection.revision {
             return Err(unavailable());
         }
-        consume(&store, Status { report, data })
+        // A report carrying client pixels must also match the live opt-in.
+        // A host override, a digest or a report from another build cannot opt in.
+        if data.atlas.is_some() && (!real || !staff) {
+            return Err(missing());
+        }
+        // Only a palette report is safe across settings generations. Never
+        // revive private pixels when someone switches off and back on.
+        if let Some(state) = refresh
+            && data.atlas.is_some()
+        {
+            return Err(if selection.report.is_some() {
+                missing()
+            } else {
+                pending(state, can_render)
+            });
+        }
+        consume(
+            &store,
+            Status {
+                report,
+                refresh,
+                can_render,
+                data,
+            },
+        )
     })
     .await
     .map_err(|_| unavailable())?
@@ -426,10 +622,27 @@ query!(
     ThumbnailInput,
     Artifact
 );
+query!(
+    Atlas,
+    "tiles.atlas",
+    "Read the private Minecraft sprites used by a map preview",
+    Selection,
+    Artifact
+);
+
+impl ReadOperation for Atlas {
+    async fn execute(&self, ctx: &Context, input: Selection) -> Result<Artifact, ApiError> {
+        read(ctx, input, false, |store, status| {
+            let atlas = status.data.atlas.ok_or_else(missing)?;
+            artifact(store, atlas, atlas, "application/octet-stream")
+        })
+        .await
+    }
+}
 
 impl ReadOperation for Inspect {
     async fn execute(&self, ctx: &Context, input: Selection) -> Result<Status, ApiError> {
-        read(ctx, input, |_, status| Ok(status)).await
+        read(ctx, input, true, |_, status| Ok(status)).await
     }
 }
 
@@ -448,6 +661,7 @@ impl ReadOperation for Fetch {
                 revision,
                 report,
             },
+            false,
             move |store, status| {
                 let tile = status
                     .data
@@ -477,6 +691,7 @@ impl ReadOperation for Thumbnail {
                 revision,
                 report,
             },
+            false,
             move |store, status| {
                 let id = match preset {
                     ThumbnailPreset::Overhead => status.data.thumbnail,
@@ -494,10 +709,12 @@ impl ReadOperation for Thumbnail {
 }
 
 pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
+    settings::register(registry)?;
     registry.maintenance.push(Box::new(automatic::maintain));
     registry.register_job(Render)?;
     registry.register_read(Inspect)?;
     registry.register_read(Fetch)?;
+    registry.register_read(Atlas)?;
     registry.register_read(Thumbnail)
 }
 

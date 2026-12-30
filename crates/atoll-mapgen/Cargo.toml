@@ -25,6 +25,9 @@ sha1.workspace = true
 thiserror.workspace = true
 zip.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["fs"] }
+
 [dev-dependencies]
 flate2.workspace = true
 tempfile.workspace = true

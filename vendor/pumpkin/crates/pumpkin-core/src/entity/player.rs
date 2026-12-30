@@ -1603,7 +1603,7 @@ impl Player {
             player_name: profile.name.clone(),
             target_runtime_id: VarULong(entity_id as u64),
             platform_chat_id: String::new(),
-            position: entity.pos.load().to_f32_lossy(),
+            position: self.bedrock_pos().to_f32_lossy(),
             velocity: entity.velocity.load().to_f32_lossy(),
             rotation: Vector2::new(entity.pitch.load(), entity.yaw.load()),
             y_head_rotation: entity.head_yaw.load(),
@@ -2156,12 +2156,9 @@ impl Player {
 
         let attack_speed = base_attack_speed + add_speed;
 
-        let is_bedrock = matches!(self.client.as_ref(), ClientPlatform::Bedrock(_));
-        if !is_bedrock
-            && let Some(min_charge) = item_stack
-                .get_data_component::<pumpkin_data::data_component_impl::MinimumAttackChargeImpl>(
-            )
-            && min_charge.charge > 0.0
+        if let Some(min_charge) = item_stack
+            .get_data_component::<pumpkin_data::data_component_impl::MinimumAttackChargeImpl>(
+        ) && min_charge.charge > 0.0
         {
             let charge_progress = self.get_attack_cooldown_progress(
                 f64::from(server.basic_config.tps),
@@ -2172,11 +2169,11 @@ impl Player {
                 return;
             }
         }
-        let attack_cooldown_progress = if is_bedrock {
-            1.0
-        } else {
-            self.get_attack_cooldown_progress(f64::from(server.basic_config.tps), 0.5, attack_speed)
-        };
+        let attack_cooldown_progress = self.get_attack_cooldown_progress(
+            f64::from(server.basic_config.tps),
+            0.5,
+            attack_speed,
+        );
         self.last_attacked_ticks.store(0, Ordering::Relaxed);
 
         if self.deflect_projectile(victim.as_ref()) {
@@ -3935,10 +3932,13 @@ impl Player {
                         false
                     };
                     if !cancelled
-                        && let Err(err) =
-                            client.handle_play_packet(&player_arc, &server_arc, &packet)
+                        && client
+                            .handle_play_packet(&player_arc, &server_arc, &packet)
+                            .is_err()
                     {
-                        tracing::error!("Failed to handle Bedrock play packet: {err}");
+                        tracing::debug!(packet_id = packet.id, "Invalid Bedrock play packet");
+                        client.try_kick(DisconnectReason::BadPacket, "Invalid game packet".into());
+                        break;
                     }
                 }
 
@@ -4921,6 +4921,15 @@ impl Player {
             self.client_loaded_timeout.store(60, Ordering::Relaxed);
         }
         self.client_loaded.store(loaded, Ordering::Relaxed);
+    }
+
+    /// A rebuilt client needs its vitals even if it respawned at full health
+    /// between two health ticks and the last sample still says full health.
+    pub(crate) fn begin_respawn_load(&self) {
+        self.set_client_loaded(false);
+        self.last_sent_health.store(-1, Ordering::Relaxed);
+        self.last_sent_food.store(u8::MAX, Ordering::Relaxed);
+        self.last_sent_xp.store(-1, Ordering::Relaxed);
     }
 
     /// Spawns a Bedrock player once five chunks are queued ahead of `PlayerSpawn`.
@@ -6374,12 +6383,7 @@ impl Player {
                     return false;
                 };
                 self.reset_mining();
-                self.set_client_loaded(false);
-                // The client rebuilds its player on respawn, so health, hunger
-                // and experience go out again once the client has loaded.
-                self.last_sent_health.store(-1, Ordering::Relaxed);
-                self.last_sent_food.store(u8::MAX, Ordering::Relaxed);
-                self.last_sent_xp.store(-1, Ordering::Relaxed);
+                self.begin_respawn_load();
                 self.leave_vehicle_and_passengers_for_world_change();
                 if missing_respawn_block {
                     self.try_send_client_packet(&CGameEvent::new(GameEvent::NoRespawnBlockAvailable, 0.0));
@@ -6871,14 +6875,8 @@ impl Player {
     }
 
     pub fn block_interaction_range(&self) -> f64 {
-        let is_bedrock = matches!(self.client.as_ref(), ClientPlatform::Bedrock(_));
         if self.gamemode.load() == GameMode::Creative {
             5.0
-        } else if is_bedrock {
-            let attr = self
-                .living_entity
-                .get_attribute_value(&Attributes::BLOCK_INTERACTION_RANGE);
-            attr.max(5.0)
         } else {
             self.living_entity
                 .get_attribute_value(&Attributes::BLOCK_INTERACTION_RANGE)
@@ -6886,15 +6884,8 @@ impl Player {
     }
 
     pub fn entity_interaction_range(&self) -> f64 {
-        let is_bedrock = matches!(self.client.as_ref(), ClientPlatform::Bedrock(_));
         if self.gamemode.load() == GameMode::Creative {
             5.0
-        } else if is_bedrock {
-            let attr = self
-                .living_entity
-                .get_attribute_value(&Attributes::ENTITY_INTERACTION_RANGE);
-            // Bedrock players have a slightly longer interaction/attack reach (~3.0 in Java vs ~3.5 in Bedrock)
-            attr.max(3.5)
         } else {
             self.living_entity
                 .get_attribute_value(&Attributes::ENTITY_INTERACTION_RANGE)
@@ -9085,7 +9076,7 @@ impl Player {
 
     /// The client closed a window. A late close of a window the server has
     /// already replaced leaves the current one open.
-    pub fn on_window_closed(&self, window_id: i32) {
+    pub fn on_window_closed(&self, window_id: i32) -> bool {
         let current_screen_handler = self
             .current_screen_handler
             .lock()
@@ -9095,9 +9086,11 @@ impl Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .sync_id();
-        if i32::from(sync_id) == window_id {
-            self.screen_closed(current_screen_handler);
+        if i32::from(sync_id) != window_id {
+            return false;
         }
+        self.screen_closed(current_screen_handler);
+        true
     }
 
     fn screen_closed(&self, current_screen_handler: SharedScreenHandler) {
