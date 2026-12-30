@@ -152,17 +152,22 @@ impl EventDescriptor {
         })
     }
 
+    fn check_in(&self, ctx: &Context, tx: Option<&WriteTx>) -> Result<(), ApiError> {
+        match &self.pin {
+            None => ctx.principal.authorize(&self.right, tx),
+            Some(pin) => pin.check(ctx, tx.ok_or_else(internal)?, &self.name),
+        }
+    }
+
     /// Check the live credential, provider and approving account again.
     pub fn check(&self, ctx: &Context) -> Result<(), ApiError> {
-        match &self.pin {
-            None => ctx.principal.authorize(&self.right, None),
-            Some(pin) => {
-                ctx.service::<WriteServices>()?
-                    .store
-                    .write(|tx| Ok(pin.check(ctx, tx, &self.name)?))?;
-                Ok(())
-            }
+        if self.pin.is_none() {
+            return self.check_in(ctx, None);
         }
+        ctx.service::<WriteServices>()?
+            .store
+            .write(|tx| Ok(self.check_in(ctx, Some(tx))?))?;
+        Ok(())
     }
 
     /// Project one committed record. The exclusive cursor is the store's
@@ -247,17 +252,31 @@ impl Registry {
                 }
             }
         }
-        let mut allowed = BTreeMap::new();
-        for (name, descriptor) in catalog {
-            match descriptor.check(ctx) {
-                Ok(()) => {
-                    allowed.insert(name, descriptor);
+        // A single snapshot of the listener's rights and the issuers'
+        // authority covers all the declarations in one response.
+        let has_parts = catalog.values().any(|d| d.pin.is_some());
+        let filter = |tx: Option<&WriteTx>| {
+            let mut allowed = BTreeMap::new();
+            for (name, descriptor) in catalog {
+                match descriptor.check_in(ctx, tx) {
+                    Ok(()) => {
+                        allowed.insert(name, descriptor);
+                    }
+                    Err(e) if matches!(e.code, ErrorCode::Forbidden | ErrorCode::Unauthorized) => {
+                        ()
+                    }
+                    Err(e) => return Err(e),
                 }
-                Err(e) if matches!(e.code, ErrorCode::Forbidden | ErrorCode::Unauthorized) => (),
-                Err(e) => return Err(e),
             }
+            Ok(allowed)
+        };
+        if !has_parts {
+            return filter(None);
         }
-        Ok(allowed)
+        ctx.service::<WriteServices>()?
+            .store
+            .write(|tx| Ok(filter(Some(tx))?))
+            .map_err(Into::into)
     }
 }
 
