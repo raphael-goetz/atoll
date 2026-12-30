@@ -166,3 +166,9 @@ and the [table change scenario](../../crates/atoll-testkit/tests/all/proxy/bedro
 Use `cargo test -p atoll-testkit --test all proxy::bedrock` to run this group.
 Two embedded servers exercise ordinary moves. Two small signed peers
 simulate builds with different tables for the reload check.
+
+The [paired screen scenarios](../../crates/atoll-testkit/tests/all/bedrock/screens.rs)
+compare Java and Bedrock menus, HUD updates, sounds, camera movement and
+published pictures. Run `cargo test -p atoll-testkit --test all bedrock::screens`.
+See [menus and stock client limits](bedrock-pack.md#menus) for the selection
+rule and the checks that still need a phone.
