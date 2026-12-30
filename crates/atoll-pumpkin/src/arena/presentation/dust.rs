@@ -1,9 +1,11 @@
-//! Vanilla dust uses a packed RGB integer and a float scale. A burst is one
-//! packet. On a line the host charges for each sample, including both ends.
+//! Java can expand a burst locally. Bedrock needs one event per sample.
+//! Both editions include the two endpoints when drawing a line.
 
 use pumpkin_core::entity::player::Player;
 use pumpkin_data::particle::Particle;
-use pumpkin_protocol::{VarInt, java::client::play::CParticle};
+use pumpkin_protocol::{
+    VarInt, bedrock::client::level_event::CLevelEvent, java::client::play::CParticle,
+};
 use pumpkin_util::math::vector3::Vector3;
 
 pub(super) struct Dust {
@@ -15,6 +17,14 @@ pub(super) struct Dust {
 }
 
 impl Dust {
+    pub(super) fn cost(&self, player: &Player) -> usize {
+        if self.end.is_some() || player.client.bedrock().is_some() {
+            usize::from(self.count)
+        } else {
+            1
+        }
+    }
+
     fn samples(&self) -> impl Iterator<Item = (Vector3<f64>, i32)> + '_ {
         let count = self.count;
         let end = self.end.unwrap_or(self.start);
@@ -32,6 +42,25 @@ impl Dust {
     }
 
     pub(super) fn show(&self, player: &Player) {
+        if let Some(client) = player.client.bedrock() {
+            // LevelEvent carries one ARGB dust sample. Only Java expands
+            // the count and applies the spread on the client.
+            let jitter = || (rand::random::<f32>() * 2. - 1.) * self.spread;
+            for (p, size) in self.samples() {
+                for _ in 0..size {
+                    client.try_enqueue_client_packet(&CLevelEvent {
+                        event_id: VarInt(0x4000 | 33),
+                        position: Vector3::new(
+                            p.x as f32 + jitter(),
+                            p.y as f32 + jitter(),
+                            p.z as f32 + jitter(),
+                        ),
+                        data: VarInt((0xff00_0000 | self.color) as i32),
+                    });
+                }
+            }
+            return;
+        }
         let mut data = [0; 8];
         data[..4].copy_from_slice(&self.color.to_be_bytes());
         data[4..].copy_from_slice(&1.0_f32.to_be_bytes());

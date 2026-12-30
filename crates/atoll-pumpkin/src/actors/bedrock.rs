@@ -130,6 +130,16 @@ impl Model {
     }
 }
 
+pub(crate) fn lightning(entity: i32, at: [f64; 3]) -> Option<Bytes> {
+    let model = Model {
+        entity,
+        at,
+        yaw: 0.,
+        pitch: 0.,
+    };
+    model.spawn("minecraft:lightning_bolt", &[], None)
+}
+
 pub(crate) fn remove(entity: i32) -> Option<Bytes> {
     encode(&CRemoveActor::new(VarLong(i64::from(entity))))
 }

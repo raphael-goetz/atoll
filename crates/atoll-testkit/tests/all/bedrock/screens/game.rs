@@ -25,6 +25,14 @@ async fn a_round_updates_one_progress_bar_for_both_players() -> Result<()> {
 }
 
 async fn round(server: &RunningEngine, address: SocketAddr) -> Result<()> {
+    let (id, mut java, bed) = match_pair(server, address).await?;
+    progress(server, id, &mut java, &bed).await
+}
+
+async fn match_pair(
+    server: &RunningEngine,
+    address: SocketAddr,
+) -> Result<(MatchId, Bot, bedrock::Bot)> {
     let id = server
         .create_match(MatchTemplate {
             map: "courtyard".into(),
@@ -40,7 +48,7 @@ async fn round(server: &RunningEngine, address: SocketAddr) -> Result<()> {
     for player in [left, right] {
         server.place_player(player, id)?;
     }
-    let (mut java, bed) = join(server, address).await?;
+    let (java, bed) = join(server, address).await?;
     timeout(WAIT, async {
         loop {
             let (_, ready) = server
@@ -58,7 +66,15 @@ async fn round(server: &RunningEngine, address: SocketAddr) -> Result<()> {
     })
     .await
     .context("both players in the match")??;
+    Ok((id, java, bed))
+}
 
+async fn progress(
+    server: &RunningEngine,
+    id: MatchId,
+    java: &mut Bot,
+    bed: &bedrock::Bot,
+) -> Result<()> {
     let bar = |value| Presentation::BossBar {
         viewer: None,
         slot: 0,
@@ -126,5 +142,124 @@ async fn round(server: &RunningEngine, address: SocketAddr) -> Result<()> {
     )
     .await?;
     bed.wait_until(|s| s.bars.is_empty(), WAIT).await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn both_players_see_the_storm_and_the_trail_then_the_sky_clears() -> Result<()> {
+    scenario_with(Distro::Arena.settings(), storm).await
+}
+
+async fn storm(server: &RunningEngine, address: SocketAddr) -> Result<()> {
+    use atoll_types::play::Weather;
+    use atoll_wire::effects::Effect;
+
+    let (id, mut java, mut bed) = match_pair(server, address).await?;
+    let sky = |climate| Presentation::Sky {
+        time: 18000,
+        climate,
+    };
+    present(server, id, sky(Weather::Thunder)).await?;
+    java.wait_for(
+        |e| {
+            matches!(
+                e,
+                BotEvent::Weather {
+                    thunder: true,
+                    level: 1.
+                }
+            )
+        },
+        WAIT,
+    )
+    .await?;
+    bed.wait_until(|s| s.thunder == 1. && s.rain == 1., WAIT)
+        .await?;
+    let [x, y, z] = bed.position();
+    let at = [x, y + 1., z];
+    present(
+        server,
+        id,
+        Presentation::Dust {
+            viewer: None,
+            start: at,
+            end: Some([x + 2., y + 1., z]),
+            count: 3,
+            spread: 0.,
+            color: 0x336699,
+        },
+    )
+    .await?;
+    for offset in 0..3 {
+        java.wait_for(
+            |e| {
+                matches!(
+                    e,
+                    BotEvent::Effect(Effect::Particles {
+                        kind: "dust",
+                        count: 1
+                    })
+                )
+            },
+            WAIT,
+        )
+        .await?;
+        bed.wait_for(
+            |e| {
+                matches!(e, bedrock::Event::Dust {at:sample, color:0xff336699}
+            if *sample == [(x + f64::from(offset)) as f32, (y+1.) as f32,z as f32])
+            },
+            WAIT,
+        )
+        .await?;
+    }
+    present(server, id, Presentation::Lightning { at }).await?;
+    let BotEvent::Effect(Effect::Spawned { entity_id, .. }) = java
+        .wait_for(
+            |e| {
+                matches!(
+                    e,
+                    BotEvent::Effect(Effect::Spawned {
+                        kind: "lightning_bolt",
+                        ..
+                    })
+                )
+            },
+            WAIT,
+        )
+        .await?
+    else {
+        anyhow::bail!("missing bolt")
+    };
+    // The bolt belongs to the viewer. Each socket gets its own ID.
+    let bedrock::Event::Lightning(bolt) = bed
+        .wait_for(|e| matches!(e, bedrock::Event::Lightning(_)), WAIT)
+        .await?
+    else {
+        anyhow::bail!("missing Bedrock bolt")
+    };
+    java.wait_for(
+        |e| matches!(e, BotEvent::EntitiesRemoved(ids) if ids.contains(&entity_id)),
+        WAIT,
+    )
+    .await?;
+    bed.wait_until(|s| !s.entities.contains_key(&bolt), WAIT)
+        .await?;
+    present(server, id, sky(Weather::Clear)).await?;
+    java.wait_for(
+        |e| {
+            matches!(
+                e,
+                BotEvent::Weather {
+                    thunder: true,
+                    level: 0.
+                }
+            )
+        },
+        WAIT,
+    )
+    .await?;
+    bed.wait_until(|s| s.thunder == 0. && s.rain == 0., WAIT)
+        .await?;
     Ok(())
 }

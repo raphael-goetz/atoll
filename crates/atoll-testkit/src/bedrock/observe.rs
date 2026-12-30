@@ -214,6 +214,15 @@ pub enum Event {
     Time(i32),
     /// A level event, including weather changes.
     Level(i32),
+    /// A lightning bolt entered this viewer's world.
+    Lightning(i32),
+    /// One coloured dust particle in world space.
+    Dust {
+        /// Position after applying the spread.
+        at: [f32; 3],
+        /// Packed ARGB.
+        color: u32,
+    },
     /// A sound played.
     Sound(Sound),
     /// Title, action bar, boss bar or scoreboard changed.
@@ -312,9 +321,15 @@ impl State {
             }
             25 => {
                 let event = input.signed()?;
-                input.vec3()?;
+                let at = input.vec3()?;
                 let data = input.signed()?;
                 match event {
+                    0x4021 => {
+                        return Ok(Some(Event::Dust {
+                            at,
+                            color: data as u32,
+                        }));
+                    }
                     3001 => self.rain = data as f32 / 65535.0,
                     3002 => self.thunder = data as f32 / 65535.0,
                     3003 => self.rain = 0.0,

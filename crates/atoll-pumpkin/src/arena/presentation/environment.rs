@@ -16,7 +16,10 @@ use pumpkin_protocol::{
 use pumpkin_util::math::vector3::Vector3;
 use uuid::Uuid;
 
-use crate::arena::{lock, round_blocks::RoundBlocks};
+use crate::{
+    actors::bedrock,
+    arena::{lock, round_blocks::RoundBlocks},
+};
 
 /// The world policy reads these switches without locking game or HUD state.
 pub(in crate::arena) struct MatchRules {
@@ -75,17 +78,11 @@ fn write_sky(world: &World, time: i64, weather: EngineWeather) {
     } else {
         GameEvent::EndRaining
     };
-    let levels = [
-        (rain, 0.0),
-        (GameEvent::RainLevelChange, weather.rain_level),
-        (GameEvent::ThunderLevelChange, weather.thunder_level),
-    ];
-    *lock(&world.weather) = weather;
+    *lock(&world.weather) = weather.clone();
     // The arena has no weather cycle. Apply the requested levels immediately
     // and keep them in the world for people joining later.
-    for (event, level) in levels {
-        world.broadcast_packet_all(&CGameEvent::new(event, level));
-    }
+    world.broadcast_packet_all(&CGameEvent::new(rain, 0.));
+    weather.broadcast_levels(world);
 }
 
 impl Environment {
@@ -140,6 +137,14 @@ impl Bolt {
             return;
         }
         let id = Entity::reserve_ids(1);
+        if let Some(client) = player.client.bedrock() {
+            if let Some(packet) = bedrock::lightning(id, [x, y, z])
+                && client.try_enqueue_packet_data(packet)
+            {
+                self.0 = Some((id, now.saturating_add(2)));
+            }
+            return;
+        }
         player.try_send_client_packet(&CSpawnEntity::new(
             VarInt(id),
             Uuid::new_v4(),
@@ -164,7 +169,13 @@ impl Bolt {
         if let Some((id, _)) = self.0.take()
             && crate::scenes::connected(player)
         {
-            player.try_send_client_packet(&CRemoveEntities::new(&[VarInt(id)]));
+            if let Some(client) = player.client.bedrock() {
+                if let Some(packet) = bedrock::remove(id) {
+                    client.try_enqueue_packet_data(packet);
+                }
+            } else {
+                player.try_send_client_packet(&CRemoveEntities::new(&[VarInt(id)]));
+            }
         }
     }
 }

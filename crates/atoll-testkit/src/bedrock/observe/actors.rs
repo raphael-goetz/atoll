@@ -117,7 +117,11 @@ impl State {
                         item,
                     },
                 );
-                Event::Entity(actor)
+                if self.entities[&actor].kind == "minecraft:lightning_bolt" {
+                    Event::Lightning(actor)
+                } else {
+                    Event::Entity(actor)
+                }
             }
             14 => {
                 let unique_id = input.signed_long()?;
