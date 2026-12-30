@@ -52,6 +52,125 @@ const SHAPE: &str = "assets/test/models/block/shape.json";
 const STATE: &str = "assets/test/blockstates/panel.json";
 
 #[test]
+fn translucent_bindings_do_not_change_shared_cutout_sprites() {
+    let files = [
+        (STATE, json!({"variants":{"":{"model":"test:block/shape"}}})),
+        (
+            SHAPE,
+            json!({
+                "textures":{
+                    "pane":"#glass",
+                    "glass":{"sprite":"test:block/paint","force_translucent":true},
+                    "leaf":"test:block/paint"
+                },
+                "elements":[{"from":[0,0,0],"to":[16,16,16],"faces":{
+                    "north":{"texture":"#pane"},
+                    "south":{"texture":"#leaf","tintindex":0}
+                }}]
+            }),
+        ),
+    ];
+    let pixels = rgba(&[[99, 72, 81, 255], [0, 0, 0, 0]]);
+    let archive_bytes = archive(&files, &[(PAINT, pixels.clone())]);
+    let mut resources = Resources::new(Some(&archive_bytes), None, None).unwrap();
+    let model = resources.block(&state("test:panel", &[]), 0);
+    assert_eq!(model.diagnostic, None);
+    let pane = &model.quads[0];
+    let leaf = &model.quads[1];
+    assert_eq!(pane.pass, Pass::Translucent);
+    assert_eq!(leaf.pass, Pass::Cutout);
+    assert!(leaf.tinted);
+    assert!(Arc::ptr_eq(&pane.texture, &leaf.texture));
+    let id = pane.texture.id;
+    assert!(resources.vanilla_sprite(PAINT, id).is_some());
+    assert!(
+        resources
+            .vanilla_sprite(PAINT, BlobId::digest(b"wrong"))
+            .is_none()
+    );
+    let pack = archive(&[], &[(PAINT, pixels)]);
+    let mut layered = Resources::new(Some(&archive_bytes), Some(&pack), None).unwrap();
+    let replacement = layered.block(&state("test:panel", &[]), 0);
+    assert!(
+        layered
+            .vanilla_sprite(PAINT, replacement.quads[0].texture.id)
+            .is_none()
+    );
+}
+
+#[test]
+fn an_invisible_barrier_can_hold_visible_water() {
+    let client = archive(
+        &[
+            (
+                "assets/minecraft/blockstates/barrier.json",
+                json!({"variants":{"":{"model":"test:block/shape"}}}),
+            ),
+            (SHAPE, json!({"textures":{"particle":"test:block/paint"}})),
+        ],
+        &[(
+            "assets/minecraft/textures/block/water_still.png",
+            rgba(&[[105, 140, 180, 122]]),
+        )],
+    );
+    let mut resources = Resources::new(Some(&client), None, None).unwrap();
+    let dry = resources.block(&state("minecraft:barrier", &[]), 0);
+    assert!(dry.quads.is_empty());
+    assert!(!dry.occludes);
+    assert_eq!(dry.diagnostic, None);
+    let wet = resources.block(&state("minecraft:barrier", &[("waterlogged", "true")]), 0);
+    assert_eq!(wet.diagnostic, None);
+    assert_eq!(wet.quads.len(), 6);
+    assert!(
+        wet.quads
+            .iter()
+            .all(|q| q.water && q.pass == Pass::Translucent)
+    );
+}
+
+#[test]
+fn tint_indices_follow_the_block_even_when_the_model_is_shared() {
+    let mut files = vec![(
+        SHAPE,
+        json!({
+            "elements":[{"from":[0,0,0],"to":[16,9,16],"faces":{
+                "up":{"texture":"test:block/paint","tintindex":0}
+            }}]
+        }),
+    )];
+    let names = [
+        "water_cauldron",
+        "powder_snow_cauldron",
+        "spruce_leaves",
+        "oak_leaves",
+    ]
+    .map(|name| file(name, "blockstates", ".json"));
+    for path in &names {
+        files.push((path, json!({"variants":{"":{"model":"test:block/shape"}}})));
+    }
+    let client = archive(&files, &[(PAINT, rgba(&[[137, 137, 137, 255]]))]);
+    let mut resources = Resources::new(Some(&client), None, None).unwrap();
+    let mut model = |name| resources.block(&state(name, &[]), 0);
+    assert!(model("water_cauldron").quads[0].water);
+    assert!(!model("powder_snow_cauldron").quads[0].tinted);
+    assert!(model("spruce_leaves").quads[0].dye.is_some());
+    let oak = model("oak_leaves");
+    assert!(oak.quads[0].tinted);
+    assert!(oak.quads[0].dye.is_none());
+}
+
+#[test]
+fn a_tinted_overlay_does_not_open_an_opaque_cube() {
+    let mut faces = palette_quads("dirt");
+    let mut overlay = palette_quads("oak_leaves").remove(0);
+    overlay.tinted = true;
+    faces.push(overlay);
+    assert!(full_cube(&faces));
+    faces.remove(0);
+    assert!(!full_cube(&faces));
+}
+
+#[test]
 fn layers_inherit_geometry_override_bindings_and_lock_uv_in_world_space() {
     let vanilla = archive(
         &[
@@ -447,4 +566,106 @@ fn tracker_overflow_falls_back_to_full_cache_identity_for_one_tile() {
     assert!(resources.dependencies().is_none());
     resources.start_tile();
     assert_eq!(resources.dependencies(), Some(Vec::new()));
+}
+
+#[test]
+fn particle_models_gain_textured_parts_without_embedding_the_client_sprite() {
+    let pixel = || rgba(&[[91, 74, 62, 255]]);
+    for (kind, sprite, count) in [
+        ("chest", "entity/chest/normal", 18),
+        ("skeleton_wall_skull", "entity/skeleton/skeleton", 6),
+        ("red_wall_banner", "entity/banner/banner_base", 12),
+        ("red_banner", "entity/banner/banner_base", 18),
+        (
+            "decorated_pot",
+            "entity/decorated_pot/decorated_pot_side",
+            18,
+        ),
+        ("black_shulker_box", "block/black_shulker_box", 6),
+    ] {
+        let path = file(kind, "blockstates", ".json");
+        let skin = file(sprite, "textures", ".png");
+        let vanilla = archive(
+            &[
+                (&path, json!({"variants":{"":{"model":"test:block/shape"}}})),
+                (SHAPE, json!({"textures":{"particle":"test:block/paint"}})),
+            ],
+            &[
+                (&skin, pixel()),
+                (
+                    "assets/minecraft/textures/entity/decorated_pot/decorated_pot_base.png",
+                    pixel(),
+                ),
+                (
+                    "assets/minecraft/textures/block/red_wool.png",
+                    rgba(&[[204, 52, 33, 255]]),
+                ),
+            ],
+        );
+        let mut resources = Resources::new(Some(&vanilla), None, None).unwrap();
+        let model = resources.block(&state(kind, &[("facing", "east")]), 0);
+        assert_eq!(model.diagnostic, None, "{kind}");
+        assert_eq!(model.quads.len(), count, "{kind}");
+        assert_eq!(
+            model.quads[0].texture.vanilla_path.as_deref(),
+            Some(skin.as_str())
+        );
+        assert!(model.quads.iter().all(|face| {
+            face.texture.vanilla_path.is_some()
+                && face.uv.iter().flatten().all(|v| (0. ..=1.).contains(v))
+        }));
+        if kind.ends_with("_banner") {
+            assert_eq!(model.quads[0].dye, None);
+            assert_eq!(model.quads[count - 1].dye, Some([204, 52, 33]));
+        }
+        if kind == "chest" {
+            // The latch faces east. The two north-facing halves meet along X.
+            assert!(model.quads[12].positions.iter().all(|p| p[0] == 1.));
+            for (half, x) in [("left", 1.), ("right", 0.)] {
+                let half = resources.block(&state(kind, &[("facing", "north"), ("type", half)]), 0);
+                assert!(half.quads[12].positions.iter().any(|p| p[0] == x));
+            }
+        }
+        if kind == "skeleton_wall_skull" {
+            assert!(
+                model
+                    .quads
+                    .iter()
+                    .flat_map(|f| f.positions)
+                    .all(|p| p[0] <= 0.5)
+            );
+        }
+    }
+}
+
+#[test]
+fn bell_fills_its_mount_but_does_not_replace_a_pack_model() {
+    let mount = json!({"elements":[{"from":[7,13,7],"to":[9,16,9],
+        "faces":{"north":{"texture":"test:block/paint"}}}]});
+    let vanilla = archive(
+        &[
+            (
+                "assets/minecraft/blockstates/bell.json",
+                json!({"variants":{"":{"model":"test:block/shape"}}}),
+            ),
+            (SHAPE, mount.clone()),
+        ],
+        &[
+            (PAINT, rgba(&[[70, 50, 25, 255]])),
+            (
+                "assets/minecraft/textures/entity/bell/bell_body.png",
+                rgba(&[[205, 182, 59, 255]]),
+            ),
+        ],
+    );
+    let bell = state("minecraft:bell", &[]);
+    let mut resources = Resources::new(Some(&vanilla), None, None).unwrap();
+    let model = resources.block(&bell, 0);
+    assert_eq!(model.diagnostic, None);
+    assert_eq!(model.quads.len(), 13);
+    assert_eq!(model.quads[0].texture.average, [70, 50, 25, 255]);
+    assert_eq!(model.quads[1].texture.average, [205, 182, 59, 255]);
+    let custom = archive(&[(SHAPE, mount)], &[]);
+    let mut resources = Resources::new(Some(&vanilla), Some(&custom), None).unwrap();
+    assert_eq!(resources.block(&bell, 0).quads.len(), 1);
 }
