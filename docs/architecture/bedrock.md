@@ -58,6 +58,12 @@ They cannot confirm how a device draws a frame or plays audio.
   follows a match bar through a progress change and removal.
   [`chat_shifted_title_and_menu_use_their_own_published_pictures`](../../crates/atoll-testkit/tests/all/bedrock/screens/pictures.rs)
   checks each edition's title glyph against its published pack.
+- **Hear sounds and music** —
+  [`sound_at_a_block_and_music_that_follows_and_stops`](../../crates/atoll-testkit/tests/all/bedrock/screens/sounds.rs)
+  checks a bell's position, volume and pitch, then music attached to each
+  listener and its stop packet.
+  [`the_published_music_category_stops_without_stopping_the_same_effect`](../../crates/atoll-testkit/tests/all/bedrock/screens/pictures.rs)
+  checks the same published sound on two channels.
 
 ## Connection plan
 
