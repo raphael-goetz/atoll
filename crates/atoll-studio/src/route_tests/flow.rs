@@ -202,7 +202,7 @@ async fn refused_display_reads_drop_the_row_and_an_editor_always_starts_empty() 
             move || session.query("group.list", json!({"network_id":session.network})),
             || async { Err::<String, _>(ApiError::new(ErrorCode::Forbidden, "Access removed")) },
         );
-        let (form, _) = live::use_check(|| std::future::pending::<Result<String, ApiError>>());
+        let (form, _) = live::use_check(std::future::pending::<Result<String, ApiError>>);
         assert!(form.read().value.is_none());
         rsx! { match &*rows.read() {
             Some(Ok(name)) => rsx! { p { "{name}" } },

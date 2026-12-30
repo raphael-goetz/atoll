@@ -144,7 +144,7 @@ mod tests {
         fn probe() -> Element {
             let mut selected = use_signal(|| 0u8);
             let (read, _) = use_read(
-                move || selected(),
+                move || *selected.read(),
                 |key| Kept {
                     value: ["first", "second"].get(usize::from(*key)).copied(),
                     ..Kept::default()
