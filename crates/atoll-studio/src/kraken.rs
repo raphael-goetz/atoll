@@ -297,9 +297,9 @@ pub(super) fn Kraken(
     let session = use_context::<Session>();
     let nav = use_navigator();
     let can_list = crate::content::use_allowed(session.catalog, &["kraken.environment.list"]);
-    let mut listing = use_resource(use_reactive(
-        (&session.network,),
-        move |(network,)| async move {
+    let (mut listing, delay) = crate::live::reads::use_display(
+        move || session.query("kraken.environment.list", json!({})),
+        use_reactive((&session.network,), move |(network,)| async move {
             let Some(network) = network else {
                 return Ok(DEFAULTS);
             };
@@ -324,8 +324,8 @@ pub(super) fn Kraken(
                 (place.unwrap_or(DEFAULTS.len()), name.clone())
             });
             Ok::<_, atoll_types::ApiError>(known(&names))
-        },
-    ));
+        }),
+    );
     let Some(network) = session.network else {
         return rsx! {
             EmptyState { kind: EmptyKind::FirstUse, title: "Choose a network",
@@ -403,6 +403,7 @@ pub(super) fn Kraken(
         _ => return invalid(),
     };
     rsx! {
+        {crate::live::reads::warning(delay, "places to publish")}
         for env in [env] {
             Environment { key: "{network}:{env}", view: view.clone(), environment: env, envs, network }
         }
@@ -451,6 +452,7 @@ fn Screen(
         nav,
     });
     let draft = view.draft();
+    let check_draft = draft.is_some();
     let mut scope = use_resource(move || {
         let draft = draft.clone();
         async move {
@@ -469,6 +471,7 @@ fn Screen(
     rsx! {
         section { class: "kraken", aria_label: "Content",
             match scope.read().as_ref() {
+                None if !check_draft => view.render(),
                 None => rsx! { PageHead { title: "Content" } Waiting { what: "content" } },
                 Some(Ok(())) => view.render(),
                 Some(Err(error)) => rsx! {

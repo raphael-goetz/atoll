@@ -26,7 +26,7 @@ use super::{
     names::{self, plural, words},
     picture, title,
 };
-use crate::live::{RefreshNotice, use_kept};
+use crate::live::{RefreshNotice, memory::Query, use_listing};
 use catalog::{Catalog, Entry, Face, Faces, Kind};
 pub(super) use catalog::{message_sources, versions};
 pub(super) use create::Start;
@@ -105,6 +105,27 @@ fn first_kind<'a>(kinds: &'a [Kind], requested: &str, remembered: &str) -> Optio
         .or_else(|| kinds.first())
 }
 
+fn library_read(cms: Cms, game_names: bool) -> Query {
+    cms.session.query(
+        "kraken.environment.get",
+        json!({
+            "environment":cms.env, "places":cms.envs, "games":game_names
+        }),
+    )
+}
+
+fn portrait_read(cms: Cms, row: &Entry) -> Query {
+    let operation = if row.draft.is_empty() {
+        "kraken.entry.get"
+    } else {
+        "kraken.draft.entry"
+    };
+    cms.session.query(
+        operation,
+        json!({"environment":cms.env,"portrait":row.portrait()}),
+    )
+}
+
 #[component]
 pub(super) fn Explorer(
     #[props(default)] schema: String,
@@ -113,7 +134,10 @@ pub(super) fn Explorer(
 ) -> Element {
     let cms = use_context::<Cms>();
     let game_names = crate::content::use_allowed(cms.session.catalog, &["game.list"]);
-    let (list, refresh) = use_kept(move || Catalog::load(cms, game_names()));
+    let (list, mut request) = use_listing(library_read(cms, game_names()), move || {
+        Catalog::load(cms, game_names())
+    });
+    let refresh = use_callback(move |()| request.restart());
     let mut registered = use_context::<Signal<Option<(String, u32)>>>();
     let mut filters = use_context::<Signal<Filters>>();
     let mut notice = use_signal(|| None::<String>);
@@ -131,6 +155,7 @@ pub(super) fn Explorer(
     });
     let snapshot = list.read();
     let stale = snapshot.stale_since();
+    let verified = request.state().cloned() == UseResourceState::Ready && snapshot.error.is_none();
     let data = match (&snapshot.value, &snapshot.error) {
         (None, None) => {
             return rsx! {
@@ -192,7 +217,7 @@ pub(super) fn Explorer(
             p { role:"status",class:"ui-field-help", "{message}" }
         }
         if let Some(at)=stale { RefreshNotice {last_success:at,on_retry:refresh} }
-        Library { data, kinds, kind, initial_version, create, requested:!selected.is_empty(), on_refresh: refresh }
+        Library { data, kinds, kind, initial_version, create, verified, requested:!selected.is_empty(), on_refresh: refresh }
     }
 }
 
@@ -311,6 +336,7 @@ fn Library(
     kind: Kind,
     initial_version: u32,
     create: bool,
+    verified: bool,
     requested: bool,
     on_refresh: EventHandler<()>,
 ) -> Element {
@@ -370,9 +396,10 @@ fn Library(
     }));
     let mut filtering = use_signal(|| false);
     let mut importing = use_signal(|| false);
-    let mut creating = use_signal(|| {
+    let mut requested_new = use_signal(|| {
         create && kind.schema != "atoll.map" && cms.can("draft.add") && cms.can("draft.create")
     });
+    let mut creating = use_signal(|| false);
     let mut starter = use_signal(|| Kind {
         version: initial_version,
         ..kind.clone()
@@ -422,6 +449,16 @@ fn Library(
     let can_create = default_kind.is_some()
         && cms.can("draft.add")
         && (cms.can("draft.create") || !target.read().is_empty());
+    use_effect(use_reactive((&verified, &kind), move |(verified, kind)| {
+        if requested_new() && verified {
+            starter.set(Kind {
+                version: initial_version,
+                ..kind
+            });
+            requested_new.set(false);
+            creating.set(true);
+        }
+    }));
     let open_new = {
         let default_kind = default_kind.cloned();
         use_callback(move |()| {
@@ -430,7 +467,11 @@ fn Library(
                 if different {
                     starter.set(k.clone());
                 }
-                creating.set(true);
+                if verified {
+                    creating.set(true);
+                } else {
+                    requested_new.set(true);
+                }
             }
         })
     };
@@ -615,9 +656,12 @@ fn Results(
                 {
                     continue;
                 }
-                match Face::load(cms, row, &data).await {
+                match portrait_read(cms, row)
+                    .run(async { Face::load(cms, row, &data).await.map(Rc::new) })
+                    .await
+                {
                     Ok(face) => {
-                        batch.insert(row.portrait(), Rc::new(face));
+                        batch.insert(row.portrait(), face);
                     }
                     Err(error) => {
                         missed = true;
@@ -647,7 +691,19 @@ fn Results(
         }
     }));
     let f = filters();
-    let portraits = faces.read();
+    // The copy dialog only gets fresh names. Remembered portraits are
+    // display hints for this exact revision, local to the results table.
+    let mut portraits = faces();
+    if loading().is_none() {
+        for row in &data.entries {
+            let key = row.portrait();
+            if !portraits.contains_key(&key)
+                && let Some(face) = portrait_read(cms, row).last().value
+            {
+                portraits.insert(key, face);
+            }
+        }
+    }
     let order = edits.read();
     let fallback = BTreeMap::new();
     let mut sections = Vec::new();
@@ -755,7 +811,7 @@ fn Results(
         }
         if sections.is_empty() {
             if loading().is_none() {
-                p {role:"status","Looking for names…"}
+                p {class:"ui-loading",role:"status","Looking for names…"}
             } else if !f.search.trim().is_empty() || !f.status.is_empty() || !f.author.is_empty() {
                 div {class:"ui-row",role:"status",
                     "No matches"
