@@ -36,6 +36,7 @@ fn teleport_changes_feet_and_facing_but_a_remote_move_does_not() -> Result<()> {
     other.extend([2, 0]);
     other.vec3([4.0, 9.62, 8.0]);
     other.extend([0; 12 + 12 + 8]); // velocity, angles, empty item
+    other.extend([0, 1, 0, 7, 7, 64]); // survival, flags with invisibility (signed 32)
     receive(&mut state, 12, &other)?;
     let mut delta = vec![2, 0, 1];
     delta.extend(12.62f32.to_le_bytes());
@@ -43,6 +44,7 @@ fn teleport_changes_feet_and_facing_but_a_remote_move_does_not() -> Result<()> {
     receive(&mut state, 111, &delta)?;
     let actor = &state.entities[&2];
     assert_eq!(actor.name, "Walker");
+    assert!(actor.invisible);
     assert_eq!(actor.head_yaw, -90.);
     assert_eq!(actor.position[0], 4.0);
     assert!((actor.position[1] - 11.0).abs() < 0.00001);
