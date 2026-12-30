@@ -504,6 +504,8 @@ impl WriteServices {
 // fingerprints. All preconditions are recomputed under current authority.
 #[derive(Serialize, Deserialize)]
 struct Pending {
+    #[serde(default)]
+    generation: Option<u64>,
     request: String,
     digest: String,
     expires_at: Timestamp,
@@ -778,6 +780,32 @@ fn plan_digest<O: action::Action>(
     digest((request, &preview.observed, &*impact, expires_at))
 }
 
+const CHANGED_PARTS: &str = "The active parts changed after this plan was made. Create a new plan";
+
+fn generation(ctx: &Context, tx: &impl ReadTransaction) -> Result<Option<u64>, ApiError> {
+    let Some(network) = ctx
+        .principal
+        .scope
+        .strip_prefix("network:")
+        .and_then(|id| id.parse().ok())
+    else {
+        return Ok(None);
+    };
+    Ok(Some(
+        tx.get(atoll_store::parts::SETS, &network)?
+            .map_or(0, |row| row.value.generation),
+    ))
+}
+
+impl Pending {
+    fn check_parts(&self, ctx: &Context, tx: &impl ReadTransaction) -> Result<(), ApiError> {
+        if self.generation != generation(ctx, tx)? {
+            return Err(ApiError::new(ErrorCode::Conflict, CHANGED_PARTS));
+        }
+        Ok(())
+    }
+}
+
 const STALE_PLAN: &str = "Plan missing, changed or expired. Create a new plan";
 
 fn conflict() -> ApiError {
@@ -787,7 +815,8 @@ fn conflict() -> ApiError {
 /// Whether the registry rejected the plan itself before applying its effects.
 /// A controller can inspect current state again before deciding to replan.
 pub fn is_stale_plan(error: &ApiError) -> bool {
-    error.code == ErrorCode::Conflict && error.message == STALE_PLAN
+    error.code == ErrorCode::Conflict
+        && matches!(error.message.as_str(), STALE_PLAN | CHANGED_PARTS)
 }
 
 pub(super) fn run<O: action::Action>(
@@ -835,6 +864,7 @@ pub(super) fn run<O: action::Action>(
                     return Ok(true);
                 }
                 let pending = tx.get(PLANS, &plan_id)?.ok_or_else(conflict)?.value;
+                pending.check_parts(ctx, tx)?;
                 if pending.request != request || pending.expires_at <= Timestamp::now() {
                     return Err(conflict().into());
                 }
@@ -848,7 +878,7 @@ pub(super) fn run<O: action::Action>(
         let prepared = op.prepare(ctx, &input)?;
         return services.apply(op, &prepared, input, plan_id, request);
     }
-    let preview = services.store.read(|snapshot| {
+    let (preview, generation) = services.store.read(|snapshot| {
         // A preview can resolve protected inputs even when no review will
         // be stored. Check its secondary grants before calling the operation.
         for grant in op
@@ -857,7 +887,10 @@ pub(super) fn run<O: action::Action>(
         {
             ctx.principal.authorize_related(&grant, None)?;
         }
-        Ok(op.inspect(ctx, &input, View::Snapshot(snapshot))?)
+        Ok((
+            op.inspect(ctx, &input, View::Snapshot(snapshot))?,
+            generation(ctx, snapshot)?,
+        ))
     })?;
     if call.mode == Mode::DryRun {
         return encode(preview.impact);
@@ -881,6 +914,7 @@ pub(super) fn run<O: action::Action>(
         })
         .transpose()?;
     let pending = Pending {
+        generation,
         request,
         digest: plan.digest.clone(),
         expires_at,
@@ -890,6 +924,7 @@ pub(super) fn run<O: action::Action>(
         ctx.check_deadline()?;
         ctx.principal.authorize(identity.capability, Some(tx))?;
         op.authorize(ctx, &input, tx)?;
+        pending.check_parts(ctx, tx)?;
         tx.put(PLANS, &plan.plan_id, &pending, Some(0))?;
         // A staff review contains a copy of the underlying proposal. Resolve
         // that proposal under its own grant instead of indexing the copy.
@@ -949,6 +984,7 @@ impl WriteServices {
                 }
 
                 let pending = tx.get(PLANS, &plan_id)?.ok_or_else(conflict)?.value;
+                pending.check_parts(ctx, tx)?;
                 if pending.request != request || pending.expires_at <= Timestamp::now() {
                     return Err(conflict().into());
                 }
@@ -1275,5 +1311,43 @@ mod private_events {
         })
         .unwrap();
         assert!(!changed.visible(&db, &own).unwrap());
+    }
+}
+
+#[cfg(test)]
+mod generation_tests {
+    use super::*;
+    use atoll_store::parts::{InstalledSet, save};
+    use atoll_types::NetworkId;
+
+    #[test]
+    fn only_a_switch_in_the_planned_network_invalidates_a_plan() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let network = NetworkId::generate();
+        let mut ctx = Context::local();
+        ctx.principal.scope = format!("network:{network}");
+        let pending = Pending {
+            generation: store.read(|tx| Ok(generation(&ctx, tx)?)).unwrap(),
+            request: String::new(),
+            digest: String::new(),
+            expires_at: Timestamp::now(),
+            approval: None,
+        };
+        let next = InstalledSet {
+            generation: 1,
+            ..Default::default()
+        };
+        store
+            .write(|tx| {
+                save(tx, NetworkId::generate(), &next, 0)?;
+                pending.check_parts(&ctx, tx)?;
+                save(tx, network, &next, 0)?;
+                let error = pending.check_parts(&ctx, tx).unwrap_err();
+                assert!(is_stale_plan(&error));
+                assert!(error.message.contains("active parts changed"));
+                Ok(())
+            })
+            .unwrap();
     }
 }
