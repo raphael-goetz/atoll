@@ -1,11 +1,16 @@
 //! Network runtime. No game tick, guest store or component is kept alive
 //! between deliveries. The host resolves capabilities and the current set.
 mod access;
+mod deliver;
 mod effects;
 mod engine;
 mod entries;
 mod reads;
 mod recipe;
+mod worker;
+
+#[cfg(test)]
+mod tests;
 
 use std::{
     collections::BTreeMap,

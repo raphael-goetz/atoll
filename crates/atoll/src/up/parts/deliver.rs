@@ -1,0 +1,378 @@
+//! Source adapters. Only these paths can submit a subscribed event to the
+//! engine. Revalidate live evidence in the same writer as the receipt.
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
+
+use atoll_auth::players::{Subject, console::reference};
+use atoll_control::{
+    ConfirmedRound, ROUND_CONFIRMED, RoundNotice, round_deliveries,
+    settlement::{
+        Answer, Caller, DeliveryRequest, Pins, Trigger, clock, failures,
+        interaction::{Interaction, Interactions},
+        receipts, records,
+    },
+    verify_round,
+};
+use atoll_part::{ActiveSet, KeyKind, Kind};
+use atoll_store::{Error, Event, Result, Storage, WriteTx};
+use atoll_types::{ApiError, PlayerId, players::PlayerRef};
+use serde_json::json;
+
+use super::{
+    Host, access, denied,
+    effects::{self, Published},
+    entries, invalid, recipe, unavailable,
+};
+
+/// Only recipes addressing an enrolment fan out across entries. Others see
+/// a participant once, including a player with no enrolled entries.
+fn family(active: &ActiveSet, consumer: &str) -> Result<Option<String>> {
+    let mut selected: Option<String> = None;
+    for step in recipe::steps(active, consumer)? {
+        if step == "atoll.notify"
+            || active
+                .contribution(&step)
+                .is_some_and(|(_, item)| matches!(item.kind, Kind::Fact {}))
+        {
+            continue;
+        }
+        let (_, _, function) = access::function(active, &step)?;
+        let mut bind = |state: &str, bindings: &BTreeMap<String, String>| -> Result<()> {
+            let (_, item) = active.contribution(state).ok_or_else(invalid)?;
+            let Kind::State { key, .. } = &item.kind else {
+                return Err(invalid());
+            };
+            for field in key.iter().filter(|k| {
+                k.kind == KeyKind::Entry
+                    && bindings.get(&k.name).is_some_and(|v| v == "event.entry")
+            }) {
+                let family = field.definition.as_ref().ok_or_else(invalid)?;
+                if selected.as_ref().is_some_and(|old| old != family) {
+                    return Err(invalid());
+                }
+                selected = Some(family.clone());
+            }
+            Ok(())
+        };
+        for read in function.reads.values() {
+            bind(&read.state, &read.key)?;
+        }
+        for usage in function.facts.values() {
+            let (owner, _) = active.contribution(&usage.fact).ok_or_else(invalid)?;
+            let fact = owner.documents.facts.get(&usage.fact).ok_or_else(invalid)?;
+            bind(&fact.state, &usage.key)?;
+        }
+    }
+    Ok(selected)
+}
+
+struct Occurrence<'a> {
+    event: &'a Trigger,
+    caller: Caller,
+    subject: Option<PlayerRef>,
+    pins: Option<&'a Pins>,
+}
+
+impl Occurrence<'_> {
+    fn request(&self, host: &Host, active: &ActiveSet, consumer: &str) -> DeliveryRequest {
+        DeliveryRequest {
+            network: host.network,
+            generation: active.generation(),
+            consumer: consumer.to_owned(),
+            trigger: self.event.clone(),
+            caller: self.caller.clone(),
+            subject: self.subject,
+            pins: self.pins.cloned(),
+            arguments: json!({}),
+        }
+    }
+}
+
+impl Host {
+    fn settle(
+        &self,
+        active: &ActiveSet,
+        request: &DeliveryRequest,
+        recipient: Option<PlayerId>,
+        verify: impl Fn(&WriteTx) -> Result<()>,
+    ) -> Result<Answer> {
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            let prepared = self.prepare_in(active, request)?;
+            let result = self.store.write(|tx| {
+                verify(tx)?;
+                let first = receipts::replay(tx, request)?.is_none();
+                Ok((prepared.commit(tx)?, first))
+            });
+            match result {
+                Err(Error::Conflict { .. }) if Instant::now() < until => continue,
+                Err(error) => return Err(error),
+                Ok((answer, first)) => {
+                    if first && let Some(player) = recipient {
+                        for key in &answer.messages {
+                            if let Some((id, name)) = key.split_once(':')
+                                && let Some(owner) = active.part(id)
+                                && let Ok(text) = effects::message(owner, name)
+                            {
+                                // Best effort while connected. Never replay a payment
+                                // or roll back a receipt because the player moved.
+                                self.switches.tell(player.0, text);
+                            }
+                        }
+                    }
+                    return Ok(answer);
+                }
+            }
+        }
+    }
+
+    fn interaction(&self, click: &Interaction) -> Result<Vec<String>> {
+        if click.network != self.network {
+            return Err(denied());
+        }
+        let active = self.active()?;
+        let original = self.store.read(|tx| {
+            Ok(records::enrolments(tx, self.network, click.player)?
+                .into_iter()
+                .find(|p| p.root.id == click.pins.root.id))
+        })?;
+        let pins = original.as_ref().unwrap_or(&click.pins);
+        if pins.family != click.pins.family {
+            return Err(denied());
+        }
+        let input = Occurrence {
+            event: &click.event,
+            caller: Caller::Player(click.player),
+            subject: Some(click.player),
+            pins: Some(pins),
+        };
+        let mut messages = Vec::new();
+        let mut outcomes = BTreeMap::new();
+        let mut failure = None;
+        for consumer in recipe::listeners(&active, &click.event.kind, click.event.version) {
+            if family(&active, &consumer)?.is_some_and(|name| name != pins.family) {
+                continue;
+            }
+            let (owner, _) = active.contribution(&consumer).ok_or_else(invalid)?;
+            let success = outcomes.entry(owner.manifest.id.clone()).or_insert(true);
+            let request = input.request(self, &active, &consumer);
+            match self.settle(&active, &request, Some(click.recipient), |tx| {
+                Ok(click.recheck(tx)?)
+            }) {
+                Ok(answer) => messages.extend(answer.messages),
+                Err(error) => {
+                    *success = false;
+                    failure = Some(error);
+                }
+            }
+        }
+        if outcomes.is_empty() {
+            return Err(unavailable());
+        }
+        self.store.write(|tx| {
+            for (id, success) in outcomes {
+                if success {
+                    failures::clear(tx, self.network, &id, active.generation(), None)?
+                } else {
+                    failures::record(tx, self.network, &id, active.generation(), None)?
+                }
+            }
+            Ok(())
+        })?;
+        failure.map_or(Ok(messages), Err)
+    }
+
+    pub(super) fn wake(&self, alarm: &clock::Alarm) -> Result<()> {
+        let active = self.active()?;
+        let event = Trigger {
+            id: alarm.id.clone(),
+            kind: clock::EVENT.into(),
+            version: 1,
+            source: "atoll.clock".into(),
+            occurred_at: alarm.at,
+            body: alarm.event_body(),
+            proof: None,
+        };
+        let input = Occurrence {
+            event: &event,
+            caller: Caller::Clock,
+            subject: None,
+            pins: None,
+        };
+        let deliver = || {
+            let mut plans = Vec::new();
+            for id in recipe::listeners(&active, &event.kind, event.version) {
+                let (owner, _) = active.contribution(&id).ok_or_else(invalid)?;
+                if owner.manifest.id == alarm.part {
+                    plans.push(self.prepare_in(&active, &input.request(self, &active, &id))?);
+                }
+            }
+            if plans.is_empty() {
+                return Err(unavailable());
+            }
+            self.store.write(|tx| {
+                clock::ack(tx, alarm)?;
+                for plan in plans {
+                    plan.commit(tx)?;
+                }
+                failures::clear(tx, self.network, &alarm.part, active.generation(), None)
+            })
+        };
+        let result = deliver();
+        if result.is_err() {
+            self.store.write(|tx| {
+                failures::record(tx, self.network, &alarm.part, active.generation(), None)
+            })?;
+        }
+        result
+    }
+
+    fn participant(
+        &self,
+        active: &ActiveSet,
+        consumer: &str,
+        round: &ConfirmedRound,
+    ) -> Result<()> {
+        let identity = Subject {
+            network: self.network,
+            player: round.player,
+        };
+        let (subject, enrolled) = self.store.read(|tx| {
+            let player = reference(tx, identity)?;
+            Ok((player, records::enrolments(tx, self.network, player)?))
+        })?;
+        let deliver = |pins: Option<&Pins>| {
+            let occurrence = Occurrence {
+                event: &round.event,
+                caller: Caller::Part("atoll.round".into()),
+                subject: Some(subject),
+                pins,
+            };
+            self.settle(
+                active,
+                &occurrence.request(self, active, consumer),
+                Some(round.player),
+                |tx| {
+                    verify_round(tx, round)?;
+                    if reference(tx, identity)? != subject {
+                        return Err(denied());
+                    }
+                    if let Some(pins) = pins
+                        && !records::enrolments(tx, self.network, subject)?.contains(pins)
+                    {
+                        return Err(denied());
+                    }
+                    Ok(())
+                },
+            )
+            .map(drop)
+        };
+        if let Some(kind) = family(active, consumer)? {
+            for pins in enrolled.iter().filter(|pins| pins.family == kind) {
+                deliver(Some(pins))?;
+            }
+            Ok(())
+        } else {
+            deliver(None)
+        }
+    }
+
+    pub(super) fn dispatch(&self, active: &ActiveSet, part: &str, event: &Event) -> Result<()> {
+        let owner = active.part(part).ok_or_else(denied)?;
+        let listeners = |kind: &str, version: u32| {
+            recipe::listeners(active, kind, version)
+                .into_iter()
+                .filter(|id| owner.documents.recipes.contains_key(id))
+                .collect::<Vec<_>>()
+        };
+        let deliver = |trigger: &Trigger, pins: Option<&Pins>| -> Result<()> {
+            for consumer in listeners(&trigger.kind, trigger.version) {
+                if let Some(kind) = family(active, &consumer)?
+                    && pins.is_none_or(|p| p.family != kind)
+                {
+                    continue;
+                }
+                let occurrence = Occurrence {
+                    event: trigger,
+                    caller: Caller::Part(trigger.source.clone()),
+                    subject: None,
+                    pins,
+                };
+                self.settle(
+                    active,
+                    &occurrence.request(self, active, &consumer),
+                    None,
+                    |_| Ok(()),
+                )?;
+            }
+            Ok(())
+        };
+        match event.topic.as_str() {
+            ROUND_CONFIRMED => {
+                let notice: RoundNotice = serde_json::from_value(event.payload.clone())?;
+                if notice.network != self.network {
+                    return Ok(());
+                }
+                let subscribers = listeners("atoll.round.confirmed", 1);
+                if subscribers.is_empty() {
+                    return Ok(());
+                }
+                for round in round_deliveries(&self.store, notice)? {
+                    for consumer in &subscribers {
+                        self.participant(active, consumer, &round)?;
+                    }
+                }
+            }
+            entries::TOPIC => {
+                if listeners("atoll.entry.released", 1).is_empty()
+                    && listeners("atoll.entry.retired", 1).is_empty()
+                {
+                    return Ok(());
+                }
+                for (event, pins) in entries::deliveries(&self.store, self.network, event)? {
+                    deliver(&event, Some(&pins))?;
+                }
+            }
+            effects::PUBLISHED => {
+                let published: Published = serde_json::from_value(event.payload.clone())?;
+                if published.network != self.network
+                    || listeners(&published.kind, published.version).is_empty()
+                {
+                    return Ok(());
+                }
+                let (provider, _) = active.contribution(&published.kind).ok_or_else(denied)?;
+                let definition = provider
+                    .documents
+                    .definitions
+                    .get(&published.kind)
+                    .ok_or_else(invalid)?;
+                if definition.version != published.version
+                    || provider.manifest.id != published.source
+                {
+                    return Err(denied());
+                }
+                effects::validate(&definition.json_schema, &published.body)?;
+                let trigger = Trigger {
+                    id: published.id.to_string(),
+                    kind: published.kind,
+                    version: published.version,
+                    source: published.source,
+                    occurred_at: published.occurred_at,
+                    body: published.body,
+                    proof: None,
+                };
+                deliver(&trigger, None)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+impl Interactions for Host {
+    fn handle(&self, interaction: &Interaction) -> std::result::Result<Vec<String>, ApiError> {
+        self.interaction(interaction).map_err(Into::into)
+    }
+}
