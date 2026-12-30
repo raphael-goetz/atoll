@@ -3,12 +3,7 @@
   "on": {"event": "atoll.interaction.accepted", "version": 1},
   "inputs": {"event": "atoll.delivery"},
   "outputs": {"result": "atoll.proposal"},
-  "steps": [
-    {
-      "id": "redeem", "concept": "action", "uses": "trail.quests", "function": "turn-in",
-      "inputs": {"event": "atoll.delivery"}, "outputs": {"result": "atoll.proposal"}
-    }
-  ],
+  "steps": [{"id": "redeem", "uses": "trail.quests.turn_in"}],
   "connections": [
     {"id": "beacon", "from": "input.event", "to": "redeem.event"},
     {"id": "settlement", "from": "redeem.result", "to": "output.result"}

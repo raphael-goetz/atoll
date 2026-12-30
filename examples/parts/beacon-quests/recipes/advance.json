@@ -4,15 +4,8 @@
   "inputs": {"event": "atoll.delivery"},
   "outputs": {"result": "atoll.proposal"},
   "steps": [
-    {
-      "id": "win", "concept": "condition", "uses": "trail.qualify",
-      "inputs": {"event": "atoll.delivery"}, "outputs": {"eligible": "atoll.boolean"}
-    },
-    {
-      "id": "advance", "concept": "action", "uses": "trail.quests", "function": "advance",
-      "inputs": {"event": "atoll.delivery", "eligible": "atoll.boolean"},
-      "outputs": {"result": "atoll.proposal"}
-    }
+    {"id": "win", "uses": "trail.qualify"},
+    {"id": "advance", "uses": "trail.quests.advance"}
   ],
   "connections": [
     {"id": "round", "from": "input.event", "to": "win.event"},

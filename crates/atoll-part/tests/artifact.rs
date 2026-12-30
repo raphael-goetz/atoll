@@ -52,3 +52,23 @@ fn validate_author_component() {
         checked.lock
     );
 }
+
+#[test]
+fn the_quest_exposes_completion_without_publishing_a_player_or_progress() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/parts/beacon-quests");
+    let draft = atoll_part::check_draft(&dir, &[]).unwrap();
+    let done = &draft.documents.facts["trail.finished"];
+    assert_eq!(done.state, "trail.progress");
+    assert_eq!(done.field, "/status");
+    assert_eq!(done.equals.as_ref().unwrap(), "completed");
+    assert_eq!(
+        draft.documents.definitions["trail.completed"].json_schema["properties"]
+            .as_object()
+            .unwrap()
+            .len(),
+        1
+    );
+    let advance = &draft.documents.recipes["trail.advance"];
+    assert_eq!(advance.steps[0].uses, "trail.qualify");
+    assert_eq!(advance.steps[1].uses, "trail.quests.advance");
+}

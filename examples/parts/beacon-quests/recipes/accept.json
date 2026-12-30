@@ -3,12 +3,7 @@
   "on": {"event": "atoll.interaction.accepted", "version": 1},
   "inputs": {"event": "atoll.delivery"},
   "outputs": {"result": "atoll.proposal"},
-  "steps": [
-    {
-      "id": "enrol", "concept": "action", "uses": "trail.quests", "function": "accept",
-      "inputs": {"event": "atoll.delivery"}, "outputs": {"result": "atoll.proposal"}
-    }
-  ],
+  "steps": [{"id": "enrol", "uses": "trail.quests.accept"}],
   "connections": [
     {"id": "interaction", "from": "input.event", "to": "enrol.event"},
     {"id": "progress", "from": "enrol.result", "to": "output.result"}

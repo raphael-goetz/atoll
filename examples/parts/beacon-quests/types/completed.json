@@ -4,6 +4,6 @@
     "type": "object",
     "additionalProperties": false,
     "required": ["outcome"],
-    "properties": {"outcome": {"const": "completed"}}
+    "properties": {"outcome": {"type": "string", "const": "completed"}}
   }
 }

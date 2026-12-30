@@ -1,101 +1,65 @@
 format = 1
-id = "trail.beacon-quests"
+id = "trail.beacon_quests"
 version = "1.0.0"
 host = "^1"
 rights = [
     "content.read", "cms.write", "cms.review", "content.publish",
-    "trail.progress.read", "trail.progress.write", "trail.completed.read",
-    "rewards.settle", "events.publish", "messages.send"
+    "trail.progress.read", "trail.completed.read", "interactions.read",
+    "players.read", "rewards.settle", "events.publish", "messages.send"
 ]
 
-[[provide]]
-kind = "type"
-id = "trail.quest"
-file = "types/quest.json"
+provide = [
+    { kind="type", id="trail.quest", file="types/quest.json" },
+    { kind="type", id="trail.place", file="types/place.json" },
+    { kind="state", id="trail.progress", file="types/progress.json", retention_days=180,
+      key=[{name="quest", kind="entry", definition="trail.quest"}, {name="player", kind="player"}] },
+    { kind="event", id="trail.completed", file="types/completed.json", right="trail.completed.read" },
+    { kind="fact", id="trail.finished", file="types/finished.json" },
 
-[[provide]]
-kind = "type"
-id = "trail.place"
-file = "types/place.json"
+    { kind="service", id="trail.quests", file="components/quests.wasm",
+      definitions=["trail.quest", "trail.place", "atoll.map", "atoll.reward"],
+      functions={
+        accept={
+            inputs={event="atoll.delivery"}, outputs={result="atoll.proposal"},
+            reads={progress={state="trail.progress", key={quest="event.entry", player="subject"}}},
+            effects=["atoll.change", "atoll.notify"]
+        },
+        abandon={
+            inputs={event="atoll.delivery"}, outputs={result="atoll.proposal"},
+            reads={progress={state="trail.progress", key={quest="event.entry", player="subject"}}},
+            effects=["atoll.change", "atoll.notify"]
+        },
+        qualify={
+            inputs={event="atoll.delivery"}, outputs={eligible="atoll.boolean"},
+            reads={progress={state="trail.progress", key={quest="event.entry", player="subject"}}}
+        },
+        advance={
+            inputs={event="atoll.delivery", eligible="atoll.boolean"}, outputs={result="atoll.proposal"},
+            reads={progress={state="trail.progress", key={quest="event.entry", player="subject"}}},
+            effects=["atoll.change", "atoll.notify"]
+        },
+        turn_in={
+            inputs={event="atoll.delivery"}, outputs={result="atoll.proposal"},
+            reads={progress={state="trail.progress", key={quest="event.entry", player="subject"}}},
+            effects=["atoll.change", "atoll.notify", "atoll.pay", "atoll.publish"]
+        },
+        participation={
+            inputs={quest="trail.quest"},
+            outputs={active="atoll.number", completed="atoll.number", steps="atoll.list", next_cursor="atoll.text"},
+            reads={progress={state="trail.progress", key={quest="quest"}, limit=128}}
+        }
+      }
+    },
+    { kind="operation", id="trail.participation", file="types/participation.json" },
 
-[[provide]]
-kind = "state"
-id = "trail.progress"
-scope = "player"
-per_enrolment = "trail.quest"
-retention_days = 180
-file = "types/progress.json"
+    { kind="recipe", id="trail.accept", file="recipes/accept.json" },
+    { kind="recipe", id="trail.abandon", file="recipes/abandon.json" },
+    { kind="recipe", id="trail.advance", file="recipes/advance.json" },
+    { kind="recipe", id="trail.qualify", file="recipes/qualify.json" },
+    { kind="recipe", id="trail.turn_in", file="recipes/turn-in.json" },
 
-[[provide]]
-kind = "event"
-id = "trail.completed"
-right = "trail.completed.read"
-file = "types/completed.json"
-
-[[provide]]
-kind = "service"
-id = "trail.quests"
-file = "components/quests.wasm"
-definitions = ["trail.quest", "trail.place", "atoll.map", "atoll.reward"]
-state = ["trail.progress"]
-
-[[provide]]
-kind = "operation"
-id = "trail.participation"
-file = "types/participation.json"
-
-[[provide]]
-kind = "recipe"
-id = "trail.accept"
-file = "recipes/accept.json"
-
-[[provide]]
-kind = "recipe"
-id = "trail.abandon"
-file = "recipes/abandon.json"
-
-[[provide]]
-kind = "recipe"
-id = "trail.advance"
-file = "recipes/advance.json"
-
-[[provide]]
-kind = "recipe"
-id = "trail.qualify"
-file = "recipes/qualify.json"
-
-[[provide]]
-kind = "recipe"
-id = "trail.turn-in"
-file = "recipes/turn-in.json"
-
-[[provide]]
-kind = "page"
-id = "trail.quest-form"
-file = "studio/quest-form.json"
-
-[[provide]]
-kind = "page"
-id = "trail.quests-page"
-file = "studio/quests-page.json"
-
-[[provide]]
-kind = "texts"
-id = "trail.messages"
-file = "texts/en.json"
-
-[[provide]]
-kind = "pack"
-id = "trail.beacon-label"
-target = "trail/lang/en_us.json"
-file = "pack/en_us.json"
-
-[[provide]]
-kind = "test"
-id = "trail.lighthouse"
-file = "tests/lighthouse.json"
-
-[[provide]]
-kind = "test"
-id = "trail.reorder"
-file = "upgrades/reordered.json"
+    { kind="page", id="trail.quest_form", file="studio/quest-form.json" },
+    { kind="page", id="trail.quests_page", file="studio/quests-page.json" },
+    { kind="texts", id="trail.messages", file="texts/en.json" },
+    { kind="pack", id="trail.beacon_label", file="pack/en_us.json", target="trail/lang/en_us.json" }
+]

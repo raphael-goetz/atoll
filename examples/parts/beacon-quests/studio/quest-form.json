@@ -1,13 +1,9 @@
 {
   "version": 1,
-  "address": "quest-form",
+  "address": "quest_form",
   "title": "Edit quest",
   "reads": {
     "draft": {"operation": "kraken.draft.entry", "arguments": {"draft_id": "selection.draft_id", "id": "selection.id"}}
-  },
-  "states": {
-    "loading": "Opening the draft…", "empty": "Choose a quest to edit.",
-    "stale": "This draft has changed. Reload before saving.", "error": "Could not open this quest. Reload the draft."
   },
   "blocks": [
     {"id": "quest", "label": "What should the player do?", "widget": {

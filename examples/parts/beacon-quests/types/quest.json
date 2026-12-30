@@ -13,7 +13,7 @@
           "additionalProperties": false,
           "required": ["id", "condition", "map"],
           "properties": {
-            "id": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,47}$"},
+            "id": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,47}$"},
             "condition": {"type": "string", "enum": ["win", "return"]},
             "map": {"type": "string"},
             "place": {"type": "string"}
