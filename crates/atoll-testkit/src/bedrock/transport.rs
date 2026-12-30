@@ -22,6 +22,36 @@ const SEGMENT: usize = 10_000;
 const SDP_LIMIT: usize = 1 << 20;
 type Channel = Arc<dyn DataChannel>;
 
+async fn body(mut response: reqwest::Response) -> Result<Vec<u8>> {
+    response.error_for_status_ref()?;
+    let mut data = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if chunk.len() > SDP_LIMIT - data.len() {
+            return Err(Error::Invalid("NetherNet response too large"));
+        }
+        data.extend_from_slice(&chunk);
+    }
+    Ok(data)
+}
+
+// Retail clients do not make an offer if the capability request fails.
+// Check the whole server-list entry, but still let a version-mismatch test
+// reach the player-facing disconnect during network settings.
+async fn capabilities(http: &reqwest::Client, addr: SocketAddr) -> Result<()> {
+    let response = http.get(format!("http://{addr}/v1/join")).send().await?;
+    let status: serde_json::Value = serde_json::from_slice(&body(response).await?)?;
+    if !["name", "version", "level"]
+        .iter()
+        .all(|key| status[*key].is_string())
+        || !["protocol", "players", "maxPlayers", "gameType"]
+            .iter()
+            .all(|key| status[*key].is_u64())
+    {
+        return Err(Error::Invalid("incomplete Bedrock server list entry"));
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 struct Gather(Notify);
 
@@ -74,6 +104,13 @@ impl Link {
         identity: &Identity,
         stage: &mut &'static str,
     ) -> Result<Self> {
+        *stage = "the server list entry";
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
+        capabilities(&http, addr).await?;
+        *stage = "the local SDP offer";
         let local = if addr.ip().is_loopback() {
             addr.ip()
         } else if addr.is_ipv4() {
@@ -124,23 +161,13 @@ impl Link {
         let offer = identity.offer(&sdp)?;
         *stage = "the server's SDP answer";
         let url = format!("http://{addr}/v1/join/{}", rand::random::<u64>());
-        let mut response = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?
+        let response = http
             .post(url)
             .header("content-type", "application/sdp")
             .body(offer)
             .send()
-            .await?
-            .error_for_status()?;
-        let mut data = Vec::new();
-        while let Some(chunk) = response.chunk().await? {
-            if chunk.len() > SDP_LIMIT - data.len() {
-                return Err(Error::Invalid("WebRTC answer too large"));
-            }
-            data.extend_from_slice(&chunk);
-        }
+            .await?;
+        let data = body(response).await?;
         let answer =
             std::str::from_utf8(&data).map_err(|_| Error::Invalid("invalid WebRTC answer"))?;
         let (sdp, server_key) = identity::answer(answer, options.server_key)?;
