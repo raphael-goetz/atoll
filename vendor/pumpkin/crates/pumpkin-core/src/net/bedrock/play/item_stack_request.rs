@@ -903,7 +903,21 @@ impl BedrockClient {
 
         // Send Bedrock specific responses and updates
         let correct = responses.iter().any(|r| r.result != 0);
+        let equipment = self.forwarded_entity_id().is_some()
+            && (correct || responses.iter().flat_map(|r| &r.containers).any(|info| {
+                matches!(info.full_container_name.container_name,
+                    ContainerName::Armor | ContainerName::Offhand)
+            }));
         self.try_enqueue_client_packet(&CItemStackResponse { responses });
+        if equipment {
+            // An acknowledgement contains a number and a count, but no
+            // descriptor. Send the actual item even after a predicted swap.
+            for index in 36..=PlayerInventory::OFF_HAND_SLOT {
+                if let Some(target) = bedrock_player_inventory_slot(index) {
+                    send_bedrock_inventory_slot(self, target, &player.inventory().get_slot(index));
+                }
+            }
+        }
         if correct && self.forwarded_entity_id().is_some() {
             player.sync_inventory_to_client();
         }
