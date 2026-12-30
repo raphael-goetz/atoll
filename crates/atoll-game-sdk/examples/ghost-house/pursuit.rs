@@ -41,7 +41,7 @@ fn hit(ctx: &Ctx, hunter: &mut Hunter, seat: &mut Seat) {
 // Display props have no attack hitbox. The candlestick's use action
 // works even on clients that cannot report a main-hand swing.
 pub(super) fn strike(ctx: &Ctx, r: &mut Round, player: PlayerId) {
-    if r.phase != Phase::Lights || ctx.tick() >= r.deadline {
+    if r.phase != Phase::Lights || ctx.tick() > r.deadline {
         return;
     }
     let Some(i) = r.seat(player) else { return };
@@ -184,7 +184,7 @@ pub(super) fn tick(ctx: &Ctx, r: &mut Round, manor: &Manor, gear: &Gear, people:
             }
         } else {
             sight(ctx, at, people);
-            if r.lights && now < r.deadline {
+            if r.lights && now <= r.deadline {
                 if let Some(p) = people.iter().find(|p| p.clear && p.blow)
                     && let Some(s) = r.seats.iter_mut().find(|s| s.id == p.id)
                 {
@@ -204,7 +204,11 @@ pub(super) fn tick(ctx: &Ctx, r: &mut Round, manor: &Manor, gear: &Gear, people:
             }
         }
     }
-    if let (Some(player), Some(from)) = (hunter.step(manor, now, r.lights, solid, people), at) {
+    // The final sample accepts the same strike as the last input batch.
+    // The house gets no extra step after the clock runs out.
+    if now < r.deadline
+        && let (Some(player), Some(from)) = (hunter.step(manor, now, r.lights, solid, people), at)
+    {
         touch(ctx, r, gear, player, from);
     }
 }

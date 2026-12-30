@@ -699,3 +699,28 @@ fn eight_simultaneous_hides_leave_room_for_the_light_and_every_weapon() {
         8
     );
 }
+
+#[test]
+fn the_last_sample_counts_a_swing_and_a_candlestick_use_alike() {
+    for swing in [false, true] {
+        let mut g = lights(1);
+        let id = state(&g).seats[0].id;
+        let end = state(&g).deadline;
+        g.mock().motion.insert(id, (false, false, 0));
+        for n in 0..3 {
+            let at = end - 1 - (2 - n) * (8 * SECOND + 2);
+            g.tick(at - 1);
+            let figure = state(&g).hunter.as_ref().unwrap().at.unwrap();
+            move_to(&mut g, 0, figure);
+            g.tick(at);
+            if n == 2 && swing {
+                g.mock().motion.insert(id, (false, false, 1));
+            } else {
+                use_item(&mut g, 0, assets::CANDLESTICK, 1);
+            }
+            g.tick(at + 1);
+            assert_eq!(u64::from(state(&g).hunter.as_ref().unwrap().hits), n + 1);
+        }
+        assert_eq!(state(&g).verdict, Some(Verdict::GhostsDead));
+    }
+}
