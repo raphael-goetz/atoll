@@ -142,3 +142,4 @@ Update the upstream status as the patch is proposed, merged or retired.
 | P240 | 2026-12-29 | Isolated death announcements | `crates/pumpkin-core/src/entity/living.rs` | downstream only | Keep player death announcements in the host-selected world audience. |
 | P241 | 2026-12-29 | Pickup after item refresh | `crates/pumpkin-core/src/entity/item.rs` | downstream only | Check refreshed stack compatibility before refusing pickup for lack of space. |
 | P242 | 2026-12-29 | Unique saved inventory slots | `crates/pumpkin-world/src/data/player_data.rs` | not yet proposed | Refuse duplicate physical inventory and ender chest destinations before loading. |
+| P243 | 2026-12-30 | Forwarded Bedrock connections | `crates/pumpkin-core/src/net/bedrock/mod.rs` | downstream only | Let an authenticated host carry single-player packets through the normal queues, observe actual initialization and finish the normal disconnect save without opening a second public listener. |

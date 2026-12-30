@@ -181,6 +181,32 @@ pub fn split_raw_packet(packet_data: &Bytes) -> Option<(u16, Bytes)> {
 
 pub(crate) type TemporaryListEntries = std::sync::Mutex<HashMap<uuid::Uuid, Arc<()>>>;
 
+/// Direct clients exchange batches. A trusted host terminates the public
+/// connection itself and provides one authenticated, single-player stream.
+#[derive(Clone)]
+pub enum BedrockLink {
+    NetherNet(Arc<NetherNetSession>),
+    Forwarded {
+        packets: Sender<Bytes>,
+        entity_id: i32,
+    },
+}
+
+impl From<Arc<NetherNetSession>> for BedrockLink {
+    fn from(session: Arc<NetherNetSession>) -> Self {
+        Self::NetherNet(session)
+    }
+}
+
+impl BedrockLink {
+    async fn flush_reliable(&self, timeout: std::time::Duration) -> Result<(), String> {
+        match self {
+            Self::NetherNet(session) => session.flush_reliable(timeout).await,
+            Self::Forwarded { .. } => Ok(()),
+        }
+    }
+}
+
 pub struct BedrockClient {
     pub id: u64,
     /// Sub-client slot (`Main` for the primary player, `SubClient0..=2` for split-screen players).
@@ -195,7 +221,7 @@ pub struct BedrockClient {
     pub(crate) temporary_list_entries: TemporaryListEntries,
     /// Serializes sub-client admission (`can_complete_login` + `add_player`) on this connection.
     sub_client_login_lock: Mutex<()>,
-    session: Arc<NetherNetSession>,
+    session: BedrockLink,
     /// The client's IP address.
     pub address: SocketAddr,
     pub player: ArcSwap<Option<Arc<Player>>>,
@@ -244,6 +270,8 @@ pub struct BedrockClient {
     pub teleport_unconfirmed_inputs: AtomicU32,
     /// Separate from normal vitals caching so the first rejected use always gets corrected.
     last_food_rejection_tick: AtomicCell<Option<i32>>,
+    /// Set only after initialization from this client, never on a spawn timeout.
+    pub ever_loaded: AtomicBool,
     pub client_cache_supported: AtomicBool,
     pub blob_cache: std::sync::Mutex<blob_cache::BlobCache>,
     pub streaming_packs: std::sync::Mutex<HashMap<String, BedrockStreamingPack>>,
@@ -260,7 +288,7 @@ impl BedrockClient {
     #[must_use]
     pub fn new(
         id: u64,
-        session: Arc<NetherNetSession>,
+        session: impl Into<BedrockLink>,
         address: SocketAddr,
         be_clients: Arc<Mutex<HashMap<SocketAddr, Arc<Self>>>>,
         packet_limiter: PacketRateLimiter,
@@ -278,7 +306,7 @@ impl BedrockClient {
             pending_actor_removals: std::sync::Mutex::default(),
             temporary_list_entries: std::sync::Mutex::default(),
             sub_client_login_lock: Mutex::new(()),
-            session,
+            session: session.into(),
             player: ArcSwap::new(Arc::new(None)),
             address,
             protocol_version: AtomicU32::new(0),
@@ -307,6 +335,7 @@ impl BedrockClient {
             last_latency_send: AtomicCell::new(Instant::now()),
             teleport_unconfirmed_inputs: AtomicU32::new(0),
             last_food_rejection_tick: AtomicCell::new(None),
+            ever_loaded: AtomicBool::new(false),
             client_cache_supported: AtomicBool::new(false),
             blob_cache: std::sync::Mutex::new(blob_cache::BlobCache::new()),
             streaming_packs: std::sync::Mutex::new(HashMap::new()),
@@ -373,6 +402,7 @@ impl BedrockClient {
             last_latency_send: AtomicCell::new(Instant::now()),
             teleport_unconfirmed_inputs: AtomicU32::new(0),
             last_food_rejection_tick: AtomicCell::new(None),
+            ever_loaded: AtomicBool::new(false),
             client_cache_supported: AtomicBool::new(false),
             blob_cache: std::sync::Mutex::new(blob_cache::BlobCache::new()),
             streaming_packs: std::sync::Mutex::new(HashMap::new()),
@@ -499,6 +529,16 @@ impl BedrockClient {
             return true;
         }
 
+        let session = match &self.session {
+            BedrockLink::NetherNet(session) => session,
+            BedrockLink::Forwarded { packets, .. } => {
+                return tokio::select! {
+                    biased;
+                    () = self.close_token.cancelled() => false,
+                    result = packets.send(data.clone()) => result.is_ok(),
+                };
+            }
+        };
         wire_buf.clear();
         let encode_res = self.network_writer.read().await.write_game_packet(
             packet_id,
@@ -517,7 +557,7 @@ impl BedrockClient {
         let Some(data) = wire_buf.strip_prefix(&[BEDROCK_GAME_PACKET]) else {
             return true;
         };
-        if let Err(error) = self.session.send(Bytes::copy_from_slice(data)).await {
+        if let Err(error) = session.send(Bytes::copy_from_slice(data)).await {
             warn!(
                 "Failed to send NetherNet packet to {}: {error}",
                 self.address
@@ -566,7 +606,45 @@ impl BedrockClient {
     }
 
     pub fn nethernet_public_key(&self) -> Option<&pumpkin_auth::p384::PublicKey> {
-        self.session.client_public_key()
+        match &self.session {
+            BedrockLink::NetherNet(session) => session.client_public_key(),
+            BedrockLink::Forwarded { .. } => None,
+        }
+    }
+
+    /// The host has authenticated this stream and negotiated the current
+    /// version. Keep the same rate limit and tick queue as a direct client.
+    pub fn receive_forwarded(&self, player: &Player, data: Bytes) -> Result<(), Error> {
+        let Some((id, payload)) = split_raw_packet(&data) else {
+            return Err(Error::other("Invalid Bedrock play packet"));
+        };
+        if !matches!(self.session, BedrockLink::Forwarded { .. })
+            || id > 0x3ff
+            || !self.packet_limiter.check_packet()
+            || player.inbound_packets.len() >= 4096
+        {
+            return Err(Error::other("Bedrock input refused"));
+        }
+        self.last_seen.store(Instant::now());
+        player.inbound_packets.push(RawPacket {
+            id: i32::from(id),
+            payload,
+        });
+        Ok(())
+    }
+
+    /// The player's own runtime ID, reserved by the host for this visit.
+    #[must_use]
+    pub const fn forwarded_entity_id(&self) -> Option<i32> {
+        match &self.session {
+            BedrockLink::NetherNet(_) => None,
+            BedrockLink::Forwarded { entity_id, .. } => Some(*entity_id),
+        }
+    }
+
+    /// Complete the normal removal and final save even if the proxy went away.
+    pub async fn finish_forwarded(&self, server: &Arc<Server>, player: &Arc<Player>) {
+        self.teardown_sub_client_player(None, server, player).await;
     }
 
     pub async fn set_compression(&self, compression: CompressionInfo) {
@@ -1317,7 +1395,9 @@ impl BedrockClient {
         if already_cancelled {
             return;
         }
-        self.session.close().await;
+        if let BedrockLink::NetherNet(session) = &self.session {
+            session.close().await;
+        }
         self.be_clients.lock().await.remove(&self.address);
     }
 
@@ -1327,7 +1407,11 @@ impl BedrockClient {
     }
 
     pub fn is_closed(&self) -> bool {
-        self.close_token.is_cancelled() || self.session.is_closed()
+        self.close_token.is_cancelled()
+            || match &self.session {
+                BedrockLink::NetherNet(session) => session.is_closed(),
+                BedrockLink::Forwarded { packets, .. } => packets.is_closed(),
+            }
     }
 
     pub fn enqueue_spawn_packet(&self, entity: &dyn crate::entity::EntityBase) {
@@ -1848,6 +1932,7 @@ impl BedrockClient {
                     player,
                     &SSetLocalPlayerAsInitialized::read(reader)?,
                 );
+                self.ever_loaded.store(true, Ordering::Relaxed);
             }
             SShowCredits::PACKET_ID => {
                 self.handle_show_credits(player, &SShowCredits::read(reader)?);
