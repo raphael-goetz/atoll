@@ -767,6 +767,7 @@ fn GameMap(game: Game, focus_map: bool) -> Element {
                     }
                 },
                 Some(Ok(None)) if focus_map => rsx! { p { class:"games-note","Ask for access to Maps to view this game’s map." } },
+                Some(Ok(None)) if game.entry("map").is_some() => rsx! { span { class:"games-picture", aria_hidden:"true" } },
                 Some(Ok(None)) => rsx! { Picture { template:game.template.clone() } },
                 Some(Err(error)) => rsx! {
                     Trouble { title:"Couldn’t load the map",body:read_message(error),on_retry:move |_| pin.restart() }

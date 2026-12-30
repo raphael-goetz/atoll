@@ -14,6 +14,8 @@ use super::Kept;
 use crate::workspace::Session;
 
 const LIMIT: usize = 96;
+// Decoded previews are at most 1024 × 1024 RGBA pixels each.
+const PICTURES: usize = 6;
 const MAX_AGE: Duration = Duration::from_secs(120);
 const HANDOFF: Duration = Duration::from_secs(5);
 
@@ -111,6 +113,20 @@ impl Store {
             Ok(data) if self.accepts(key, generation) => {
                 self.prune(now);
                 self.answers.retain(|a| a.key != *key || !a.data.is::<T>());
+                if key.operation == "tiles.thumbnail"
+                    && self
+                        .answers
+                        .iter()
+                        .filter(|a| a.key.operation == key.operation)
+                        .count()
+                        >= PICTURES
+                    && let Some(oldest) = self
+                        .answers
+                        .iter()
+                        .position(|a| a.key.operation == key.operation)
+                {
+                    self.answers.remove(oldest);
+                }
                 if self.answers.len() >= LIMIT {
                     self.answers.pop_front();
                 }
@@ -398,6 +414,26 @@ mod tests {
             None
         );
         assert!(store.answers.is_empty());
+    }
+
+    #[test]
+    fn thumbnails_share_the_session_limit_and_have_a_smaller_pixel_budget() {
+        let mut store = Store::default();
+        let now = Timestamp::now();
+        store.record(&key(0), 0, Ok(1u8), now);
+        for n in 0..=PICTURES as u32 {
+            store.record(
+                &Key {
+                    operation: "tiles.thumbnail",
+                    ..key(n)
+                },
+                0,
+                Ok(n),
+                now,
+            );
+        }
+        assert_eq!(store.answers.len(), PICTURES + 1);
+        assert_eq!(store.get::<u8>(&key(0), now).value, Some(1u8));
     }
 
     #[test]

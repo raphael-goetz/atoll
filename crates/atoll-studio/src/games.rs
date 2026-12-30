@@ -468,7 +468,9 @@ fn GameCard(
 fn CardPicture(game: Game, alternate: bool) -> Element {
     let pin = use_map(&game);
     match &*pin.read() {
-        Some(Ok(map)) => rsx! { Picture { template:game.template,pin:map.clone(),alternate } },
+        Some(Ok(map)) if map.is_some() || game.entry("map").is_none() => {
+            rsx! { Picture { template:game.template,pin:map.clone(),alternate } }
+        }
         _ => rsx! { span { class:"games-picture", aria_hidden:"true" } },
     }
 }

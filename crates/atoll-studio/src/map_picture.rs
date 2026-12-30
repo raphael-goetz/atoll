@@ -58,7 +58,7 @@ impl Previews {
 }
 
 #[cfg(any(target_arch = "wasm32", test))]
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct Crop {
     left: usize,
     top: usize,
@@ -108,20 +108,72 @@ fn crop(rgba: &[u8], width: usize) -> Option<Crop> {
     })
 }
 
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone)]
+struct Thumbnail {
+    pixels: web_sys::ImageData,
+    bounds: Crop,
+    preset: &'static str,
+    digest: String,
+}
+
+#[cfg(target_arch = "wasm32")]
+fn canvas(
+    id: &str,
+) -> Option<(
+    web_sys::HtmlCanvasElement,
+    web_sys::CanvasRenderingContext2d,
+)> {
+    use web_sys::wasm_bindgen::JsCast;
+    let canvas: web_sys::HtmlCanvasElement = web_sys::window()?
+        .document()?
+        .get_element_by_id(id)?
+        .dyn_into()
+        .ok()?;
+    let context = canvas.get_context("2d").ok()??.dyn_into().ok()?;
+    Some((canvas, context))
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Thumbnail {
+    fn paint(&self, id: &str) -> Option<(&'static str, String)> {
+        let (canvas, context) = canvas(id)?;
+        canvas.set_width(self.bounds.width as u32);
+        canvas.set_height(self.bounds.height as u32);
+        context
+            .put_image_data(
+                &self.pixels,
+                -(self.bounds.left as f64),
+                -(self.bounds.top as f64),
+            )
+            .ok()?;
+        let [r, g, b] = self.bounds.ground;
+        Some((self.preset, format!("rgb({r} {g} {b})")))
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn thumbnail(session: Session, map: &str, revision: &str, overhead: bool) -> live::memory::Query {
+    session.query(
+        "tiles.thumbnail",
+        json!({"map":map,"revision":revision,"overhead":overhead}),
+    )
+}
+
 /// The thumbnail endpoint needs the network scope header. A plain img URL
 /// would lose that scope, and the Studio policy disallows data URLs.
 #[cfg(target_arch = "wasm32")]
-async fn draw(
+async fn download(
     map: &str,
     revision: &str,
     id: &str,
-    preset: &str,
+    preset: &'static str,
+    digest: String,
     session: Session,
-) -> Option<String> {
+) -> Option<Thumbnail> {
     use wasm_bindgen_futures::JsFuture;
     use web_sys::{
-        AbortController, Blob, CanvasRenderingContext2d, HtmlCanvasElement, ImageBitmap, Request,
-        RequestInit, Response, wasm_bindgen::JsCast,
+        AbortController, Blob, ImageBitmap, Request, RequestInit, Response, wasm_bindgen::JsCast,
     };
     struct Fetch(AbortController);
     impl Drop for Fetch {
@@ -130,8 +182,6 @@ async fn draw(
         }
     }
     let win = web_sys::window()?;
-    let canvas: HtmlCanvasElement = win.document()?.get_element_by_id(id)?.dyn_into().ok()?;
-    let context: CanvasRenderingContext2d = canvas.get_context("2d").ok()??.dyn_into().ok()?;
     let abort = Fetch(AbortController::new().ok()?);
     let init = RequestInit::new();
     init.set_signal(Some(&abort.0.signal()));
@@ -149,6 +199,11 @@ async fn draw(
         .ok()?;
     if response.status() == 401 {
         session.expired.call(());
+    }
+    if matches!(response.status(), 403 | 404) {
+        for overhead in [false, true] {
+            thumbnail(session, map, revision, overhead).forget();
+        }
     }
     if !response.ok() {
         return None;
@@ -169,6 +224,7 @@ async fn draw(
         bitmap.close();
         return None;
     }
+    let (canvas, context) = canvas(id)?;
     canvas.set_width(width);
     canvas.set_height(height);
     let drawn = context.draw_image_with_image_bitmap(&bitmap, 0., 0.);
@@ -178,13 +234,12 @@ async fn draw(
         .get_image_data(0., 0., width.into(), height.into())
         .ok()?;
     let bounds = crop(&pixels.data().0, width as usize)?;
-    canvas.set_width(bounds.width as u32);
-    canvas.set_height(bounds.height as u32);
-    context
-        .put_image_data(&pixels, -(bounds.left as f64), -(bounds.top as f64))
-        .ok()?;
-    let [r, g, b] = bounds.ground;
-    Some(format!("rgb({r} {g} {b})"))
+    Some(Thumbnail {
+        pixels,
+        bounds,
+        preset,
+        digest,
+    })
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -194,8 +249,10 @@ async fn load(
     id: &str,
     overhead: bool,
     session: Session,
+    mut shown: Signal<Option<(&'static str, String)>>,
 ) -> Result<(&'static str, String), Picture> {
     let input = json!({"map":map,"revision":revision});
+    let query = thumbnail(session, map, revision, overhead);
     let mut delay = 4_000;
     loop {
         live::wait_until_visible().await;
@@ -207,9 +264,40 @@ async fn load(
                     .filter(|p| !overhead || *p == "overhead")
                 {
                     available = true;
-                    if let Some(ground) = draw(map, revision, id, preset, session).await {
-                        return Ok((preset, ground));
+                    let digest = if preset == "overhead" {
+                        &status.thumbnail
+                    } else {
+                        &status.isometric
+                    };
+                    let Some(digest) = digest else {
+                        continue;
+                    };
+                    let result = query
+                        .run(async {
+                            if let Some(saved) = query.last::<Thumbnail>().value
+                                && saved.preset == preset
+                                && &saved.digest == digest
+                            {
+                                return Ok(saved);
+                            }
+                            download(map, revision, id, preset, digest.clone(), session)
+                                .await
+                                .ok_or_else(|| {
+                                    ApiError::new(
+                                        ErrorCode::Unavailable,
+                                        "Could not load the map picture.",
+                                    )
+                                })
+                        })
+                        .await;
+                    if let Ok(image) = result
+                        && let Some(view) = image.paint(id)
+                    {
+                        return Ok(view);
                     }
+                }
+                if !available {
+                    query.forget();
                 }
                 return Err(if available {
                     Picture::Unavailable
@@ -222,10 +310,16 @@ async fn load(
                 return Err(Picture::Unavailable);
             }
             Err(error) if error.code == ErrorCode::NotFound => {
+                query.forget();
+                shown.set(None);
                 let state = Picture::missing(&error);
                 if state != Picture::Working {
                     return Err(state);
                 }
+            }
+            Err(error) if error.code == ErrorCode::Forbidden => {
+                query.forget();
+                return Err(Picture::Unavailable);
             }
             Err(_) => return Err(Picture::Unavailable),
         }
@@ -265,7 +359,11 @@ pub(crate) fn MapPicture(
         || map.parse::<crate::maps::Segment>().is_err()
         || revision.parse::<crate::maps::Segment>().is_err()
     {
-        return fallback.unwrap_or_else(|| rsx! {});
+        return if explain {
+            fallback.unwrap_or_else(|| rsx! {})
+        } else {
+            rsx! {}
+        };
     }
     // A changed revision or projection must cancel a pending download
     // and mount a fresh canvas. Ordinary refreshes retain the same one.
@@ -308,8 +406,15 @@ fn Canvas(
                     let mut loaded=loaded;
                     let mut missing=missing;
                     let (map,revision,id)=(map.clone(),revision.clone(),id.clone());
+                    let query=thumbnail(session,&map,&revision,overhead);
+                    if let Some(saved)=query.last::<Thumbnail>().value {
+                        loaded.set(saved.paint(&id));
+                    }
                     spawn(async move {
-                        let outcome=load(&map,&revision,&id,overhead,session).await;
+                        let outcome=load(&map,&revision,&id,overhead,session,loaded).await;
+                        if outcome==Err(Picture::Unavailable) && query.last::<Thumbnail>().value.is_some() {
+                            return;
+                        }
                         if let Some(mut state)=state {
                             state.set(outcome.as_ref().map_or_else(|e|*e, |_| Picture::Ready));
                         }
@@ -326,6 +431,15 @@ fn Canvas(
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_map_with_unknown_availability_does_not_mount_the_template_art() {
+        let html = dioxus::ssr::render_element(rsx! {
+            MapPicture { map:"island",revision:"first",fallback:rsx! { span { "template art" } } }
+        });
+        assert!(html.contains("<canvas"));
+        assert!(!html.contains("template art"));
+    }
 
     #[test]
     fn a_new_revision_requests_a_new_canvas_but_a_refresh_keeps_the_picture() {
