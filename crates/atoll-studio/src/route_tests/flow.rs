@@ -37,7 +37,7 @@ fn frame(dom: &mut VirtualDom) -> String {
     page(&html).to_owned()
 }
 
-fn visit(dom: &mut VirtualDom, route: &Route) -> String {
+fn visit(dom: &mut VirtualDom, route: &impl ToString) -> String {
     use dioxus_html::{
         PlatformEventData, SerializedHtmlEventConverter, SerializedMouseData, set_event_converter,
     };
@@ -197,10 +197,7 @@ async fn chat_and_inbox_wait_for_authorization_on_every_visit() {
     let (client, id, _, host) = crate::staff::tests::player_pages(&store).await;
     let network = Some(id);
     let chat = Route::chat(network);
-    let inbox = Route::Support {
-        network: Some(id.to_string()),
-        case: None,
-    };
+    let inbox = crate::staff::Tab::Inbox.href(id);
     let mut dom = mount(client, chat.clone());
     let message = "See you on the pier";
     loaded(&mut dom, message).await;
