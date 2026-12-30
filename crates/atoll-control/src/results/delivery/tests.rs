@@ -1,9 +1,7 @@
-use atoll_store::{EventStream, ReadTransaction, Storage, Store};
-use atoll_types::{PlayerId, ReleaseId, Timestamp};
-use atoll_world::{MapId, MapReleaseId};
-use serde_json::json;
+use atoll_store::EventStream;
+use atoll_types::{ReleaseId, Timestamp};
 
-use super::super::{PendingResults, RESULTS, privacy, tests::example};
+use super::super::{GamePlacement, PendingResults, privacy, tests::example};
 use super::*;
 
 fn arena() -> ArenaPin {
@@ -92,4 +90,127 @@ fn only_authoritative_times_and_individual_winners_can_prove_a_win() {
     assert_eq!(occurrence(&row), Some(sealed));
     row.generation += 1;
     assert_eq!(occurrence(&row), None);
+}
+
+#[test]
+fn each_participant_gets_one_stable_outcome_that_erasure_invalidates() -> atoll_store::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let network = NetworkId::generate();
+    let now = Timestamp::now();
+    let pin = arena();
+    let mut row = winner(now);
+    let notice = RoundNotice::new(network, &row.record.key);
+    let player = row.record.winner_player.unwrap();
+    row.record.placements = vec![
+        GamePlacement {
+            player: player.to_string(),
+            rank: 1,
+            score: 9,
+        },
+        GamePlacement {
+            player: row.record.stats[0].player.clone(),
+            rank: 1,
+            score: 9,
+        },
+    ];
+    let pending = PendingResults {
+        network,
+        rows: vec![(row.clone(), Some(pin))],
+    };
+    store.write(|tx| Ok(pending.commit(tx)?))?;
+    let round = store.read(|tx| load(tx, notice))?.unwrap();
+    let map = ContentId::generate();
+    let calls = round.deliveries(notice, map);
+    assert_eq!(calls.len(), 2);
+    let win = &calls[0];
+    let loss = &calls[1];
+    assert_eq!(win.player, player);
+    assert_ne!(win.event.id, loss.event.id);
+    assert_eq!(win.event.body, json!({"map": map, "outcome": "win"}));
+    assert_eq!(loss.event.body, json!({"map": map, "outcome": "loss"}));
+    assert_eq!(
+        win.event.proof.as_ref().unwrap().body,
+        json!({
+            "game": "arena", "instance": row.instance_id, "generation": 1,
+            "match": 1, "round": 1, "release": pin.content
+        })
+    );
+    let retried = store.read(|tx| load(tx, notice))?.unwrap();
+    assert_eq!(retried.deliveries(notice, map)[0].event, win.event);
+    store.write(|tx| {
+        verify_round(tx, win)?;
+        verify_round(tx, loss)?;
+        let mut forged = loss.clone();
+        forged.event.body["outcome"] = json!("win");
+        assert!(verify_round(tx, &forged).is_err());
+        let mut swapped = win.clone();
+        swapped.player = loss.player;
+        assert!(verify_round(tx, &swapped).is_err());
+        let mut changed = win.clone();
+        changed.event.occurred_at += 1;
+        assert!(verify_round(tx, &changed).is_err());
+        let mut other = notice;
+        other.network = NetworkId::generate();
+        assert!(load(tx, other)?.is_none());
+        privacy::erase(
+            tx,
+            &privacy::Subject {
+                network,
+                player,
+                names: &[],
+            },
+            now,
+        )?;
+        assert!(verify_round(tx, win).is_err());
+        assert!(verify_round(tx, loss).is_err());
+        Ok(())
+    })?;
+    assert!(round_deliveries(&store, notice)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn the_map_must_uniquely_match_the_verified_world_and_component() -> atoll_store::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let pin = arena();
+    let round = Round {
+        row: winner(Timestamp::now()),
+        arena: pin,
+        occurred_at: 1,
+        versions: (1, 1),
+    };
+    let projection =
+        |release: MapReleaseId, component: &str| -> atoll_store::Result<RevisionMetadata> {
+            let payload = json!({
+                "world": pin.world, "release": release,
+                "manifest": pin.manifest, "component": component,
+            });
+            Ok(RevisionMetadata {
+                id: ContentId::generate(),
+                key: "games:map".parse().unwrap(),
+                revision: 1,
+                schema: builtin::MAP.into(),
+                schema_version: builtin::VERSION,
+                parent: None,
+                payload: (),
+                dependencies: Vec::new(),
+                digest: store.blobs().put(&serde_json::to_vec(&payload)?)?,
+                tombstone: false,
+            })
+        };
+    let build = &round.row.record.digest;
+    let wrong_build = projection(pin.release, &"e".repeat(64))?;
+    let wrong_release = projection(MapReleaseId::generate(), build)?;
+    let correct = projection(pin.release, build)?;
+    let alias = projection(pin.release, build)?;
+    let entries = [wrong_build, wrong_release, correct.clone()];
+    assert_eq!(
+        projected_map(&store, &round, entries.into_iter())?,
+        Some(correct.id)
+    );
+    let conflict = projected_map(&store, &round, [correct, alias].into_iter()).unwrap_err();
+    assert_eq!(conflict.code, ErrorCode::Conflict);
+    Ok(())
 }

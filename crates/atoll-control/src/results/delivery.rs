@@ -1,11 +1,17 @@
 //! A notice names a stored result. Never copy a roster, summary, player
 //! selector or other personal data into the permanent outbox.
 
-use atoll_store::{BlobId, Table, WriteTransaction, WriteTx};
-use atoll_types::NetworkId;
-use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
-use super::{RoundEnd, StoredResult, starts::ArenaPin};
+use atoll_kraken::{Kraken, RevisionMetadata, builtin};
+use atoll_store::{BlobId, ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
+use atoll_types::{ApiError, ContentId, ErrorCode, NetworkId, PlayerId};
+use atoll_world::{MapId, MapReleaseId};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use super::{RESULTS, RoundEnd, StoredResult, starts::ArenaPin};
+use crate::settlement::{Evidence, Trigger};
 
 /// Private outbox topic for the host's network worker.
 pub const ROUND_CONFIRMED: &str = "parts.round.confirmed";
@@ -90,6 +96,212 @@ pub(super) fn capture(
 pub(super) fn retire(tx: &mut WriteTx, network: NetworkId, key: &str) -> atoll_store::Result<()> {
     tx.delete(SOURCES, &RoundNotice::new(network, key).key(), None)?;
     Ok(())
+}
+
+/// One verified subject. Resolve the player's network reference before
+/// constructing the guest delivery. Do not serialize the server identity.
+#[derive(Clone)]
+pub struct ConfirmedRound {
+    /// Player already checked against the roster of the original start.
+    pub player: PlayerId,
+    /// The notice which led to this delivery.
+    pub notice: RoundNotice,
+    /// Public event and host evidence, without any roster fields.
+    pub event: Trigger,
+    // Keep the map selection and its provenance private. Callers cannot
+    // construct this from an operation body or supply a different map.
+    checked: Checked,
+}
+
+#[derive(Clone, Copy)]
+struct Checked {
+    notice: RoundNotice,
+    player: PlayerId,
+    map: ContentId,
+    versions: (u64, u64),
+}
+
+struct Round {
+    row: StoredResult,
+    arena: ArenaPin,
+    occurred_at: u64,
+    versions: (u64, u64),
+}
+
+fn load(tx: &impl ReadTransaction, notice: RoundNotice) -> atoll_store::Result<Option<Round>> {
+    let Some(source) = tx.get(SOURCES, &notice.key())? else {
+        return Ok(None);
+    };
+    let Some(result) = tx.get(RESULTS, &(notice.network, source.value.key))? else {
+        return Ok(None);
+    };
+    let record = &result.value.record;
+    if notice != RoundNotice::new(notice.network, &record.key)
+        || source.value.decided != record.winner_player.is_some()
+    {
+        return Ok(None);
+    }
+    Ok(occurrence(&result.value).map(|occurred_at| Round {
+        row: result.value,
+        arena: source.value.arena,
+        occurred_at,
+        versions: (source.version, result.version),
+    }))
+}
+
+// Only fields from the trusted map importer, verified against the exact
+// publication and component. Neither world names nor the order of the
+// definitions in a release can select a map.
+#[derive(Deserialize)]
+struct Projection {
+    world: MapId,
+    release: MapReleaseId,
+    manifest: BlobId,
+    component: BlobId,
+}
+
+fn projected_map(
+    store: &Store,
+    round: &Round,
+    entries: impl Iterator<Item = RevisionMetadata>,
+) -> Result<Option<ContentId>, ApiError> {
+    let mut matched = None;
+    let mut remaining = 4 * 1024 * 1024_u64;
+    let pin = round.arena;
+    let maps = entries.filter(|item| item.schema == builtin::MAP && !item.tombstone);
+    for (index, item) in maps.enumerate() {
+        // Same ceiling as the service definition graph. Never truncate this
+        // search and silently miss a second matching projection.
+        if index >= 1024 || item.schema_version != builtin::VERSION {
+            return Err(ApiError::new(
+                ErrorCode::Unavailable,
+                "The map list is too large or uses an unknown version",
+            ));
+        }
+        let bytes = store
+            .blobs()
+            .clone()
+            .with_max_bytes(remaining)
+            .get(item.digest)
+            .map_err(atoll_store::Error::from)?;
+        remaining -= bytes.len() as u64;
+        if BlobId::digest(&bytes) != item.digest {
+            return Err(ApiError::new(
+                ErrorCode::Unavailable,
+                "Restore the reviewed map definition",
+            ));
+        }
+        let map: Projection = serde_json::from_slice(&bytes).map_err(atoll_store::Error::from)?;
+        if map.world != pin.world
+            || map.release != pin.release
+            || map.manifest != pin.manifest
+            || map.component.to_string() != round.row.record.digest
+        {
+            continue;
+        }
+        if matched.replace(item.id).is_some() {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "More than one map entry names this arena release",
+            ));
+        }
+    }
+    Ok(matched)
+}
+
+impl Round {
+    fn players(&self) -> BTreeSet<PlayerId> {
+        let record = &self.row.record;
+        record
+            .placements
+            .iter()
+            .map(|p| &p.player)
+            .chain(record.stats.iter().map(|s| &s.player))
+            .filter_map(|id| id.parse().ok())
+            .chain(record.winner_player)
+            .collect()
+    }
+
+    fn trigger(&self, checked: Checked) -> Trigger {
+        let record = &self.row.record;
+        let outcome = match (record.outcome, record.winner_player) {
+            (RoundEnd::Aborted, _) => "aborted",
+            (_, Some(id)) if id == checked.player => "win",
+            (_, Some(_)) => "loss",
+            (_, None) => "draw",
+        };
+        let id = BlobId::digest(
+            format!("participant/{}/{}", checked.notice.digest, checked.player).as_bytes(),
+        );
+        Trigger {
+            id: id.to_string(),
+            kind: "atoll.round.confirmed".into(),
+            version: 1,
+            source: self.row.instance_id.to_string(),
+            occurred_at: self.occurred_at,
+            body: json!({"map": checked.map, "outcome": outcome}),
+            proof: Some(Evidence {
+                kind: "atoll.round.result".into(),
+                version: 1,
+                body: json!({
+                    "game": record.game, "match": record.match_id,
+                    "instance": self.row.instance_id, "generation": self.row.generation,
+                    "round": record.round, "release": self.arena.content,
+                }),
+            }),
+        }
+    }
+
+    fn deliveries(&self, notice: RoundNotice, map: ContentId) -> Vec<ConfirmedRound> {
+        self.players()
+            .into_iter()
+            .map(|player| {
+                let checked = Checked {
+                    notice,
+                    player,
+                    map,
+                    versions: self.versions,
+                };
+                ConfirmedRound {
+                    player,
+                    notice,
+                    event: self.trigger(checked),
+                    checked,
+                }
+            })
+            .collect()
+    }
+}
+
+/// Reconstruct one trigger per participant on a blocking worker, outside
+/// the writer. An expired result or an arena with no matching published
+/// definition has no deliverable event. Never fall back to a later release.
+pub fn round_deliveries(
+    store: &Store,
+    notice: RoundNotice,
+) -> Result<Vec<ConfirmedRound>, ApiError> {
+    let Some(round) = store.read(|tx| load(tx, notice))? else {
+        return Ok(Vec::new());
+    };
+    let release = Kraken::new(store.clone(), notice.network).release(round.arena.content)?;
+    let map = projected_map(store, &round, release.content.into_values())?;
+    Ok(map.map_or_else(Vec::new, |map| round.deliveries(notice, map)))
+}
+
+/// Recheck the sealed result, subject and every supplied event field in
+/// the transaction that consumes this evidence. No file reads in the writer.
+pub fn verify_round(tx: &impl ReadTransaction, round: &ConfirmedRound) -> Result<(), ApiError> {
+    let checked = round.checked;
+    if round.notice == checked.notice
+        && round.player == checked.player
+        && let Some(current) = load(tx, checked.notice)?
+        && current.versions == checked.versions
+        && current.players().contains(&checked.player)
+        && current.trigger(checked) == round.event
+    {
+        return Ok(());
+    }
+    Err(crate::conflict("This round changed or expired"))
 }
 
 #[cfg(test)]

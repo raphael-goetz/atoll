@@ -9,7 +9,7 @@
 mod delivery;
 pub(crate) mod starts;
 
-pub use delivery::{ROUND_CONFIRMED, RoundNotice};
+pub use delivery::{ConfirmedRound, ROUND_CONFIRMED, RoundNotice, round_deliveries, verify_round};
 
 use std::collections::{BTreeMap, BTreeSet};
 
