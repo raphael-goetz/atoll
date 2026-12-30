@@ -524,14 +524,18 @@ impl Proposal {
         if let Some(heads) = self.releases {
             dependents::check(tx, &cms, heads)?;
         }
-        for family in &self.removed_types {
-            changes.dependents(
+        let turning_off = after.is_some_and(|p| !p.enabled && self.upload.is_none());
+        if !self.removed_types.is_empty() {
+            changes.open_drafts(
                 tx,
-                &cms,
-                family,
+                self.network,
+                &self.removed_types,
                 self.can_read,
-                after.is_some_and(|p| !p.enabled && self.upload.is_none()),
+                turning_off,
             )?;
+        }
+        for family in &self.removed_types {
+            changes.dependents(tx, &cms, family, self.can_read, turning_off)?;
         }
         let mut text_review = None;
         if let Some(content) = &self.content
@@ -719,6 +723,47 @@ impl Changes {
             }
         }
         removed_types
+    }
+
+    fn open_drafts(
+        &mut self,
+        tx: &impl ReadTransaction,
+        network: NetworkId,
+        removed: &[String],
+        visible: bool,
+        turning_off: bool,
+    ) -> Result<(), ApiError> {
+        let families = removed.iter().collect::<BTreeSet<_>>();
+        let mut uses = BTreeSet::new();
+        atoll_kraken::parts::visit_open_entries(tx, network, |draft, row| {
+            if uses.len() >= 32 {
+                return;
+            }
+            for family in
+                std::iter::once(&row.schema).chain(row.dependencies.iter().map(|edge| &edge.schema))
+            {
+                if families.contains(family) {
+                    let name = if visible {
+                        format!("{} in draft {}", row.key, draft.id)
+                    } else {
+                        "An open draft outside your view".into()
+                    };
+                    uses.insert(format!("{name} needs {family}"));
+                    if uses.len() >= 32 {
+                        break;
+                    }
+                }
+            }
+        })?;
+        for entry in uses {
+            if !turning_off {
+                self.blocked.push(format!(
+                    "{entry}. Finish the draft or remove the dependency first"
+                ));
+            }
+            self.affected.push(entry);
+        }
+        Ok(())
     }
 
     // Query the same scoped Kraken index inside the final writer. A new

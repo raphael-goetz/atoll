@@ -354,6 +354,9 @@ fn stage(
     {
         return Err(conflict("content key is already in use"));
     }
+    if parent.is_none() {
+        crate::parts::check_active(tx, n, &row.schema, row.schema_version)?;
+    }
     let def = schema(tx, n, &row.schema, row.schema_version)?;
     // Only the trusted world importer can attest terrain and immutable map
     // release evidence. An editor may retire or rename an imported record.
@@ -412,6 +415,9 @@ fn stage(
     rows.insert(id, row);
     let store = cms.store.clone();
     Ok(Prepared::new(observed, impact, move |tx| {
+        if let Some(row) = rows.get(&id).filter(|row| row.parent.is_none()) {
+            crate::parts::check_active(tx, n, &row.schema, row.schema_version)?;
+        }
         let digest = atoll_store::Storage::blobs(&store)
             .put(&bytes)
             .map_err(atoll_store::Error::from)?;

@@ -379,12 +379,8 @@ async fn beacon_quests_rebases_local_choices_by_id_and_refuses_a_lost_step() {
     assert_eq!(n.generation(), 3);
 }
 
-#[tokio::test]
-async fn removal_checks_authored_heads_and_published_pins_after_retirement() {
-    use atoll_kraken::{DraftEdit, Kraken};
-    use atoll_types::AccountId;
-    let n = Network::new();
-    let folder = BTreeMap::from([
+fn rules() -> Files {
+    BTreeMap::from([
         (
             "part.toml".into(),
             br#"
@@ -400,8 +396,109 @@ async fn removal_checks_authored_heads_and_published_pins_after_retirement() {
             "rule.json".into(),
             br#"{"version":1,"json_schema":{"type":"object"}}"#.to_vec(),
         ),
-    ]);
-    n.change("part.install", n.upload(&folder)).await.unwrap();
+    ])
+}
+
+#[tokio::test]
+async fn an_unpublished_entry_guards_its_provider_and_disabled_schemas_cannot_create_entries()
+-> Result<(), Box<dyn std::error::Error>> {
+    use atoll_kraken::{Kraken, operations::DraftBatch};
+    use atoll_types::ContentId;
+
+    let n = Network::new();
+    n.change("part.install", n.upload(&rules())).await?;
+    let cms = Kraken::new(n.store.clone(), n.network);
+    let input = json!({"id":"demo.rules","data":"keep"});
+    let remove = "part.remove";
+    let stale = n.plan(remove, &input).await;
+    let draft = n
+        .change(
+            "kraken.draft.create",
+            json!({"environment":"dev","name":"Rules"}),
+        )
+        .await?;
+    let id = &draft["draft_id"];
+    let add = json!({"draft_id":id,"expected":0,"key":"hub:pending","schema":"demo.rule","version":1,"payload":{}});
+    n.change("kraken.draft.add", add).await?;
+    assert!(cms.get_by_key(&"hub:pending".parse()?, None)?.is_none());
+    let (ctx, call) = n.approve(&stale, input.clone());
+    assert_eq!(
+        n.registry
+            .dispatch(&ctx, remove, call)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Conflict
+    );
+    let plan = n.plan(remove, &input).await;
+    assert!(
+        plan.impact.changes["blocked"]
+            .to_string()
+            .contains("hub:pending")
+    );
+    let candidate = cms.submit_draft(serde_json::from_value(id.clone())?, 1)?;
+    let blocked = n.change(remove, input.clone()).await.unwrap_err();
+    assert!(blocked.message.contains("hub:pending"), "{blocked}");
+    assert_eq!(
+        cms.draft(candidate.draft)?.candidate,
+        Some(candidate.digest)
+    );
+
+    let other = n
+        .change(
+            "kraken.draft.create",
+            json!({"environment":"dev","name":"Other"}),
+        )
+        .await?;
+    let next = json!({"draft_id":other["draft_id"],"expected":0,"key":"hub:second","schema":"demo.rule","version":1,"payload":{}});
+    let action = "kraken.draft.add";
+    let planned = n.plan(action, &next).await;
+    let target = json!({"id":"demo.rules"});
+    let disable = n.plan("part.disable", &target).await;
+    assert!(
+        disable.impact.changes["affected"]
+            .to_string()
+            .contains("hub:pending")
+    );
+    n.change("part.disable", target).await?;
+    let (ctx, call) = n.approve(&planned, next.clone());
+    assert!(n.registry.dispatch(&ctx, action, call).await.is_err());
+    let call = Call {
+        mode: Mode::Plan,
+        input: next,
+        plan_id: None,
+    };
+    let error = n
+        .registry
+        .dispatch(&n.ctx.fresh(), action, call)
+        .await
+        .unwrap_err();
+    assert!(error.message.contains("demo.rule"), "{error}");
+    let schema = cms.schema("demo.rule", 1)?.unwrap();
+    let key = "hub:second".parse::<atoll_kraken::ContentKey>()?;
+    assert!(cms.create(key.clone(), "demo.rule", 1, json!({})).is_err());
+    n.store.read(|tx| {
+        let batch = DraftBatch::load(tx, &cms, None)?;
+        assert!(
+            batch
+                .propose(tx, ContentId::generate(), key, &schema, &json!({}))
+                .is_err()
+        );
+        Ok(())
+    })?;
+    assert!(n.change(remove, input.clone()).await.is_err());
+    n.change("kraken.draft.discard", json!({"draft_id":id,"expected":1}))
+        .await?;
+    n.change(remove, input).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn removal_checks_authored_heads_and_published_pins_after_retirement() {
+    use atoll_kraken::{DraftEdit, Kraken};
+    use atoll_types::AccountId;
+    let n = Network::new();
+    n.change("part.install", n.upload(&rules())).await.unwrap();
     let input = json!({"id":"demo.rules","data":"keep"});
     let remove = "part.remove";
     let stale = n.plan(remove, &input).await;
@@ -672,8 +769,25 @@ async fn beacon_quests_reaches_a_server_from_an_empty_network_and_retires_safely
     let update = json!({"id":id,"upload":n.upload(&files)["upload"]});
     n.change("part.update", update).await?;
     assert!(cms.schema("trail.quest", 2)?.is_some());
-    let error = publish(&[DraftEdit::Pin(quest.reference())]).unwrap_err();
+    let pending = n
+        .change(
+            "kraken.draft.create",
+            json!({"environment":"dev","name":"Check upgrade"}),
+        )
+        .await?;
+    let draft = cms.save_draft(
+        serde_json::from_value(pending["draft_id"].clone())?,
+        0,
+        &[DraftEdit::Pin(quest.reference())],
+    )?;
+    let error = cms.submit_draft(draft.id, draft.edit_version).unwrap_err();
     assert_eq!(error.details["migration"], "trail.add_region");
+    // This unsuccessful submission still owns a pin until its author closes it.
+    n.change(
+        "kraken.draft.discard",
+        json!({"draft_id":draft.id,"expected":draft.edit_version}),
+    )
+    .await?;
     assert_eq!(cms.active_release("dev")?, Some(live));
     let target = json!({"id":id});
     n.change("part.disable", target.clone()).await?;

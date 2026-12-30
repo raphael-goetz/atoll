@@ -25,6 +25,81 @@ pub(crate) fn versions(tx: &impl ReadTransaction, network: NetworkId) -> Result<
         .unwrap_or_default())
 }
 
+/// Visit live entries selected by open drafts in this network. Include
+/// provisional rows without heads, explicit pins, and the complete graph
+/// frozen for review. A draft can be invalid and still contain people's work.
+pub fn visit_open_entries(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    mut visit: impl FnMut(&crate::Draft, &RevisionMetadata),
+) -> Result<()> {
+    use crate::{DraftStatus, ReleaseKind, draft, operations, publish, release, storage};
+
+    tx.visit_group(draft::DRAFTS, &network, |id, saved| {
+        let item = saved.value;
+        if matches!(
+            item.status,
+            DraftStatus::Published(_) | DraftStatus::Discarded
+        ) {
+            return Ok(());
+        }
+        let mut entry = |row: &RevisionMetadata| {
+            if !row.tombstone {
+                visit(&item, row);
+            }
+        };
+        if let Some(digest) = item.candidate {
+            let frozen = publish::candidate(tx, network, digest)?;
+            frozen.manifest.content.values().for_each(entry);
+        } else if let ReleaseKind::Promotion(source) | ReleaseKind::Rollback(source) = item.kind {
+            // A partial rollback only needs the selected pins from the source.
+            let source = release::release(tx, network, source)?;
+            for row in source.content.values() {
+                if item.changes.is_empty() || item.changes.contains_key(&row.id) {
+                    entry(row);
+                }
+            }
+        } else {
+            let pending = operations::pending(tx, network, id)?;
+            for row in pending.values() {
+                entry(row);
+            }
+            for pin in item.changes.values().flatten() {
+                if !pending.contains_key(&pin.id)
+                    && let Some(row) = storage::lookup(tx, network, pin.id, Some(pin.revision))?
+                {
+                    entry(&row);
+                }
+            }
+        }
+        Ok(())
+    })?;
+    Ok(())
+}
+
+// Historical schemas remain readable. They do not authorize a new entry.
+// Check again inside the writer in case a part changed after planning.
+pub(crate) fn check_active(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    family: &str,
+    version: u32,
+) -> Result<()> {
+    if let Some(record) = tx.get(VERSIONS, &network)?
+        && let Some(active) = record.value.get(family)
+        && *active != Some(version)
+    {
+        let message = match active {
+            Some(current) => {
+                format!("Use the active version {current} of {family} for new entries")
+            }
+            None => format!("Turn on the part that provides {family} before adding entries"),
+        };
+        return Err(ApiError::new(ErrorCode::Conflict, message));
+    }
+    Ok(())
+}
+
 /// Checked content definitions only. Records, facts and public events never
 /// enter the content catalogue.
 #[derive(Default)]
@@ -221,6 +296,10 @@ mod tests {
         let pending = submit(place.reference())?;
         new(&mut docs, 3);
         install(&docs)?;
+        let historical = cms
+            .create("test:old".parse()?, "trail.place", 2, json!({"label2":"B"}))
+            .unwrap_err();
+        assert!(historical.message.contains("active version 3"));
         let error = cms
             .publish(pending.draft, pending.digest, author)
             .unwrap_err();
