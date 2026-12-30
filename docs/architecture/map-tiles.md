@@ -147,12 +147,15 @@ using the coarser edge for the transition.
    one-block cardinal apron. Cull faces against complete opaque cubes and
    compatible translucent neighbors. Flat face lighting takes the brighter
    value in each channel from the emitting block and the exposed neighboring
-   cell. Missing block data defaults to sky 15 and block light 0.
-   Named biome groups tint foliage and
-   water. Fluids have a fixed 8/9-block surface, including a separate water
-   layer on waterlogged models. Entity-specific banner patterns, player
-   skins, flowing-fluid simulation and animation playback are outside this
-   preview. Build saves Java NBT in the same frames as generated platforms.
+   cell. As in the game, sky light is 15 above the highest section of a
+   chunk that stores any, and 0 in a lower section without its own array.
+   A chunk that stores none at all counts its blocks as 15 and lends its
+   neighbors nothing. Missing block light is 0. Named biome groups tint
+   foliage and water. Fluids have a fixed 8/9-block surface, including a
+   separate water layer on waterlogged models. Entity-specific banner
+   patterns, player skins, flowing-fluid simulation and animation playback
+   are outside this preview. Build saves Java NBT in the same frames as
+   generated platforms.
    Older PCHK revisions need a new save in Build before they can be rendered.
 4. Composite surface colors top down. Reuse 32 × 32 column summaries for
    level 1, then reduce four children per parent. The 256 × 256 thumbnails

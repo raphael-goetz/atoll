@@ -17,7 +17,9 @@ use atoll_mapgen::{
 use atoll_pack::compiler::{CompileOptions, CompiledPack, Overlay, Target, compile};
 use atoll_store::{BlobId, Storage, Store};
 use atoll_types::ContentId;
-use atoll_world::{Dependencies, MapStore, Marker, Placement, Position};
+use atoll_world::{
+    Cuboid, Dependencies, MapMetadata, MapStore, Marker, Placement, Platform, Position,
+};
 use flate2::{Compression, write::GzEncoder};
 use serde_json::json;
 
@@ -337,6 +339,51 @@ fn shared_faces_and_samples_survive_chunk_tile_and_level_boundaries() -> Result 
         report.thumbnail_key(ThumbnailPreset::Overhead)?,
         report.thumbnail_key(ThumbnailPreset::Isometric)?
     );
+    Ok(())
+}
+
+/// A writer leaves out the sky light of sections in full daylight above the
+/// last one that is not, and of completely dark ones below it.
+#[test]
+fn missing_sky_light_is_open_above_the_last_array_and_dark_below_it() -> Result {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let stone = |min, max| Cuboid {
+        min,
+        max,
+        block: "minecraft:stone",
+    };
+    let platform = Platform {
+        blocks: vec![
+            // It fills one tile, so that all its sides face another one.
+            stone([0, 63, 0], [31, 63, 31]),
+            // Daylight reaches 15 blocks below a roof and never the hall.
+            stone([64, 100, 0], [111, 100, 47]),
+            stone([80, 63, 16], [95, 63, 31]),
+        ],
+        spawn: [0, 64, 0],
+        metadata: MapMetadata::default(),
+    };
+    let revision = MapStore::new(store.clone()).stage_platform(&platform)?.id();
+    let report = render(&store, revision, &RenderConfig::default())?;
+    // The top of a floor block and its four sides end at Y=64.
+    let light = |x| -> Result<Vec<u8>> {
+        Ok(detail(&store, &report, x)?.passes[0]
+            .iter()
+            .filter(|face| face.vertices.iter().any(|v| v.position[1] == 64.))
+            .map(|face| face.vertices[0].light)
+            .collect())
+    };
+    let (field, hall) = (light(0)?, light(2)?);
+    assert_eq!(
+        (field.len(), hall.len()),
+        (32 * 32 + 4 * 32, 16 * 16 + 4 * 16)
+    );
+    assert!(field.iter().all(|&light| light == 0xf0), "{field:x?}");
+    assert!(hall.iter().all(|&light| light == 0), "{hall:x?}");
+    let above = surface(&store, &report, 1, 0)?;
+    let sample = above.get(0, 0).ok_or("missing field sample")?;
+    assert_eq!((sample.height, sample.light), (64., 0xf0));
     Ok(())
 }
 

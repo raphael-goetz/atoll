@@ -6,7 +6,7 @@ use std::sync::Arc;
 use atoll_store::BlobId;
 use atoll_world::{
     MapStore, Placement,
-    chunk::{BlockState, Chunk, ChunkData, ChunkKind},
+    chunk::{BlockState, Chunk, ChunkData, ChunkKind, Section},
 };
 
 use crate::{
@@ -133,6 +133,18 @@ fn sample_light(bytes: Option<&[u8]>, offset: usize, default: u8) -> u8 {
     })
 }
 
+/// Sky light where a section stores none, for its own blocks and for the ones
+/// they face. `top` is the highest section of the chunk that stores any. The
+/// sky above it is open, and a section below it is left out if it is dark. A
+/// chunk that stores no sky light at all says nothing about its neighbors.
+fn unstored_sky(top: Option<i32>, height: i32) -> (u8, u8) {
+    match top {
+        Some(top) if height > top => (15, 15),
+        Some(_) => (0, 0),
+        None => (15, 0),
+    }
+}
+
 fn seed(x: i32, y: i32, z: i32) -> u64 {
     let v = (x as u64).wrapping_mul(3_129_871) ^ (z as u64).wrapping_mul(116_129_781) ^ y as u64;
     v.wrapping_mul(v)
@@ -221,10 +233,15 @@ impl Neighborhood {
     fn layer(&self, y: i32, resources: &mut Resources) -> Vec<Cell<'_>> {
         let mut cells: Vec<_> = (0..STRIDE * STRIDE).map(|_| Cell::default()).collect();
         let by = y.rem_euclid(16) as u8;
+        let height = y.div_euclid(16);
         for &([dx, dz], ref chunk) in &self.chunks {
-            let Some(section) = chunk.sections.get(&y.div_euclid(16)) else {
-                continue;
-            };
+            let stored = |(&y, s): (&i32, &Section)| s.sky_light.is_some().then_some(y);
+            let top = chunk.sections.iter().rev().find_map(stored);
+            let (own, outside) = unstored_sky(top, height);
+            // The open sky above a build has no sections of its own.
+            let section = chunk.sections.get(&height);
+            let sky = section.and_then(|s| s.sky_light.as_deref());
+            let glow = section.and_then(|s| s.block_light.as_deref());
             let range = |d| match d {
                 -1 => 15..16,
                 2 => 0..1,
@@ -236,19 +253,13 @@ impl Neighborhood {
                     let z = (1 + dz * 16 + i32::from(bz)) as usize;
                     let cell = &mut cells[z * STRIDE + x];
                     let index = (usize::from(by) * 16 + usize::from(bz)) * 16 + usize::from(bx);
-                    cell.light = sample_light(section.sky_light.as_deref(), index, 15) << 4
-                        | sample_light(section.block_light.as_deref(), index, 0);
-                    cell.stored_light = if section.sky_light.is_some() {
-                        cell.light
-                    } else {
-                        cell.light & 15
-                    };
-                    let Some(state) = section
-                        .blocks
-                        .as_ref()
-                        .and_then(|b| b.get(bx, by, bz))
-                        .filter(|b| !air(b))
-                    else {
+                    let glow = sample_light(glow, index, 0);
+                    cell.light = sample_light(sky, index, own) << 4 | glow;
+                    cell.stored_light = sample_light(sky, index, outside) << 4 | glow;
+                    let Some((section, state)) = section.and_then(|section| {
+                        let state = section.blocks.as_ref()?.get(bx, by, bz)?;
+                        (!air(state)).then_some((section, state))
+                    }) else {
                         continue;
                     };
                     cell.state = Some(state);
@@ -606,5 +617,8 @@ mod tests {
         );
         assert_eq!(sample_light(Some(&[0x97]), 0, 0), 7);
         assert_eq!(sample_light(Some(&[0x97]), 1, 0), 9);
+        assert_eq!(unstored_sky(Some(3), 4), (15, 15));
+        assert_eq!(unstored_sky(Some(3), 2), (0, 0));
+        assert_eq!(unstored_sky(None, 4), (15, 0));
     }
 }
