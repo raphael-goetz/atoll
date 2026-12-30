@@ -47,8 +47,21 @@ async fn main() -> anyhow::Result<ExitCode> {
     }
     let registry = atoll_auth::registry().context("building operation registry")?;
     let ctx = Context::local();
-    let mut cli = command(&registry, &ctx);
-    let matches = match cli.try_get_matches_from_mut(std::env::args_os()) {
+    let argv: Vec<_> = std::env::args_os().collect();
+    let mut cli = match friendly::discover(command(&registry, &ctx), &argv).await {
+        Ok(cli) => cli,
+        Err(error) => {
+            let error = ctx.annotate(error);
+            if argv.iter().any(|arg| arg == "--json") {
+                serde_json::to_writer(io::stderr().lock(), &error)?;
+                eprintln!();
+            } else {
+                eprintln!("{error}");
+            }
+            return Ok(exit_code(error.code));
+        }
+    };
+    let matches = match cli.try_get_matches_from_mut(argv) {
         Ok(matches) => matches,
         Err(error) if error.exit_code() == 2 && std::env::args_os().any(|a| a == "--json") => {
             let failure = ctx.annotate(invalid("Invalid command or arguments. Check --help"));
