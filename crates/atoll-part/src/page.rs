@@ -162,6 +162,14 @@ pub enum Widget {
         /// Ordered field paths, including nested list controls.
         fields: Vec<Field>,
     },
+    /// Collect typed arguments for a registered operation. A separate action
+    /// binds each argument to `form_id.argument`. The host handles approval.
+    OperationForm {
+        /// Operation whose input schema describes these fields.
+        operation: String,
+        /// Editable paths within the operation input.
+        fields: Vec<Field>,
+    },
     /// Preview unsaved changes in this form.
     Preview {
         /// Form block ID.
@@ -177,7 +185,7 @@ pub enum Widget {
     },
 }
 
-/// Editor control for a JSON Pointer pattern in an authored value.
+/// Editor control for a JSON Pointer pattern in a value or operation input.
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Field {
@@ -240,7 +248,7 @@ impl Page {
         let mut ids = BTreeSet::new();
         let mut primary = false;
         let mut todo: Vec<_> = self.blocks.iter().map(|b| (b, 1)).collect();
-        let mut forms = BTreeSet::new();
+        let mut forms = BTreeMap::new();
         let mut previews = vec![];
         let mut actions = vec![];
         while let Some((block, depth)) = todo.pop() {
@@ -287,24 +295,30 @@ impl Page {
                     }
                 }
                 Widget::Form {
-                    definition,
-                    source,
+                    definition: target,
+                    fields,
+                    ..
+                }
+                | Widget::OperationForm {
+                    operation: target,
                     fields,
                 } => {
-                    forms.insert(id);
+                    forms.insert(id.as_str(), &block.widget);
                     if reserved(id) || self.reads.contains_key(id) {
                         issue(
                             id,
                             "Give the form a name distinct from reads, selection and context",
                         );
                     }
-                    if let Some(path) = source
+                    if let Widget::Form {
+                        source: Some(path), ..
+                    } = &block.widget
                         && (!binding(path) || !self.reads.contains_key(root(path)))
                     {
                         issue(path, "Choose a page read for the form's initial value");
                     }
-                    if !qualified(definition) || fields.is_empty() {
-                        issue(id, "Name the form's type and fields");
+                    if !qualified(target) || fields.is_empty() {
+                        issue(id, "Name the form's type or operation and its fields");
                     }
                     let mut paths = BTreeSet::new();
                     for field in fields {
@@ -326,7 +340,7 @@ impl Page {
                     call,
                     primary: is_primary,
                 } => {
-                    actions.extend(call.arguments.values());
+                    actions.push(call);
                     if !call.valid() {
                         issue(
                             id,
@@ -339,20 +353,36 @@ impl Page {
                 }
             }
         }
-        for path in actions {
-            let source = root(path);
-            if !reserved(source)
-                && !self.reads.contains_key(source)
-                && !forms.iter().any(|id| id.as_str() == source)
-            {
-                issue(
-                    path,
-                    "Bind this argument to a read, form, selection or context",
-                );
+        for call in actions {
+            for (argument, path) in &call.arguments {
+                let source = root(path);
+                if let Some(Widget::OperationForm { operation, fields }) = forms.get(source) {
+                    // A nested control such as /order/quantity contributes to
+                    // the single top-level order argument.
+                    if operation != &call.operation
+                        || path.split_once('.').map(|(_, field)| field) != Some(argument.as_str())
+                        || !fields
+                            .iter()
+                            .any(|f| f.path.split('/').nth(1) == Some(argument.as_str()))
+                    {
+                        issue(
+                            path,
+                            "Bind this form to the same operation and a matching input field",
+                        );
+                    }
+                } else if !reserved(source)
+                    && !self.reads.contains_key(source)
+                    && !forms.contains_key(source)
+                {
+                    issue(
+                        path,
+                        "Bind this argument to a read, form, selection or context",
+                    );
+                }
             }
         }
         for form in previews {
-            if !forms.contains(form) {
+            if !forms.contains_key(form.as_str()) {
                 issue(form, "Preview a form from this page");
             }
         }
