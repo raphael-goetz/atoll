@@ -410,6 +410,7 @@ pub(super) fn use_item(
         {
             seat.kind = Some(kind);
             seat.equipped = gear.equip(ctx, seat, r.phase);
+            seat.alert_until = ctx.tick() + 2 * SECOND;
             check(ctx, ctx.action_bar(Some(seat.id), kind.name()));
         }
         return;

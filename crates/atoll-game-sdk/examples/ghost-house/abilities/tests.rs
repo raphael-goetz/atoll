@@ -37,6 +37,39 @@ fn start(ghost: Kind, haunted: Kind, distance: f64) -> (Game, u64) {
 }
 
 #[test]
+fn kit_confirmation_survives_the_next_two_status_updates() {
+    for (i, kind, reminder) in [
+        (0, Kind::Dash, "Wait for the door slam"),
+        (1, Kind::Sprint, "Hide before the night begins"),
+    ] {
+        let mut g = with_options(2, &[]);
+        let player = state(&g).seats[i].id;
+        let status_at = SECOND + i as u64;
+        g.tick(status_at - 1);
+        g.mock().take();
+        click(&mut g, i, kind.item(), 0);
+        g.tick(status_at);
+        g.tick(status_at + SECOND);
+        let lines: Vec<_> = g
+            .mock()
+            .take()
+            .into_iter()
+            .filter_map(|action| match action {
+                Action::ActionBar(Some(id), text) if id == player => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lines, [kind.name()]);
+        g.tick(status_at + 2 * SECOND);
+        assert!(
+            g.mock()
+                .take()
+                .contains(&Action::ActionBar(Some(player), reminder.into()))
+        );
+    }
+}
+
+#[test]
 fn the_hand_and_the_clock_both_have_to_match() {
     for (ghost, haunted, ghost_rest, haunted_rest) in [
         (Kind::Rush, Kind::Sprint, 28, 20),
