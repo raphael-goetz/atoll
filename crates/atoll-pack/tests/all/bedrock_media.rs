@@ -148,6 +148,7 @@ fn nested_recordings_share_bytes_and_keep_relative_chances_and_effects() {
     assert_eq!(
         archive
             .file_names()
+            .map(Result::unwrap)
             .filter(|name| name.ends_with(".ogg"))
             .count(),
         1
