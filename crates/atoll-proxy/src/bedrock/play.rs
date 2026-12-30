@@ -403,7 +403,13 @@ impl Client {
         }
         if world::disconnected(packet) {
             if world::player_kick(packet) {
-                self.dismiss("The game server ended your session.").await?;
+                // A phone can close as soon as it sees the packet. Even a
+                // failed final flush must release the seat without grace.
+                let _ = timeout(
+                    Duration::from_secs(1),
+                    self.dismiss("The game server ended your session."),
+                )
+                .await;
                 return Err(ProxyError::Denied);
             }
             return Err(ProxyError::Backend);

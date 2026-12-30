@@ -104,6 +104,57 @@ async fn cancel_is_suggested_only_until_the_waiting_player_arrives() -> Result {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_game_kick_ends_the_visit_without_visiting_another_lobby() -> Result {
+    use atoll_wire::bedrock::login;
+
+    let root = tempfile::tempdir()?;
+    let key = secret()?;
+    let lobby = World::new(true, TABLES).await?;
+    let spare = World::new(true, TABLES).await?;
+    let (mut publish, directory) =
+        DirectoryPublisher::new(Snapshot::new(1, vec![lobby.backend.clone()])?);
+    let seats = Authority::standalone();
+    let proxy = Proxy::new(
+        offline(),
+        key.clone(),
+        Arc::new(directory),
+        Arc::new(Sessions::default()),
+    )
+    .await?
+    .with_authority(seats.clone());
+    let (edge, address) = listen(proxy, root.path()).await?;
+    let join = async {
+        Result::<_>::Ok(
+            bedrock::Bot::connect(address, bedrock::BotOptions::named("Visitor")).await?,
+        )
+    };
+    let (mut bot, mut source) =
+        timeout(WAIT, async { tokio::try_join!(join, lobby.spawn(&key)) }).await??;
+    until(|| edge.switches.occupied().len() == 1).await?;
+    publish.replace(Snapshot::new(
+        2,
+        vec![lobby.backend.clone(), spare.backend.clone()],
+    )?)?;
+    let kick = login::decode(&login::disconnect("Private game diagnostic", true)?)?;
+    assert_eq!(kick.len(), 1);
+    source.send(&kick[0]).await?;
+    tokio::select! {
+        biased;
+        _ = spare.listener.accept() => return Err("a player kick started a fallback".into()),
+        event = bot.wait_for(|event| matches!(event, bedrock::Event::Disconnected(_)), WAIT) => {
+            assert_eq!(event?, bedrock::Event::Disconnected("The game server ended your session.".into()));
+        }
+    }
+    until(|| {
+        edge.switches.occupied().is_empty()
+            && seats.inspect().is_ok_and(|s| s.reservations.is_empty())
+            && seats.inspect_queues().is_ok_and(|q| q.tickets.is_empty())
+    })
+    .await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stalled_private_frame_after_dimension_ack_returns_to_a_single_lobby_seat() -> Result {
     let root = tempfile::tempdir()?;
     let key = secret()?;
