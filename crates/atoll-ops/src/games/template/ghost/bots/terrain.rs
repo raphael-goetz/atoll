@@ -102,6 +102,7 @@ struct Visit {
 
 pub(super) struct Grid<F> {
     read: F,
+    bounds: Option<atoll_world::MapBounds>,
     blocks: HashMap<Tile, Block>,
     origin: Option<Tile>,
     reached: HashMap<Tile, Visit>,
@@ -116,11 +117,17 @@ where
     pub(super) fn new(read: F) -> Self {
         Self {
             read,
+            bounds: None,
             blocks: HashMap::new(),
             origin: None,
             reached: HashMap::new(),
             queue: VecDeque::new(),
         }
+    }
+
+    pub(super) fn within(mut self, bounds: Option<atoll_world::MapBounds>) -> Self {
+        self.bounds = bounds;
+        self
     }
 
     // The guest places its vaults after loading the saved world.
@@ -137,7 +144,12 @@ where
     }
 
     fn surface(&mut self, p @ [x, y, z]: Tile) -> Option<Surface> {
-        if p.iter().any(|axis| axis.unsigned_abs() > 30_000_000) {
+        if !(-64..320).contains(&y)
+            || p.iter().any(|axis| axis.unsigned_abs() > 30_000_000)
+            || self.bounds.is_some_and(|bounds| {
+                (0..3).any(|i| !(bounds.min[i]..=bounds.max[i]).contains(&p[i]))
+            })
+        {
             return None;
         }
         let body = self.at(p);
@@ -323,6 +335,22 @@ mod tests {
             assert_eq!(route.last(), Some(&Move::Walk(grid.feet(goal).unwrap())));
             assert!(route.iter().all(|step| !matches!(step, Move::Open(_))));
         }
+    }
+
+    #[test]
+    fn a_detour_outside_the_playable_area_cannot_reach_a_key_block() {
+        let read = |[x, y, z]: Tile| {
+            (y == 0 && (0..=2).contains(&x) && (z == 1 || (z == 0 && x != 1))).then_some("stone")
+        };
+        let start = [0, 1, 0];
+        let end = [2, 1, 0];
+        assert!(Grid::new(read).path(start, end).is_some());
+        let mut estate = Grid::new(read).within(Some(atoll_world::MapBounds {
+            min: start,
+            max: end,
+        }));
+        assert!(estate.feet(start).is_some());
+        assert!(estate.path(start, end).is_none());
     }
 
     #[test]

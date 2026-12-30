@@ -249,7 +249,11 @@ pub(in crate::games::template) fn on_map<S: AsRef<str>>(
     let mut rng = rng::Rng::new(seed.wrapping_mul(0x0100_0000_01B3).wrapping_add(1));
     let vault = |i: usize| tile(map.objectives[locks[i]].position.xyz);
     let order = route::draw((0..locks.len()).map(|i| vault(i)[1]), |v| rng.shuffle(v));
-    let mut grid = Grid::new(block);
+    let bounds = map
+        .dimensions
+        .get("minecraft:overworld")
+        .and_then(|d| d.bounds);
+    let mut grid = Grid::new(block).within(bounds);
     let mut candidates = Vec::new();
     for &i in order.iter().take(dealt) {
         grid.solid(vault(i));
@@ -376,6 +380,10 @@ mod tests {
     #[test]
     fn only_reachable_drawn_vaults_count_towards_the_quota() {
         let mut map = manor::generate(1).metadata;
+        map.dimensions
+            .get_mut("minecraft:overworld")
+            .unwrap()
+            .bounds = None;
         map.spawns.get_mut("haunted_1").unwrap().position.xyz = [300.5, 64., 0.5];
         map.objectives
             .retain(|id, _| matches!(id.as_str(), "lock_1" | "lock_2" | "lock_3" | "lock_4"));
