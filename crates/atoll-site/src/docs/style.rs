@@ -77,6 +77,7 @@ pub(super) const CSS: &str = r#"
   padding:7px 10px; text-decoration:none; font:400 .875rem/1.5 var(--font-body) }
 :is(.chapters,.doc-toc) a:is(:hover,:focus-visible) { color:var(--text); background:var(--surface) }
 :is(.chapters,.doc-toc) a[aria-current] { color:var(--text); border-color:var(--tag-blue); background:var(--raised) }
+.doc-toc a { transition:none }
 /* The list opens with the current page in its middle, before the first paint.
    Browsers that cannot do that hold it there with a snap point for a moment. */
 @supports (scroll-initial-target:nearest) {
@@ -110,10 +111,13 @@ pub(super) const CSS: &str = r#"
   .topic:last-child:nth-child(odd) { grid-column:1/-1 }
 }
 
-/* Progressive search and copy */
-.doc-search,.prose [data-copy] { display:none }
-[data-reader=on] .doc-search { display:block; width:100%; position:relative; z-index:3 }
-[data-reader=on] .prose [data-copy] { display:flex }
+/* Search, Copy and the mark in the outline wait for the reader. Paint them in
+   their place at once, so that nothing moves when it arrives. */
+.doc-search { width:100%; position:relative; z-index:3 }
+@media (scripting:none) {
+  .doc-search,.prose [data-copy] { display:none }
+  .doc-toc a:not(:hover,:focus-visible) { color:var(--muted); border-color:transparent; background:none }
+}
 .doc-search label { display:flex; align-items:center; gap:10px; padding-inline:12px; min-height:48px;
   color:var(--muted); background:var(--surface); border:1px solid var(--edge); cursor:text }
 .doc-search label:focus-within { outline:2px solid var(--focus); outline-offset:2px }

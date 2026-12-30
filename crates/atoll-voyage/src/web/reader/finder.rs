@@ -351,6 +351,7 @@ pub(super) fn install(window: &Window, doc: &Document) -> Result<()> {
     let keyboard = finder.clone();
     let keys = Closure::<dyn FnMut(KeyboardEvent) -> Result<()>>::new(move |key| keyboard.key(key));
     doc.add_event_listener_with_callback("keydown", keys.into_js_value().unchecked_ref())?;
+    let field = input.clone();
     let outside = Closure::<dyn FnMut(Event) -> Result<()>>::new(move |e: Event| {
         if !finder.dismissed.get()
             && let Some(target) = e.target().and_then(|v| v.dyn_into::<Element>().ok())
@@ -364,6 +365,10 @@ pub(super) fn install(window: &Window, doc: &Document) -> Result<()> {
     .into_js_value();
     for event in ["pointerdown", "focusin"] {
         doc.add_event_listener_with_callback(event, outside.unchecked_ref())?;
+    }
+    // The field was there before this program. Take over what is typed.
+    if doc.active_element().is_some_and(|focus| focus == field) {
+        field.dispatch_event(&Event::new("focus")?)?;
     }
     Ok(())
 }

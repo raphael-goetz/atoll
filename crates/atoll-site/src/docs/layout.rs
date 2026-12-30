@@ -205,8 +205,9 @@ pub(super) fn chapter(
             if !article.sections.is_empty() {
                 nav { class: "doc-toc", "data-spy": "", aria_label: "On this page",
                     h2 { "On this page" }
-                    for (id, heading) in &article.sections {
-                        a { href: "#{id}", "{heading}" }
+                    // Reading begins with the first part. The reader moves the mark.
+                    for (i, (id, heading)) in article.sections.iter().enumerate() {
+                        a { href: "#{id}", aria_current: (i == 0).then_some("true"), "{heading}" }
                     }
                 }
             }

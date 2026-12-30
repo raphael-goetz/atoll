@@ -6,7 +6,7 @@
 <title>Reader test · Set up a server</title>
 <style>
   body { margin: 2rem auto; max-width: 40rem; padding: 0 1rem; font: 1rem/1.5 system-ui }
-  html:not([data-reader]) form, html:not([data-reader]) button { display: none }
+  @media (scripting: none) { form, button { display: none } }
   nav { position: sticky; top: 0; background: white; padding: .5rem 0 }
   aside { overflow-y: auto; height: 1.5em }
   aside a { display: block }

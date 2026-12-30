@@ -141,6 +141,15 @@ fn the_guide_is_complete_and_portable_under_a_project_path() -> Result<()> {
             .split_once("data-spy=")
             .map_or("", |(_, tail)| tail.split_once("</nav>").unwrap().0);
         let links: Vec<_> = attributes(outline, "href=\"#").collect();
+        // Reading begins with the first part. The reader has nothing to add.
+        assert_eq!(
+            outline.matches(" aria-current=\"true\"").count(),
+            usize::from(!links.is_empty())
+        );
+        assert!(
+            links.is_empty() || outline.contains(&format!("href=\"#{}\" aria-current", links[0])),
+            "{file}"
+        );
         let sections: Vec<_> = attributes(article, "<h2 id=\"").collect();
         assert_eq!(links, sections, "{file}");
         // The chat filter's literal mask is three stars. Check the prose
@@ -199,6 +208,50 @@ fn the_guide_is_complete_and_portable_under_a_project_path() -> Result<()> {
         }
     }
     assert_eq!(indexed, pages);
+    Ok(())
+}
+
+/// Whatever waits for the reader has its place in the first paint already.
+#[test]
+fn nothing_on_a_docs_page_moves_when_the_reader_arrives() -> Result<()> {
+    let files = export::build(root(), None, Vec::new())?;
+    let read = |key: &str| std::str::from_utf8(&files[key]).unwrap();
+    let css = read("docs/docs.css");
+    // Only a browser without scripts hides the search field and Copy.
+    let (before, after) = css.split_once("@media (scripting:none) {").unwrap();
+    let (inside, after) = after.split_once("\n}").unwrap();
+    assert!(inside.contains(".doc-search,.prose [data-copy] { display:none }"));
+    let screen = after.split_once("@media print").unwrap().0;
+    for rule in before.split('}').chain(screen.split('}')) {
+        let hides = rule.contains("display:none") || rule.contains("visibility:hidden");
+        let waits = [
+            "data-reader",
+            "[data-copy]",
+            ".doc-search {",
+            ".doc-search,",
+        ]
+        .iter()
+        .any(|part| rule.contains(part));
+        assert!(!(hides && waits), "{rule}");
+    }
+    // The list opens at the current page without the reader.
+    assert!(css.contains("scroll-initial-target:nearest"));
+    assert!(css.contains("@supports not (scroll-initial-target:nearest)"));
+    // A picture takes its whole place before it arrives.
+    for (name, _, width, _) in crate::assets::SHOTS {
+        let rule = format!(".prose img[width=\"{width}\"] {{ width:{width}px }}");
+        assert!(css.contains(&rule), "{name}");
+    }
+    for (name, bytes) in files.iter().filter(|(name, _)| name.starts_with("docs/")) {
+        let html = std::str::from_utf8(bytes)?;
+        for tag in html.split("<figure><img ").skip(1) {
+            let tag = tag.split_once('>').unwrap().0;
+            assert!(
+                tag.contains(" width=\"") && tag.contains(" height=\""),
+                "{name}"
+            );
+        }
+    }
     Ok(())
 }
 
