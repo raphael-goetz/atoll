@@ -244,6 +244,17 @@ async fn download(
     })
 }
 
+#[cfg(any(target_arch = "wasm32", test))]
+async fn read_and_paint<T: Clone + 'static>(
+    query: &crate::live::memory::Query,
+    id: &str,
+    load: impl Future<Output = Result<T, ApiError>>,
+    paint: impl FnOnce(&T, &str) -> Option<(&'static str, String)>,
+) -> Option<(&'static str, String)> {
+    let image = query.run(load).await.ok()?;
+    paint(&image, id)
+}
+
 #[cfg(target_arch = "wasm32")]
 async fn load(
     map: &str,
@@ -274,8 +285,10 @@ async fn load(
                     let Some(digest) = digest else {
                         continue;
                     };
-                    let result = query
-                        .run(async {
+                    if let Some(view) = read_and_paint(
+                        &query,
+                        id,
+                        async {
                             if let Some(saved) = query.last::<Thumbnail>().value
                                 && saved.preset == preset
                                 && &saved.digest == digest
@@ -290,10 +303,10 @@ async fn load(
                                         "Could not load the map picture.",
                                     )
                                 })
-                        })
-                        .await;
-                    if let Ok(image) = result
-                        && let Some(view) = image.paint(id)
+                        },
+                        Thumbnail::paint,
+                    )
+                    .await
                     {
                         return Ok(view);
                     }
@@ -532,23 +545,56 @@ mod tests {
         );
     }
 
-    #[test]
-    fn pending_pictures_reserve_the_canvas_without_drawing_a_substitute() {
-        let html = dioxus::ssr::render_element(rsx! {
-            MapPicture { map:"house",revision:"one",fallback:rsx! { "House drawing" } }
-            MapPicture { map:"house",revision:"one" }
-            MapPicture { map:"../outside",revision:"one",fallback:rsx! { "No map" } }
+    #[tokio::test]
+    async fn two_pictures_reserve_then_paint_separate_canvases_for_the_same_revision() {
+        let mut dom = VirtualDom::new(|| {
+            rsx! {
+                MapPicture { map:"house",revision:"one",fallback:rsx! { "House drawing" } }
+                MapPicture { map:"house",revision:"one" }
+                MapPicture { map:"../outside",revision:"one",fallback:rsx! { "No map" } }
+            }
         });
+        dom.rebuild_in_place();
+        let html = dioxus::ssr::render(&dom);
         assert!(!html.contains("House drawing"));
         assert!(html.contains("No map") && !html.contains("outside"));
         assert_eq!(html.matches("<canvas").count(), 2);
         assert!(!html.contains("<img") && !html.contains("data:image"));
         let ids = html
-            .split("id=\"map-thumb-house-")
+            .split("id=\"")
             .skip(1)
             .map(|s| s.split('"').next().unwrap())
+            .filter(|id| id.starts_with("map-thumb-house-"))
             .collect::<Vec<_>>();
         assert_eq!(ids.len(), 2);
         assert_ne!(ids[0], ids[1]);
+
+        // The native renderer has no canvas API. Record where each decoded
+        // picture is painted, with both downloads in flight at once.
+        let query = dom.in_scope(ScopeId::APP, || {
+            crate::live::memory::Query::for_test(
+                "tiles.thumbnail",
+                json!({"map":"house", "revision":"one", "overhead":false}),
+            )
+        });
+        let painted = std::cell::RefCell::new(std::collections::BTreeSet::new());
+        let draw = |i: usize| {
+            read_and_paint(
+                &query,
+                ids[i],
+                async {
+                    tokio::task::yield_now().await;
+                    Ok(42u8)
+                },
+                |pixel, id| {
+                    assert_eq!(*pixel, 42);
+                    painted.borrow_mut().insert(id.to_owned());
+                    Some(("isometric", String::new()))
+                },
+            )
+        };
+        let (first, second) = tokio::join!(draw(0), draw(1));
+        assert!(first.is_some() && second.is_some());
+        assert!(ids.iter().all(|id| painted.borrow().contains(*id)));
     }
 }

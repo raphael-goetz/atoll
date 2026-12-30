@@ -2,8 +2,9 @@
 //! lifetime. A form, permission check or plan always uses its ordinary loader.
 use std::{
     any::{Any, TypeId},
+    cell::Cell,
     collections::VecDeque,
-    rc::Rc,
+    rc::{Rc, Weak},
     time::Duration,
 };
 
@@ -40,27 +41,46 @@ struct Answer {
     data: Rc<dyn Any>,
 }
 
+// Overlapping readers share a counter. Only the store keeps it alive, so
+// forgetting a key invalidates every reader, even if the key is opened again.
+struct Ticket {
+    latest: Weak<Cell<u64>>,
+    number: u64,
+}
+
 #[derive(Default)]
 struct Store {
     answers: VecDeque<Answer>,
     rights: Rc<[(String, String)]>,
     scope: u64,
     refused: Vec<Source>,
-    generation: u64,
-    pending: VecDeque<(Key, u64)>,
+    pending: VecDeque<(Key, Rc<Cell<u64>>)>,
 }
 
 impl Store {
     // Only the most recently started request for a key may publish.
     // Evict old tickets too, including any dropped with an unmounted page.
-    fn begin(&mut self, key: &Key) -> u64 {
-        self.generation += 1;
-        self.pending.retain(|(old, _)| old != key);
+    fn begin(&mut self, key: &Key) -> Ticket {
+        self.pending
+            .retain(|(_, latest)| Rc::weak_count(latest) > 0);
+        let latest = self
+            .pending
+            .iter()
+            .position(|(old, _)| old == key)
+            .and_then(|i| self.pending.remove(i))
+            .map(|(_, latest)| latest)
+            .unwrap_or_default();
+        let number = latest.get() + 1;
+        latest.set(number);
+        let ticket = Ticket {
+            latest: Rc::downgrade(&latest),
+            number,
+        };
         if self.pending.len() >= LIMIT {
             self.pending.pop_front();
         }
-        self.pending.push_back((key.clone(), self.generation));
-        self.generation
+        self.pending.push_back((key.clone(), latest));
+        ticket
     }
 
     fn forget(&mut self, key: Option<&Key>) {
@@ -93,19 +113,15 @@ impl Store {
     fn record<T: Clone + 'static>(
         &mut self,
         key: &Key,
-        generation: u64,
+        ticket: Ticket,
         result: Result<T, ApiError>,
         now: Timestamp,
     ) -> bool {
-        let Some(index) = self
-            .pending
-            .iter()
-            .position(|(active, id)| active == key && *id == generation)
-        else {
+        let Some(latest) = ticket.latest.upgrade() else {
             return false;
         };
-        self.pending.remove(index);
         match result {
+            Ok(_) if ticket.number != latest.get() => return true,
             Ok(data) => {
                 self.prune(now);
                 self.answers.retain(|a| a.key != *key);
@@ -134,7 +150,10 @@ impl Store {
             }
             Err(error) if error.code == ErrorCode::Unauthorized => self.forget(None),
             // reject() invalidates older requests on the first denial.
-            Err(error) if error.code == ErrorCode::Forbidden => self.answers.clear(),
+            Err(error) if error.code == ErrorCode::Forbidden => {
+                self.forget(Some(key));
+                self.answers.clear();
+            }
             Err(error) if error.code == ErrorCode::NotFound => self.forget(Some(key)),
             _ => {}
         }
@@ -299,17 +318,19 @@ impl Query {
         project: impl FnOnce(T) -> T,
     ) -> Result<T, ApiError> {
         let mut memory = self.memory;
-        let generation = memory.0.write().begin(&self.key);
+        let ticket = memory.0.write().begin(&self.key);
         let result = load.await;
-        if !memory.0.write().record(
-            &self.key,
-            generation,
-            result.clone().map(project),
-            Timestamp::now(),
-        ) {
+        if !memory.0.try_write().is_ok_and(|mut store| {
+            store.record(
+                &self.key,
+                ticket,
+                result.clone().map(project),
+                Timestamp::now(),
+            )
+        }) {
             return Err(ApiError::new(
                 ErrorCode::Conflict,
-                "A newer read replaced this one.",
+                "This read is no longer current.",
             ));
         }
         match &result {
@@ -331,7 +352,67 @@ impl Query {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures_util::FutureExt;
     use serde_json::json;
+
+    impl Query {
+        pub(crate) fn for_test(operation: &'static str, input: Value) -> Self {
+            Self {
+                memory: Memory::new(),
+                expired: EventHandler::new(|_| {}),
+                key: Key {
+                    operation,
+                    input,
+                    ..key(0)
+                },
+            }
+        }
+    }
+
+    async fn delayed(answer: &'static str) -> Result<&'static str, ApiError> {
+        tokio::task::yield_now().await;
+        Ok(answer)
+    }
+
+    #[tokio::test]
+    async fn overlapping_readers_get_their_own_answers_but_only_the_newest_projection_is_kept() {
+        let mut dom = VirtualDom::new(|| rsx! {});
+        dom.rebuild_in_place();
+        for newest_first in [false, true] {
+            let query = dom.in_scope(ScopeId::APP, || Query::for_test("game.list", json!({})));
+            let old = query.run(delayed("first"));
+            let new = query.run_projected(delayed("second"), |_| "display");
+            tokio::pin!(old, new);
+            assert!(old.as_mut().now_or_never().is_none());
+            assert!(new.as_mut().now_or_never().is_none());
+            if newest_first {
+                assert_eq!(new.await.unwrap(), "second");
+                assert_eq!(old.await.unwrap(), "first");
+            } else {
+                assert_eq!(old.await.unwrap(), "first");
+                assert!(query.last::<&str>().value.is_none());
+                assert_eq!(new.await.unwrap(), "second");
+            }
+            assert_eq!(query.last::<&str>().value, Some("display"));
+        }
+    }
+
+    #[tokio::test]
+    async fn neither_reader_survives_a_refusal_even_after_the_same_key_is_read_again() {
+        let mut dom = VirtualDom::new(|| rsx! {});
+        dom.rebuild_in_place();
+        let query = dom.in_scope(ScopeId::APP, || Query::for_test("game.list", json!({})));
+        let first = query.run(delayed("first"));
+        let second = query.run(delayed("second"));
+        tokio::pin!(first, second);
+        assert!(first.as_mut().now_or_never().is_none());
+        assert!(second.as_mut().now_or_never().is_none());
+        query.memory.refused("events");
+        query.run(async { Ok("fresh") }).await.unwrap();
+        assert!(first.await.is_err());
+        assert!(second.await.is_err());
+        assert_eq!(query.last::<&str>().value, Some("fresh"));
+    }
 
     fn key(input: u32) -> Key {
         Key {
@@ -420,9 +501,7 @@ mod tests {
         assert!(store.record(&key(2), request, Ok(2u32), now));
         assert_eq!(store.get::<u32>(&key(2), now).value, Some(2));
         let first = store.begin(&key(0));
-        for n in 1..=LIMIT as u32 {
-            store.begin(&key(n));
-        }
+        let _pending: Vec<_> = (1..=LIMIT as u32).map(|n| store.begin(&key(n))).collect();
         assert!(store.pending.len() <= LIMIT);
         assert!(!store.record(&key(0), first, Ok(1u32), now));
     }

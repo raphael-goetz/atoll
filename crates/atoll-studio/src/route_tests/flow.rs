@@ -485,7 +485,7 @@ async fn late_reads_cannot_replace_the_newest_answer_or_a_different_page() {
     other.run(async { Ok("second") }).await.unwrap();
     list.run(async { Ok("new") }).await.unwrap();
     send.send(()).unwrap();
-    assert!(slow.await.is_err());
+    assert_eq!(slow.await.unwrap(), "old");
     assert_eq!(list.last::<&str>().value, Some("new"));
     assert_eq!(other.last::<&str>().value, Some("second"));
     assert!(!page(&dioxus::ssr::render(&dom)).contains("harbor"));
