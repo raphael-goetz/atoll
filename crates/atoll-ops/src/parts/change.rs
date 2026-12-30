@@ -16,12 +16,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::{
-    active::{self, changed, damaged, digest, header, load, problems},
+    active::{self, changed, damaged, digest, header, load},
     invalid, network,
     view::{self, Target, missing},
 };
 use crate::{
-    Context, Impact, Mutation, Operation, Preview, RegistrationError, Registry, Risk,
+    Context, Impact, Mutation, Operation, Preview, RegistrationError, Registry, ReviewRules, Risk,
     WriteServices,
     mutation::VerifiedReview,
     uploads::{self, FileUploadId},
@@ -103,6 +103,10 @@ impl Action<'_> {
             Self::Replace(i) => Some(&i.id),
         }
     }
+
+    fn checks_entries(&self) -> bool {
+        matches!(self, Self::Update(_) | Self::Disable(_) | Self::Remove(_))
+    }
 }
 
 macro_rules! change {
@@ -113,7 +117,11 @@ macro_rules! change {
             type Output = Switched;
             const NAME: &'static str = $name;
             const SUMMARY: &'static str = $label;
-            const DESCRIPTION: &'static str = concat!($label, " in the selected network. Review contributions, rights and dependencies. A staff member must confirm this exact plan.");
+            const DESCRIPTION: &'static str = concat!(
+                $label,
+                " in the selected network. Review contributions, rights and dependencies. ",
+                "A staff member must confirm this exact plan."
+            );
             const CAPABILITY: &'static str = "parts.manage";
             const RISK: Risk = Risk::$risk;
             const IDEMPOTENT: bool = false;
@@ -121,31 +129,66 @@ macro_rules! change {
         impl Mutation for $ty {
             const HUMAN_CONFIRMATION: bool = true;
             const CHECK_BEFORE_PREPARE: bool = true;
-            fn prepare(&self,ctx:&Context,$input:&$kind)->Result<Context,ApiError> {
+
+            fn review_rules(
+                ctx: &Context,
+                $input: &$kind,
+                _: &impl ReadTransaction,
+            ) -> Result<ReviewRules, ApiError> {
+                // A stored plan that can name entries needs the same protection
+                // on later reads, approval and retry as the original preview.
+                let mut rules = ReviewRules::default();
+                if ($action).checks_entries() {
+                    rules
+                        .related_grants
+                        .extend(ctx.principal.review_grant("content.read"));
+                }
+                Ok(rules)
+            }
+
+            fn prepare(&self, ctx: &Context, $input: &$kind) -> Result<Context, ApiError> {
                 let store = &ctx.service::<WriteServices>()?.store;
-                let prepared = store.read(|tx| Ok(Proposal::stage(ctx,tx,$action,true)?))?;
+                let prepared = store.read(|tx| Ok(Proposal::stage(ctx, tx, $action, true)?))?;
                 Ok(ctx.clone().with_service(prepared))
             }
-            fn preview(&self,ctx:&Context,$input:&$kind,tx:&impl ReadTransaction)->Result<Preview,ApiError> {
+
+            fn preview(
+                &self,
+                ctx: &Context,
+                $input: &$kind,
+                tx: &impl ReadTransaction,
+            ) -> Result<Preview, ApiError> {
                 if tx.is_writer() {
-                    ctx.service::<Proposal>()?.review(ctx,tx)
+                    ctx.service::<Proposal>()?.review(ctx, tx)
                 } else {
-                    Proposal::stage(ctx,tx,$action,false)?.review(ctx,tx)
+                    Proposal::stage(ctx, tx, $action, false)?.review(ctx, tx)
                 }
             }
-            fn apply(&self,ctx:&Context,_:$kind,tx:&mut WriteTx)->Result<Switched,ApiError>{
-                ctx.service::<Proposal>()?.apply(ctx,tx)
+
+            fn apply(
+                &self,
+                ctx: &Context,
+                _: $kind,
+                tx: &mut WriteTx,
+            ) -> Result<Switched, ApiError> {
+                ctx.service::<Proposal>()?.apply(ctx, tx)
             }
         }
     };
 }
 
-change!(Install,"part.install","Install a checked part",Write,i:InstallInput => Action::Install(i.upload));
-change!(Update,"part.update","Update a part and keep local recipe choices",Write,i:UpdateInput => Action::Update(i));
-change!(Disable,"part.disable","Switch off a part and keep its data",Write,i:Target => Action::Disable(&i.id));
-change!(Enable,"part.enable","Switch on an installed part",Write,i:Target => Action::Enable(&i.id));
-change!(Remove,"part.remove","Remove a part and retain its data",Destructive,i:RemoveInput => Action::Remove(i));
-change!(Replace,"part.replace","Replace or reset one recipe step",Write,i:ReplaceInput => Action::Replace(i));
+change!(Install, "part.install", "Install a checked part", Write,
+    input: InstallInput => Action::Install(input.upload));
+change!(Update, "part.update", "Update a part and keep local recipe choices", Write,
+    input: UpdateInput => Action::Update(input));
+change!(Disable, "part.disable", "Switch off a part and keep its data", Write,
+    input: Target => Action::Disable(&input.id));
+change!(Enable, "part.enable", "Switch on an installed part", Write,
+    input: Target => Action::Enable(&input.id));
+change!(Remove, "part.remove", "Remove a part and retain its data", Destructive,
+    input: RemoveInput => Action::Remove(input));
+change!(Replace, "part.replace", "Replace or reset one recipe step", Write,
+    input: ReplaceInput => Action::Replace(input));
 
 pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
     registry.register_mutation(Install)?;
@@ -388,7 +431,12 @@ impl Proposal {
             for (name, pin) in &pins {
                 ctx.check_deadline()?;
                 let bytes = files.get(name).ok_or_else(damaged)?;
-                let saved = blobs.put(bytes).map_err(|_|ApiError::new(ErrorCode::Unavailable,"Could not save the checked files. Check free disk space and the blob store"))?;
+                let saved = blobs.put(bytes).map_err(|_| {
+                    ApiError::new(
+                        ErrorCode::Unavailable,
+                        "Could not save the checked files. Check free disk space and the blob store",
+                    )
+                })?;
                 if saved != *pin {
                     return Err(damaged());
                 }
@@ -406,7 +454,7 @@ impl Proposal {
             changes,
             grant,
             removed_types,
-            can_read: ctx.principal.allows("content.read"),
+            can_read: action.checks_entries() && ctx.principal.allows("content.read"),
         })
     }
 
@@ -627,5 +675,46 @@ impl Changes {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use atoll_store::Store;
+
+    use super::*;
+    use crate::Principal;
+
+    #[test]
+    fn only_a_review_that_can_name_entries_carries_their_read_grant() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let target = Target {
+            id: "demo.part".into(),
+        };
+        store
+            .read(|tx| {
+                let staff = Context::new(Principal::new(
+                    "installer",
+                    ["parts.manage", "content.read"],
+                ));
+                let limited = Context::new(Principal::new("installer", ["parts.manage"]));
+                assert_eq!(
+                    Disable::review_rules(&staff, &target, tx)?.related_grants,
+                    ["content.read"]
+                );
+                assert!(
+                    Disable::review_rules(&limited, &target, tx)?
+                        .related_grants
+                        .is_empty()
+                );
+                assert!(
+                    Enable::review_rules(&staff, &target, tx)?
+                        .related_grants
+                        .is_empty()
+                );
+                Ok(())
+            })
+            .unwrap();
     }
 }
