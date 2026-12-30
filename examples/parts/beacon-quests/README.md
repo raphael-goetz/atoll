@@ -21,11 +21,15 @@ It lists what your host supports. A successful check alone cannot start a quest.
    ordering and preview. The [overview](studio/quests-page.json) lists
    current published quests. Retired quests leave that list. Compare a
    published revision with its draft and check which servers have accepted
-   the release. A published version can still be waiting for a server.
+   the release. Participation counts concern one page of up to 128 players
+   on the selected quest. The read returns a cursor for the next page.
 4. The service proposes a conditional progress change and names a reward
-   slot. The host must pin the quest and reward at enrolment, check the
-   evidence and issue a single receipt for that slot. Stop new enrolments
-   before retirement and let existing players finish their pinned version.
+   slot on the supplied enrolment. The host pins the quest and reward,
+   checks the evidence and issues a single receipt for that slot. Stop new
+   enrolments before retirement and let players finish their pinned version.
+5. A wardrobe can request the [finished fact](types/finished.json) for one
+   player and quest with `trail.completed.read`. The host answers yes or no.
+   The public completion event contains no player or progress data.
 
 ## Build the service
 
@@ -43,7 +47,7 @@ Keep Cargo output outside the folder you share. Put the resulting
 `quests.wasm` in `components/`. After an intentional change, move the
 old lock aside, run `atoll part check beacon-quests --lock` from the parent
 directory and compare the file digests before saving a new `part.lock`.
-The tests exercise proposals in memory. Concurrent settlement and recovery
-require the host.
+The tests exercise proposals and model the host's read and receipt rules
+in memory. Concurrent settlement and recovery require the host.
 
 The example source and original assets are available under the MIT license.
