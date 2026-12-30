@@ -179,3 +179,59 @@ fn sidebar_removal_is_scoped_and_form_json_is_preserved() -> Result<()> {
     assert_eq!(form.content["buttons"][0]["text"], "Play");
     Ok(())
 }
+
+#[test]
+fn changing_a_bar_does_not_replace_its_other_fields_or_touch_titles() -> Result<()> {
+    let mut state = State::default();
+    for (action, text) in [(2, "Round two"), (3, "Ready"), (4, "Go")] {
+        let mut packet = Vec::new();
+        packet.signed(action);
+        packet.string(text);
+        receive(&mut state, 88, &packet)?;
+    }
+    for (action, name, health) in [(0, "Round", 1.0_f32), (4, "", 0.25), (5, "Final", 0.)] {
+        let mut packet = Vec::new();
+        packet.signed_long(-50);
+        packet.push(action);
+        packet.string(name);
+        packet.string("");
+        packet.extend(health.to_le_bytes());
+        packet.extend([2, 1]);
+        receive(&mut state, 74, &packet)?;
+    }
+    let bar = &state.bars[&-50];
+    assert_eq!(bar.title, "Final");
+    assert_eq!(bar.progress, 0.25);
+    assert_eq!((bar.color, bar.overlay), (2, 1));
+    assert_eq!(state.titles.title, "Round two");
+    assert_eq!(state.titles.subtitle, "Ready");
+    assert_eq!(state.titles.actionbar, "Go");
+    receive(&mut state, 88, &[2, 0])?; // Reset
+    assert_eq!(state.titles, Titles::default());
+    assert!(state.bars.contains_key(&-50));
+    Ok(())
+}
+
+#[test]
+fn sounds_keep_world_coordinates_and_explicit_playback_locations() -> Result<()> {
+    let mut state = State::default();
+    let mut named = Vec::new();
+    named.string("test.chime");
+    for coordinate in [-12, 520, 6] {
+        named.signed(coordinate);
+    }
+    receive(&mut state, 86, &named)?;
+    let mut level = Vec::new();
+    level.string("step");
+    level.vec3([1., 2., 3.]);
+    level.signed(-1);
+    level.string("");
+    level.extend([0; 10]);
+    level.push(1);
+    level.vec3([4., 5., 6.]);
+    receive(&mut state, 123, &level)?;
+    assert_eq!(state.sounds[0].name, "test.chime");
+    assert_eq!(state.sounds[0].position, [-1.5, 65., 0.75]);
+    assert_eq!(state.sounds[1].position, [4., 5., 6.]);
+    Ok(())
+}
