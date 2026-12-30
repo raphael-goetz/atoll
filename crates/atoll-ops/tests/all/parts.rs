@@ -23,7 +23,10 @@ type Files = BTreeMap<String, Vec<u8>>;
 
 impl Network {
     fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        Self::open(tempfile::tempdir().unwrap())
+    }
+
+    fn open(dir: tempfile::TempDir) -> Self {
         let store = Store::open(dir.path()).unwrap();
         let network = NetworkId::generate();
         let auth = Authenticator::new(store.clone());
@@ -378,4 +381,79 @@ async fn removal_checks_authored_heads_and_published_pins_after_retirement() {
     publish(DraftEdit::Remove(row.id));
     n.change(remove, input).await.unwrap();
     assert_eq!(n.generation(), 3);
+}
+
+/// Bypass Drop at a known point in the real switch, then reopen the same
+/// store. The old release must be usable without any source or upload.
+#[tokio::test]
+async fn abrupt_exit_during_an_update_recovers_the_last_committed_files() {
+    use std::process::{self, Command};
+    const CHILD: &str = "ATOLL_TEST_PART_SWITCH";
+    const INTERRUPTED: i32 = 62;
+
+    struct StopAtAudit;
+    impl AuditSink for StopAtAudit {
+        fn record(&self, tx: &mut WriteTx, event: &AuditEvent<'_>) -> Result<(), ApiError> {
+            assert_eq!(event.operation, "part.update");
+            assert_eq!(tx.scan(parts::SETS)?[0].1.value.generation, 2);
+            assert_eq!(tx.scan(parts::FILES)?.len(), 2);
+            process::exit(INTERRUPTED)
+        }
+    }
+
+    if let Some(phase) = std::env::var_os(CHILD) {
+        let n = Network::open(tempfile::tempdir_in(".").unwrap());
+        let mut files = words("book", "");
+        n.change("part.install", n.upload(&files)).await.unwrap();
+        version(&mut files, "1.1.0");
+        files.insert("words.json".into(), br#"{"hello":"Welcome"}"#.to_vec());
+        let input = json!({"id":"test.book","upload":n.upload(&files)["upload"]});
+        let plan = n.plan("part.update", &input).await;
+        let (mut ctx, call) = n.approve(&plan, input);
+        if phase == "switch" {
+            ctx = ctx.with_service(WriteServices::new(n.store.clone(), StopAtAudit));
+        }
+        n.registry
+            .dispatch(&ctx, "part.update", call)
+            .await
+            .unwrap();
+        assert_eq!(phase, "committed");
+        process::exit(INTERRUPTED)
+    }
+
+    for (phase, generation, version, greeting) in [
+        ("switch", 1, "1.0.0", "Hello"),
+        ("committed", 2, "1.1.0", "Welcome"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let process = Command::new(std::env::current_exe().unwrap())
+            .current_dir(dir.path())
+            .args([
+                "--exact",
+                "parts::abrupt_exit_during_an_update_recovers_the_last_committed_files",
+            ])
+            .env(CHILD, phase)
+            .output()
+            .unwrap();
+        assert_eq!(process.status.code(), Some(INTERRUPTED), "{process:?}");
+        let data = std::fs::read_dir(dir.path())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let store = Store::open(data).unwrap();
+        let rows = store.read(|tx| tx.scan(parts::SETS)).unwrap();
+        assert_eq!(rows.len(), 1);
+        let set = active(&store, rows[0].0).unwrap();
+        assert_eq!(set.generation(), generation);
+        let part = set.part("test.book").unwrap();
+        assert_eq!(part.lock.version.to_string(), version);
+        let text: Value = serde_json::from_slice(&part.file("words.json").unwrap()).unwrap();
+        assert_eq!(text["hello"], greeting);
+        assert_eq!(
+            store.read(|tx| tx.scan(parts::FILES)).unwrap().len() as u64,
+            generation
+        );
+    }
 }
