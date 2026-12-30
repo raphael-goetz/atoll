@@ -353,22 +353,32 @@ to install them.
   Staging returns an expiring `upload` and leaves the active set alone.
 
 Use `part.install` with `upload`, or `part.update` with `id` and `upload`.
-Install dependencies first. Inspect `impact.changes` for rights, additions,
-changes, removals and affected entries. Resolve any issues in `blocked`
+Install dependencies first. Check the network ID, folder lock digest or
+verified Git commit, dependency versions and rights in `impact.changes`.
+Review the additions, removals and affected entries. Resolve issues in `blocked`
 and plan again. The host checks the upload and active generation again on
 apply. It keeps earlier releases for readers that still use them.
 
-The switch installs the enabled parts' type versions and pack files in
-the same transaction. Review the **Content import** draft in development
-to publish new or updated translations. Switching off a part hides its
-types from new forms and removes its files from future pack builds.
-Unchanged imported translations are proposed for retirement. A translation
-edited by the network stays with the network.
+The switch selects the enabled parts' type versions and pack files in
+the same transaction. The receipt gives the next step in `publication`.
+When it includes a `draft_id`, review and publish that part's **Content
+import** draft in development. A draft can change only pack files. Review
+shows the files to add, replace or remove.
+
+Switching off a part hides its types from new forms. New submissions omit
+its files. Existing reviews and releases keep their pinned files, even if
+the pack is built later. A switch that replaces the part's own import
+closes its previous review. Unchanged imported translations are proposed
+for retirement. Translations edited by the network stay with the network.
+
+Editorial history exports retain ownership of types and imported texts.
+Importing that history does not install parts. Entries from missing parts
+show their provider and stay read-only until it is installed and enabled.
 
 Use `part.disable` or `part.enable` with `id`. Removal requires
 `part.remove` with `id` and `data: "keep"` and a reviewer with
 `ops.production`. Removal never erases progress. Before removing a type,
-retire its authored entries and publish releases without those entries
+resolve open drafts and proposals, retire its authored entries and publish releases without those entries
 in every environment that uses them. To set a local recipe
 choice, call `part.replace` with `id`, `recipe`, `step` and `with` (the
 inner recipe ID). Omit `with` to restore the folder's choice.

@@ -28,12 +28,20 @@ impl Network {
     }
 
     fn open(dir: tempfile::TempDir) -> Self {
+        Self::provision(dir, &OperationId::generate().to_string())
+    }
+
+    fn provision(dir: tempfile::TempDir, password: &str) -> Self {
         let store = Store::open(dir.path()).unwrap();
-        let network = NetworkId::generate();
+        Authenticator::new(store.clone())
+            .bootstrap("owner", "Owner", password)
+            .unwrap();
+        Self::login(dir, store, NetworkId::generate(), password)
+    }
+
+    fn login(dir: tempfile::TempDir, store: Store, network: NetworkId, password: &str) -> Self {
         let auth = Authenticator::new(store.clone());
-        let password = OperationId::generate().to_string();
-        auth.bootstrap("owner", "Owner", &password).unwrap();
-        let session = auth.login("owner", &password, "test").unwrap();
+        let session = auth.login("owner", password, "test").unwrap();
         let staff = auth
             .authenticate(
                 &session.token,
@@ -62,6 +70,21 @@ impl Network {
             )
             .unwrap();
         json!({"upload":receipt.upload.unwrap()})
+    }
+
+    async fn refused_plan(&self, name: &str, input: Value) -> ApiError {
+        self.registry
+            .dispatch(
+                &self.ctx.fresh(),
+                name,
+                Call {
+                    mode: Mode::Plan,
+                    input,
+                    plan_id: None,
+                },
+            )
+            .await
+            .unwrap_err()
     }
 
     async fn plan(&self, name: &str, input: &Value) -> Plan {
@@ -267,7 +290,43 @@ async fn missing_dependencies_and_dependents_are_named_even_when_off() {
     n.change("part.install", n.upload(&words("base", "")))
         .await
         .unwrap();
-    n.change("part.install", upload).await.unwrap();
+    let ready = n.plan("part.install", &upload).await;
+    let changes = &ready.impact.changes;
+    assert_eq!(changes["network"], json!(n.network));
+    let (ctx, call) = n.approve(&ready, upload);
+    let result = n
+        .registry
+        .dispatch(&ctx, "part.install", call)
+        .await
+        .unwrap();
+    let installed = n
+        .store
+        .read(|tx| tx.get(parts::SETS, &n.network))
+        .unwrap()
+        .unwrap()
+        .value;
+    let lock = installed.parts["test.consumer"].release;
+    let base = installed.parts["test.base"].release;
+    assert_eq!(
+        changes["origin"],
+        format!("Verified folder with lock digest {lock}")
+    );
+    assert_eq!(
+        changes["dependencies"],
+        json!([format!("test.base 1.0.0 ({base})")])
+    );
+    let draft_id = result["draft_id"].as_str().unwrap();
+    let cms = atoll_kraken::Kraken::new(n.store.clone(), n.network);
+    let draft = cms
+        .draft(serde_json::from_value(result["draft_id"].clone()).unwrap())
+        .unwrap();
+    assert_eq!(draft.name, "Content import");
+    assert_eq!(draft.environment, "dev");
+    let next = result["publication"].as_str().unwrap();
+    assert!(
+        next.contains("publish") && next.contains(draft_id),
+        "{next}"
+    );
     let disable = json!({"id":"test.base"});
     assert!(
         n.change("part.disable", disable)
@@ -397,6 +456,101 @@ fn rules() -> Files {
             br#"{"version":1,"json_schema":{"type":"object"}}"#.to_vec(),
         ),
     ])
+}
+
+#[tokio::test]
+async fn installing_an_identical_type_cannot_claim_a_network_family()
+-> Result<(), Box<dyn std::error::Error>> {
+    use atoll_kraken::{Kraken, Schema};
+    let n = Network::new();
+    let cms = Kraken::new(n.store.clone(), n.network);
+    let input = n.upload(&rules());
+    let stale = n.plan("part.install", &input).await;
+    let original = Schema::new("demo.rule", 1, json!({"type":"object"}));
+    cms.register_schema(original.clone())?;
+    let (ctx, call) = n.approve(&stale, input.clone());
+    assert!(
+        n.registry
+            .dispatch(&ctx, "part.install", call)
+            .await
+            .is_err()
+    );
+    let error = n.refused_plan("part.install", input).await;
+    assert_eq!(error.code, ErrorCode::Conflict);
+    assert!(
+        error.message.contains("Rename the part type demo.rule"),
+        "{error}"
+    );
+    assert_eq!(n.generation(), 0);
+    assert_eq!(cms.schema("demo.rule", 1)?, Some(original));
+    cms.register_schema(Schema::new("demo.rule", 2, json!({"type":"string"})))?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn upgrading_requires_a_direct_migration_for_saved_published_and_provisional_versions()
+-> Result<(), Box<dyn std::error::Error>> {
+    use atoll_kraken::{DraftEdit, Kraken};
+    use atoll_types::AccountId;
+    let n = Network::new();
+    let mut files = rules();
+    n.change("part.install", n.upload(&files)).await?;
+    version(&mut files, "2.0.0");
+    files.insert(
+        "rule.json".into(),
+        br#"{"version":2,"json_schema":{"type":"object"}}"#.to_vec(),
+    );
+    let update = |files: &Files| json!({"id":"demo.rules","upload":n.upload(files)["upload"]});
+    let input = update(&files);
+    let stale = n.plan("part.update", &input).await;
+    let cms = Kraken::new(n.store.clone(), n.network);
+    let live = cms.create("hub:live".parse()?, "demo.rule", 1, json!({}))?;
+    let author = AccountId::generate();
+    let draft = cms.create_draft("dev", "Rules", author)?;
+    let draft = cms.save_draft(draft.id, 0, &[DraftEdit::Pin(live.reference())])?;
+    let candidate = cms.submit_draft(draft.id, draft.edit_version)?;
+    cms.publish(draft.id, candidate.digest, author)?;
+    cms.delete(live.id, 1)?;
+    cms.create("hub:saved".parse()?, "demo.rule", 1, json!({}))?;
+    let draft = n
+        .change(
+            "kraken.draft.create",
+            json!({"environment":"dev","name":"Rules"}),
+        )
+        .await?;
+    let open = n
+        .change(
+            "kraken.draft.add",
+            json!({"draft_id":draft["draft_id"],"expected":0,
+        "key":"hub:open","schema":"demo.rule","version":1,"payload":{}}),
+        )
+        .await?;
+    let (ctx, call) = n.approve(&stale, input.clone());
+    assert!(
+        n.registry
+            .dispatch(&ctx, "part.update", call)
+            .await
+            .is_err()
+    );
+    let error = n.refused_plan("part.update", input).await;
+    for name in ["hub:live", "hub:saved", "hub:open", "migration"] {
+        assert!(error.message.contains(name), "{error}");
+    }
+    assert_eq!(n.generation(), 1);
+    files.insert(
+        "rule.json".into(),
+        br#"{"version":2,"migrations":{"1":"demo.expand"},"json_schema":{"type":"object"}}"#
+            .to_vec(),
+    );
+    n.change("part.update", update(&files)).await?;
+    n.change(
+        "kraken.draft.patch",
+        json!({"draft_id":draft["draft_id"],"expected":1,
+        "id":open["entry_id"],
+        "version":2,"edits":[]}),
+    )
+    .await?;
+    Ok(())
 }
 
 #[tokio::test]
@@ -546,88 +700,229 @@ async fn removal_checks_authored_heads_and_published_pins_after_retirement() {
     assert_eq!(n.generation(), 3);
 }
 
-/// Bypass Drop at a known point in the real switch, then reopen the same
-/// store. The old release must be usable without any source or upload.
+fn book() -> Files {
+    BTreeMap::from([
+        (
+            "part.toml".into(),
+            br#"
+format = 1
+id = "test.book"
+version = "1.0.0"
+host = "^1"
+provide = [
+  {kind="type", id="test.chapter", file="chapter.json"},
+  {kind="texts", id="test.pages", file="en.json"},
+  {kind="pack", id="test.caption", file="label.json", target="test/lang/en_us.json"}
+]
+"#
+            .to_vec(),
+        ),
+        (
+            "chapter.json".into(),
+            br#"{"version":1,"json_schema":{"type":"object"}}"#.to_vec(),
+        ),
+        (
+            "en.json".into(),
+            br#"{"hello":"Hello","bye":"Bye"}"#.to_vec(),
+        ),
+        ("label.json".into(), br#"{"test.caption":"Book"}"#.to_vec()),
+    ])
+}
+
+/// Bypass Drop after all writes in the real switch, or just after commit.
+/// The recovered generation must agree with the files, draft and active type.
 #[tokio::test]
 async fn abrupt_exit_during_an_update_recovers_the_last_committed_files() {
+    use atoll_pack::parts::PartAssets;
     use std::process::{self, Command};
     const CHILD: &str = "ATOLL_TEST_PART_SWITCH";
     const INTERRUPTED: i32 = 62;
 
-    struct StopAtAudit;
+    struct StopAtAudit(String);
     impl AuditSink for StopAtAudit {
         fn record(&self, tx: &mut WriteTx, event: &AuditEvent<'_>) -> Result<(), ApiError> {
-            assert_eq!(event.operation, "part.update");
-            assert_eq!(tx.scan(parts::SETS)?[0].1.value.generation, 2);
-            assert_eq!(tx.scan(parts::FILES)?.len(), 2);
+            assert_eq!(event.operation, self.0);
+            let rows = tx.scan(parts::SETS)?;
+            let set = &rows[0].1.value;
+            assert_eq!(
+                set.generation,
+                if event.operation == "part.enable" {
+                    3
+                } else {
+                    2
+                }
+            );
+            let enabled = matches!(event.operation, "part.enable" | "part.update");
+            assert_eq!(
+                set.parts.contains_key("test.book"),
+                event.operation != "part.remove"
+            );
+            assert_eq!(
+                set.parts.get("test.book").is_some_and(|p| p.enabled),
+                enabled
+            );
+            assert_eq!(
+                PartAssets::active(tx, rows[0].0)?.len(),
+                usize::from(enabled)
+            );
+            assert_eq!(
+                tx.scan(parts::FILES)?.len(),
+                if event.operation == "part.update" {
+                    2
+                } else {
+                    1
+                }
+            );
             process::exit(INTERRUPTED)
         }
     }
 
-    if let Some(phase) = std::env::var_os(CHILD) {
+    if let Ok(case) = std::env::var(CHILD) {
+        let (op, phase) = case.split_once('/').unwrap();
         let n = Network::open(tempfile::tempdir_in(".").unwrap());
-        let mut files = words("book", "");
+        let mut files = book();
         n.change("part.install", n.upload(&files)).await.unwrap();
-        version(&mut files, "1.1.0");
-        files.insert("en.json".into(), br#"{"hello":"Welcome"}"#.to_vec());
-        let input = json!({"id":"test.book","upload":n.upload(&files)["upload"]});
-        let plan = n.plan("part.update", &input).await;
+        let mut input = json!({"id":"test.book"});
+        match op {
+            "part.enable" => {
+                n.change("part.disable", input.clone()).await.unwrap();
+            }
+            "part.remove" => input["data"] = "keep".into(),
+            "part.update" => {
+                version(&mut files, "1.1.0");
+                files.insert("en.json".into(), br#"{"hello":"Welcome"}"#.to_vec());
+                files.insert(
+                    "label.json".into(),
+                    br#"{"test.caption":"New book"}"#.to_vec(),
+                );
+                input["upload"] = n.upload(&files)["upload"].clone();
+            }
+            "part.disable" => {}
+            _ => panic!("unknown switch"),
+        }
+        let plan = n.plan(op, &input).await;
         let (mut ctx, call) = n.approve(&plan, input);
         if phase == "switch" {
-            ctx = ctx.with_service(WriteServices::new(n.store.clone(), StopAtAudit));
+            ctx = ctx.with_service(WriteServices::new(
+                n.store.clone(),
+                StopAtAudit(op.to_owned()),
+            ));
         }
-        n.registry
-            .dispatch(&ctx, "part.update", call)
-            .await
-            .unwrap();
+        n.registry.dispatch(&ctx, op, call).await.unwrap();
         assert_eq!(phase, "committed");
         process::exit(INTERRUPTED)
     }
 
-    for (phase, generation, version, greeting) in [
-        ("switch", 1, "1.0.0", "Hello"),
-        ("committed", 2, "1.1.0", "Welcome"),
-    ] {
-        let dir = tempfile::tempdir().unwrap();
-        let process = Command::new(std::env::current_exe().unwrap())
-            .current_dir(dir.path())
-            .args([
-                "--exact",
-                "parts::abrupt_exit_during_an_update_recovers_the_last_committed_files",
-            ])
-            .env(CHILD, phase)
-            .output()
-            .unwrap();
-        assert_eq!(process.status.code(), Some(INTERRUPTED), "{process:?}");
-        let data = std::fs::read_dir(dir.path())
-            .unwrap()
-            .next()
-            .unwrap()
-            .unwrap()
-            .path();
-        let store = Store::open(data).unwrap();
-        let rows = store.read(|tx| tx.scan(parts::SETS)).unwrap();
-        assert_eq!(rows.len(), 1);
-        let set = active(&store, rows[0].0).unwrap();
-        assert_eq!(set.generation(), generation);
-        let part = set.part("test.book").unwrap();
-        assert_eq!(part.lock.version.to_string(), version);
-        let text: Value = serde_json::from_slice(&part.file("en.json").unwrap()).unwrap();
-        assert_eq!(text["hello"], greeting);
-        assert_eq!(
-            store.read(|tx| tx.scan(parts::FILES)).unwrap().len() as u64,
-            generation
-        );
+    for op in ["part.update", "part.disable", "part.enable", "part.remove"] {
+        for phase in ["switch", "committed"] {
+            let dir = tempfile::tempdir().unwrap();
+            let process = Command::new(std::env::current_exe().unwrap())
+                .current_dir(dir.path())
+                .args([
+                    "--exact",
+                    "parts::abrupt_exit_during_an_update_recovers_the_last_committed_files",
+                ])
+                .env(CHILD, format!("{op}/{phase}"))
+                .output()
+                .unwrap();
+            assert_eq!(
+                process.status.code(),
+                Some(INTERRUPTED),
+                "{op}/{phase}: {process:?}"
+            );
+            let data = std::fs::read_dir(dir.path())
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .path();
+            let store = Store::open(data).unwrap();
+            let rows = store.read(|tx| tx.scan(parts::SETS)).unwrap();
+            assert_eq!(rows.len(), 1);
+            let network = rows[0].0;
+            let set = active(&store, network).unwrap();
+            let committed = phase == "committed";
+            let updated = committed && op == "part.update";
+            let enabled = if committed {
+                matches!(op, "part.enable" | "part.update")
+            } else {
+                op != "part.enable"
+            };
+            assert_eq!(
+                set.generation(),
+                1 + u64::from(op == "part.enable") + u64::from(committed)
+            );
+            assert_eq!(
+                rows[0].1.value.parts.contains_key("test.book"),
+                !(committed && op == "part.remove")
+            );
+            assert_eq!(set.part("test.book").is_some(), enabled);
+            let assets = store.read(|tx| PartAssets::active(tx, network)).unwrap();
+            assert_eq!(assets.len(), usize::from(enabled));
+            assert_eq!(
+                store.read(|tx| tx.scan(parts::FILES)).unwrap().len(),
+                1 + usize::from(updated)
+            );
+            let cms = atoll_kraken::Kraken::new(store.clone(), network);
+            let drafts = open_imports(&store, network).unwrap();
+            assert_eq!(drafts.len(), usize::from(enabled));
+            if let Some(part) = set.part("test.book") {
+                assert_eq!(
+                    part.lock.version.to_string(),
+                    if updated { "1.1.0" } else { "1.0.0" }
+                );
+                let text: Value = serde_json::from_slice(&part.file("en.json").unwrap()).unwrap();
+                assert_eq!(text["hello"], if updated { "Welcome" } else { "Hello" });
+                assert_eq!(
+                    assets["part/test.book/test/lang/en_us.json"],
+                    BlobId::digest(&part.file("label.json").unwrap())
+                );
+                assert_eq!(drafts[0].changes.len(), if updated { 1 } else { 2 });
+            }
+            assert_eq!(
+                cms.create("hub:chapter".parse().unwrap(), "test.chapter", 1, json!({}))
+                    .is_ok(),
+                enabled
+            );
+        }
     }
 }
 
 #[tokio::test]
-async fn backup_reopens_offline_and_refuses_a_missing_part_file() {
+async fn backup_reopens_offline_and_refuses_a_missing_part_file()
+-> Result<(), Box<dyn std::error::Error>> {
+    use atoll_kraken::Kraken;
+    use atoll_pack::{
+        compiler::Target,
+        parts::{PartAssets, overlay},
+    };
     use atoll_store::backup::{BackupError, BackupOptions, RecoveryKey, Repository};
 
-    let n = Network::new();
-    let files = words("book", "");
-    n.change("part.install", n.upload(&files)).await.unwrap();
+    let password = OperationId::generate().to_string();
+    let n = Network::provision(tempfile::tempdir()?, &password);
+    let files = book();
+    n.change("part.install", n.upload(&files)).await?;
+    let draft = editing_import(&n.store, n.network)?;
+    let frozen = n
+        .change(
+            "kraken.review.request",
+            json!({"draft_id":draft.id,"expected":draft.edit_version}),
+        )
+        .await?;
+    n.change(
+        "kraken.release.publish",
+        json!({"draft_id":draft.id,"candidate":frozen["candidate"]}),
+    )
+    .await?;
+    let cms = Kraken::new(n.store.clone(), n.network);
+    let live = cms.active_release("dev")?.unwrap();
+    let hello = cms.get_by_key(&"test.book:hello".parse()?, None)?.unwrap();
+    let bye = cms.get_by_key(&"test.book:bye".parse()?, None)?.unwrap();
+    let mut payload = hello.payload;
+    payload["text"]["translations"]["en"] = "Good morning".into();
+    let local = cms.update(hello.id, hello.revision, hello.schema_version, payload)?;
+    let network = n.network;
+    drop(cms);
     let backups = tempfile::tempdir().unwrap();
     let key = RecoveryKey::generate().unwrap();
     let repo = Repository::init(backups.path(), &key.recipient()).unwrap();
@@ -647,13 +942,45 @@ async fn backup_reopens_offline_and_refuses_a_missing_part_file() {
     let target = tempfile::tempdir().unwrap();
     let path = target.path().join("restored");
     repo.restore(Some(&backup.id), &key, &path).unwrap();
-    let restored = Store::open(path).unwrap();
-    let set = active(&restored, n.network).unwrap();
+    drop(n);
+    let restored = Network::login(target, Store::open(path)?, network, &password);
+    let set = active(&restored.store, network)?;
     assert_eq!(set.generation(), 1);
     assert_eq!(
         set.part("test.book").unwrap().file("en.json").unwrap(),
         files["en.json"]
     );
+    let store = &restored.store;
+    let cms = Kraken::new(store.clone(), network);
+    let pins = store.read(|tx| PartAssets::active(tx, network))?;
+    let name = "part/test.book/test/lang/en_us.json";
+    assert_eq!(pins[name], live.artifacts[&format!("file:{name}")]);
+    assert_eq!(cms.active_release("dev")?, Some(live.clone()));
+
+    // A real switch on the restored network must still know which
+    // translation a person changed and which one came from the folder.
+    restored
+        .change("part.disable", json!({"id":"test.book"}))
+        .await?;
+    let retirement = editing_import(store, network)?;
+    assert_eq!(retirement.changes.len(), 1);
+    assert_eq!(retirement.changes.get(&bye.id), Some(&None));
+    assert_eq!(cms.get(hello.id, None)?, Some(local.clone()));
+    assert!(store.read(|tx| PartAssets::active(tx, network))?.is_empty());
+    assert_eq!(cms.active_release("dev")?, Some(live));
+    let layer = overlay(store.blobs(), Target::Java26_4_1, &pins)?;
+    assert_eq!(
+        layer.files["assets/test/lang/en_us.json"],
+        files["label.json"]
+    );
+    restored
+        .change("part.enable", json!({"id":"test.book"}))
+        .await?;
+    assert_eq!(store.read(|tx| PartAssets::active(tx, network))?, pins);
+    assert_eq!(cms.get(hello.id, None)?, Some(local));
+    assert_eq!(cms.get(bye.id, None)?, Some(bye));
+    assert!(open_imports(store, network)?.is_empty());
+    Ok(())
 }
 
 include!("../support/reviewed_world.rs");
@@ -815,5 +1142,269 @@ async fn beacon_quests_reaches_a_server_from_an_empty_network_and_retires_safely
     assert!(cms.get_by_key(&key, None)?.is_none());
     assert_eq!(cms.get(quest.id, Some(quest.revision))?, Some(quest));
     assert_eq!(cms.get(reward.id, None)?, Some(reward));
+    Ok(())
+}
+
+#[tokio::test]
+async fn editorial_restore_keeps_absent_providers_read_only_and_named()
+-> Result<(), Box<dyn std::error::Error>> {
+    use atoll_kraken::{
+        Kraken,
+        operations::{GetEntry, ListDrafts, Query},
+    };
+    use atoll_types::AccountId;
+    let n = Network::new();
+    let cms = Kraken::new(n.store.clone(), n.network);
+    n.change("part.install", n.upload(&rules())).await?;
+    n.change("part.install", n.upload(&words("first", "")))
+        .await?;
+    let list: ListDrafts = serde_json::from_value(json!({"environment":"dev"}))?;
+    let drafts = n.store.read(|tx| Ok(list.query(tx, &cms, None)?.items))?;
+    let id = serde_json::from_value(serde_json::to_value(drafts)?[0]["draft_id"].clone())?;
+    let proposal = cms.submit_draft(id, cms.draft(id)?.edit_version)?;
+    cms.publish(id, proposal.digest, AccountId::generate())?;
+    let text = cms.get_by_key(&"test.first:hello".parse()?, None)?.unwrap();
+    let rule = cms.create("hub:one".parse()?, "demo.rule", 1, json!({}))?;
+    n.change("part.disable", json!({"id":"demo.rules"})).await?;
+    let digest = cms.export_history()?.digest;
+    // The first export from an older network only has the installer index.
+    // The disabled provider's identity must survive that path too.
+    use atoll_store::{Table, WriteTransaction};
+    const OWNERS: Table<NetworkId, Value> = Table::new("kraken.part_providers", 1);
+    n.store.write(|tx| {
+        tx.delete(OWNERS, &n.network, None)?;
+        Ok(())
+    })?;
+    let original = cms.export_history()?;
+    assert_eq!(original.digest, digest);
+    let bytes = serde_json::to_vec(&original)?;
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let restored = Kraken::new(store.clone(), n.network);
+    restored.import_history(&serde_json::from_slice(&bytes)?)?;
+    assert_eq!(restored.export_history()?.digest, original.digest);
+    for (row, origin) in [(rule, "demo.rules"), (text, "test.first")] {
+        let read: GetEntry = serde_json::from_value(json!({"id":row.id}))?;
+        let view = store.read(|tx| Ok(read.query(tx, &restored, None)?))?;
+        assert_eq!(serde_json::to_value(view)?["missing_part"], origin);
+        assert!(
+            restored
+                .delete(row.id, row.revision)
+                .unwrap_err()
+                .message
+                .contains(origin)
+        );
+        assert!(
+            restored
+                .update(row.id, row.revision, row.schema_version, row.payload)
+                .is_err()
+        );
+    }
+    assert!(
+        restored
+            .create("hub:two".parse()?, "demo.rule", 1, json!({}))
+            .is_err()
+    );
+    Ok(())
+}
+
+fn labels() -> Files {
+    BTreeMap::from([
+        (
+            "part.toml".into(),
+            br#"
+format = 1
+id = "test.labels"
+version = "1.0.0"
+host = "^1"
+provide = [{kind="pack",id="test.caption",file="label.json",target="test/lang/en_us.json"}]
+"#
+            .to_vec(),
+        ),
+        (
+            "label.json".into(),
+            br#"{"test.caption":"Welcome"}"#.to_vec(),
+        ),
+    ])
+}
+
+fn editing_import(
+    store: &Store,
+    network: NetworkId,
+) -> Result<atoll_kraken::Draft, Box<dyn std::error::Error>> {
+    let mut imports = open_imports(store, network)?;
+    assert_eq!(imports.len(), 1);
+    Ok(imports.remove(0))
+}
+
+fn open_imports(
+    store: &Store,
+    network: NetworkId,
+) -> Result<Vec<atoll_kraken::Draft>, Box<dyn std::error::Error>> {
+    use atoll_kraken::{
+        Kraken,
+        operations::{ListDrafts, Query},
+    };
+    let cms = Kraken::new(store.clone(), network);
+    let list: ListDrafts = serde_json::from_value(json!({"environment":"dev"}))?;
+    let drafts = store.read(|tx| Ok(list.query(tx, &cms, None)?.items))?;
+    let drafts = serde_json::to_value(drafts)?;
+    let editing = drafts
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["name"] == "Content import" && row["status"] == "editing");
+    editing
+        .map(|row| Ok(cms.draft(serde_json::from_value(row["draft_id"].clone())?)?))
+        .collect()
+}
+
+#[tokio::test]
+async fn pack_only_reviews_name_every_change_and_refuse_an_empty_release()
+-> Result<(), Box<dyn std::error::Error>> {
+    use atoll_kraken::Kraken;
+    let n = Network::new();
+    let cms = Kraken::new(n.store.clone(), n.network);
+    let mut files = labels();
+    let path = "test.labels/test/lang/en_us.json";
+    let name = "kraken.review.request";
+    for action in ["Add", "Replace", "Remove"] {
+        match action {
+            "Add" => {
+                n.change("part.install", n.upload(&files)).await?;
+            }
+            "Replace" => {
+                version(&mut files, "1.1.0");
+                files.insert("label.json".into(), br#"{"test.caption":"Hello"}"#.to_vec());
+                n.change(
+                    "part.update",
+                    json!({"id":"test.labels","upload":n.upload(&files)["upload"]}),
+                )
+                .await?;
+            }
+            _ => {
+                n.change("part.disable", json!({"id":"test.labels"}))
+                    .await?;
+            }
+        }
+        let draft = editing_import(&n.store, n.network)?;
+        assert!(draft.changes.is_empty());
+        let input = json!({"draft_id":draft.id,"expected":draft.edit_version});
+        let plan = n.plan(name, &input).await;
+        assert_eq!(
+            plan.impact.changes["proposal"]["pack_files"],
+            json!([format!("{action} {path}")])
+        );
+        let (ctx, call) = n.approve(&plan, input);
+        let reviewed = n.registry.dispatch(&ctx, name, call).await?;
+        n.change(
+            "kraken.release.publish",
+            json!({"draft_id":draft.id,"candidate":reviewed["candidate"]}),
+        )
+        .await?;
+        let live = cms.active_release("dev")?.unwrap();
+        assert!(live.content.is_empty());
+        assert_eq!(
+            live.artifacts.get(&format!("file:part/{path}")).copied(),
+            (action != "Remove").then(|| BlobId::digest(&files["label.json"]))
+        );
+    }
+    let empty = n
+        .change(
+            "kraken.draft.create",
+            json!({"environment":"dev","name":"Empty"}),
+        )
+        .await?;
+    let reason = n
+        .refused_plan(name, json!({"draft_id":empty["draft_id"],"expected":0}))
+        .await;
+    assert!(reason.message.contains("add a draft change"), "{reason:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn planning_checks_translations_pack_bytes_and_saved_schema_versions()
+-> Result<(), Box<dyn std::error::Error>> {
+    let n = Network::new();
+    let mut bad = words("languages", "");
+    let header = String::from_utf8(bad.remove("part.toml").unwrap())?.replace(
+        "file=\"en.json\"}]",
+        "file=\"en.json\"}, {id=\"test.german\",kind=\"texts\",file=\"de.json\"}]",
+    );
+    bad.insert("part.toml".into(), header.into_bytes());
+    bad.insert("en.json".into(), br#"{"hello":"Hello <name>"}"#.to_vec());
+    bad.insert(
+        "de.json".into(),
+        br#"{"hello":"Hallo <name:int>"}"#.to_vec(),
+    );
+    let error = n.refused_plan("part.install", n.upload(&bad)).await;
+    assert!(error.message.contains("hello"), "{error:?}");
+    let mut corrupt = labels();
+    corrupt.insert("label.json".into(), b"{".to_vec());
+    let error = n.refused_plan("part.install", n.upload(&corrupt)).await;
+    assert!(error.message.contains("test.labels"), "{error:?}");
+    let mut files = rules();
+    n.change("part.install", n.upload(&files)).await?;
+    version(&mut files, "1.1.0");
+    files.insert(
+        "rule.json".into(),
+        br#"{"version":1,"json_schema":{"type":"object","properties":{"label":{"type":"string"}}}}"#.to_vec(),
+    );
+    for enabled in [true, false] {
+        if !enabled {
+            n.change("part.disable", json!({"id":"demo.rules"})).await?;
+        }
+        let error = n
+            .refused_plan(
+                "part.update",
+                json!({"id":"demo.rules","upload":n.upload(&files)["upload"]}),
+            )
+            .await;
+        assert!(
+            error.message.contains("demo.rule") && error.message.contains("version 1"),
+            "{error:?}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_intervening_translation_edit_blocks_apply_and_the_next_plan()
+-> Result<(), Box<dyn std::error::Error>> {
+    use atoll_kraken::Kraken;
+    let n = Network::new();
+    let cms = Kraken::new(n.store.clone(), n.network);
+    let mut files = words("first", "");
+    n.change("part.install", n.upload(&files)).await?;
+    let draft = editing_import(&n.store, n.network)?;
+    let candidate = cms.submit_draft(draft.id, draft.edit_version)?;
+    cms.publish(draft.id, candidate.digest, draft.author)?;
+    version(&mut files, "1.1.0");
+    files.insert("en.json".into(), br#"{"hello":"Welcome"}"#.to_vec());
+    let input = json!({"id":"test.first","upload":n.upload(&files)["upload"]});
+    let plan = n.plan("part.update", &input).await;
+    let row = cms.get_by_key(&"test.first:hello".parse()?, None)?.unwrap();
+    let mut local = row.payload;
+    local["text"]["translations"]["en"] = "Good morning".into();
+    let saved = cms.update(row.id, row.revision, row.schema_version, local)?;
+    let (ctx, call) = n.approve(&plan, input.clone());
+    assert!(
+        n.registry
+            .dispatch(&ctx, "part.update", call)
+            .await
+            .is_err()
+    );
+    let problem = n.refused_plan("part.update", input).await;
+    assert!(problem.message.contains("test.first:hello"), "{problem:?}");
+    assert_eq!(cms.get(row.id, None)?, Some(saved));
+    assert_eq!(
+        active(&n.store, n.network)?
+            .part("test.first")
+            .unwrap()
+            .lock
+            .version
+            .to_string(),
+        "1.0.0"
+    );
     Ok(())
 }

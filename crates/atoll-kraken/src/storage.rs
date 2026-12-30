@@ -322,6 +322,7 @@ pub(crate) fn append_proposed(
         entry.parent.unwrap_or(0),
         head.as_ref().map_or(0, |row| row.value),
     )?;
+    crate::parts::ownership::writable(tx, network, &entry.schema, id)?;
     if head.is_none() {
         crate::parts::check_active(tx, network, &entry.schema, entry.schema_version)?;
     }

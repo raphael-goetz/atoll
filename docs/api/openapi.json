@@ -46445,7 +46445,7 @@
             "type": "object"
           }
         },
-        "description": "One immutable save. The default type includes the canonical JSON payload.",
+        "description": "One immutable save and its authoring restrictions.",
         "properties": {
           "dependencies": {
             "description": "References extracted from declared fields in deterministic order.",
@@ -46465,6 +46465,13 @@
           "key": {
             "$ref": "#/components/schemas/kraken.draft.entry.Output/$defs/ContentKey",
             "description": "The key at the time of this save."
+          },
+          "missing_part": {
+            "description": "Absent provider that keeps this entry read-only.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "parent": {
             "description": "Previous revision of this identity, absent only on creation.",
@@ -46509,9 +46516,10 @@
           "payload",
           "dependencies",
           "digest",
-          "tombstone"
+          "tombstone",
+          "missing_part"
         ],
-        "title": "ContentRevision",
+        "title": "EntryView",
         "type": "object"
       },
       "kraken.draft.get.Input": {
@@ -46655,6 +46663,13 @@
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "pack_files": {
+                "description": "Part files added, replaced or removed by this release.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               },
               "parent": {
                 "anyOf": [
@@ -48055,6 +48070,13 @@
             "minimum": 0,
             "type": "integer"
           },
+          "pack_files": {
+            "description": "Part files added, replaced or removed by this release.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "parent": {
             "anyOf": [
               {
@@ -48152,7 +48174,7 @@
             "type": "object"
           }
         },
-        "description": "One immutable save. The default type includes the canonical JSON payload.",
+        "description": "One immutable save and its authoring restrictions.",
         "properties": {
           "dependencies": {
             "description": "References extracted from declared fields in deterministic order.",
@@ -48172,6 +48194,13 @@
           "key": {
             "$ref": "#/components/schemas/kraken.entry.get.Output/$defs/ContentKey",
             "description": "The key at the time of this save."
+          },
+          "missing_part": {
+            "description": "Absent provider that keeps this entry read-only.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "parent": {
             "description": "Previous revision of this identity, absent only on creation.",
@@ -48216,9 +48245,10 @@
           "payload",
           "dependencies",
           "digest",
-          "tombstone"
+          "tombstone",
+          "missing_part"
         ],
-        "title": "ContentRevision",
+        "title": "EntryView",
         "type": "object"
       },
       "kraken.entry.history.Input": {
@@ -81549,6 +81579,13 @@
       },
       "part.disable.Output": {
         "properties": {
+          "draft_id": {
+            "description": "Development draft awaiting review, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "enabled": {
             "type": "boolean"
           },
@@ -81562,13 +81599,19 @@
           },
           "installed": {
             "type": "boolean"
+          },
+          "publication": {
+            "description": "What still needs to be published.",
+            "type": "string"
           }
         },
         "required": [
           "id",
           "generation",
           "installed",
-          "enabled"
+          "enabled",
+          "draft_id",
+          "publication"
         ],
         "title": "Switched",
         "type": "object"
@@ -81589,6 +81632,13 @@
       },
       "part.enable.Output": {
         "properties": {
+          "draft_id": {
+            "description": "Development draft awaiting review, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "enabled": {
             "type": "boolean"
           },
@@ -81602,13 +81652,19 @@
           },
           "installed": {
             "type": "boolean"
+          },
+          "publication": {
+            "description": "What still needs to be published.",
+            "type": "string"
           }
         },
         "required": [
           "id",
           "generation",
           "installed",
-          "enabled"
+          "enabled",
+          "draft_id",
+          "publication"
         ],
         "title": "Switched",
         "type": "object"
@@ -81775,6 +81831,13 @@
       },
       "part.install.Output": {
         "properties": {
+          "draft_id": {
+            "description": "Development draft awaiting review, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "enabled": {
             "type": "boolean"
           },
@@ -81788,13 +81851,19 @@
           },
           "installed": {
             "type": "boolean"
+          },
+          "publication": {
+            "description": "What still needs to be published.",
+            "type": "string"
           }
         },
         "required": [
           "id",
           "generation",
           "installed",
-          "enabled"
+          "enabled",
+          "draft_id",
+          "publication"
         ],
         "title": "Switched",
         "type": "object"
@@ -81880,6 +81949,13 @@
       },
       "part.remove.Output": {
         "properties": {
+          "draft_id": {
+            "description": "Development draft awaiting review, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "enabled": {
             "type": "boolean"
           },
@@ -81893,13 +81969,19 @@
           },
           "installed": {
             "type": "boolean"
+          },
+          "publication": {
+            "description": "What still needs to be published.",
+            "type": "string"
           }
         },
         "required": [
           "id",
           "generation",
           "installed",
-          "enabled"
+          "enabled",
+          "draft_id",
+          "publication"
         ],
         "title": "Switched",
         "type": "object"
@@ -81935,6 +82017,13 @@
       },
       "part.replace.Output": {
         "properties": {
+          "draft_id": {
+            "description": "Development draft awaiting review, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "enabled": {
             "type": "boolean"
           },
@@ -81948,13 +82037,19 @@
           },
           "installed": {
             "type": "boolean"
+          },
+          "publication": {
+            "description": "What still needs to be published.",
+            "type": "string"
           }
         },
         "required": [
           "id",
           "generation",
           "installed",
-          "enabled"
+          "enabled",
+          "draft_id",
+          "publication"
         ],
         "title": "Switched",
         "type": "object"
@@ -81986,6 +82081,13 @@
       },
       "part.update.Output": {
         "properties": {
+          "draft_id": {
+            "description": "Development draft awaiting review, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "enabled": {
             "type": "boolean"
           },
@@ -81999,13 +82101,19 @@
           },
           "installed": {
             "type": "boolean"
+          },
+          "publication": {
+            "description": "What still needs to be published.",
+            "type": "string"
           }
         },
         "required": [
           "id",
           "generation",
           "installed",
-          "enabled"
+          "enabled",
+          "draft_id",
+          "publication"
         ],
         "title": "Switched",
         "type": "object"

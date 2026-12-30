@@ -42,6 +42,20 @@ fn check_target(origin: &str, target: &str) -> Result<(), ApiError> {
 }
 
 impl PartAssets {
+    /// Validate the prospective pack without writing any files.
+    #[cfg(unix)]
+    pub fn planned<'a>(
+        checked: impl IntoIterator<Item = (&'a atoll_part::Manifest, &'a atoll_part::Lock)>,
+        read: impl FnMut(&str, &str) -> Result<Vec<u8>, ApiError>,
+    ) -> Result<BTreeMap<String, BlobId>, ApiError> {
+        Self::checked_files(None, checked, read)
+    }
+
+    /// All file pins verified while staging this generation.
+    pub fn files(&self) -> &BTreeMap<String, BlobId> {
+        &self.files
+    }
+
     /// Stage only declared pack files from the complete, authorized set.
     /// The reader receives a part ID and its relative file name. Use the
     /// installer's checked bytes. A file that no longer matches fails the set.
@@ -51,13 +65,27 @@ impl PartAssets {
         network: NetworkId,
         blobs: &BlobStore,
         checked: impl IntoIterator<Item = (&'a atoll_part::Manifest, &'a atoll_part::Lock)>,
-        mut read: impl FnMut(&str, &str) -> Result<Vec<u8>, ApiError>,
+        read: impl FnMut(&str, &str) -> Result<Vec<u8>, ApiError>,
     ) -> Result<Self, ApiError> {
+        Ok(Self {
+            network,
+            files: Self::checked_files(Some(blobs), checked, read)?,
+        })
+    }
+
+    #[cfg(unix)]
+    fn checked_files<'a>(
+        blobs: Option<&BlobStore>,
+        checked: impl IntoIterator<Item = (&'a atoll_part::Manifest, &'a atoll_part::Lock)>,
+        mut read: impl FnMut(&str, &str) -> Result<Vec<u8>, ApiError>,
+    ) -> Result<Files, ApiError> {
         use crate::assets::{AssetPipeline, DeclaredKind, Limits, TexturePurpose, json};
 
         let mut files = Files::new();
         let mut owners = BTreeMap::new();
         let limits = Limits::default();
+        let profile = Target::Java26_4_1.profile();
+        let mut remaining = profile.max_bytes;
         for (manifest, lock) in checked {
             let origin = &manifest.id;
             for (_, item) in &manifest.provide {
@@ -71,6 +99,12 @@ impl PartAssets {
                     )));
                 }
                 let bytes = read(origin, &item.file)?;
+                if files.len() >= profile.max_files || bytes.len() as u64 > remaining {
+                    return Err(invalid(format!(
+                        "The files from parts exceed the pack limit at {origin} / {target}"
+                    )));
+                }
+                remaining -= bytes.len() as u64;
                 let digest = BlobId::digest(&bytes);
                 if lock.files.get(&item.file) != Some(&digest.to_string()) {
                     return Err(invalid(format!(
@@ -95,19 +129,17 @@ impl PartAssets {
                     )
                 };
                 if let Some(kind) = kind {
-                    AssetPipeline::new(blobs)
-                        .ingest(&bytes, kind, &limits)
-                        .map_err(source)?;
-                } else {
-                    if target.ends_with(".json") || target.ends_with(".mcmeta") {
-                        json::parse(&bytes, &limits, limits.max_json_nodes).map_err(source)?;
-                    }
+                    AssetPipeline::validate(&bytes, kind, &limits).map_err(source)?;
+                } else if target.ends_with(".json") || target.ends_with(".mcmeta") {
+                    json::parse(&bytes, &limits, limits.max_json_nodes).map_err(source)?;
+                }
+                if let Some(blobs) = blobs {
                     blobs.put(&bytes).map_err(atoll_store::Error::from)?;
                 }
                 files.insert(format!("{PREFIX}{origin}/{target}"), digest);
             }
         }
-        Ok(Self { network, files })
+        Ok(files)
     }
 
     /// Replace the index under the installer's generation check and audit in

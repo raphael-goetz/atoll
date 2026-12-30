@@ -75,6 +75,10 @@ struct Switched {
     generation: u64,
     installed: bool,
     enabled: bool,
+    /// Development draft awaiting review, if any.
+    draft_id: Option<String>,
+    /// What still needs to be published.
+    publication: String,
 }
 
 enum Action<'a> {
@@ -211,6 +215,11 @@ struct Changes {
     blocked: Vec<String>,
 }
 
+struct DisabledUpdate {
+    types: atoll_kraken::parts::PartTypes,
+    texts: atoll_kraken::part_texts::PartTexts,
+}
+
 struct Proposal {
     network: NetworkId,
     expected: u64,
@@ -221,6 +230,7 @@ struct Proposal {
     pins: BTreeMap<String, BlobId>,
     _hold: Option<BlobHold>,
     content: Option<PartContent>,
+    disabled_update: Option<DisabledUpdate>,
     changes: Changes,
     grant: bool,
     removed_types: Vec<String>,
@@ -468,6 +478,28 @@ impl Proposal {
                 }
             }
         }
+        // Updating a disabled folder must not bypass migration checks just
+        // because the resolver omits it from the enabled set.
+        let disabled_update = if upload.is_some() && !display.enabled && changes.blocked.is_empty()
+        {
+            let incoming = providers
+                .as_ref()
+                .and_then(|parts| parts.iter().find(|p| p.lock.id == id))
+                .ok_or_else(damaged)?;
+            let files = stage.as_ref().ok_or_else(damaged)?;
+            let read = |_: &str, path: &str| files.get(path).cloned().ok_or_else(damaged);
+            let folder = [(&incoming.manifest, &incoming.lock)];
+            atoll_pack::parts::PartAssets::planned(folder, read)?;
+            Some(DisabledUpdate {
+                types: atoll_kraken::parts::PartTypes::prepare([(
+                    &incoming.manifest,
+                    &incoming.documents,
+                )])?,
+                texts: atoll_kraken::part_texts::PartTexts::prepare(network, &id, folder, read)?,
+            })
+        } else {
+            None
+        };
         let content = if changes.blocked.is_empty() {
             // A plan reads the checked upload directly. The applying call has
             // already pinned these bytes in the blob store.
@@ -497,6 +529,7 @@ impl Proposal {
             pins,
             _hold: hold,
             content,
+            disabled_update,
             changes,
             grant,
             removed_types,
@@ -537,16 +570,30 @@ impl Proposal {
         for family in &self.removed_types {
             changes.dependents(tx, &cms, family, self.can_read, turning_off)?;
         }
+        if let Some(content) = &self.content {
+            content
+                .types
+                .check_install(tx, self.network, self.can_read)?;
+            content
+                .texts
+                .check_install(tx, &cms, content.files_changed(tx)?)?;
+        }
+        if let Some(disabled) = &self.disabled_update {
+            disabled
+                .types
+                .check_install(tx, self.network, self.can_read)?;
+            disabled.texts.check_install(tx, &cms, false)?;
+        }
         let mut text_review = None;
         if let Some(content) = &self.content
-            && let Some(row) = content.texts.superseded(tx)?
+            && let Some(row) = content.texts.superseded(tx, content.files_changed(tx)?)?
         {
             let draft = row.value;
             text_review = Some((draft.id, row.version));
             if draft.candidate.is_some() || !draft.reviews.is_empty() {
                 if self.can_read {
                     let mut notice = format!(
-                        "Replacing translation draft {} by {} closes its review",
+                        "Replacing content draft {} by {} closes its review",
                         draft.id, draft.author
                     );
                     let reviewers = draft
@@ -560,12 +607,42 @@ impl Proposal {
                     }
                     changes.affected.insert(0, notice);
                 } else {
-                    changes.blocked.push("Ask someone who can read content to confirm replacing the translation review".into());
+                    changes.blocked.push(
+                        "Ask someone who can read content to confirm replacing the content review"
+                            .into(),
+                    );
                 }
             }
         }
         let mut fields = serde_json::to_value(&changes).map_err(atoll_store::Error::from)?;
         fields["part"] = json!(view::detail(&self.id, display));
+        fields["network"] = json!(self.network);
+        // Only a resolved folder has a verified lock. A blocked plan can
+        // still explain a missing dependency without inventing a digest.
+        fields["origin"] = json!(match &display.git {
+            Some((url, commit)) => format!("Verified Git repository {url} at {commit}"),
+            None if display.release == BlobId::digest(&[]) =>
+                "Uploaded folder awaiting checks".to_owned(),
+            None => format!("Verified folder with lock digest {}", display.release),
+        });
+        fields["dependencies"] = json!(
+            display
+                .requires
+                .iter()
+                .map(|name| {
+                    match self.next.parts.get(name) {
+                        Some(part) if display.enabled && part.enabled => {
+                            format!("{name} {} ({})", part.version, part.release)
+                        }
+                        Some(part) => format!(
+                            "{name} (installed version {}, {})",
+                            part.version, part.release
+                        ),
+                        None => format!("{name} (missing)"),
+                    }
+                })
+                .collect::<Vec<_>>()
+        );
         fields["previous_version"] = json!(self.before.as_ref().map(|p| &p.version));
         fields["generation"] = json!(current.generation);
         if !self.grant {
@@ -633,16 +710,34 @@ impl Proposal {
         who.reason = Reason::Plan(ctx.committing.as_ref().ok_or_else(changed)?.0);
         who.approvals.insert(reviewer);
         let cms = Kraken::new(ctx.service::<WriteServices>()?.store.clone(), self.network);
-        self.content
-            .as_ref()
-            .ok_or_else(changed)?
-            .install(tx, &cms, who)?;
+        let content = self.content.as_ref().ok_or_else(changed)?;
+        let draft = match content.install(tx, &cms, who)? {
+            Some(draft) => Some(draft),
+            None if self.can_read => content.texts.open_import(tx)?,
+            None => None,
+        };
+        let draft_id = draft.map(|draft| draft.id.to_string());
+        let provides_types =
+            part.is_some_and(|p| p.enabled && p.exports.values().any(|(kind, _)| kind == "type"));
+        let publication = match &draft_id {
+            Some(id) => format!(
+                "Review and publish the Content import draft {id} in development to release the pending changes."
+            ),
+            None if provides_types => {
+                "Publish entries that use these types through Content when they are ready."
+                    .to_owned()
+            }
+            None => "This change created no content draft and leaves published releases unchanged."
+                .to_owned(),
+        };
         parts::save(tx, self.network, &next, self.expected)?;
         Ok(Switched {
             id: self.id.clone(),
             generation: next.generation,
             installed: part.is_some(),
             enabled: part.is_some_and(|p| p.enabled),
+            draft_id,
+            publication,
         })
     }
 }

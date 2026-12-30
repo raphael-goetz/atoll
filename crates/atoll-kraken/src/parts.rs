@@ -2,7 +2,10 @@
 //! Schema rows are immutable. Only the small family-to-version index changes
 //! when the installer replaces the active set, in the same store transaction.
 
-use std::collections::BTreeMap;
+pub(crate) mod ownership;
+
+use ownership::PROVIDERS;
+use std::collections::{BTreeMap, BTreeSet};
 
 use atoll_part::{Documents, Kind, Manifest};
 use atoll_store::{ReadTransaction, Table, WriteTransaction};
@@ -16,7 +19,7 @@ use crate::{
 // A retired family remains reserved so reinstalling a part cannot take
 // over a family someone else authored in the meantime.
 type Versions = BTreeMap<String, Option<u32>>;
-const VERSIONS: Table<NetworkId, Versions> = Table::new("kraken.part_types", 1);
+pub(crate) const VERSIONS: Table<NetworkId, Versions> = Table::new("kraken.part_types", 1);
 
 pub(crate) fn versions(tx: &impl ReadTransaction, network: NetworkId) -> Result<Versions> {
     Ok(tx
@@ -106,6 +109,8 @@ pub(crate) fn check_active(
 pub struct PartTypes {
     schemas: Vec<Schema>,
     versions: Versions,
+    owners: BTreeMap<String, String>,
+    origins: BTreeSet<String>,
 }
 
 impl PartTypes {
@@ -116,6 +121,7 @@ impl PartTypes {
     ) -> Result<Self> {
         let mut types = Self::default();
         for (manifest, docs) in providers {
+            types.origins.insert(manifest.id.clone());
             for (_, item) in &manifest.provide {
                 if !matches!(item.kind, Kind::Type {}) {
                     continue;
@@ -132,6 +138,7 @@ impl PartTypes {
                 {
                     return Err(conflict("Select one provider for each content type"));
                 }
+                types.owners.insert(item.id.clone(), manifest.id.clone());
                 let mut schema =
                     Schema::new(&item.id, definition.version, definition.json_schema.clone());
                 schema.references.clone_from(&definition.references);
@@ -141,6 +148,110 @@ impl PartTypes {
             }
         }
         Ok(types)
+    }
+
+    /// Check every version the network still uses, including provisional
+    /// entries and frozen reviews. A named migration is a single direct step,
+    /// just like an explicit draft patch. Never infer one from a similar shape.
+    pub fn check_install(
+        &self,
+        tx: &impl ReadTransaction,
+        network: NetworkId,
+        visible: bool,
+    ) -> Result<()> {
+        let before = versions(tx, network)?;
+        let providers = ownership::providers(tx, network, &before)?;
+        for (family, origin) in &self.owners {
+            if let Some(owner) = providers.owners.get(family)
+                && owner != origin
+            {
+                return Err(ApiError::new(
+                    ErrorCode::Conflict,
+                    format!("Rename {family} because it belongs to {owner}."),
+                ));
+            }
+        }
+        // A byte-identical version still belongs to the network. Accepting
+        // it would silently reserve all of the family's other versions.
+        if let Some(catalog) = tx.get(crate::operations::CATALOG, &network)? {
+            for (id, _) in catalog.value {
+                if self.versions.contains_key(&id) && !before.contains_key(&id) {
+                    return Err(ApiError::new(
+                        ErrorCode::Conflict,
+                        format!(
+                            "Rename the part type {id} because the network already has its own type with that name."
+                        ),
+                    ));
+                }
+            }
+        }
+        for schema in &self.schemas {
+            let key = (network, schema.id.clone(), schema.version);
+            if let Some(saved) = tx.get(crate::storage::SCHEMAS, &key)?
+                && !schema.matches_saved(&saved.value)
+            {
+                return Err(ApiError::new(
+                    ErrorCode::Conflict,
+                    format!(
+                        "Give {} a new schema version because version {} already has a different definition.",
+                        schema.id, schema.version
+                    ),
+                ));
+            }
+        }
+        let updating = self
+            .schemas
+            .iter()
+            .filter(|s| before.get(&s.id).is_some_and(|v| *v != Some(s.version)))
+            .map(|s| (s.id.as_str(), s))
+            .collect::<BTreeMap<_, _>>();
+        if updating.is_empty() {
+            return Ok(());
+        }
+        let mut missing = std::collections::BTreeSet::new();
+        let mut inspect = |row: &RevisionMetadata| {
+            if let Some(schema) = updating.get(row.schema.as_str())
+                && !row.tombstone
+                && row.schema_version != schema.version
+                && !schema.migrations.contains_key(&row.schema_version)
+            {
+                let key = if visible {
+                    row.key.as_str()
+                } else {
+                    "An entry outside your view"
+                };
+                missing.insert(format!(
+                    "{key} needs a migration of {} from version {} to {}",
+                    schema.id, row.schema_version, schema.version
+                ));
+            }
+        };
+        for family in updating.keys() {
+            let filter = crate::ListFilter::Schema((*family).to_owned());
+            let mut cursor = None;
+            loop {
+                let page = crate::storage::list(tx, network, &filter, 100, cursor.as_ref())?;
+                page.items.iter().for_each(&mut inspect);
+                cursor = page.next_cursor;
+                if cursor.is_none() {
+                    break;
+                }
+            }
+        }
+        for env in crate::release::environments(tx, network)?.values() {
+            if let Some(active) = env.active {
+                let release = crate::release::release(tx, network, active)?;
+                release.content.values().for_each(&mut inspect);
+            }
+        }
+        visit_open_entries(tx, network, |_, row| inspect(row))?;
+        if !missing.is_empty() {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                missing.into_iter().collect::<Vec<_>>().join(". "),
+            ));
+        }
+        Ok(())
     }
 
     /// Install this complete set under the installer's generation check and
@@ -153,27 +264,22 @@ impl PartTypes {
         who: history::Attribution,
     ) -> Result<()> {
         let network = cms.network;
+        self.check_install(tx, network, true)?;
         let before = versions(tx, network)?;
         let mut after = self.versions.clone();
         for id in before.keys() {
             after.entry(id.clone()).or_default();
         }
-        if let Some(catalog) = tx.get(crate::operations::CATALOG, &network)? {
-            for (id, _) in catalog.value {
-                if let Some(Some(version)) = after.get(&id)
-                    && !before.contains_key(&id)
-                    && tx
-                        .get(crate::storage::SCHEMAS, &(network, id.clone(), *version))?
-                        .is_none()
-                {
-                    return Err(ApiError::new(
-                        ErrorCode::Conflict,
-                        format!("The network already has its own type {id}"),
-                    ));
-                }
-            }
-        }
         crate::install(tx, network, &self.schemas, true)?;
+        let mut providers = ownership::providers(tx, network, &before)?;
+        providers.owners.extend(self.owners.clone());
+        providers
+            .absent
+            .retain(|name, _| !self.owners.contains_key(name));
+        providers
+            .messages
+            .retain(|_, origin| !self.origins.contains(origin));
+        tx.put(PROVIDERS, &network, &providers, None)?;
         if before != after {
             tx.put(VERSIONS, &network, &after, None)?;
             history::record(

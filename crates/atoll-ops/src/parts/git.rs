@@ -493,6 +493,15 @@ mod tests {
     // working copy, user identity, network listener or connection.
     #[tokio::test]
     async fn exact_git_commit_round_trips_and_rejects_another_pin() {
+        round_trip("sha1", 40).await;
+    }
+
+    #[tokio::test]
+    async fn exact_sha256_git_commit_round_trips_and_rejects_another_pin() {
+        round_trip("sha256", 64).await;
+    }
+
+    async fn round_trip(format: &str, width: usize) {
         let repo = tempfile::tempdir().unwrap();
         let path = repo.path();
         git(
@@ -502,7 +511,7 @@ mod tests {
                 "--bare",
                 "--quiet",
                 "--template=",
-                "--object-format=sha1",
+                &format!("--object-format={format}"),
             ],
             &[],
             1024,
@@ -532,6 +541,9 @@ mod tests {
         )
         .await
         .unwrap();
+        assert_eq!(commit.len(), width);
+        let other_width = if width == 64 { 40 } else { 64 };
+        assert!(request(&hello, &"1".repeat(other_width)).is_err());
         let query = request(&hello, &commit).unwrap();
         let reply = git(
             path,
@@ -551,7 +563,7 @@ mod tests {
         let files = unpack(&pack, &commit).await.unwrap();
         assert_eq!(files["part.toml"], file);
         assert!(unpack(&pack, &blob).await.is_err());
-        assert!(unpack(&pack, &"1".repeat(40)).await.is_err());
+        assert!(unpack(&pack, &"1".repeat(width)).await.is_err());
         assert!(unpack(&pack[..pack.len() - 1], &commit).await.is_err());
     }
 }

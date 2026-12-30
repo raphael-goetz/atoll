@@ -113,6 +113,7 @@ impl DraftBatch {
         schema: &Schema,
         payload: &Value,
     ) -> Result<RevisionMetadata> {
+        crate::parts::ownership::writable(tx, self.network, &schema.id, id)?;
         let registered = self.schema(tx, &schema.id, schema.version)?;
         if registered != *schema {
             return Err(conflict("schema does not match the registered version"));
@@ -132,6 +133,7 @@ impl DraftBatch {
         (name, version): (&str, u32),
         payload: &Value,
     ) -> Result<RevisionMetadata> {
+        crate::parts::ownership::writable(tx, self.network, name, id)?;
         if cms.network != self.network {
             return Err(denied());
         }
@@ -152,6 +154,28 @@ impl DraftBatch {
         };
         Ok(self
             .prepare(tx, id, key, schema, payload, &|cap| cms.editor_allows(cap))?
+            .0)
+    }
+
+    // A provider returning after an editorial import may preview its own
+    // missing messages. Saving still requires it to be installed in this writer.
+    #[cfg(unix)]
+    pub(crate) fn preview_import(
+        &self,
+        tx: &impl ReadTransaction,
+        id: ContentId,
+        key: ContentKey,
+        schema: &Schema,
+        payload: &Value,
+    ) -> Result<RevisionMetadata> {
+        if let Some(origin) =
+            crate::parts::ownership::missing_provider(tx, self.network, &schema.id, id)?
+            && origin != key.namespace()
+        {
+            return Err(denied());
+        }
+        Ok(self
+            .prepare(tx, id, key, schema.clone(), payload, &|_| true)?
             .0)
     }
 
@@ -300,6 +324,7 @@ impl DraftBatch {
         }
         let mut blobs = Vec::new();
         for (id, (expected, payload)) in changes {
+            crate::parts::ownership::writable(tx, self.network, &expected.schema, id)?;
             let schema = self.schema(tx, &expected.schema, expected.schema_version)?;
             let (row, bytes) =
                 self.prepare(tx, id, expected.key.clone(), schema, &payload, &|cap| {

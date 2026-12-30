@@ -4,84 +4,26 @@
 use std::collections::BTreeMap;
 
 use atoll_content::rich_text::{Template, normalize_locale};
-use atoll_store::{BlobId, ReadTransaction, Table, WriteTransaction, WriteTx};
+use atoll_store::{BlobId, ReadTransaction, WriteTransaction, WriteTx};
 use atoll_types::{ApiError, ContentId, ErrorCode, NetworkId};
 use serde_json::Value;
 
 use crate::{
-    ContentKey, Draft, DraftId, DraftStatus, Kraken, Result, RevisionMetadata, RevisionRef,
+    ContentKey, Draft, DraftStatus, Kraken, Result, RevisionMetadata,
     builtin::{BindingCatalog, LocalePolicy, Localized, MESSAGE, Message, VERSION},
     canonical_json, draft, history,
     history::Attribution,
     operations::DraftBatch,
 };
 
-// Only a published, unedited import is owned by a part. Keys alone and
-// matching payloads are insufficient evidence of ownership.
-#[derive(Default, serde::Serialize, serde::Deserialize)]
-struct Imports {
-    // The enabled set can become empty. Keep the last published source
-    // alongside the exact identity, even after a local edit or a switch.
-    requested: BTreeMap<ContentKey, BlobId>,
-    #[serde(default)]
-    provided: BTreeMap<ContentKey, (ContentId, BlobId)>,
-    // Only the import's own proposals can establish ownership. Somebody
-    // may add other, even byte-identical, entries before publication.
-    #[serde(default)]
-    proposed: BTreeMap<ContentKey, ContentId>,
-    owned: BTreeMap<ContentKey, RevisionRef>,
-    draft: Option<(DraftId, u64)>,
-}
+use crate::parts::ownership::{IMPORTS, Imports};
 
-#[derive(Default, serde::Serialize, serde::Deserialize)]
-#[serde(from = "SavedImports")]
-struct ByPart(BTreeMap<String, Imports>);
-
-#[derive(serde::Deserialize)]
-#[serde(untagged)]
-enum SavedImports {
-    Separate(BTreeMap<String, Imports>),
-    Shared(Imports),
+struct PreparedTexts {
+    batch: DraftBatch,
+    changes: BTreeMap<ContentId, (RevisionMetadata, Value)>,
+    retire: Vec<RevisionMetadata>,
+    missing_schema: Option<crate::Schema>,
 }
-
-impl From<SavedImports> for ByPart {
-    fn from(saved: SavedImports) -> Self {
-        let shared = match saved {
-            SavedImports::Separate(parts) => return Self(parts),
-            SavedImports::Shared(shared) => shared,
-        };
-        let mut parts = BTreeMap::<String, Imports>::new();
-        for (key, digest) in shared.requested {
-            parts
-                .entry(key.namespace().into())
-                .or_default()
-                .requested
-                .insert(key, digest);
-        }
-        for (key, pin) in shared.owned {
-            parts
-                .entry(key.namespace().into())
-                .or_default()
-                .owned
-                .insert(key, pin);
-        }
-        for part in parts.values_mut() {
-            for (key, pin) in &part.owned {
-                if let Some(digest) = part.requested.get(key) {
-                    part.provided.insert(key.clone(), (pin.id, *digest));
-                }
-            }
-        }
-        // Never allow one part to supersede a historical joint review.
-        if parts.len() == 1
-            && let Some(import) = parts.values_mut().next()
-        {
-            import.draft = shared.draft;
-        }
-        Self(parts)
-    }
-}
-const IMPORTS: Table<NetworkId, ByPart> = Table::new("kraken.part_texts", 1);
 
 pub(crate) fn published(
     tx: &mut impl WriteTransaction,
@@ -249,11 +191,31 @@ impl PartTexts {
             .collect()
     }
 
+    /// An unchanged update can leave this part's earlier import awaiting review.
+    pub fn open_import(&self, tx: &impl ReadTransaction) -> Result<Option<Draft>> {
+        let Some((id, _)) = tx
+            .get(IMPORTS, &self.network)?
+            .and_then(|row| row.value.0.get(&self.origin)?.draft)
+        else {
+            return Ok(None);
+        };
+        Ok(tx
+            .get(draft::DRAFTS, &(self.network, id))?
+            .map(|row| row.value)
+            .filter(|draft| {
+                !matches!(
+                    draft.status,
+                    DraftStatus::Published(_) | DraftStatus::Discarded
+                )
+            }))
+    }
+
     /// The exact open import this change would supersede. The store revision
     /// advances on votes and comments even when the edit number is unchanged.
     pub fn superseded(
         &self,
         tx: &impl ReadTransaction,
+        files_changed: bool,
     ) -> Result<Option<atoll_store::Record<Draft>>> {
         let Some(imports) = tx
             .get(IMPORTS, &self.network)?
@@ -261,7 +223,7 @@ impl PartTexts {
         else {
             return Ok(None);
         };
-        if imports.requested == self.wanted() {
+        if !files_changed && imports.requested == self.wanted() {
             return Ok(None);
         }
         let Some((id, edit)) = imports.draft else {
@@ -288,45 +250,36 @@ impl PartTexts {
         Ok(open)
     }
 
-    /// Replace the previous automatic import in the installer's transaction.
-    /// A person must still review and publish the resulting development draft.
-    /// Never discard an edited draft or retire an entry edited by the network.
-    pub fn stage(&self, tx: &mut WriteTx, cms: &Kraken, who: Attribution) -> Result<Option<Draft>> {
-        let n = self.network;
-        if cms.network != n {
+    /// Resolve conflicts and validate the same proposals as the installer,
+    /// without registering a schema, storing payloads or changing a draft.
+    pub fn check_install(
+        &self,
+        tx: &impl ReadTransaction,
+        cms: &Kraken,
+        files_changed: bool,
+    ) -> Result<()> {
+        if cms.network != self.network {
             return Err(ApiError::new(
                 ErrorCode::Forbidden,
                 "Part texts belong to another network",
             ));
         }
-        let mut all = tx
-            .get(IMPORTS, &n)?
-            .map(|row| row.value)
+        let mut imports = tx
+            .get(IMPORTS, &self.network)?
+            .and_then(|mut row| row.value.0.remove(&self.origin))
             .unwrap_or_default();
-        let imports = all.0.entry(self.origin.clone()).or_default();
-        let wanted = self.wanted();
-        if imports.requested == wanted {
-            return Ok(None);
+        if files_changed || imports.requested != self.wanted() {
+            self.proposals(tx, cms, &mut imports)?;
         }
+        Ok(())
+    }
 
-        // A superseded proposal must not publish after disable or update.
-        // Leave any edits made by the network in the author's own draft.
-        if let Some(row) = self.superseded(tx)? {
-            let item = row.value;
-            let id = item.id;
-            let closed = draft::discard(&item, item.edit_version)?;
-            tx.put(draft::DRAFTS, &(n, id), &closed, None)?;
-            crate::distribution::rollout::forget(tx, n, &closed)?;
-            history::record(
-                tx,
-                n,
-                who.clone(),
-                "kraken.draft.discard",
-                &id,
-                &item,
-                &closed,
-            )?;
-        }
+    fn proposals(
+        &self,
+        tx: &impl ReadTransaction,
+        cms: &Kraken,
+        imports: &mut Imports,
+    ) -> Result<PreparedTexts> {
         let batch = DraftBatch::load(tx, cms, None)?;
         let mut changes = BTreeMap::new();
         let mut retire = Vec::new();
@@ -339,19 +292,23 @@ impl PartTexts {
                 retire.push(row);
             }
         }
+        let mut missing_schema = None;
         if !self.messages.is_empty() {
-            if tx
-                .get(crate::storage::SCHEMAS, &(n, MESSAGE.to_owned(), VERSION))?
-                .is_none()
-            {
-                let schema = BindingCatalog::default()
-                    .schemas()
-                    .into_iter()
-                    .find(|s| s.id == MESSAGE)
-                    .ok_or_else(|| invalid("Missing message schema"))?;
-                crate::install(tx, n, &[schema], true)?;
-            }
-            let schema = batch.schema(tx, MESSAGE, VERSION)?;
+            let schema = match tx.get(
+                crate::storage::SCHEMAS,
+                &(self.network, MESSAGE.to_owned(), VERSION),
+            )? {
+                Some(saved) => saved.value,
+                None => {
+                    let schema = BindingCatalog::default()
+                        .schemas()
+                        .into_iter()
+                        .find(|s| s.id == MESSAGE && s.version == VERSION)
+                        .ok_or_else(|| invalid("Missing message schema"))?;
+                    missing_schema = Some(schema.clone());
+                    schema
+                }
+            };
             for (key, (digest, payload)) in &self.messages {
                 let id = match batch.lookup(tx, key)? {
                     None => ContentId::generate(),
@@ -384,18 +341,105 @@ impl PartTexts {
                         ));
                     }
                 };
-                let row = batch.propose(tx, id, key.clone(), &schema, payload)?;
+                let row = batch.preview_import(tx, id, key.clone(), &schema, payload)?;
                 changes.insert(id, (row, payload.clone()));
             }
+        }
+        Ok(PreparedTexts {
+            batch,
+            changes,
+            retire,
+            missing_schema,
+        })
+    }
+
+    /// Replace the previous automatic import in the installer's transaction.
+    /// A person must still review and publish the resulting development draft.
+    /// Never discard an edited draft or retire an entry edited by the network.
+    pub fn stage(&self, tx: &mut WriteTx, cms: &Kraken, who: Attribution) -> Result<Option<Draft>> {
+        self.stage_with_files(tx, cms, who, None)
+    }
+
+    /// Include a change to this part's pack files in the same review. An
+    /// unpublished install followed by removal cancels the draft entirely.
+    pub fn stage_with_files(
+        &self,
+        tx: &mut WriteTx,
+        cms: &Kraken,
+        who: Attribution,
+        files: Option<&BTreeMap<String, BlobId>>,
+    ) -> Result<Option<Draft>> {
+        let n = self.network;
+        if cms.network != n {
+            return Err(ApiError::new(
+                ErrorCode::Forbidden,
+                "Part texts belong to another network",
+            ));
+        }
+        let mut all = tx
+            .get(IMPORTS, &n)?
+            .map(|row| row.value)
+            .unwrap_or_default();
+        let imports = all.0.entry(self.origin.clone()).or_default();
+        let wanted = self.wanted();
+        if files.is_none() && imports.requested == wanted {
+            return Ok(None);
+        }
+
+        // A superseded proposal must not publish after disable or update.
+        // Leave any edits made by the network in the author's own draft.
+        if let Some(row) = self.superseded(tx, files.is_some())? {
+            let item = row.value;
+            let id = item.id;
+            let closed = draft::discard(&item, item.edit_version)?;
+            tx.put(draft::DRAFTS, &(n, id), &closed, None)?;
+            crate::distribution::rollout::forget(tx, n, &closed)?;
+            history::record(
+                tx,
+                n,
+                who.clone(),
+                "kraken.draft.discard",
+                &id,
+                &item,
+                &closed,
+            )?;
+        }
+        let PreparedTexts {
+            batch,
+            changes,
+            retire,
+            missing_schema,
+        } = self.proposals(tx, cms, imports)?;
+        if let Some(schema) = missing_schema {
+            crate::install(tx, n, &[schema], true)?;
         }
         imports.proposed = changes
             .values()
             .map(|(row, _)| (row.key.clone(), row.id))
             .collect();
-        let draft = if changes.is_empty() && retire.is_empty() {
+        let pack_change = if let Some(files) = files {
+            let prefix = format!("part/{}/", self.origin);
+            let active = crate::release::environment(tx, n, "dev")?
+                .active
+                .map(|id| crate::release::release(tx, n, id))
+                .transpose()?;
+            let old = active
+                .iter()
+                .flat_map(|m| &m.artifacts)
+                .filter_map(|(name, digest)| Some((crate::release::library_file(name)?, digest)))
+                .filter(|(path, _)| path.starts_with(&prefix));
+            let new = files
+                .iter()
+                .filter(|(path, _)| path.starts_with(&prefix))
+                .map(|(name, digest)| (name.as_str(), digest));
+            !old.eq(new)
+        } else {
+            false
+        };
+        let draft = if changes.is_empty() && retire.is_empty() && !pack_change {
             None
         } else {
-            Some(batch.save_changes(tx, cms, who, changes, false, retire)?)
+            Some(batch.save_changes(tx, cms, who, changes, pack_change, retire)?)
         };
         imports.requested = wanted;
         imports.draft = draft.as_ref().map(|d| (d.id, d.edit_version));

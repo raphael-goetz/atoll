@@ -188,6 +188,9 @@ pub(super) fn Explorer(
             PageHead { title: "Content" }
             if let Some(at)=stale { RefreshNotice {last_success:at,on_retry:refresh} }
             div { class: "k-stack",
+                if let Some(label) = data.review_label() {
+                    Link { to: View::Review { draft: String::new() }.route(Some(cms.network),cms.env), "{label}" }
+                }
                 p { "Add types to start making items, blocks, sounds and more." }
                 div { class: "ui-row",
                     options::Install { on_done: move |message| {
@@ -202,7 +205,10 @@ pub(super) fn Explorer(
     };
     if !request.is_empty()
         && (request != kind.schema
-            || version > 0 && !data.versions[&kind.schema].contains(&version))
+            || match data.versions.get(&kind.schema) {
+                Some(active) => version > 0 && !active.contains(&version),
+                None => create,
+            })
     {
         return rsx! {
             PageHead { title: "Content" }
@@ -223,7 +229,7 @@ pub(super) fn Explorer(
 
 pub(super) fn publish_label(count: usize) -> String {
     match count {
-        0 => "Publish".into(),
+        0 => "Review drafts".into(),
         1 => "Publish 1 change".into(),
         n => format!("Publish {n} changes"),
     }
@@ -435,7 +441,8 @@ fn Library(
         }
         f.remember();
     };
-    let default_kind = kinds
+    let creatable = data.creatable(&kinds);
+    let default_kind = creatable
         .iter()
         .filter(|k| k.schema != "atoll.map")
         .find(|k| {
@@ -445,7 +452,11 @@ fn Library(
                 k.schema == f.schema
             }
         })
-        .or_else(|| kinds.iter().find(|k| k.schema != "atoll.map"));
+        .or_else(|| {
+            creatable
+                .iter()
+                .find(|k| k.schema != "atoll.map" && f.schema.is_empty())
+        });
     let can_create = default_kind.is_some()
         && cms.can("draft.add")
         && (cms.can("draft.create") || !target.read().is_empty());
@@ -482,9 +493,9 @@ fn Library(
     }
     .route(Some(cms.network), cms.env);
     let mut shortcuts = Vec::new();
-    if data.pending > 0 {
+    if let Some(label) = data.review_label() {
         shortcuts.push(crate::actions::Action::link(
-            publish_label(data.pending),
+            label,
             "publish content",
             Glyph::Box,
             &publish,
@@ -507,9 +518,9 @@ fn Library(
         }
     };
     let actions = rsx! {
-        if data.pending>0 && !creating() && !importing() {
+        if data.has_open_drafts && !creating() && !importing() {
             Button { label:publish_label(data.pending),variant:ButtonVariant::Game,href:publish.to_string(),shell_link:true }
-        } else if data.pending==0 {
+        } else if !data.has_open_drafts {
             {new(ButtonVariant::Game)}
         }
         Tools {on_refresh, on_import: move |_| importing.set(true)}
@@ -537,7 +548,7 @@ fn Library(
                     if games.len()>2 {
                         Select { id:"kr-game",label:"Game",value:f.game,options:games,on_select:select_game }
                     }
-                    if data.pending>0 { {new(ButtonVariant::Neutral)} }
+                    if data.has_open_drafts { {new(ButtonVariant::Neutral)} }
                     Button { id:"kr-filter",label:if has_filters { "Filter (on)" } else { "Filter" },
                         variant:ButtonVariant::Quiet,expanded:filtering(),on_press:move |_|filtering.toggle() }
                     if filtering() {
@@ -557,7 +568,7 @@ fn Library(
         if importing() {
             ImportMap { on_close: move |_| importing.set(false) }
         } else if creating() {
-            create::New { data, kinds, starter,draft:target(), replace:create, direct:!f.schema.is_empty(), faces, on_close:close }
+            create::New { data, kinds:creatable, starter,draft:target(), replace:create, direct:!f.schema.is_empty(), faces, on_close:close }
         }
     }
 }
@@ -772,6 +783,9 @@ fn Results(
         for (kind,rows,places) in &sections {
             section {key:"{kind.schema}",class:"k-collection",
                 h2 { {plural(&kind.schema)} " " span { "{kind.count}" } }
+                if !data.versions.contains_key(&kind.schema) {
+                    p { class:"ui-field-help", "Read-only while the part that supplies this type is unavailable." }
+                }
                 if uses_cards(&kind.schema) {
                     div {class:"k-cards",
                         for (row,name) in rows {

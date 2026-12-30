@@ -194,6 +194,15 @@ pub(crate) fn review(name: &str, changes: &Value) -> Option<Vec<String>> {
         Some(old) if old != version => format!("{verb} {id} from {old} to {version}"),
         _ => format!("{verb} {id} {version}"),
     }];
+    if let Some(network) = changes["network"].as_str() {
+        lines.push(format!("Network {network}"));
+    }
+    if let Some(origin) = changes["origin"].as_str() {
+        lines.push(origin.into());
+    }
+    for pin in changes["dependencies"].as_array().into_iter().flatten() {
+        lines.push(format!("Needs {}", pin.as_str()?));
+    }
     if let Some(data) = changes["data"].as_str() {
         lines.push(data.into());
     }
@@ -224,6 +233,7 @@ mod tests {
     #[test]
     fn interactive_review_names_changes_and_explains_a_blocked_update() {
         let plan = json!({
+            "network":"hub","origin":"Verified Git repository https://example.org/parts at abc","dependencies":["demo.base 3.2.1 (pin)"],
             "part":{"id":"demo.rules","version":"2.0.0"},"previous_version":"1.0.0",
             "added":["page demo.guide"],"removed":["type demo.rule"],"changed":[],
             "rights":["content.read"],"denied":["content.read"],
@@ -232,6 +242,9 @@ mod tests {
         let lines = review("part.update", &plan).unwrap().join("\n");
         assert!(lines.starts_with("Update demo.rules from 1.0.0 to 2.0.0"));
         assert!(lines.contains("You cannot grant\n  content.read"));
+        assert!(lines.contains("Network hub"));
+        assert!(lines.contains("https://example.org/parts at abc"));
+        assert!(lines.contains("Needs demo.base 3.2.1 (pin)"));
         assert!(lines.contains("Move hub:entry first"));
         assert!(!lines.contains("internal"));
         assert!(review("part.fetch", &plan).is_none());

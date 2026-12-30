@@ -154,7 +154,8 @@ fn support(checked: &Checked) -> Value {
         let gap = match &item.kind {
             Kind::Type {} => {
                 available.insert("Check content schemas and reference paths");
-                available.insert("Deliver custom types and nested references to servers and games");
+                available.insert("Deliver custom types and nested references to servers");
+                pending.insert("Deliver custom types to running games and services");
                 continue;
             }
             Kind::State { .. } => {
