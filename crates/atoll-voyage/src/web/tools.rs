@@ -1,5 +1,6 @@
 //! Native page controls that also work when motion is disabled.
 
+mod picture;
 mod sections;
 
 use super::page::{Result, copies, each, listen, status};
@@ -77,6 +78,7 @@ pub(super) fn install(window: &Window, doc: &Document) -> Result<()> {
         Ok(())
     })?;
     demos(doc, &root)?;
+    picture::install(doc, &root)?;
     stage_keys(doc, &root)?;
     sections::install(window, &root)
 }

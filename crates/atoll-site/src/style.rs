@@ -294,6 +294,13 @@ html { scrollbar-gutter:stable }
 .site .studio-shot .ui-media-frame { aspect-ratio:1440/476 }
 .studio-shot a { width:100% }
 .studio-shot a:hover { outline:1px solid var(--card-edge-hover) }
+/* The same picture, large. A phone moves it sideways. */
+html:has(.shot[open]) { overflow:hidden }
+.shot { width:1476px; margin:auto; padding:16px; border:2px solid var(--card-edge); background:var(--card); color:var(--text) }
+.shot::backdrop { background:var(--scrim) }
+.shot>:first-child { display:flex; align-items:center; justify-content:space-between; gap:16px; margin-bottom:16px }
+.shot>:last-child { overflow:auto; overscroll-behavior:contain }
+.shot img { min-width:960px }
 .site .chat strong { display:block; color:var(--text) }
 .chat .ask { text-align:right; align-self:end }
 .chat .plan { display:flex; align-items:center; gap:16px; padding:16px; background:var(--raised) }

@@ -232,8 +232,17 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
         attributes(&home, "src=\"")
             .filter(|src| src.ends_with(".webp"))
             .collect::<Vec<_>>(),
-        [SHOTS[0].0]
+        [SHOTS[0].0; 2]
     );
+    // The picture opens large on the page, and as a file without scripts.
+    let (page, large) = home.split_once("<dialog ").unwrap();
+    let (large, _) = large.split_once("</dialog>").unwrap();
+    assert!(page.contains(&format!(
+        "<a href=\"{}\" data-opens=\"studio-picture\"",
+        SHOTS[0].0
+    )));
+    assert!(large.contains("id=\"studio-picture\"") && !large.contains(" open"));
+    assert!(large.contains(&format!("src=\"{}\"", SHOTS[0].0)) && large.contains("Close</button>"));
     for (file, alt, width, height) in SHOTS {
         assert!(press.contains(&format!("download=\"{file}\"")));
         let page = if file == SHOTS[0].0 { &home } else { &press };
@@ -295,6 +304,7 @@ fn the_portable_page_embeds_every_asset_and_keeps_its_font_notices() -> Result<(
         6 + 8 + 5 + 1
     );
     assert_eq!(html.matches("data:image/webp;base64,").count(), 1);
+    assert!(!html.contains("<dialog") && !html.contains("data-opens"));
     assert!(attributes(&html, "src=\"").all(|src| src.starts_with("data:image/")));
     // The file brings its three fonts along, so there is nothing to preload.
     assert_eq!(html.matches("data:font/woff2;base64,").count(), 3);
