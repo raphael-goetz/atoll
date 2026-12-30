@@ -137,6 +137,53 @@ async fn bell(server: &RunningEngine, address: SocketAddr) -> Result<()> {
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn releasing_a_game_notice_keeps_the_released_sidebar_controllable() -> Result<()> {
+    scenario_with(Distro::Arena.settings(), notice).await
+}
+
+async fn notice(server: &RunningEngine, address: SocketAddr) -> Result<()> {
+    use atoll_pumpkin::HudContent;
+    use serde_json::json;
+    let huds = server.install_huds(HudContent {
+        registry: Arc::default(),
+        release: None,
+        direct_pack: false,
+    })?;
+    let (id, mut java, bed) = players(server, address).await?;
+    huds.update_sidebars(|_| Some((json!({"text":"Round"}), vec![json!({"text":"Ready"})])))?;
+    java.wait_for(
+        |e| matches!(e, BotEvent::Hud(HudPacket::Score { display: Some(t), .. }) if t == "Ready"),
+        WAIT,
+    )
+    .await?;
+    bed.wait_until(|s| s.sidebar.is_some(), WAIT).await?;
+    for (text, visible) in [("Start", true), ("", false)] {
+        present(
+            server,
+            id,
+            Presentation::ActionBar {
+                viewer: None,
+                text: text.into(),
+            },
+        )
+        .await?;
+        java.wait_for(
+            |e| matches!(e, BotEvent::Hud(HudPacket::ActionBar(t)) if t == text),
+            WAIT,
+        )
+        .await?;
+        bed.wait_until(|s| s.titles.actionbar.contains("Start") == visible, WAIT)
+            .await?;
+    }
+    // With no other HUD scopes or captions the sidebar is the last live
+    // surface. Dropping its owner would leave it stuck on both clients.
+    huds.update_sidebars(|_| None)?;
+    java.wait_for(|e| matches!(e, BotEvent::Hud(HudPacket::Objective { name, mode: 1 }) if name == "atoll_hud"), WAIT).await?;
+    bed.wait_until(|s| s.sidebar.is_none(), WAIT).await?;
+    Ok(())
+}
+
 async fn round(server: &RunningEngine, address: SocketAddr) -> Result<()> {
     let (id, mut java, bed) = players(server, address).await?;
 

@@ -474,7 +474,11 @@ pub(crate) fn game_action(huds: Option<&Huds>, player: &Player, owner: Uuid, tex
                 .map(|s| s.component.clone());
         }
         viewer.sent.action_bar = line.clone().map(|text| (text, Instant::now()));
-        if viewer.scopes.is_empty() && viewer.shown.is_empty() && viewer.sent.list.is_none() {
+        if viewer.scopes.is_empty()
+            && viewer.shown.is_empty()
+            && viewer.sent.list.is_none()
+            && viewer.sent.template.is_none()
+        {
             viewers.remove(&id);
         }
     }
