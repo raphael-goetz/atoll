@@ -4857,6 +4857,9 @@ impl World {
         player.living_entity.entity.set_pos(position);
         player.living_entity.entity.set_rotation(yaw, pitch);
         player.living_entity.entity.last_pos.store(position);
+        // Publish the transform to periodic and final saves before the next
+        // await. A first visit cancelled during the chunk fetch has no Pos.
+        player.has_played_before.store(true, Ordering::Release);
 
         // Todo make the data less spread
         let level_settings = LevelSettings {
@@ -5247,7 +5250,6 @@ impl World {
         }
         // Actors come from the tracker, in range only.
         self.pair_new_player_with_tracked_entities(&player);
-        player.has_played_before.store(true, Ordering::Relaxed);
 
         self.announce_player_join(&player, server).await;
     }

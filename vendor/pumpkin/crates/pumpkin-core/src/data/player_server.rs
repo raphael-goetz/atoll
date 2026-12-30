@@ -151,12 +151,9 @@ impl ServerPlayerData {
             let mut snapshots = Vec::new();
             for world in server.worlds.load().iter() {
                 for player in world.players.load().iter() {
-                    if !player.client.should_persist_player_data() {
-                        continue;
+                    if let Some(snapshot) = self.extract(player) {
+                        snapshots.push(snapshot);
                     }
-                    let mut nbt = NbtCompound::new();
-                    player.write_nbt(&mut nbt);
-                    snapshots.push((player.gameprofile.id, nbt));
                 }
             }
 
@@ -259,7 +256,11 @@ impl ServerPlayerData {
     }
 
     fn extract(&self, player: &Player) -> Option<(uuid::Uuid, NbtCompound)> {
-        if !self.storage.is_save_enabled() || !player.client.should_persist_player_data() {
+        if !self.storage.is_save_enabled()
+            || !player.client.should_persist_player_data()
+            || (player.client.bedrock().is_some()
+                && !player.has_played_before.load(Ordering::Acquire))
+        {
             return None;
         }
         let mut nbt = NbtCompound::new();
@@ -296,6 +297,42 @@ mod test {
         drop(session);
         assert!(data.writes.0.try_write().is_ok());
         assert!(data.open_session(id).is_some());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn interrupted_first_spawn_cannot_save_the_placeholder_position()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::{
+            entity::{ai::test_support, player::Player},
+            net::{ClientPlatform, GameProfile, PlayerConfig, bedrock::nethernet::test_client},
+        };
+        use pumpkin_data::dimension::Dimension;
+        use pumpkin_util::GameMode;
+        use std::sync::{Arc, atomic::Ordering};
+
+        let dir = tempdir()?;
+        let server = test_support::server(&dir).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let data = ServerPlayerData::new(dir.path(), Duration::from_secs(60), true);
+        let id = Uuid::new_v4();
+        let player = Player::new(
+            Arc::new(ClientPlatform::Bedrock(test_client(&server).await?)),
+            GameProfile {
+                id,
+                name: "Visitor".into(),
+                properties: Default::default(),
+                profile_actions: None,
+            },
+            PlayerConfig::default(),
+            &world,
+            GameMode::Survival,
+        );
+        data.extract_data_and_save_player(&player)?;
+        assert!(data.load_data(&id)?.is_none());
+        player.has_played_before.store(true, Ordering::Release);
+        data.extract_data_and_save_player(&player)?;
+        assert!(data.load_data(&id)?.is_some());
+        Ok(())
     }
 
     #[tokio::test]
