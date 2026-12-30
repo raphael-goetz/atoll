@@ -178,7 +178,8 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
                     assert!(linked.contains(&format!("id=\"{fragment}\"")), "{url}");
                 }
             } else {
-                assert!(path.join(url).is_file(), "{url}");
+                let file = url.split_once("?v=").map_or(url, |(file, _)| file);
+                assert!(path.join(file).is_file(), "{url}");
             }
         }
     }
@@ -311,6 +312,33 @@ fn the_portable_page_embeds_every_asset_and_keeps_its_font_notices() -> Result<(
     assert!(!html.contains("rel=\"preload\""));
     assert!(html.matches("SIL OPEN FONT LICENSE").count() >= 3);
     assert!(!html.contains("url(\"fonts/"));
+    Ok(())
+}
+
+/// An open docs page exchanges the text only as long as the look is the same.
+#[test]
+fn another_look_gives_the_style_sheets_another_address() -> Result<()> {
+    let page = |site: &str, docs: &str| -> Result<String> {
+        let sheets =
+            r#"<link rel="stylesheet" href="../site.css"><link rel="stylesheet" href="docs.css">"#;
+        let mut files = export::Files::from([
+            ("site.css".into(), site.into()),
+            ("docs/docs.css".into(), docs.into()),
+            (
+                "docs/page.html".into(),
+                format!("<head>{sheets}</head><p>Edit docs.css\"></p>").into(),
+            ),
+        ]);
+        export::version_sheets(&mut files)?;
+        Ok(String::from_utf8(files.remove("docs/page.html").unwrap())?)
+    };
+    let first = page("a", "b")?;
+    assert_eq!(first, page("a", "b")?);
+    assert_eq!(first.matches("?v=").count(), 2);
+    assert!(first.ends_with("<p>Edit docs.css\"></p>"));
+    for other in [page("new", "b")?, page("a", "new")?] {
+        assert_ne!(first, other);
+    }
     Ok(())
 }
 
@@ -622,7 +650,7 @@ fn publication_installs_a_self_contained_directory_and_matching_zip() -> Result<
     assert_eq!(descriptions.len(), 3);
     // A host serves the error page at any depth, so every address is complete.
     let error = read("404.html")?;
-    assert!(error.contains("href=\"/atoll/site.css\""));
+    assert!(error.contains("href=\"/atoll/site.css?v="));
     assert!(error.contains("class=\"brand\" href=\"/atoll/index.html\""));
     assert!(attributes(&error, "href=\"").all(|href| {
         href.starts_with("/atoll/")
@@ -830,7 +858,10 @@ fn every_page_has_the_same_bar() -> Result<()> {
 fn the_content_fades_from_page_to_page_and_the_bar_stays() -> Result<()> {
     let files = export::build(root(), None, Vec::new())?;
     for (name, bytes) in files.iter().filter(|(name, _)| name.ends_with(".html")) {
-        assert!(std::str::from_utf8(bytes)?.contains("site.css\""), "{name}");
+        assert!(
+            std::str::from_utf8(bytes)?.contains("site.css?v="),
+            "{name}"
+        );
     }
     let css = std::str::from_utf8(&files["site.css"])?;
     let docs = std::str::from_utf8(&files["docs/docs.css"])?;

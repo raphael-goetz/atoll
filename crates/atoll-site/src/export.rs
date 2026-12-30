@@ -9,6 +9,7 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
+use sha2::{Digest, Sha384};
 use tempfile::Builder;
 
 use crate::{
@@ -151,6 +152,35 @@ fn stylesheet(root: &Path, files: &mut Files, issues: &mut Vec<String>) -> Resul
         .replace(";}", "}"))
 }
 
+/// A host or a browser can keep a style sheet for a while after an update.
+/// With a version in its address no page meets an older one, and an open docs
+/// page notices that the next page needs a newer one.
+pub(crate) fn version_sheets(files: &mut Files) -> Result<()> {
+    let sheets: Vec<_> = ["site.css", "docs/docs.css"]
+        .into_iter()
+        .filter_map(|path| {
+            let digest = Sha384::digest(files.get(path)?);
+            let version: String = digest[..6].iter().map(|b| format!("{b:02x}")).collect();
+            let name = path.trim_start_matches("docs/");
+            Some((format!("{name}\">"), format!("{name}?v={version}\">")))
+        })
+        .collect();
+    for (name, bytes) in files {
+        if !name.ends_with(".html") {
+            continue;
+        }
+        let (head, body) = std::str::from_utf8(bytes)?
+            .split_once("</head>")
+            .with_context(|| format!("{name} has no head"))?;
+        let mut head = head.to_owned();
+        for (plain, versioned) in &sheets {
+            head = head.replace(plain, versioned);
+        }
+        *bytes = format!("{head}</head>{body}").into_bytes();
+    }
+    Ok(())
+}
+
 fn check(issues: Vec<String>) -> Result<()> {
     if !issues.is_empty() {
         bail!("The site was not written.\n- {}", issues.join("\n- "));
@@ -189,6 +219,7 @@ pub(crate) fn build(
     if let Err(error) = docs::add(root, config, &mut files) {
         issues.push(format!("Could not render the docs. {error:#}"));
     }
+    version_sheets(&mut files)?;
     crate::program::add(&mut files)?;
     if let Some(config) = config {
         hosting::add(&mut files, config, &pages)?;

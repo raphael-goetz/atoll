@@ -72,7 +72,9 @@ fn the_guide_is_complete_and_portable_under_a_project_path() -> Result<()> {
         assert!(headers.contains(&format!(
             "\n/atoll/{name}\n  Cache-Control: public, max-age=300, no-transform"
         )));
-        assert!(html.contains("href=\"../site.css\"") && html.contains("href=\"docs.css\""));
+        let sheets: Vec<_> = attributes(html, "rel=\"stylesheet\" href=\"").collect();
+        assert_eq!(sheets.len(), 2);
+        assert!(sheets[0].starts_with("../site.css?v=") && sheets[1].starts_with("docs.css?v="));
         assert!(
             html.contains("href=\"../privacy.html\"") && html.contains("href=\"../imprint.html\"")
         );
@@ -167,7 +169,7 @@ fn the_guide_is_complete_and_portable_under_a_project_path() -> Result<()> {
             "</body>",
             &format!("<script type=\"module\" src=\"{program}\"></script></body>"),
         );
-        let loaded = ["../site.css", "docs.css", program].map(str::to_owned);
+        let loaded = [sheets[0], sheets[1], program].map(str::to_owned);
         let taken = chapter::read(&online, file.trim_end_matches(".html"), &loaded)
             .unwrap_or_else(|| panic!("{file} is always loaded anew"));
         assert_eq!(page::escape(&taken.title), title);
