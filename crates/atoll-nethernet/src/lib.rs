@@ -98,17 +98,19 @@ pub struct Listener {
 
 // Peers hold the UDP port until their last WebRTC route has closed. A new
 // listener for the same address can share it without inheriting admission.
-struct Socket(Arc<UDPMuxDefault>);
+struct Socket(Arc<UDPMuxDefault>, Arc<Notify>);
 
 impl Drop for Socket {
     fn drop(&mut self) {
         self.0.close();
+        self.1.notify_one();
     }
 }
 
 /// One proxy's live UDP routes. Weak entries never keep a port open.
 pub struct SocketPool {
     sockets: Vec<(SocketAddr, Weak<Socket>)>,
+    released: Arc<Notify>,
     reporter: Option<Reporter>,
     peers: Arc<Semaphore>,
 }
@@ -128,6 +130,7 @@ impl SocketPool {
             .min(Semaphore::MAX_PERMITS);
         Self {
             sockets: Vec::new(),
+            released: Arc::default(),
             reporter: None,
             peers: Arc::new(Semaphore::new(capacity)),
         }
@@ -136,6 +139,18 @@ impl SocketPool {
     /// Observe actual joins on future listeners. Server list pings are excluded.
     pub fn observe(&mut self, reporter: Reporter) {
         self.reporter = Some(reporter);
+    }
+
+    /// Wait until retired listeners and their last closing peers release
+    /// every route. Only the pool owner waits, and it cannot bind meanwhile.
+    pub async fn wait_until_idle(&mut self) {
+        while self
+            .sockets
+            .iter()
+            .any(|(_, socket)| socket.strong_count() != 0)
+        {
+            self.released.notified().await;
+        }
     }
 }
 
@@ -192,7 +207,10 @@ impl Listener {
             Some(socket) => socket,
             None => {
                 let socket = UdpSocket::bind(address)?;
-                let mux = Arc::new(Socket(UDPMuxDefault::new(runtime, socket, crypto.clone())?));
+                let mux = Arc::new(Socket(
+                    UDPMuxDefault::new(runtime, socket, crypto.clone())?,
+                    pool.released.clone(),
+                ));
                 pool.sockets.push((address, Arc::downgrade(&mux)));
                 mux
             }

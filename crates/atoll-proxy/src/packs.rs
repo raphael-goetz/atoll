@@ -85,7 +85,7 @@ pub struct PackConfig {
 struct CatalogEntry {
     release: ReleaseId,
     published: OnceCell<Option<HostedRelease>>,
-    companion: OnceCell<Option<Arc<bedrock::Companion>>>,
+    companion: bedrock::Live<bedrock::Companion>,
 }
 
 impl PackConfig {
@@ -153,7 +153,7 @@ impl PackConfig {
             let entry = Arc::new(CatalogEntry {
                 release,
                 published: OnceCell::new(),
-                companion: OnceCell::new(),
+                companion: bedrock::Live::new(),
             });
             if recent.len() >= 16 {
                 recent.pop_front();
@@ -806,6 +806,28 @@ pub(super) async fn wake(viewer: &mut Option<Box<Viewer>>, attached: bool) -> Wa
 mod tests {
     use super::*;
     use atoll_store::Store;
+
+    #[tokio::test]
+    async fn only_active_visits_keep_a_companion_alive() -> anyhow::Result<()> {
+        let cache = bedrock::Live::new();
+        let first = cache
+            .get_or_try_init(|| async { Ok(Some(Arc::new(1))) })
+            .await?;
+        let first = first.ok_or(ProxyError::PackUnavailable)?;
+        let observed = Arc::downgrade(&first);
+        let second = cache
+            .get_or_try_init(|| async { Err(ProxyError::PackUnavailable) })
+            .await?;
+        drop(first);
+        assert!(observed.upgrade().is_some());
+        drop(second);
+        assert!(observed.upgrade().is_none());
+        let next = cache
+            .get_or_try_init(|| async { Ok(Some(Arc::new(2))) })
+            .await?;
+        assert_eq!(next.as_deref(), Some(&2));
+        Ok(())
+    }
 
     #[tokio::test]
     async fn stalled_bedrock_publication_does_not_hold_a_java_login() -> anyhow::Result<()> {

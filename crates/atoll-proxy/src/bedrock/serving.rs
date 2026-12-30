@@ -68,8 +68,7 @@ impl Source {
             Self::Managed(host, key) => (host, key),
         };
         let mut changes = host.subscribe();
-        let mut pool = SocketPool::for_connections(proxy.config.max_connections);
-        pool.observe(super::reporter(Some(host.clone())));
+        let mut pool: Option<SocketPool> = None;
         // A live player keeps its route table alive across an off/on cycle.
         // The idle listener owns neither the table nor its expiry task.
         let mut previous = std::sync::Weak::<Returns>::new();
@@ -85,6 +84,17 @@ impl Source {
             }
             if !settings.enabled {
                 host.report(&settings, Ok(()));
+                // Re-enabling while a player is still connected must reuse
+                // the same UDP routes and peer budget. Drop both once idle.
+                if let Some(active) = &mut pool {
+                    tokio::select! {
+                        () = active.wait_until_idle() => pool = None,
+                        changed = changes.changed() => {
+                            if changed.is_err() { return; }
+                            continue;
+                        }
+                    }
+                }
                 if changes.changed().await.is_err() {
                     return;
                 }
@@ -109,10 +119,15 @@ impl Source {
                 identity_key: key.clone(),
             };
             let address = (config.listen, config.external_ip);
+            let active = pool.get_or_insert_with(|| {
+                let mut pool = SocketPool::for_connections(proxy.config.max_connections);
+                pool.observe(super::reporter(Some(host.clone())));
+                pool
+            });
             let bound = tokio::select! {
                 biased;
                 _ = changes.changed() => continue,
-                result = proxy.bind_in(config, &mut pool) => result,
+                result = proxy.bind_in(config, active) => result,
             };
             let mut listener = match bound {
                 Ok(listener) => listener,
