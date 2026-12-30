@@ -1,5 +1,8 @@
 //! Rebuild a checked network snapshot solely from immutable local objects.
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 
 use atoll_part::{ActiveSet, Checked, Manifest, Problem, Replacement};
 use atoll_store::{
@@ -169,14 +172,14 @@ pub fn active(store: &Store, network: NetworkId) -> Result<ActiveSet, ApiError> 
         let checked = check(store, tx, network, &set, None, None)?;
         Ok((set, checked))
     })?;
-    assemble(store, &set, checked, BTreeMap::new())
+    assemble(store, &set, checked, HashMap::new())
 }
 
 pub(super) fn assemble(
     store: &Store,
     set: &InstalledSet,
     checked: Vec<Checked>,
-    pending: BTreeMap<BlobId, Vec<u8>>,
+    pending: HashMap<BlobId, Vec<u8>>,
 ) -> Result<ActiveSet, ApiError> {
     let grants = set
         .parts
