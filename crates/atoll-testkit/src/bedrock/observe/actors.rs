@@ -355,7 +355,9 @@ fn skin_shape(input: &mut Reader<'_>) -> Result<SkinShape> {
     let size = [input.u32()?, input.u32()?];
     let colored = input
         .bytes()?
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .any(|p| p[0] != p[1] || p[1] != p[2]);
     for _ in 0..input.var()? {
         input.take(8)?;
