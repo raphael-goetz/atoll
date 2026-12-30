@@ -1,4 +1,4 @@
-//! Headless Java clients for testing Atoll servers and proxies.
+//! Headless Java and [Bedrock](bedrock) clients for testing Atoll servers and proxies.
 //!
 //! [`Bot::connect`] waits for play login and the first confirmed position.
 //! [`Bot::connect_encrypted`] also performs the online key exchange with a
@@ -32,11 +32,13 @@
 //! # }
 //! ```
 
+pub mod bedrock;
 mod interactions;
 mod items;
 pub mod navigation;
 mod session;
 mod terrain;
+mod test_player;
 
 use std::{
     net::{Ipv4Addr, SocketAddr},
@@ -57,6 +59,7 @@ use uuid::Uuid;
 pub use atoll_wire::{PROTOCOL_VERSION, blocks::LightSample, serverbound::ChatMode};
 pub use interactions::InteractionChange;
 pub use terrain::Terrain;
+pub use test_player::TestPlayer;
 
 /// Packs a player has on disk. A Minecraft client keeps a server's pack under
 /// its ID and hash, so the same file under a new ID is downloaded again.
@@ -736,21 +739,11 @@ impl Bot {
     pub async fn move_to(&mut self, x: f64, y: f64, z: f64) -> Result<(), BotError> {
         let start = self.position();
         let target = [x, y, z];
-        let delta: [f64; 3] = std::array::from_fn(|i| target[i] - start[i]);
-        let distance = delta[0].hypot(delta[1]).hypot(delta[2]);
-        if !distance.is_finite() || x.abs() > 3.0e7 || y.abs() > 2.0e7 || z.abs() > 3.0e7 {
-            return Err(WireError::Invalid("movement target out of bounds").into());
-        }
-        let steps = (distance * 4.0).ceil() as u32;
+        let steps = test_player::walk_steps(start, target)
+            .ok_or(WireError::Invalid("movement target out of bounds"))?;
         let mut previous = start;
-        for step in 1..=steps {
+        for position in steps {
             sleep(Duration::from_millis(50)).await;
-            let position = if step == steps {
-                target
-            } else {
-                let fraction = f64::from(step) / f64::from(steps);
-                std::array::from_fn(|i| start[i] + delta[i] * fraction)
-            };
             self.send(
                 serverbound::move_player(position, true)?,
                 Change::Move {
