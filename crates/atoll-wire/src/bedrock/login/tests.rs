@@ -219,9 +219,17 @@ fn an_unverified_name_or_id_cannot_claim_a_verified_account() -> Result {
     assert!(authenticate(&offline, Some(&keys), Some(&peer), ".").is_err());
     let local = authenticate(&offline, None, Some(&peer), ".")?;
     assert!(!local.verified);
+    assert_eq!(local.xuid, 0);
     assert_ne!(local.player, xbox_id(42));
     assert!(local.player.to_string().starts_with("61746f6c-6c00-8002-"));
     let mut anonymous = claims.clone();
+    anonymous["xid"] = json!("99");
+    anonymous["xname"] = json!("BLUE_island");
+    let duplicate = request(2, &signed(&key, &anonymous)?, &key)?;
+    assert_eq!(
+        authenticate(&duplicate, None, None, ".")?.player,
+        local.player
+    );
     anonymous["xid"] = json!("");
     anonymous["xname"] = json!("");
     let login = request(2, &signed(&key, &anonymous)?, &key)?;

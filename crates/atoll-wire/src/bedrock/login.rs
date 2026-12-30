@@ -305,13 +305,14 @@ pub fn authenticate(
         &claims.xname
     };
     let name = username(prefix, display)?;
-    let xuid = xuid(&claims.xid)?;
+    let xuid = if verified { xuid(&claims.xid)? } else { 0 };
     let player = if verified {
         xbox_id(xuid)
-    } else if xuid != 0 {
-        account(0x6174_6f6c_6c00_8002, &xuid.to_be_bytes())
     } else {
-        account(0x6174_6f6c_6c00_8002, display.to_lowercase().as_bytes())
+        // A loopback client chooses all its own claims. Use the same name
+        // normalization as the player registry and ignore any claimed XUID.
+        let local = display.replace(' ', "_").to_ascii_lowercase();
+        account(0x6174_6f6c_6c00_8002, local.as_bytes())
     };
     Ok(Identity {
         player,
