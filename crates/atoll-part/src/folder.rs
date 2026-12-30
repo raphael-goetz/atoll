@@ -182,7 +182,8 @@ fn inspect(
             "Open a readable part folder, without a link",
         )]
     })?;
-    if scan.walk(&dir.into(), "").is_err() {
+    let complete = scan.walk(&dir.into(), "").is_ok();
+    if !complete {
         scan.errors.push(Problem::new(
             ".",
             1,
@@ -190,9 +191,14 @@ fn inspect(
         ));
     }
     let Scan {
-        files, mut errors, ..
+        files,
+        mut errors,
+        rejected,
+        entries,
+        ..
     } = scan;
     let manifest = match files.get("part.toml") {
+        None if !complete || entries > MAX_ENTRIES || rejected.contains("part.toml") => None,
         None => {
             errors.push(Problem::manifest(
                 1,
@@ -260,7 +266,7 @@ fn inspect(
         for file in previous
             .files
             .keys()
-            .filter(|p| !lock.files.contains_key(*p))
+            .filter(|p| !lock.files.contains_key(*p) && !rejected.contains(*p))
         {
             errors.push(Problem::new(
                 "part.lock",
@@ -363,6 +369,8 @@ const MAX_ENTRIES: usize = 1024;
 #[derive(Default)]
 struct Scan {
     files: BTreeMap<String, Vec<u8>>,
+    // Keep an unreadable or oversized file distinct from an absent one.
+    rejected: BTreeSet<String>,
     errors: Vec<Problem>,
     names: BTreeSet<String>,
     entries: usize,
@@ -370,6 +378,12 @@ struct Scan {
 }
 
 impl Scan {
+    fn reject(&mut self, file: String, message: &str) {
+        self.errors
+            .push(Problem::new(&file.escape_default().to_string(), 1, message));
+        self.rejected.insert(file);
+    }
+
     fn walk(&mut self, dir: &File, prefix: &str) -> io::Result<()> {
         for entry in Dir::read_from(dir)? {
             let entry = entry?;
@@ -397,19 +411,14 @@ impl Scan {
             };
             let file = format!("{prefix}{name}");
             if !path(&file) || !self.names.insert(file.to_ascii_lowercase()) {
-                self.errors.push(Problem::new(
-                    &file.escape_default().to_string(),
-                    1,
+                self.reject(
+                    file,
                     "Choose a unique portable name within 12 levels and 240 bytes",
-                ));
+                );
                 continue;
             }
             let Ok(opened) = openat(dir, name, FLAGS, Mode::empty()) else {
-                self.errors.push(Problem::new(
-                    &file,
-                    1,
-                    "Use a readable file or folder without a link",
-                ));
+                self.reject(file, "Use a readable file or folder without a link");
                 continue;
             };
             let opened = File::from(opened);
@@ -417,23 +426,30 @@ impl Scan {
             if meta.is_dir() {
                 self.walk(&opened, &format!("{file}/"))?;
             } else if !meta.is_file() {
-                self.errors
-                    .push(Problem::new(&file, 1, "Use a regular file"));
+                self.reject(file, "Use a regular file");
             } else {
-                let limit = match file.as_str() {
-                    "part.toml" => manifest::MAX_MANIFEST as u64,
-                    "part.lock" => 1024 * 1024,
-                    _ => MAX_BYTES,
-                }
-                .min(MAX_BYTES - self.bytes);
+                let folder_limit = "Keep the folder within 32 MiB";
+                let (max_size, reason) = match file.as_str() {
+                    "part.toml" => (
+                        manifest::MAX_MANIFEST as u64,
+                        "Keep part.toml within 64 KiB",
+                    ),
+                    "part.lock" => (1024 * 1024, "Keep part.lock within 1 MiB"),
+                    _ => (MAX_BYTES, folder_limit),
+                };
+                let limit = max_size.min(MAX_BYTES - self.bytes);
                 let mut bytes = vec![];
                 opened.take(limit + 1).read_to_end(&mut bytes)?;
                 self.bytes = (self.bytes + bytes.len() as u64).min(MAX_BYTES);
                 if bytes.len() as u64 > limit {
-                    self.errors.push(Problem::new(
-                        &file, 1,
-                        "Keep the folder within 32 MiB, part.toml within 64 KiB and part.lock within 1 MiB",
-                    ));
+                    self.reject(
+                        file,
+                        if limit < max_size {
+                            folder_limit
+                        } else {
+                            reason
+                        },
+                    );
                     continue;
                 }
                 self.files.insert(file, bytes);

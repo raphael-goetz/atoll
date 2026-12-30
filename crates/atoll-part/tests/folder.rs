@@ -9,6 +9,28 @@ use atoll_part::check;
 const HEADER: &str = "format = 1\nid = 'demo.folder'\nversion = '1.0.0'\nhost = '^1'\n";
 
 #[test]
+fn rejected_files_are_not_reported_as_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("part.toml"), vec![b' '; 65_537]).unwrap();
+    let errors = check(&root).unwrap_err();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].file, "part.toml");
+    assert!(errors[0].message.contains("64 KiB"));
+
+    fs::write(root.join("part.toml"), HEADER).unwrap();
+    fs::write(root.join("notes.txt"), "A").unwrap();
+    let lock = check(&root).unwrap().lock;
+    fs::write(root.join("part.lock"), serde_json::to_vec(&lock).unwrap()).unwrap();
+    fs::remove_file(root.join("notes.txt")).unwrap();
+    std::os::unix::fs::symlink("part.toml", root.join("notes.txt")).unwrap();
+    let errors = check(&root).unwrap_err();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].file, "notes.txt");
+    assert!(errors[0].message.contains("link"));
+}
+
+#[test]
 fn a_lock_survives_transfer_and_mode_changes_but_not_line_ending_changes() {
     let source = tempfile::tempdir().unwrap();
     let target = tempfile::tempdir().unwrap();
