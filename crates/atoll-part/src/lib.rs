@@ -21,7 +21,7 @@ pub use documents::{Definition, Documents, Operation, PublicEvent, Risk};
 #[cfg(unix)]
 pub use folder::{Checked, Lock, Pin, check, check_with};
 pub use function::{Cutoff, Fact, FactUse, Function, Key, KeyKind, Read};
-pub use manifest::{Contribution, Dependency, Git, Kind, Manifest, Replacement, parse};
+pub use manifest::{Contribution, Dependency, Git, Kind, Manifest, Replacement, StandIn, parse};
 pub use resolve::{Resolution, resolve};
 
 use serde::Serialize;

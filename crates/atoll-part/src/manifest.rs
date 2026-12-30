@@ -69,6 +69,17 @@ pub struct Replacement {
     pub with: String,
 }
 
+/// A named contract implemented in place of another part. The provider
+/// keeps its own identity and release in the lock.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct StandIn {
+    /// Identity accepted by consumers.
+    pub id: String,
+    /// Exact release of the contract satisfied by this implementation.
+    pub version: Version,
+}
+
 /// Where a file attaches. The host checks the requested rights again on use.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -146,6 +157,8 @@ pub struct Manifest {
     pub version: Version,
     /// Compatible versions of the parts contract.
     pub host: VersionReq,
+    /// Optional contract fulfilled by this part.
+    pub stands_in: Option<StandIn>,
     /// Requested capabilities. Installation must grant them separately.
     pub rights: BTreeSet<String>,
     /// Direct dependencies with their manifest lines.
@@ -167,6 +180,8 @@ struct Raw {
     version: Spanned<toml::Value>,
     #[serde(default = "missing_header")]
     host: Spanned<toml::Value>,
+    #[serde(rename = "stands-in")]
+    stands_in: Option<StandIn>,
     #[serde(default)]
     rights: Vec<Spanned<toml::Value>>,
     #[serde(default)]
@@ -274,6 +289,14 @@ pub(crate) fn read(text: &str, errors: &mut Vec<Problem>) -> Option<Manifest> {
             ));
         }
     }
+    if let Some(alias) = &raw.stands_in
+        && (!qualified(&alias.id) || alias.id == string(&raw.id))
+    {
+        errors.push(Problem::manifest(
+            1,
+            "Stand in for a different part with a dotted ID",
+        ));
+    }
     let require = rows::<Dependency>(raw.require, line, errors);
     let provide = rows::<Contribution>(raw.provide, line, errors);
     let replace = rows::<Replacement>(raw.replace, line, errors);
@@ -361,6 +384,7 @@ pub(crate) fn read(text: &str, errors: &mut Vec<Problem>) -> Option<Manifest> {
         // never leave the parser or folder checker as successful results.
         version: version.unwrap_or_else(|()| Version::new(0, 0, 0)),
         host: host.unwrap_or(VersionReq::STAR),
+        stands_in: raw.stands_in,
         rights,
         require,
         provide,

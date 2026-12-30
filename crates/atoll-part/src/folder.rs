@@ -39,6 +39,8 @@ pub struct Lock {
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pin {
+    /// Actual provider, including when it stands in for another contract.
+    pub provider: String,
     /// Exact version selected from the supplied set.
     pub version: Version,
     /// Public repository and full commit, or a local folder.
@@ -54,7 +56,7 @@ pub struct Checked {
     pub manifest: Manifest,
     /// Exact bytes the caller must pin or recheck before use.
     pub lock: Lock,
-    /// Startup order and skipped integrations.
+    /// Startup order and provider selection.
     pub resolution: Resolution,
     /// Validated descriptions for callers compiling a proposed set. Keep
     /// only the activation index resident after compilation.
@@ -213,6 +215,7 @@ fn verify_pins(
                 available.insert(
                     dep.lock.id.as_str(),
                     Pin {
+                        provider: dep.lock.id.clone(),
                         version: dep.lock.version.clone(),
                         git: None,
                         digest: blake3::hash(&encoded).to_hex().to_string(),
@@ -231,7 +234,16 @@ fn verify_pins(
             .require
             .iter()
             .filter_map(|(_, requirement)| {
-                let mut pin = available.get(requirement.id.as_str())?.clone();
+                let provider = dependencies
+                    .iter()
+                    .find(|d| {
+                        d.manifest
+                            .stands_in
+                            .as_ref()
+                            .is_some_and(|alias| alias.id == requirement.id)
+                    })
+                    .map_or(requirement.id.as_str(), |d| d.manifest.id.as_str());
+                let mut pin = available.get(provider)?.clone();
                 pin.git.clone_from(&requirement.git);
                 Some((requirement.id.clone(), pin))
             })

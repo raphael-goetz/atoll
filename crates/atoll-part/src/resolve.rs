@@ -1,6 +1,4 @@
-//! Resolve a proposed set, never the active installation. There is no
-//! "last one wins" or registry lookup. Missing optional integrations are
-//! visible to the caller, including in an offline installation.
+//! Resolve one exact set of identities, declared contracts and versions.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -13,8 +11,8 @@ pub struct Resolution {
     pub order: Vec<String>,
     /// One exact release per identity.
     pub versions: BTreeMap<String, semver::Version>,
-    /// Part and missing optional prerequisite.
-    pub skipped: Vec<(String, String)>,
+    /// Replaced contract identity to the part providing it.
+    pub providers: BTreeMap<String, String>,
     /// Chosen Git origins where dependencies prescribe a source.
     pub sources: BTreeMap<String, Git>,
     /// One replacement per recipe and step.
@@ -71,25 +69,39 @@ pub(crate) fn for_parts(parts: &[&Manifest]) -> Result<Resolution, Vec<Problem>>
         }
     }
     let mut graph = BTreeMap::new();
-    let mut skipped = vec![];
+    let mut providers = BTreeMap::new();
+    for part in parts {
+        if let Some(alias) = &part.stands_in
+            && (available.contains_key(&alias.id)
+                || providers
+                    .insert(alias.id.as_str(), (part.id.as_str(), &alias.version))
+                    .is_some())
+        {
+            errors.push(problem(
+                part,
+                1,
+                format!("Choose one provider of {}", alias.id),
+            ));
+        }
+    }
     let mut sources = BTreeMap::new();
     let mut bindings: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
     for part in parts {
         let mut deps = BTreeSet::new();
         for (n, dep) in &part.require {
-            let Some(version) = available.get(&dep.id) else {
-                if dep.optional {
-                    skipped.push((part.id.clone(), dep.id.clone()));
-                } else {
-                    errors.push(problem(
-                        part,
-                        *n,
-                        format!("Add required part {} {}", dep.id, dep.version),
-                    ));
-                }
+            let (provider, version) = if let Some(version) = available.get(&dep.id) {
+                (dep.id.as_str(), *version)
+            } else if let Some(candidate) = providers.get(dep.id.as_str()) {
+                *candidate
+            } else {
+                errors.push(problem(
+                    part,
+                    *n,
+                    format!("Add required part {} {}", dep.id, dep.version),
+                ));
                 continue;
             };
-            deps.insert(dep.id.as_str());
+            deps.insert(provider);
             if !dep.version.matches(version) {
                 errors.push(problem(
                     part,
@@ -98,7 +110,7 @@ pub(crate) fn for_parts(parts: &[&Manifest]) -> Result<Resolution, Vec<Problem>>
                 ));
             }
             if let Some(git) = &dep.git
-                && let Some(old) = sources.insert(dep.id.clone(), git.clone())
+                && let Some(old) = sources.insert(provider.to_owned(), git.clone())
                 && old != *git
             {
                 errors.push(problem(
@@ -129,22 +141,23 @@ pub(crate) fn for_parts(parts: &[&Manifest]) -> Result<Resolution, Vec<Problem>>
         };
         for (n, item) in &part.provide {
             match &item.kind {
-                Kind::State {
-                    per_enrolment: Some(id),
-                    ..
-                } => check(*n, id, "type"),
-                Kind::Service { definitions, state } => {
-                    for id in definitions.iter().filter(|id| !id.starts_with("atoll.")) {
+                Kind::State { key, .. } => {
+                    for id in key.iter().filter_map(|field| field.definition.as_ref()) {
                         check(*n, id, "type");
                     }
-                    for id in state {
-                        check(*n, id, "state");
+                }
+                Kind::Service {
+                    definitions,
+                    functions,
+                } => {
+                    for id in definitions {
+                        check(*n, id, "type");
+                    }
+                    for read in functions.values().flat_map(|f| f.reads.values()) {
+                        check(*n, &read.state, "state");
                     }
                 }
-                Kind::Game { settings, recipe } => {
-                    check(*n, settings, "type");
-                    check(*n, recipe, "recipe");
-                }
+                Kind::Game { settings, .. } => check(*n, settings, "type"),
                 _ => {}
             }
         }
@@ -176,7 +189,10 @@ pub(crate) fn for_parts(parts: &[&Manifest]) -> Result<Resolution, Vec<Problem>>
         Err(ids) => {
             for part in parts.iter().filter(|p| ids.contains(p.id.as_str())) {
                 for (line, dep) in &part.require {
-                    if ids.contains(dep.id.as_str()) {
+                    let provider = providers
+                        .get(dep.id.as_str())
+                        .map_or(dep.id.as_str(), |p| p.0);
+                    if ids.contains(provider) {
                         errors.push(problem(
                             part,
                             *line,
@@ -188,7 +204,6 @@ pub(crate) fn for_parts(parts: &[&Manifest]) -> Result<Resolution, Vec<Problem>>
             vec![]
         }
     };
-    skipped.sort();
     errors.sort();
     if errors.is_empty() {
         Ok(Resolution {
@@ -197,7 +212,10 @@ pub(crate) fn for_parts(parts: &[&Manifest]) -> Result<Resolution, Vec<Problem>>
                 .map(|(id, v)| (id.clone(), v.clone()))
                 .collect(),
             order,
-            skipped,
+            providers: providers
+                .into_iter()
+                .map(|(alias, (id, _))| (alias.to_owned(), id.to_owned()))
+                .collect(),
             sources,
             bindings,
         })
