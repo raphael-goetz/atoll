@@ -475,8 +475,12 @@ async fn authenticated(
     Ok((edge, api))
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn bedrock_walks_past_java_and_returns_on_the_same_connection() -> Result {
+/// Run a mixed visit with two managed servers, refreshing their leases
+/// through both moves. Each scenario must bring both clients back home.
+async fn mixed_visit(
+    phase: Option<&str>,
+    check: impl AsyncFnOnce(&mut Pair, &Edge, &Authority, &Server, &Server) -> Result,
+) -> Result {
     let root = tempfile::tempdir()?;
     let store = Store::open(root.path().join("control"))?;
     let (node, first, second) = assignments(&store)?;
@@ -486,6 +490,7 @@ async fn bedrock_walks_past_java_and_returns_on_the_same_connection() -> Result 
     // Both engines use a static world for a deterministic spawn. Only the
     // first accepts lobby routing. The second requires an explicit move.
     game.backend.lobby = false;
+    game.backend.phase = phase.map(str::to_owned);
     timeout(WAIT, report(&node, &store, [&lobby, &game])).await??;
     let seats = Authority::managed(store.clone(), node.network);
     let (mut publish, directory) =
@@ -518,47 +523,7 @@ async fn bedrock_walks_past_java_and_returns_on_the_same_connection() -> Result 
             vec![lobby.backend.clone(), game.backend.clone()],
         )?)?;
 
-        // A refused admission must leave the original world usable.
-        game.refuse.store(true, Ordering::SeqCst);
-        assert_eq!(
-            edge.switches
-                .switch(pair.player, &game.backend.replica)
-                .await,
-            Err(SwitchError::Unavailable)
-        );
-        assert!(!game.refuse.load(Ordering::SeqCst));
-        seated(&edge, &seats, &lobby).await?;
-        pair.walk(&lobby, 1.).await?;
-        pair.travel(&edge, &seats, &lobby, &game).await?;
-        pair.travel(&edge, &seats, &game, &lobby).await?;
-
-        // A loss after cutover needs fresh fallback and one seat per player.
-        let mut events = pair.bed.events().resubscribe();
-        let start = Instant::now();
-        game.lose_proof.store(true, Ordering::SeqCst);
-        assert_eq!(
-            edge.switches
-                .switch(pair.player, &game.backend.replica)
-                .await,
-            Err(SwitchError::Unavailable)
-        );
-        assert!(!game.lose_proof.load(Ordering::SeqCst));
-        timeout(WAIT, next_spawn(&mut events))
-            .await
-            .context("game spawn before proof loss")??;
-        timeout(WAIT, next_spawn(&mut events))
-            .await
-            .context("return to lobby after proof loss")??;
-        pair.departed().await?;
-        seated(&edge, &seats, &lobby).await?;
-        until(|| game.engine.online_players().is_empty()).await?;
-        pair.together(&lobby).await?;
-        eprintln!(
-            "Both players see each other after lost proof in {:.1?}",
-            start.elapsed()
-        );
-        // Different positions rule out a stale observation from the last visit.
-        pair.walk(&lobby, 2.).await?;
+        check(&mut pair, &edge, &seats, &lobby, &game).await?;
         assert!(
             edge.metrics
                 .render_prometheus()
@@ -585,6 +550,55 @@ async fn bedrock_walks_past_java_and_returns_on_the_same_connection() -> Result 
     timeout(WAIT, game.engine.shutdown()).await??;
     timeout(WAIT, lobby.engine.shutdown()).await??;
     result
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bedrock_walks_past_java_and_returns_on_the_same_connection() -> Result {
+    mixed_visit(None, async |pair, edge, seats, lobby, game| {
+        // A refused admission must leave the original world usable.
+        game.refuse.store(true, Ordering::SeqCst);
+        assert_eq!(
+            edge.switches
+                .switch(pair.player, &game.backend.replica)
+                .await,
+            Err(SwitchError::Unavailable)
+        );
+        assert!(!game.refuse.load(Ordering::SeqCst));
+        seated(edge, seats, lobby).await?;
+        pair.walk(lobby, 1.).await?;
+        pair.travel(edge, seats, lobby, game).await?;
+        pair.travel(edge, seats, game, lobby).await?;
+
+        // A loss after cutover needs fresh fallback and one seat per player.
+        let mut events = pair.bed.events().resubscribe();
+        let start = Instant::now();
+        game.lose_proof.store(true, Ordering::SeqCst);
+        assert_eq!(
+            edge.switches
+                .switch(pair.player, &game.backend.replica)
+                .await,
+            Err(SwitchError::Unavailable)
+        );
+        assert!(!game.lose_proof.load(Ordering::SeqCst));
+        timeout(WAIT, next_spawn(&mut events))
+            .await
+            .context("game spawn before proof loss")??;
+        timeout(WAIT, next_spawn(&mut events))
+            .await
+            .context("return to lobby after proof loss")??;
+        pair.departed().await?;
+        seated(edge, seats, lobby).await?;
+        until(|| game.engine.online_players().is_empty()).await?;
+        pair.together(lobby).await?;
+        eprintln!(
+            "Both players see each other after lost proof in {:.1?}",
+            start.elapsed()
+        );
+        // Different positions rule out a stale observation from the last visit.
+        pair.walk(lobby, 2.).await?;
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
