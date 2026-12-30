@@ -28,6 +28,8 @@ pub struct Entity {
     pub size: [f32; 2],
     /// The body is hidden. Worn gear may still be visible.
     pub invisible: bool,
+    /// Mark variant selected for this viewer's attachables.
+    pub mark: i32,
     /// The skin in the list when this player spawned.
     pub skin: Option<SkinShape>,
     /// Latest motion in blocks per tick.
@@ -55,7 +57,8 @@ impl State {
                 input.signed()?; // game type
                 let mut size = [0.; 2];
                 let mut invisible = false;
-                metadata(input, &mut size, &mut invisible)?;
+                let mut mark = 0;
+                metadata(input, &mut size, &mut invisible, &mut mark)?;
                 self.entities.insert(
                     id,
                     Entity {
@@ -64,6 +67,7 @@ impl State {
                         head_yaw,
                         size,
                         invisible,
+                        mark,
                         skin: self.skins.get(&uuid).copied(),
                         name,
                         position,
@@ -94,7 +98,9 @@ impl State {
                 }
                 let mut size = [0.; 2];
                 let mut invisible = false;
-                let name = metadata(input, &mut size, &mut invisible)?.unwrap_or_default();
+                let mut mark = 0;
+                let name =
+                    metadata(input, &mut size, &mut invisible, &mut mark)?.unwrap_or_default();
                 self.entities.insert(
                     actor,
                     Entity {
@@ -103,6 +109,7 @@ impl State {
                         head_yaw,
                         size,
                         invisible,
+                        mark,
                         skin: None,
                         name,
                         position,
@@ -164,7 +171,12 @@ impl State {
             39 => {
                 let id = runtime_id(input)?;
                 if let Some(entity) = self.entities.get_mut(&id) {
-                    if let Some(name) = metadata(input, &mut entity.size, &mut entity.invisible)? {
+                    if let Some(name) = metadata(
+                        input,
+                        &mut entity.size,
+                        &mut entity.invisible,
+                        &mut entity.mark,
+                    )? {
                         entity.name = name;
                     }
                     Event::Entity(id)
@@ -338,6 +350,7 @@ fn metadata(
     input: &mut Reader<'_>,
     size: &mut [f32; 2],
     invisible: &mut bool,
+    mark: &mut i32,
 ) -> Result<Option<String>> {
     let mut name = None;
     for _ in 0..input.var()? {
@@ -353,6 +366,7 @@ fn metadata(
             1 => {
                 input.i16()?;
             }
+            2 if key == 43 => *mark = input.signed()?,
             2 => {
                 input.signed()?;
             }

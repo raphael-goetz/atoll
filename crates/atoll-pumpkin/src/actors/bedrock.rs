@@ -183,6 +183,9 @@ pub(crate) fn prop(
         PropTransform::Head => {
             if !refresh {
                 data.set_actor_flag(flag::INVISIBLE, true);
+                if body.full_bright {
+                    data.set(key::MARK_VARIANT, Value::Int(1));
+                }
                 packets.push(model.add("minecraft:armor_stand", data)?);
             }
             packets.push(encode(&CMobArmorEquipment {

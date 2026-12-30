@@ -216,6 +216,8 @@ async fn house(server: &RunningEngine, address: SocketAddr) -> Result<()> {
             let hat = |id| s.armor.get(&id).and_then(|gear| gear.first()).map(|i| i.id);
             hat(body) == Some(HEAD)
                 && hat(eyes) == Some(EYES)
+                && s.entities.get(&body).is_some_and(|e| e.mark == 0)
+                && s.entities.get(&eyes).is_some_and(|e| e.mark == 1)
                 && hat(player) == Some(HEAD)
                 && s.entities
                     .get(&player)
@@ -232,7 +234,26 @@ async fn house(server: &RunningEngine, address: SocketAddr) -> Result<()> {
         WAIT,
     )
     .await
-    .context("worn equipment, weapon, two props and a private key")?;
+    .with_context(|| {
+        let s = bed.state();
+        let hats = [body, eyes, player].map(|id| s.armor.get(&id)?.first().map(|i| i.id));
+        let props = s
+            .entities
+            .iter()
+            .map(|(id, e)| {
+                (
+                    *id,
+                    &e.kind,
+                    e.invisible,
+                    e.mark,
+                    e.item.as_ref().map(|i| i.id),
+                )
+            })
+            .collect::<Vec<_>>();
+        let hand = s.inventory().get(1).map(|i| i.id);
+        format!("Head items {hats:?}, hand {hand:?}, actors {props:?}")
+    })?;
+    reveal(server, id, west, &bed, player, true).await?;
     // Mist removes the wearer and the equipment. Re-pair from live stacks.
     for hidden in [true, false] {
         let (_, changed) = server
@@ -255,7 +276,7 @@ async fn house(server: &RunningEngine, address: SocketAddr) -> Result<()> {
                     !s.entities.contains_key(&player) && !s.armor.contains_key(&player)
                 } else {
                     s.entities.get(&player).is_some_and(|e| {
-                        e.invisible && e.item.as_ref().is_some_and(|i| i.id == HAND)
+                        e.invisible && e.mark == 2 && e.item.as_ref().is_some_and(|i| i.id == HAND)
                     }) && s
                         .armor
                         .get(&player)
@@ -268,6 +289,7 @@ async fn house(server: &RunningEngine, address: SocketAddr) -> Result<()> {
         .await
         .context("hide and restore the ghost")?;
     }
+    reveal(server, id, west, &bed, player, false).await?;
     let (_, moved) = server
         .commands()
         .try_enqueue(move |ctx| {
@@ -345,6 +367,43 @@ async fn house(server: &RunningEngine, address: SocketAddr) -> Result<()> {
     bed.disconnect().await?;
     java.disconnect().await?;
     Ok(())
+}
+
+async fn reveal(
+    server: &RunningEngine,
+    id: MatchId,
+    west: Uuid,
+    bed: &bedrock::Bot,
+    entity: i32,
+    glowing: bool,
+) -> Result<()> {
+    let viewer = bed.uuid();
+    let (_, accepted) = server
+        .commands()
+        .try_enqueue(move |ctx| {
+            ctx.game_actions(id)?
+                .player(PlayerAction::Glow {
+                    player: west,
+                    viewer,
+                    glowing,
+                })
+                .then_some(())
+        })?
+        .wait()
+        .await?;
+    accepted.context("private reveal")?;
+    bed.wait_until(
+        |s| {
+            s.entities.get(&entity).is_some_and(|e| {
+                e.invisible
+                    && e.mark == if glowing { 2 } else { 0 }
+                    && e.name.contains('◆') == glowing
+            })
+        },
+        WAIT,
+    )
+    .await
+    .context("private mark without exposing the invisible player")
 }
 
 // The haunted player changes to the weapon in slot one. End the round only

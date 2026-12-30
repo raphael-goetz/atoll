@@ -57,7 +57,12 @@ pub(super) fn generate(out: &mut Builder<'_>, source: &Renderer<'_>) -> Result<(
             let stem = format!("i{}", out.index.entries[&id].number);
             match java::appearance(source, model, &BTreeMap::new(), &stem) {
                 Ok(appearance) => {
-                    let icon = attachable(out, id, &stem, appearance)?;
+                    let wearable = item
+                        .components
+                        .equippable
+                        .as_ref()
+                        .is_some_and(|e| e.slot == EquipmentSlot::Head);
+                    let icon = attachable(out, id, &stem, appearance, wearable)?;
                     let key = format!("atoll_{stem}");
                     let path = format!("textures/items/{stem}");
                     out.put(format!("{path}.png"), icon)?;
@@ -98,6 +103,12 @@ pub(super) fn generate(out: &mut Builder<'_>, source: &Renderer<'_>) -> Result<(
                 "render_controllers":{"controller.render.atoll.item":{
                     "geometry":"Geometry.default","materials":[{"*":"Material.default"}],
                     "textures":["Texture.default"]
+                },"controller.render.atoll.lit":{
+                    "geometry":"Geometry.default","materials":[{"*":"Material.lit"}],
+                    "textures":["Texture.lit"]
+                },"controller.render.atoll.outline":{
+                    "geometry":"Geometry.outline","materials":[{"*":"Material.lit"}],
+                    "textures":["Texture.outline"]
                 }}
             }),
         )?;
@@ -209,6 +220,7 @@ fn attachable(
     id: ContentId,
     stem: &str,
     appearance: java::Appearance,
+    wearable: bool,
 ) -> Result<Vec<u8>, Diagnostic> {
     let java::Appearance {
         mut model,
@@ -233,7 +245,7 @@ fn attachable(
             "Bedrock could not draw this inventory icon.",
         )
     })?;
-    for warning in model.warnings {
+    for warning in model.warnings.drain(..) {
         out.warn(id, warning);
     }
     if !model.clips.is_empty() {
@@ -245,6 +257,10 @@ fn attachable(
     root["pivot"] = json!([0, 8, 0]);
     out.json(format!("models/entity/{stem}.geo.json"), &model.geometry)?;
     let texture = format!("textures/items/{stem}_held");
+    let head = wearable || display.get("head").is_some();
+    if head {
+        highlight(out, &model, stem)?;
+    }
     out.put(format!("{texture}.png"), model.texture)?;
     let mut clips = BTreeMap::new();
     let mut animations = BTreeMap::new();
@@ -289,19 +305,73 @@ fn attachable(
     } else {
         "entity_alphatest"
     };
-    out.json(
-        format!("attachables/{stem}.json"),
-        &json!({
-            "format_version":"1.10.0",
-            "minecraft:attachable":{"description":{
-                "identifier":out.index.entries[&id].name,
-                "materials":{"default":material},
-                "textures":{"default":texture},
-                "geometry":{"default":format!("geometry.atoll.{stem}")},
-                "animations":animations,"scripts":{"animate":animate},
-                "render_controllers":["controller.render.atoll.item"]
-            }}
-        }),
-    )?;
+    let mut file = json!({
+        "format_version":"1.10.0",
+        "minecraft:attachable":{"description":{
+            "identifier":out.index.entries[&id].name,
+            "materials":{"default":material},
+            "textures":{"default":texture},
+            "geometry":{"default":format!("geometry.atoll.{stem}")},
+            "animations":animations,"scripts":{"animate":animate},
+            "render_controllers":["controller.render.atoll.item"]
+        }}
+    });
+    if head {
+        let desc = &mut file["minecraft:attachable"]["description"];
+        desc["materials"]["lit"] = json!("entity_emissive_alpha");
+        desc["textures"]["lit"] = json!(format!("textures/items/{stem}_lit"));
+        desc["textures"]["outline"] = json!("textures/items/atoll_outline");
+        desc["geometry"]["outline"] = json!(format!("geometry.atoll.{stem}_outline"));
+        desc["render_controllers"] = json!([
+            {"controller.render.atoll.item":"context.item_slot != 'head' || !(context.owning_entity -> query.mark_variant)"},
+            {"controller.render.atoll.lit":"context.item_slot == 'head' && (context.owning_entity -> query.mark_variant) > 0"},
+            {"controller.render.atoll.outline":"context.item_slot == 'head' && (context.owning_entity -> query.mark_variant) == 2"}
+        ]);
+    }
+    out.json(format!("attachables/{stem}.json"), &file)?;
     Ok(icon)
+}
+
+// Mark 1 lights the original texels. Mark 2 also traces the edges of the
+// worn model. Both passes use the same head binding, transforms and bones.
+fn highlight(out: &mut Builder<'_>, model: &Baked, stem: &str) -> Result<(), Diagnostic> {
+    use super::media::{decode_rgba, encode_rgba};
+
+    let (width, height, mut rgba) = decode_rgba(&model.texture)?;
+    for alpha in rgba.iter_mut().skip(3).step_by(4) {
+        *alpha = u8::from(*alpha >= if model.emissive { 1 } else { 128 });
+    }
+    out.put(
+        format!("textures/items/{stem}_lit.png"),
+        encode_rgba(width, height, &rgba)?,
+    )?;
+    let path = "textures/items/atoll_outline.png";
+    if !out.files.contains_key(path) {
+        let mut edges = vec![0; 32 * 32 * 4];
+        for (i, pixel) in edges.chunks_exact_mut(4).enumerate() {
+            if matches!(i % 32, 0 | 31) || matches!(i / 32, 0 | 31) {
+                pixel.copy_from_slice(&[255, 255, 255, 1]);
+            }
+        }
+        out.put(path.into(), encode_rgba(32, 32, &edges)?)?;
+    }
+    let mut shell = model.geometry.clone();
+    let geometry = &mut shell["minecraft:geometry"][0];
+    geometry["description"]["identifier"] = json!(format!("geometry.atoll.{stem}_outline"));
+    geometry["description"]["texture_width"] = json!(32);
+    geometry["description"]["texture_height"] = json!(32);
+    for bone in geometry["bones"].as_array_mut().into_iter().flatten() {
+        let Some(cubes) = bone.get_mut("cubes").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for cube in cubes {
+            cube["inflate"] = json!(0.025);
+            if let Some(faces) = cube["uv"].as_object_mut() {
+                for face in faces.values_mut() {
+                    *face = json!({"uv":[0,0],"uv_size":[32,32]});
+                }
+            }
+        }
+    }
+    out.json(format!("models/entity/{stem}_outline.geo.json"), &shell)
 }
