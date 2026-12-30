@@ -146,6 +146,11 @@ impl Saved {
     /// Confirm changes on both sides of the transfer, and a real item
     /// returned to the player when the piece is broken.
     pub(super) async fn overwrite(&self, bot: &mut Bot, survival: &Survival) -> Result<()> {
+        // Checkpointing, verifying the backup and reading the audit log can
+        // outlast the event buffer. Only changes after this point can prove
+        // that the post-backup writes reached the running world.
+        let fresh = bot.events().resubscribe();
+        *bot.events() = fresh;
         set(bot, self.marker, "diamond_block").await?;
         let slots = chest(bot, self.chest, &["emerald", "iron_ingot"]).await?;
         assert!(items(&slots[..27]).is_empty());
