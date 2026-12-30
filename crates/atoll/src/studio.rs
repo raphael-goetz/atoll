@@ -304,6 +304,8 @@ pub(super) fn load(
                 "/settings/joining",
                 "/settings/team",
                 "/settings/parts",
+                "/parts/{address}",
+                "/recipes/{recipe}",
                 "/settings/networks",
                 "/settings/tern",
                 "/settings/integrations",
