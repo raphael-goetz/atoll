@@ -1,11 +1,42 @@
 //! Network services use opaque player references. Erasure of a linked staff
 //! account alone must never remove an unrelated player's data after restore.
 
-use atoll_control::settlement::{ledger::privacy as money, records};
+use atoll_control::settlement::{ledger::privacy as money, receipts, records};
 use atoll_types::ApiError;
 use serde_json::Value;
 
 use super::{Retention, Source, handlers::project_rows, unavailable};
+
+pub(super) fn deliveries() -> Source {
+    Source {
+        name: "part_receipts",
+        tables: receipts::TABLES,
+        discover: |tx, who| Ok(receipts::discover(tx, who.subject.network, who.reference)?),
+        export: |tx, who, limits| {
+            let rows = receipts::export(
+                tx,
+                who.subject.network,
+                who.reference,
+                limits.cutoff(limits.policy.history)?,
+            )?;
+            Ok((!rows.is_empty()).then_some(Value::Array(rows)))
+        },
+        redact: |_, rows| project_rows(rows, &["consumer", "at"]),
+        erase: |tx, who, limits, _| {
+            if !limits.account_only() {
+                receipts::erase(tx, who.subject.network, who.reference)?;
+            }
+            Ok(())
+        },
+        preview: |tx, limits| {
+            Ok(receipts::expired(
+                tx,
+                limits.cutoff(limits.policy.history)?,
+            )?)
+        },
+        retain: |tx, limits| Ok(receipts::retain(tx, limits.cutoff(limits.policy.history)?)?),
+    }
+}
 
 pub(super) fn state() -> Source {
     Source {

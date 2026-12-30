@@ -7,7 +7,7 @@ use atoll_ai::triage::{Assessment, Label, Uncertainty};
 use atoll_control::{
     Queued,
     admission::Authority,
-    settlement::{ledger, records},
+    settlement::{Answer, Caller, DeliveryRequest, Trigger, ledger, receipts, records},
 };
 use atoll_moderation::{
     appeals, cases,
@@ -216,6 +216,7 @@ impl Records {
                 moderation(tx, f, now, &mut private)?;
                 part_balances(tx, f, now)?;
                 part_records(tx, f, now)?;
+                part_receipts(tx, f, now)?;
                 Ok(())
             })
             .unwrap();
@@ -300,6 +301,10 @@ impl Records {
         assert!(money.iter().any(|row| row["balance"] == 10));
         assert!(money.iter().any(|row| row["amount"] == 10));
         assert!(money.iter().all(|row| row["currency"] == "test:tokens"));
+        let activity = sections["part_receipts"].as_array().unwrap();
+        assert_eq!(activity.len(), 1);
+        assert_eq!(activity[0]["consumer"], "test.join");
+        assert!(activity[0]["at"].is_string());
         let progress = sections["part_records"].as_array().unwrap();
         assert_eq!(progress.len(), 2);
         assert!(progress.iter().any(|row| row["value"]["points"] == 2));
@@ -335,6 +340,8 @@ impl Records {
                 assert!(atoll_social::privacy::discover(tx, network, f.other)?);
                 assert!(!records::discover(tx, network, f.reference)?);
                 assert!(records::discover(tx, network, f.other)?);
+                assert!(!receipts::discover(tx, network, f.reference)?);
+                assert!(receipts::discover(tx, network, f.other)?);
                 assert!(!ledger::privacy::discover(
                     tx,
                     network,
@@ -403,6 +410,40 @@ impl Records {
         assert_eq!(saved["pieces"][0]["owner"], json!(uuid::Uuid::nil()));
         assert_eq!(saved["pieces"][1]["owner"], OTHER);
     }
+}
+
+fn part_receipts(tx: &mut WriteTx, f: &Fixture, at: Timestamp) -> atoll_store::Result<()> {
+    for (id, caller, output) in [
+        ("hidden-first", f.reference, json!("hidden-answer")),
+        ("hidden-second", f.other, json!(f.reference)),
+        ("hidden-third", f.other, json!(null)),
+    ] {
+        let request = DeliveryRequest {
+            network: f.game.subject().network,
+            generation: 1,
+            consumer: "test.join".into(),
+            trigger: Trigger {
+                id: id.into(),
+                kind: "atoll.interaction.accepted".into(),
+                version: 1,
+                source: "test.part".into(),
+                occurred_at: u64::try_from(at.into_jiff().as_millisecond()).unwrap(),
+                body: json!({}),
+                proof: None,
+            },
+            caller: Caller::Player(caller),
+            subject: Some(caller),
+            pins: None,
+            arguments: json!({}),
+        };
+        let answer = Answer {
+            output,
+            messages: vec!["hidden-message".into()],
+            movements: vec![],
+        };
+        receipts::save(tx, &request, &answer, at)?;
+    }
+    Ok(())
 }
 
 fn part_records(tx: &mut WriteTx, f: &Fixture, at: Timestamp) -> atoll_store::Result<()> {

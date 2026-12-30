@@ -102,6 +102,7 @@ impl Default for Registry {
             atoll_control::admission_privacy::TABLES,
             atoll_control::console_privacy::TABLES,
             atoll_control::settlement::ledger::privacy::TABLES,
+            atoll_control::settlement::receipts::TABLES,
             atoll_control::settlement::records::TABLES,
             atoll_kraken::privacy::TABLES,
             atoll_ops::assist::TABLES,

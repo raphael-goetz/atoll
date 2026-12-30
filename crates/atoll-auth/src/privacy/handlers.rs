@@ -300,6 +300,7 @@ pub(super) fn builtins() -> Vec<Source> {
             },
         },
         super::parts::ledger(),
+        super::parts::deliveries(),
         super::parts::state(),
     ]
 }
