@@ -129,6 +129,7 @@ async fn follow(
 async fn bedrock_joins_a_java_party_and_leads_it_home() -> Result {
     mixed_visit(
         Some("waiting"),
+        "en_US",
         async |pair, edge, seats, lobby, game, _| {
             join_party(pair).await?;
             pair.bed.command("party chat ready to go").await?;

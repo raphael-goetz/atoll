@@ -54,6 +54,11 @@ needs a test name and a path so another contributor can repeat it.
   acknowledgement and history. The Java namesake has no conversation and
   neither player sees the staff note.
 
+- Read messages in the chosen language: [`german_bedrock_and_english_java_keep_their_language_across_moves`](../../crates/atoll-testkit/tests/all/proxy/bedrock/support.rs)
+  asks for the same instructions in the lobby, in another world and back.
+  [`live_lines_keep_their_ids_and_each_players_language`](../../crates/atoll-testkit/tests/all/bedrock/screens.rs)
+  also checks localized in-game text on both clients.
+
 ## Connection plan
 
 The optional listener belongs to the proxy. The usual Bedrock port is 19132

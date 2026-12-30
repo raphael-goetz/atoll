@@ -290,7 +290,7 @@ async fn next_spawn(events: &mut broadcast::Receiver<bedrock::Event>) -> Result 
 }
 
 impl Pair {
-    async fn join(edge: &Edge, address: SocketAddr, lobby: &Server) -> Result<Self> {
+    async fn join(edge: &Edge, address: SocketAddr, lobby: &Server, locale: &str) -> Result<Self> {
         let (java, bed) = tokio::join!(
             Bot::connect(
                 edge.addr,
@@ -302,7 +302,13 @@ impl Pair {
                     ..BotOptions::named("Walker")
                 }
             ),
-            bedrock::Bot::connect(address, bedrock::BotOptions::named("Walker")),
+            bedrock::Bot::connect(
+                address,
+                bedrock::BotOptions {
+                    locale: locale.into(),
+                    ..bedrock::BotOptions::named("Walker")
+                }
+            ),
         );
         let java = java.context("Java lobby login")?;
         let bed = bed.context("Bedrock lobby login")?;
@@ -488,6 +494,7 @@ struct Network<'a> {
 /// through both moves. Each scenario must bring both clients back home.
 async fn mixed_visit(
     phase: Option<&str>,
+    locale: &str,
     check: impl AsyncFnOnce(&mut Pair, &Edge, &Authority, &Server, &Server, Network<'_>) -> Result,
 ) -> Result {
     let root = tempfile::tempdir()?;
@@ -524,7 +531,7 @@ async fn mixed_visit(
         assert_eq!(entry.game_type, 2);
         assert_eq!(entry.max_players, offline().max_players);
         assert_eq!(entry.players, 0);
-        let mut pair = Pair::join(&edge, address, &lobby).await?;
+        let mut pair = Pair::join(&edge, address, &lobby, locale).await?;
         seated(&edge, &seats, &lobby).await?;
         // The loopback bot signs its own claims. Neither its chosen UUID
         // nor the Java account with the same display name may own this visit.
@@ -589,7 +596,7 @@ async fn mixed_visit(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bedrock_walks_past_java_and_returns_on_the_same_connection() -> Result {
-    mixed_visit(None, async |pair, edge, seats, lobby, game, _| {
+    mixed_visit(None, "en_US", async |pair, edge, seats, lobby, game, _| {
         // A refused admission must leave the original world usable.
         game.refuse.store(true, Ordering::SeqCst);
         assert_eq!(

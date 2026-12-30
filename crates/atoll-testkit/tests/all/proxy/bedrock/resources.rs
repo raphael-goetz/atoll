@@ -228,7 +228,7 @@ async fn mixed_in(
     let (proxy, api) = authenticated(proxy, &node, &store, root.path()).await?;
     let (edge, address) = listen(proxy, root.path()).await?;
     let run = async {
-        let pair = Pair::join(&edge, address, &lobby).await?;
+        let pair = Pair::join(&edge, address, &lobby, "en_US").await?;
         check(Visit {
             pair,
             lobby: &lobby,
