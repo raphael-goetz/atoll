@@ -135,13 +135,19 @@ impl Snapshot {
         } = route
         {
             let mut selected = json!({});
-            if let Some(id) = entry {
+            if let Some(id) = entry
+                .as_deref()
+                .and_then(|id| id.parse::<atoll_types::ContentId>().ok())
+            {
                 selected["id"] = json!(id);
                 if let Some(n) = revision.as_deref().and_then(|v| v.parse::<u64>().ok()) {
                     selected["revision"] = json!(n);
                 }
             }
-            if let Some(id) = draft {
+            if let Some(id) = draft
+                .as_deref()
+                .and_then(|id| id.parse::<super::DraftId>().ok())
+            {
                 selected["draft_id"] = json!(id);
                 if let Some(n) = expected.as_deref().and_then(|v| v.parse::<u64>().ok()) {
                     selected["edit_version"] = json!(n);

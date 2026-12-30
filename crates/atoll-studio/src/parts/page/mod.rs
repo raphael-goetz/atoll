@@ -27,6 +27,8 @@ use super::review::{Request, Review};
 use crate::{Route, workspace::Session};
 use data::{Catalog, Snapshot, field, invalid, missing, text};
 
+atoll_types::define_id!(DraftId, "drf");
+
 #[derive(Deserialize)]
 struct Description {
     page: Page,
@@ -348,6 +350,27 @@ impl ViewState<'_> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn only_a_newer_receipt_for_the_selected_draft_updates_the_link() {
+        let id = DraftId::generate();
+        let route = format!("/parts/garden?draft={id}&expected=3")
+            .parse::<Route>()
+            .unwrap();
+        assert!(
+            after_save(
+                &route,
+                &json!({"draft_id":DraftId::generate(),"edit_version":4})
+            )
+            .is_none()
+        );
+        assert!(after_save(&route, &json!({"draft_id":id,"edit_version":2})).is_none());
+        let updated = after_save(&route, &json!({"draft_id":id,"edit_version":4})).unwrap();
+        let again = updated.to_string().parse::<Route>().unwrap();
+        let snapshot = Snapshot::from_route(&again);
+        assert_eq!(snapshot.value("selection.draft_id").unwrap(), &json!(id));
+        assert_eq!(snapshot.value("selection.edit_version").unwrap(), 4);
+    }
 
     #[cfg(unix)]
     #[test]

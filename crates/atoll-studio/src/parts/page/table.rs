@@ -22,11 +22,7 @@ pub(super) fn select(route: &Route, row: &Value) -> Option<Route> {
         return None;
     };
     if let Some(id) = row["draft_id"].as_str() {
-        let suffix = id.strip_prefix("drf_")?;
-        if suffix.len() != 26 || !suffix.bytes().all(|c| c.is_ascii_alphanumeric()) {
-            return None;
-        }
-        *draft = Some(id.to_owned());
+        *draft = Some(id.parse::<super::DraftId>().ok()?.to_string());
         *expected = Some(row["edit_version"].as_u64()?.to_string());
         // A new entry has no published row yet. A single proposed entry
         // selects it without asking the author to type its ID.
@@ -117,6 +113,13 @@ mod tests {
         let route = "/parts/test".parse::<Route>().unwrap();
         let id = ContentId::generate();
         assert!(select(&route, &json!({"id":"javascript:alert(1)"})).is_none());
+        assert!(
+            select(
+                &route,
+                &json!({"draft_id":"drf_zzzzzzzzzzzzzzzzzzzzzzzzzz","edit_version":1})
+            )
+            .is_none()
+        );
         let next = select(
             &route,
             &json!({"id":id,"revision":3,"href":"https://example.org"}),
