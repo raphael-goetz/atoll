@@ -497,7 +497,10 @@ fn local_client_pixels_stay_private_and_project_overrides_win() -> Result {
     let base = stage(&store, &[(0, &[(4, SOLID)])], &pack(&store, project)?, None)?;
     let client_only = maps.stage_dependencies(base, Dependencies::default())?.id();
     let path = dir.path().join("original-fixture.jar");
-    fs::write(&path, pack(&store, COLOR)?.zip)?;
+    let mut jar = zip::ZipWriter::new_append(std::io::Cursor::new(pack(&store, COLOR)?.zip))?;
+    jar.start_file("version.json", zip::write::SimpleFileOptions::DEFAULT)?;
+    serde_json::to_writer(&mut jar, &json!({"id": atoll_world::GAME_VERSION}))?;
+    fs::write(&path, jar.finish()?.into_inner())?;
     let config = RenderConfig {
         vanilla: VanillaSource::Local { path },
         ..Default::default()

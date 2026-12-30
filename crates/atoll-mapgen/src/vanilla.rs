@@ -46,8 +46,13 @@ pub enum VanillaError {
     #[error("Mojang client downloads require explicit Minecraft EULA acceptance")]
     EulaRequired,
     /// The local client archive could not be read.
-    #[error("cannot read the configured client archive")]
+    #[error("Could not read the Minecraft client file. Check its location and permissions.")]
     Local,
+    /// The archive is missing the expected release metadata.
+    #[error(
+        "Choose the Minecraft Java Edition {GAME_VERSION} client JAR. This file is missing its version or is for a different version."
+    )]
+    Version,
     /// Network, TLS, response status or deadline failure.
     #[error("cannot download the pinned client from Mojang")]
     Download,
@@ -105,6 +110,11 @@ struct CachedClient {
 }
 
 impl VanillaSource {
+    /// Check a local file on the renderer host. Never downloads anything.
+    pub fn check_local(path: &std::path::Path) -> Result<()> {
+        read_client(path).map(drop)
+    }
+
     /// Blocking worker only. Do not initialize a TLS runtime on a cache hit.
     pub(crate) fn load(&self, store: &Store) -> Result<Option<Vec<u8>>> {
         let deadline = Instant::now() + Duration::from_secs(18);
@@ -133,17 +143,7 @@ impl VanillaSource {
     ) -> Result<Option<Vec<u8>>> {
         match self {
             Self::Disabled => return Ok(None),
-            Self::Local { path } => {
-                let info = path.metadata().map_err(|_| VanillaError::Local)?;
-                if !info.is_file() {
-                    return Err(VanillaError::Local);
-                }
-                if info.len() > MAX_JAR {
-                    return Err(VanillaError::TooLarge);
-                }
-                let file = File::open(path).map_err(|_| VanillaError::Local)?;
-                return bounded(file, info.len(), VanillaError::Local).map(Some);
-            }
+            Self::Local { path } => return read_client(path).map(Some),
             Self::Mojang {
                 accept_minecraft_eula: false,
             } => return Err(VanillaError::EulaRequired),
@@ -206,6 +206,34 @@ impl VanillaSource {
             .map_err(|_| VanillaError::Cache)?;
         Ok(Some(bytes))
     }
+}
+
+fn read_client(path: &std::path::Path) -> Result<Vec<u8>> {
+    let info = path.metadata().map_err(|_| VanillaError::Local)?;
+    if !info.is_file() {
+        return Err(VanillaError::Local);
+    }
+    if info.len() > MAX_JAR {
+        return Err(VanillaError::TooLarge);
+    }
+    let file = File::open(path).map_err(|_| VanillaError::Local)?;
+    let bytes = bounded(file, info.len(), VanillaError::Local)?;
+    let mut zip = crate::resources::archive::open(&bytes).map_err(|_| VanillaError::Version)?;
+    let version = zip
+        .by_name("version.json")
+        .map_err(|_| VanillaError::Version)?;
+    #[derive(Deserialize)]
+    struct ReleaseId {
+        id: String,
+    }
+    let release: ReleaseId =
+        serde_json::from_slice(&bounded(version, 64 << 10, VanillaError::Version)?)
+            .map_err(|_| VanillaError::Version)?;
+    if release.id != GAME_VERSION {
+        return Err(VanillaError::Version);
+    }
+    drop(zip);
+    Ok(bytes)
 }
 
 fn verify(bytes: &[u8], size: u64, sha1: &str) -> Result<()> {
@@ -277,13 +305,31 @@ mod tests {
             Err(VanillaError::EulaRequired)
         ));
         let path = dir.path().join("test.jar");
-        std::fs::write(&path, ARCHIVE).unwrap();
+        assert!(matches!(
+            VanillaSource::check_local(&path),
+            Err(VanillaError::Local)
+        ));
+        let archive = |version: &str| {
+            let mut writer = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
+            writer
+                .start_file("version.json", zip::write::SimpleFileOptions::DEFAULT)
+                .unwrap();
+            serde_json::to_writer(&mut writer, &json!({"id":version})).unwrap();
+            writer.finish().unwrap().into_inner()
+        };
+        std::fs::write(&path, archive("unrelated")).unwrap();
+        assert!(matches!(
+            VanillaSource::check_local(&path),
+            Err(VanillaError::Version)
+        ));
+        let client = archive(GAME_VERSION);
+        std::fs::write(&path, &client).unwrap();
         assert_eq!(
             VanillaSource::Local { path }
                 .load_with(&store, offline)
                 .unwrap()
                 .as_deref(),
-            Some(ARCHIVE)
+            Some(client.as_slice())
         );
         assert!(matches!(
             bounded(ARCHIVE, 3, VanillaError::Local),
