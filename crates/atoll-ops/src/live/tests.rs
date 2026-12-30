@@ -389,7 +389,24 @@ async fn public_event_resume_uses_the_committed_cursor_and_the_live_right() {
         ErrorCode::Forbidden
     );
     assert_eq!(history().await.unwrap_err().code, ErrorCode::Forbidden);
-    assert!(!crate::hooks::claim_for_test(&store, host.ctx.clone(), &Audit).unwrap());
+    let outage = crate::hooks::claim_for_test(&store, &|_| Err(unavailable()), &Audit).unwrap_err();
+    assert_eq!(outage.code, ErrorCode::Unavailable);
+    let listener = host.ctx.clone();
+    let restore = move |_: &crate::jobs::JobOwner| Ok(listener.clone());
+    assert!(!crate::hooks::claim_for_test(&store, &restore, &Audit).unwrap());
+    let paused = host
+        .registry
+        .dispatch(
+            &host.ctx.fresh(),
+            "webhook.get",
+            Call {
+                input: json!({"id":webhook["id"]}),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(paused["state"], "paused");
     host.right.store(true, Ordering::SeqCst);
     host.change("part.disable", json!({"id":"trail.beacon_quests"}))
         .await;

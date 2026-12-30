@@ -19,10 +19,10 @@ pub(crate) async fn ingest_for_test(store: &atoll_store::Store) -> Result<(), Ap
 #[cfg(test)]
 pub(crate) fn claim_for_test(
     store: &atoll_store::Store,
-    ctx: crate::Context,
+    restore: &worker::Restore,
     audit: &dyn crate::AuditSink,
 ) -> Result<bool, ApiError> {
-    Ok(worker::claim_as(store, &move |_| Ok(ctx.clone()), audit, Timestamp::now())?.is_some())
+    Ok(worker::claim_as(store, restore, audit, Timestamp::now())?.is_some())
 }
 
 use std::collections::BTreeSet;

@@ -363,6 +363,26 @@ impl Subscriptions {
         self.pins.get(name) == pin
     }
 
+    pub(crate) fn check_delivery(
+        &self,
+        ctx: Option<&Context>,
+        tx: &WriteTx,
+        name: &str,
+        pin: &EventPin,
+    ) -> Result<(), ApiError> {
+        let ctx = ctx.ok_or_else(denied)?;
+        if !self
+            .listener
+            .as_ref()
+            .is_some_and(|owner| owner.matches(&ctx.principal))
+            || !self.accepts(name, Some(pin))
+        {
+            return Err(denied());
+        }
+        ctx.principal.authorize("webhooks.manage", Some(tx))?;
+        pin.check(ctx, tx, name)
+    }
+
     pub(crate) fn check(&self, ctx: &Context, tx: &WriteTx) -> Result<(), ApiError> {
         for (name, pin) in &self.pins {
             pin.check(ctx, tx, name)?;

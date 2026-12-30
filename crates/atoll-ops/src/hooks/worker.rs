@@ -302,11 +302,21 @@ pub(super) fn claim_as(
     // Restoring an expired credential can itself audit a refusal. Do this
     // outside the writer and compare the identity again inside the claim.
     let listener = store.read(|tx| {
+        if tx
+            .get(DELIVERIES, &guard.0)?
+            .is_none_or(|row| row.value.pin.is_none())
+        {
+            return Ok(None);
+        }
         Ok(tx
             .get(DESTINATIONS, &guard.0.0)?
             .and_then(|row| row.value.subscriptions.listener))
     })?;
-    let restored = listener.as_ref().map(restore);
+    let restored = match listener.as_ref().map(restore).transpose() {
+        Ok(ctx) => ctx,
+        Err(e) if matches!(e.code, ErrorCode::Unauthorized | ErrorCode::Forbidden) => None,
+        Err(e) => return Err(e),
+    };
     store
         .write(|tx| {
             let key = &guard.0;
@@ -323,18 +333,20 @@ pub(super) fn claim_as(
                 if dest.subscriptions.listener != listener {
                     return Ok(None);
                 }
-                let allowed = restored
-                    .as_ref()
-                    .and_then(|result| result.as_ref().ok())
-                    .is_some_and(|ctx| {
-                        listener
-                            .as_ref()
-                            .is_some_and(|owner| owner.matches(&ctx.principal))
-                            && ctx.principal.authorize("webhooks.manage", Some(tx)).is_ok()
-                            && dest.subscriptions.accepts(&delivery.event.kind, Some(pin))
-                            && pin.check(ctx, tx, &delivery.event.kind).is_ok()
-                    });
-                if !allowed {
+                if let Err(error) = dest.subscriptions.check_delivery(
+                    restored.as_ref(),
+                    tx,
+                    &delivery.event.kind,
+                    pin,
+                ) {
+                    // A storage or identity service outage must leave this
+                    // item scheduled. Only a lost entitlement needs an edit.
+                    if !matches!(
+                        error.code,
+                        ErrorCode::Unauthorized | ErrorCode::Forbidden | ErrorCode::Conflict
+                    ) {
+                        return Err(error.into());
+                    }
                     dest.view.state = State::Paused;
                     dest.view.pause_reason = Some(
                         "Check the event permission and update this subscription before resuming"
