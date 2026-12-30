@@ -311,6 +311,7 @@ impl DraftBatch {
         let n = self.network;
         let mut rows = self.pending.clone();
         let crate::parts::Import {
+            withdraw,
             retire,
             files,
             content_author,
@@ -388,6 +389,11 @@ impl DraftBatch {
         };
         let mut after = before.clone();
         draft::advance(&mut after, before.edit_version)?;
+        // Rollback can put a retired message back in the release. Its
+        // authored identity stays retired. Remove only the deployment pin.
+        for id in withdraw {
+            after.changes.insert(id, None);
+        }
         for row in rows.values() {
             after
                 .changes

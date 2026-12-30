@@ -44,6 +44,7 @@ impl FileChange {
 pub(crate) struct Import {
     pub(crate) content_author: Option<atoll_types::AccountId>,
     pub(crate) retire: Vec<RevisionMetadata>,
+    pub(crate) withdraw: Vec<ContentId>,
     pub(crate) files: Option<FileChange>,
 }
 

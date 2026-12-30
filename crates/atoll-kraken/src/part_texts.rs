@@ -22,6 +22,7 @@ struct PreparedTexts {
     batch: DraftBatch,
     changes: BTreeMap<ContentId, (RevisionMetadata, Value)>,
     retire: Vec<RevisionMetadata>,
+    withdraw: Vec<ContentId>,
     missing_schema: Option<crate::Schema>,
 }
 
@@ -282,6 +283,7 @@ impl PartTexts {
         let batch = DraftBatch::load(tx, cms, None)?;
         let mut changes = BTreeMap::new();
         let mut retire = Vec::new();
+        let mut withdraw = Vec::new();
         for (key, pin) in &imports.owned {
             if !self.messages.contains_key(key)
                 && let Some(mut row) = batch.lookup(tx, key)?
@@ -326,9 +328,35 @@ impl PartTexts {
                     schema
                 }
             };
+            let released = crate::release::environment(tx, self.network, "dev")?
+                .active
+                .map(|id| crate::release::release(tx, self.network, id))
+                .transpose()?;
+            let deployed: BTreeMap<_, _> = released
+                .iter()
+                .flat_map(|m| m.content.values())
+                .filter(|row| row.key.namespace() == self.origin)
+                .map(|row| (&row.key, row))
+                .collect();
             for (key, (digest, payload)) in &self.messages {
                 let id = match batch.lookup(tx, key)? {
-                    None => ContentId::generate(),
+                    None => {
+                        if let Some(old) = deployed.get(key) {
+                            // Only replace the exact prior source of this part.
+                            // A restored local edit must go through its author.
+                            if imports.provided.get(key) != Some(&(old.id, old.digest))
+                                || !crate::storage::lookup(tx, self.network, old.id, None)?
+                                    .is_some_and(|head| head.tombstone)
+                            {
+                                return Err(ApiError::new(
+                                    ErrorCode::Conflict,
+                                    format!("Review the restored text {key} before replacing it"),
+                                ));
+                            }
+                            withdraw.push(old.id);
+                        }
+                        ContentId::generate()
+                    }
                     Some(row)
                         if row.schema == MESSAGE
                             && !row.tombstone
@@ -366,6 +394,7 @@ impl PartTexts {
             batch,
             changes,
             retire,
+            withdraw,
             missing_schema,
         })
     }
@@ -429,6 +458,7 @@ impl PartTexts {
             batch,
             changes,
             retire,
+            withdraw,
             missing_schema,
         } = self.proposals(tx, cms, imports)?;
         if let Some(schema) = missing_schema {
@@ -467,6 +497,7 @@ impl PartTexts {
                 file_change.is_some(),
                 crate::parts::Import {
                     content_author,
+                    withdraw,
                     retire,
                     files: file_change,
                 },

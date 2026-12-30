@@ -2096,6 +2096,42 @@ async fn restoring_the_only_changed_text_does_not_restore_the_old_part_pack()
 }
 
 #[tokio::test]
+async fn reenable_after_rollback_replaces_only_the_retired_message_pin()
+-> Result<(), Box<dyn std::error::Error>> {
+    let n = Network::new();
+    let cms = atoll_kraken::Kraken::new(n.store.clone(), n.network);
+    let publish = |draft: atoll_kraken::Draft| {
+        let candidate = cms.submit_draft(draft.id, draft.edit_version)?;
+        cms.publish(draft.id, candidate.digest, draft.author)
+    };
+    n.change("part.install", n.upload(&words("base", "")))
+        .await?;
+    let first = publish(editing_import(&n.store, n.network)?)?;
+    let key = "test.base:hello".parse()?;
+    let old = cms.get_by_key(&key, None)?.unwrap();
+    let target = json!({"id":"test.base"});
+    n.change("part.disable", target.clone()).await?;
+    assert!(
+        publish(editing_import(&n.store, n.network)?)?
+            .content
+            .is_empty()
+    );
+    let restored = publish(cms.rollback(first.release, atoll_types::AccountId::generate())?)?;
+    assert_eq!(restored.content, first.content);
+    n.change("part.enable", target).await?;
+    let pending = editing_import(&n.store, n.network)?;
+    assert_eq!(pending.changes.get(&old.id), Some(&None));
+    let live = publish(pending)?;
+    let new = cms.get_by_key(&key, None)?.unwrap();
+    assert_ne!(old.id, new.id);
+    assert_eq!(old.payload, new.payload);
+    assert_eq!(live.content.len(), 1);
+    assert!(live.content.contains_key(&new.id));
+    assert!(cms.get(old.id, None)?.unwrap().tombstone);
+    Ok(())
+}
+
+#[tokio::test]
 async fn uninstall_reproposes_a_discarded_pack_removal() -> Result<(), Box<dyn std::error::Error>> {
     let n = Network::new();
     let cms = with_part_check(
