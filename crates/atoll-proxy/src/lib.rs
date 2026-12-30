@@ -324,6 +324,7 @@ impl Proxy {
         }
         let proxy = Arc::new(self);
         let mut sessions = JoinSet::new();
+        let capacity = bedrock::Capacity::new(proxy.config.max_connections);
         let refresh = async {
             loop {
                 tokio::time::sleep(Duration::from_secs(1)).await;
@@ -382,14 +383,14 @@ impl Proxy {
                     }
                 }, if incoming.is_some() => {
                     proxy.metrics.connections.increment(1);
-                    if !bedrock::admission_room(sessions.len(), proxy.config.max_connections) || proxy.switches.draining() {
+                    let Some(admission) = capacity.bedrock().filter(|_| !proxy.switches.draining()) else {
                         session.attempt().finish(Some("The proxy is full or closing."));
                         proxy.metrics.failure(&ProxyError::Limit);
                         continue;
-                    }
+                    };
                     let owner = proxy.clone();
                     sessions.spawn(async move {
-                        if let Err(error) = owner.bedrock_connection(session, address, login).await {
+                        if let Err(error) = owner.bedrock_connection(session, address, login, admission).await {
                             owner.metrics.failure(&error);
                         }
                     });
@@ -407,12 +408,13 @@ impl Proxy {
                         }
                     };
                     proxy.metrics.connections.increment(1);
-                    if sessions.len() >= proxy.config.max_connections {
+                    let Some(admission) = capacity.java() else {
                         proxy.metrics.failure(&ProxyError::Limit);
                         continue;
-                    }
+                    };
                     let owner = proxy.clone();
                     sessions.spawn(async move {
+                        let _admission = admission;
                         if let Err(error) = owner.connection(socket, peer.ip()).await {
                             owner.metrics.failure(&error);
                         }

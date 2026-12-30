@@ -209,6 +209,7 @@ impl Game {
 /// or player input across the dimension acknowledgement boundary.
 pub(crate) struct Client {
     socket: Arc<atoll_nethernet::Session>,
+    admission: Option<super::Admission>,
     passport: Arc<Passport>,
     pending: VecDeque<Vec<u8>>,
     decoding: Option<Decoding>,
@@ -223,9 +224,14 @@ pub(crate) struct Client {
 }
 
 impl Client {
-    pub(super) fn new(socket: Arc<atoll_nethernet::Session>, passport: Arc<Passport>) -> Self {
+    pub(super) fn new(
+        socket: Arc<atoll_nethernet::Session>,
+        passport: Arc<Passport>,
+        admission: super::Admission,
+    ) -> Self {
         Self {
             socket,
+            admission: Some(admission),
             passport,
             pending: VecDeque::new(),
             decoding: None,
@@ -238,6 +244,11 @@ impl Client {
             packets: 0,
             bytes: 0,
         }
+    }
+
+    /// The peer remains charged to the transport pool until it closes.
+    pub(crate) fn retire_admission(&mut self) {
+        drop(self.admission.take());
     }
 
     pub(crate) fn playing(&self) -> bool {

@@ -272,6 +272,9 @@ impl<'a> Session<'a> {
             // The old socket can no longer act on behalf of this player.
             // Release ownership now so the new login need not wait for EOF.
             drop(self.registration);
+            if let Peer::Bedrock(client) = &mut self.play.client.link {
+                client.retire_admission();
+            }
             let _ = timeout(Duration::from_secs(2), async {
                 while let Ok(batch) = self.play.client.link.receive_batch().await {
                     if batch.iter().any(Result::is_err) {

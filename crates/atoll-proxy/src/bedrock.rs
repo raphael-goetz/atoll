@@ -16,7 +16,7 @@ use atoll_nethernet::{Listener, Status};
 use atoll_wire::bedrock::login::{self, LoginError, XboxKeys};
 use serde::Deserialize;
 use tokio::{
-    sync::{Semaphore, watch},
+    sync::{OwnedSemaphorePermit, Semaphore, watch},
     time::{Instant, sleep, timeout},
 };
 
@@ -118,9 +118,35 @@ async fn sign_in_slot(workers: &Semaphore) -> Result<tokio::sync::SemaphorePermi
     workers.acquire().await.map_err(|_| ProxyError::Limit)
 }
 
-/// Keep one connection for Java status or login, except on a single-slot proxy.
-pub(super) fn admission_room(active: usize, limit: usize) -> bool {
-    active < limit.saturating_sub(1).max(1)
+/// Count active visits, not tasks still flushing a transfer. Bedrock alone
+/// cannot take the last Java slot unless there is only one slot to share.
+pub(super) struct Capacity {
+    all: Arc<Semaphore>,
+    native: OnceLock<Arc<Semaphore>>,
+    native_limit: usize,
+}
+
+pub(super) type Admission = (OwnedSemaphorePermit, OwnedSemaphorePermit);
+
+impl Capacity {
+    pub(super) fn new(limit: usize) -> Self {
+        Self {
+            all: Arc::new(Semaphore::new(limit)),
+            native: OnceLock::new(),
+            native_limit: limit.saturating_sub(1).max(1),
+        }
+    }
+
+    pub(super) fn java(&self) -> Option<OwnedSemaphorePermit> {
+        self.all.clone().try_acquire_owned().ok()
+    }
+
+    pub(super) fn bedrock(&self) -> Option<Admission> {
+        let native = self
+            .native
+            .get_or_init(|| Arc::new(Semaphore::new(self.native_limit)));
+        Some((native.clone().try_acquire_owned().ok()?, self.java()?))
+    }
 }
 
 pub(super) struct Login {
@@ -220,6 +246,7 @@ impl Proxy {
         socket: Arc<atoll_nethernet::Session>,
         address: SocketAddr,
         login: Login,
+        admission: Admission,
     ) -> Result<(), ProxyError> {
         let started = Instant::now();
         let deadline = watch::Sender::new(started + self.deadline());
@@ -269,7 +296,7 @@ impl Proxy {
                 returns: login.returns,
                 receipt: Default::default(),
             });
-            let mut client = Client::new(socket.clone(), passport.clone());
+            let mut client = Client::new(socket.clone(), passport.clone(), admission);
             let (registration, (target, _)) = self
                 .admit_player(&profile, ip, &mut host, &deadline, Entry::Bedrock(passport))
                 .await?;
@@ -477,9 +504,16 @@ mod tests {
 
     #[tokio::test]
     async fn a_burst_waits_for_sign_in_and_leaves_java_room() -> anyhow::Result<()> {
-        assert!(admission_room(0, 1));
-        assert!(admission_room(6, 8));
-        assert!(!admission_room(7, 8));
+        assert!(Capacity::new(1).bedrock().is_some());
+        let slots = Capacity::new(2);
+        let first = slots.bedrock().ok_or(ProxyError::Limit)?;
+        assert!(slots.bedrock().is_none());
+        let _java = slots.java().ok_or(ProxyError::Limit)?;
+        assert!(slots.java().is_none());
+        drop(first);
+        // A Java player already using the reserve must not cost two slots.
+        let _replacement = slots.bedrock().ok_or(ProxyError::Limit)?;
+        assert!(slots.java().is_none());
         let workers = Semaphore::new(1);
         let first = sign_in_slot(&workers).await?;
         let next = sign_in_slot(&workers);

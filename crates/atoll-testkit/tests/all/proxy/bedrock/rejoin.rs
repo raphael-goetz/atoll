@@ -123,8 +123,10 @@ async fn changed_tables_send_the_player_back_to_the_same_proxy_and_on_to_the_gam
             now
         }
     });
+    let mut settings = offline();
+    settings.max_connections = 2; // One Bedrock slot and the Java reserve.
     let proxy = Proxy::new(
-        offline(),
+        settings,
         key.clone(),
         Arc::new(directory),
         Arc::new(Sessions::default()),
@@ -168,7 +170,7 @@ async fn changed_tables_send_the_player_back_to_the_same_proxy_and_on_to_the_gam
                     reload_world: true,
                 }
             );
-            first.disconnect().await?;
+            // Retail may start the replacement before closing its old peer.
             drop(original);
             until(|| {
                 seats
@@ -191,7 +193,9 @@ async fn changed_tables_send_the_player_back_to_the_same_proxy_and_on_to_the_gam
                 );
                 Result::<_>::Ok(bot)
             };
-            tokio::try_join!(reconnect, game.spawn(&key))
+            let joined = tokio::try_join!(reconnect, game.spawn(&key))?;
+            let _ = first.disconnect().await;
+            Result::<_>::Ok(joined)
         };
         let switch = async {
             edge.switches
