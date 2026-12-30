@@ -1,0 +1,207 @@
+//! Project the content declarations of the resolved network into Kraken.
+//! Schema rows are immutable. Only the small family-to-version index changes
+//! when the installer replaces the active set, in the same store transaction.
+
+use std::collections::BTreeMap;
+
+use atoll_part::{Documents, Kind, Manifest};
+use atoll_store::{ReadTransaction, Table, WriteTransaction};
+use atoll_types::{ApiError, ContentId, ErrorCode, NetworkId};
+use serde_json::json;
+
+use crate::{
+    Kraken, Result, RevisionMetadata, Schema, history, release::conflict, schema::invalid,
+};
+
+type Versions = BTreeMap<String, u32>;
+const VERSIONS: Table<NetworkId, Versions> = Table::new("kraken.part_types", 1);
+
+/// Checked content definitions only. Records, facts and public events never
+/// enter the content catalogue.
+#[derive(Default)]
+pub struct PartTypes {
+    schemas: Vec<Schema>,
+    versions: Versions,
+}
+
+impl PartTypes {
+    /// Prepare all providers selected by the resolver, outside the writer.
+    /// Use the checked documents from the same generation as the manifests.
+    pub fn prepare<'a>(
+        providers: impl IntoIterator<Item = (&'a Manifest, &'a Documents)>,
+    ) -> Result<Self> {
+        let mut types = Self::default();
+        for (manifest, docs) in providers {
+            for (_, item) in &manifest.provide {
+                if !matches!(item.kind, Kind::Type {}) {
+                    continue;
+                }
+                let definition = docs
+                    .definitions
+                    .get(&item.id)
+                    .ok_or_else(|| invalid("Missing checked content type"))?;
+                if item.id.starts_with("atoll.")
+                    || types
+                        .versions
+                        .insert(item.id.clone(), definition.version)
+                        .is_some()
+                {
+                    return Err(conflict("Select one provider for each content type"));
+                }
+                let mut schema =
+                    Schema::new(&item.id, definition.version, definition.json_schema.clone());
+                schema.references.clone_from(&definition.references);
+                schema.migrations.clone_from(&definition.migrations);
+                schema.check()?;
+                types.schemas.push(schema);
+            }
+        }
+        Ok(types)
+    }
+
+    /// Install this complete set under the installer's generation check and
+    /// attribution. Abort the transaction on error. Keep historic schemas so
+    /// an existing match or enrolment can still read its own release.
+    pub fn install(
+        &self,
+        tx: &mut impl WriteTransaction,
+        cms: &Kraken,
+        who: history::Attribution,
+    ) -> Result<()> {
+        let network = cms.network;
+        let before = tx
+            .get(VERSIONS, &network)?
+            .map(|row| row.value)
+            .unwrap_or_default();
+        crate::install(tx, network, &self.schemas, true)?;
+        if before != self.versions {
+            tx.put(VERSIONS, &network, &self.versions, None)?;
+            history::record(
+                tx,
+                network,
+                who,
+                "kraken.schema.register",
+                &network,
+                &before,
+                &self.versions,
+            )?;
+        }
+        Ok(())
+    }
+}
+
+// Check again under the writer. An upgrade can land while a candidate is
+// being built or waiting for approval. Never relabel a saved revision.
+pub(crate) fn check_versions(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    content: &BTreeMap<ContentId, RevisionMetadata>,
+) -> Result<()> {
+    let Some(active) = tx.get(VERSIONS, &network)? else {
+        return Ok(());
+    };
+    for row in content.values() {
+        let Some(&version) = active.value.get(&row.schema) else {
+            continue;
+        };
+        if version == row.schema_version {
+            continue;
+        }
+        let schema = tx
+            .get(
+                crate::storage::SCHEMAS,
+                &(network, row.schema.clone(), version),
+            )?
+            .ok_or_else(|| conflict("The installed content type is missing"))?
+            .value;
+        let migration = schema.migrations.get(&row.schema_version);
+        let action = migration.map_or_else(
+            || "Ask the part author for a migration".to_owned(),
+            |name| format!("Apply {name} and save the result"),
+        );
+        let mut error = ApiError::new(
+            ErrorCode::InvalidInput,
+            format!(
+                "{} uses {} version {}. {action} before releasing version {version}.",
+                row.key, row.schema, row.schema_version,
+            ),
+        );
+        error.details = json!({"id": row.id, "path":"/schema_version", "schema":row.schema,
+            "from": row.schema_version, "to":version, "migration":migration});
+        return Err(error);
+    }
+    Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::DraftEdit;
+    use atoll_store::{Storage, Store};
+    use atoll_types::AccountId;
+
+    #[test]
+    fn upgrading_after_review_requires_the_named_migration_even_for_inherited_entries()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let cms = Kraken::new(store.clone(), NetworkId::generate());
+        let author = AccountId::generate();
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/parts/beacon-quests");
+        let part = atoll_part::check(&folder).unwrap();
+        let install = |docs: &Documents| -> Result<()> {
+            let types = PartTypes::prepare([(&part.manifest, docs)])?;
+            Ok(store.write(|tx| {
+                Ok(types.install(tx, &cms, history::Attribution::account(author))?)
+            })?)
+        };
+        install(&part.documents)?;
+        assert!(cms.schema("trail.progress", 1)?.is_none());
+        let mut docs = part.documents.clone();
+        let new = |docs: &mut Documents, version| {
+            let def = docs.definitions.get_mut("trail.place").unwrap();
+            def.version = version;
+            def.json_schema = json!({"type":"object","required":[format!("label{version}")]});
+            def.references.clear();
+            def.migrations
+                .insert(version - 1, "trail.change_label".into());
+        };
+        new(&mut docs, 2);
+        install(&docs)?;
+        let place = cms.create(
+            "test:place".parse()?,
+            "trail.place",
+            2,
+            json!({"label2":"A"}),
+        )?;
+        let submit = |pin| -> Result<_> {
+            let draft = cms.create_draft("dev", "Place", author)?;
+            let draft = cms.save_draft(draft.id, draft.edit_version, &[DraftEdit::Pin(pin)])?;
+            cms.submit_draft(draft.id, draft.edit_version)
+        };
+        let first = submit(place.reference())?;
+        let live = cms.publish(first.draft, first.digest, author)?;
+        let pending = submit(place.reference())?;
+        new(&mut docs, 3);
+        install(&docs)?;
+        let error = cms
+            .publish(pending.draft, pending.digest, author)
+            .unwrap_err();
+        assert_eq!(error.details["migration"], "trail.change_label");
+        assert!(error.message.contains("test:place"));
+        let empty = cms.create_draft("dev", "Other changes", author)?;
+        assert_eq!(
+            cms.submit_draft(empty.id, empty.edit_version)
+                .unwrap_err()
+                .details,
+            error.details
+        );
+        assert_eq!(cms.active_release("dev")?, Some(live));
+        let next = cms.update(place.id, 1, 3, json!({"label3":"A"}))?;
+        let migrated = submit(next.reference())?;
+        cms.publish(migrated.draft, migrated.digest, author)?;
+        assert_eq!(cms.get(place.id, Some(1))?, Some(place));
+        Ok(())
+    }
+}

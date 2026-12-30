@@ -246,6 +246,11 @@ fn inputs(
             Inputs::Retained(Box::new(source))
         }
     };
+    let rows = match &inputs {
+        Inputs::Changes { content, .. } => content,
+        Inputs::Retained(source) => &source.content,
+    };
+    crate::parts::check_versions(tx, network, rows)?;
     Ok((env, inputs))
 }
 
@@ -394,6 +399,7 @@ pub(crate) fn check_submission(
 ) -> Result<()> {
     item.check_version(proposal.edit_version)?;
     check_target(proposal, env)?;
+    crate::parts::check_versions(tx, network, &proposal.manifest.content)?;
     // Stored candidates may predate the check during resolution.
     if item.kind == ReleaseKind::Changes
         && let Some(id) = env.active
