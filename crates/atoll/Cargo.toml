@@ -60,6 +60,7 @@ zeroize.workspace = true
 
 [dev-dependencies]
 atoll-game-host = { workspace = true, features = ["testing"] }
+atoll-pumpkin = { workspace = true, features = ["bedrock-test"] }
 atoll-kraken.workspace = true
 rcgen = { workspace = true, features = ["pem", "ring"] }
 reqwest.workspace = true

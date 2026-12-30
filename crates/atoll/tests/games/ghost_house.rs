@@ -52,7 +52,7 @@ fn through(game: &mut GameMatch, tick: u64) -> Vec<Effect> {
     effects
 }
 
-fn manor() -> GameManifest {
+pub(super) fn manor() -> GameManifest {
     let root = tempfile::tempdir().unwrap();
     let store = Store::open(root.path()).unwrap();
     let start = starter(&store, Template::GhostHouse).unwrap();
