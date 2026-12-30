@@ -1,4 +1,6 @@
 //! Exercise the pure browser calculations on the native test runner.
+#[path = "../src/web/reader/chapter.rs"]
+mod chapter;
 #[path = "../src/web/reader/navigation.rs"]
 mod navigation;
 #[path = "../src/web/rule.rs"]

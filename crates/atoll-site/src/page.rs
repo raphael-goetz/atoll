@@ -20,7 +20,10 @@ pub(crate) fn repository(publish: Option<&Publish>) -> &str {
 }
 pub(crate) const LEGAL: &str =
     "Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.";
-pub(crate) const HEADLINE_FONT: &str = "fonts/jersey10/jersey10.woff2";
+/// The pixel fonts for headlines and labels.
+pub(crate) const PIXEL_FONTS: [&str; 2] =
+    ["fonts/jersey10/jersey10.woff2", "fonts/tiny5/tiny5.woff2"];
+pub(crate) const TEXT_FONT: &str = "fonts/notosans/notosans.woff2";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Page {
@@ -212,6 +215,11 @@ pub(crate) fn document(
             .to_owned(),
         None => format!(r#"<link rel="stylesheet" href="{prefix}site.css">"#),
     };
+    let fonts = if inline.is_some() {
+        String::new()
+    } else {
+        preloads(&prefix)
+    };
     format!(
         r#"<!doctype html>
 <html lang="en" data-theme="dark"><head>
@@ -231,11 +239,28 @@ pub(crate) fn document(
 <link rel="icon" href="{prefix}favicon.png" type="image/png" sizes="32x32">
 <link rel="icon" href="{prefix}icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="{prefix}apple-touch-icon.png" sizes="180x180">
-<link rel="preload" href="{prefix}{HEADLINE_FONT}" as="font" type="font/woff2" crossorigin>
-{style}
+{fonts}{style}
 </head><body class="ui site">{body}</body></html>
 "#
     )
+}
+
+/// Ask for the fonts together with the style sheet, so that the first text is
+/// painted in them. Pages without scripts do not use the large text font.
+fn preloads(prefix: &str) -> String {
+    let [headline, label] = PIXEL_FONTS;
+    [
+        (headline, ""),
+        (label, ""),
+        (TEXT_FONT, r#" media="(scripting:enabled)""#),
+    ]
+    .map(|(font, when)| {
+        format!(
+            r#"<link rel="preload" href="{prefix}{font}" as="font" type="font/woff2"{when} crossorigin>
+"#
+        )
+    })
+    .concat()
 }
 
 pub(crate) fn escape(text: &str) -> String {
