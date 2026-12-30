@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use atoll_types::{
-    ApiError,
+    ApiError, ErrorCode,
     game::{MAX_PLACES, PlaceRequirement, check_places},
 };
 use atoll_ui::{
@@ -136,6 +136,26 @@ fn Branches(
         Ok::<_, ApiError>(branches)
     });
     let pinned = source.as_ref().map(|s| &s.pin);
+    // A saved game may keep its old world. A pending choice must still be a
+    // visible branch head, even when the card moved off the first page.
+    let pending = match &selected {
+        Selection::Saved(pin) if Some(pin) != pinned => Some(pin.clone()),
+        _ => None,
+    };
+    use_effect(use_reactive((&pending,), move |(pending,)| {
+        if let Some(pin) = pending
+            && let Some(Ok(list)) = &*catalog.read()
+            && !list.iter().any(|(_, head)| *head == pin)
+        {
+            on_change.call((
+                Selection::Pick(
+                    "That map changed or is no longer available. Choose a map again.".into(),
+                ),
+                String::new(),
+                None,
+            ));
+        }
+    }));
     let rows = catalog.read();
     rsx! {
         if let Selection::Pick(message) = &selected {
@@ -167,7 +187,8 @@ fn Branches(
                         for (title,pin) in ordered.into_iter().take(limit()) {
                             Branch { key:"{pin.map}/{pin.branch}/{pin.revision}", title:title.clone(),
                                 listed:pin.clone(), places:places.clone(), selected:selected.clone(),
-                                current:pinned.is_some_and(|p| p.same_branch(pin) && p!=pin),on_change }
+                                current:pinned.is_some_and(|p| p.same_branch(pin) && p!=pin),on_change,
+                                on_refresh:move |_| catalog.restart() }
                         }
                     }
                     div { class:"ui-row",
@@ -190,15 +211,21 @@ fn Branch(
     selected: Selection,
     current: bool,
     on_change: EventHandler<Pick>,
+    on_refresh: EventHandler<()>,
 ) -> Element {
     let session = use_context::<Session>();
     let mut check = use_resource(move || {
         let input = json!({"map":listed.map,"branch":listed.branch});
-        let mut pin = listed.clone();
+        let pin = listed.clone();
         let places = places.clone();
         async move {
             let head: Head = read(&(session.client)(), "map.metadata", &input).await?;
-            pin.revision = head.revision;
+            if pin.revision != head.revision {
+                return Err(ApiError::new(
+                    ErrorCode::Conflict,
+                    "The map changed while checking its places. Load the maps again.",
+                ));
+            }
             let players = serde_json::from_value::<Players>(head.metadata["players"].clone()).ok();
             let problem = check_places(&places, &head.metadata)
                 .err()
@@ -209,6 +236,9 @@ fn Branch(
     let row = check.read();
     match &*row {
         None => rsx! { Waiting { what:title } },
+        Some(Err(error)) if error.code == ErrorCode::Conflict => {
+            rsx! { Trouble { title:"Couldn’t check {title}", body:read_message(error), on_retry:on_refresh } }
+        }
         Some(Err(error)) => {
             rsx! { Trouble { title:"Couldn’t check {title}", body:read_message(error),
             on_retry:move |_| check.restart() } }

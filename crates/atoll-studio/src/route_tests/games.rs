@@ -443,7 +443,7 @@ async fn new_game_checks_the_chosen_branch_in_a_narrow_keyboard_form() {
             json!({"position":point(i,3),"label":"Stand here","public":false});
     }
     metadata["objectives"]["lamp_1"] = json!({"position":point(1,8),"kind":"lamp"});
-    change(&scoped, "map.metadata.update", edit).await;
+    let saved = change(&scoped, "map.metadata.update", edit.clone()).await;
 
     let path = Route::games(Some(network), None).to_string();
     let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&path));
@@ -488,9 +488,24 @@ async fn new_game_checks_the_chosen_branch_in_a_narrow_keyboard_form() {
     let html = dioxus::ssr::render(&dom);
     assert!(html.contains("12 key blocks") && html.contains("1 lamp"));
     press(&mut dom, "Night hall");
+    // A different editor saves the same branch. The refreshed card is
+    // still complete, but the next step requires a deliberate new choice.
+    edit["revision"] = saved["revision"].clone();
+    edit["metadata"]["players"]["max"] = json!(4);
+    change(&scoped, "map.metadata.update", edit).await;
+    press(&mut dom, "Refresh maps");
+    settle(
+        &mut dom,
+        "a request to choose the changed map again",
+        |html| html.contains("Choose a map again") && html.contains("Up to 4 players"),
+    )
+    .await;
+    press(&mut dom, "Next: who plays");
+    assert!(dioxus::ssr::render(&dom).contains("Step 2 of 3"));
+    press(&mut dom, "Night hall");
     press(&mut dom, "Next: who plays");
     let html = dioxus::ssr::render(&dom);
-    assert!(html.contains("Night hall") && html.contains("Up to 5"));
+    assert!(html.contains("Night hall") && html.contains("Up to 4"));
     press(&mut dom, "Back");
     press(&mut dom, "Template map");
     press(&mut dom, "Next: who plays");
