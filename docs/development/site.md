@@ -150,18 +150,26 @@ once more. To take the pages offline, use **Settings → Pages** and set
    the invitation link if you added one.
 5. Read the imprint, if enabled, and both languages of the privacy notice.
    Check that the email address is readable there and in the press kit.
+   **Contact** at the bottom of a page leads to the address in the imprint. A
+   site without an imprint opens the visitor's mail program instead.
 6. The home page loads its controls and, when motion is enabled, the renderer.
    Guide pages load only the reader from `voyage/`. Press `/` to focus search
-   and check that the browser requests the guide index only then. Check that
-   the host added no other scripts. Turn scripts off and confirm the text,
-   pictures and links still work.
+   and check that the browser requests the guide index only then. Press a page
+   in the list beside the text. Only the text changes, and the browser requests
+   that one page. Go back and check that you are where you were reading. Go to
+   the press kit and the home page. The header stays where it is. On the home
+   page, press the picture of Studio Home. It opens large on the page and closes
+   with **Close**, with Escape or with a press beside it. Check that the host
+   added no other scripts. Turn scripts off and confirm the text, pictures and
+   links still work.
 7. Open the browser’s developer tools and check that the site has set no cookie.
    If your host reads `_headers`, check there too that the response has them.
 8. Try a narrow screen, keyboard navigation and reduced motion. Check that
    the source link opens the public repository.
 
 On hosts that respect `_headers`, browsers can reuse a cached page for five
-minutes. The browser modules get new filenames when their contents change.
+minutes. The browser modules get new filenames when their contents change, and
+the style sheets get a new version in their address.
 The home page’s **Reset example** can replay Tern’s approval animation.
 The example creates no Studio draft.
 
@@ -169,8 +177,41 @@ The example creates no Studio draft.
 
 `cargo xtask site` checks the browser modules and their bindings against
 separate transfer budgets. The home page allows 1,600,000 bytes for the
-renderer and controls together. The guide reader allows 45,000 bytes.
+renderer and controls together. The guide reader allows 60,000 bytes. It
+also exchanges docs pages in place, so a visitor loads it once and then only
+the text of each page.
 The search index loads separately when the search field receives focus.
+
+**Moving between docs pages.** A plain press on a link to another docs page
+gets that page in the background. The
+[reader](../../crates/atoll-voyage/src/web/reader/exchange.rs) then exchanges
+the article, **On this page**, next and previous, the title, the description
+and the canonical address. The header, the search field and the list of all
+pages stay. A pointer, a finger or the keyboard focus on a link gets its page
+early unless the browser saves data. The browser loads the address the normal
+way if the page cannot be read, takes longer than three seconds, or needs
+another program or style sheet than the open one. The build puts a version into
+the addresses of both, so a visitor gets the new look with the next page after
+an update. **Learn Atoll** has another layout and always loads normally.
+
+**Moving between all other pages.** These pages load normally. The shared style
+sheet asks the browser to fade the content for 140 milliseconds and to leave the
+header where it is, so the header has the same contents and the same width on
+every page. Browsers without this feature switch at once, and so do all browsers
+for people who ask for less motion.
+
+**First paint.** Nothing changes its place after the first paint.
+
+- A control that needs a program is in the HTML at its final size. Search and
+  Copy are hidden only where scripts are off. If somebody types before the
+  program is ready, the program reads the field when it starts.
+- On the home page an element with the class `live` waits unseen in its place
+  until the demos run. One with the class `static` shows the words of the still
+  page until then. If the two differ in size, put them into one element with the
+  class `swap`.
+- Every picture has a width and a height or lies in a box with a fixed shape.
+- The three fonts load together with the style sheet. If the large text font is
+  late, that visit keeps the system font.
 
 **Scenes.** The site draws still pictures with [Voyage](../../crates/atoll-voyage/README.md)
 and [Tide](../../crates/atoll-tide/README.md). The browser uses the same Rust

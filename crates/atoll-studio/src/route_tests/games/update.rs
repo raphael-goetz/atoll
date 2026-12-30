@@ -988,7 +988,18 @@ async fn a_new_game_is_saved_and_tested_without_questions_and_opened_with_one() 
     let mut dom = stage.page(&stage.session, "rules");
     reach(&mut dom, "the rules", |html| ready(html, RUNS)).await;
     interact(&mut dom, RUNS, Some("4"));
-    interact(&mut dom, "game-save", None);
+    // A page that was just opened refuses every change until it is connected.
+    // It says so and keeps what was typed, so a person presses again.
+    loop {
+        interact(&mut dom, "game-save", None);
+        if !dioxus::ssr::render(&dom).contains("Reconnect and check") {
+            break;
+        }
+        timeout(Duration::from_secs(60), dom.wait_for_work())
+            .await
+            .expect("the page never connected");
+        dom.render_immediate(&mut NoOpMutations);
+    }
     let quiet = |html: &str| {
         assert!(!html.contains("class=\"ui-modal"), "{:?}", words(html));
     };

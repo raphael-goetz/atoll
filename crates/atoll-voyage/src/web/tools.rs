@@ -1,14 +1,15 @@
 //! Native page controls that also work when motion is disabled.
 
+mod picture;
 mod sections;
 
-use super::page::{Result, copies, each, listen};
+use super::page::{Result, copies, each, listen, status};
 use wasm_bindgen::{JsCast, prelude::*};
 use web_sys::{Document, Element, Event, HtmlInputElement, Window};
 
 pub(super) fn install(window: &Window, doc: &Document) -> Result<()> {
     let root = doc.document_element().ok_or("root")?;
-    copies(window, doc, &root, false)?;
+    copies(window, doc, false)?;
     each(&root, ".ui-number > button", |button| {
         let Some(parent) = button.parent_element() else {
             return Ok(());
@@ -44,6 +45,7 @@ pub(super) fn install(window: &Window, doc: &Document) -> Result<()> {
             Ok(())
         })?;
         let status = root.query_selector("[data-search-status]")?;
+        let field = input.clone();
         listen(&el, "input", move || {
             let query = input.value().trim().to_lowercase();
             let mut found = 0;
@@ -68,12 +70,17 @@ pub(super) fn install(window: &Window, doc: &Document) -> Result<()> {
                 status.set_text_content(Some(&message));
             }
             Ok(())
-        })
+        })?;
+        // The field was there before this program. Take over what is typed.
+        if !field.value().is_empty() {
+            field.dispatch_event(&Event::new("input")?)?;
+        }
+        Ok(())
     })?;
     demos(doc, &root)?;
+    picture::install(doc, &root)?;
     stage_keys(doc, &root)?;
-    sections::install(window, &root)?;
-    root.set_attribute("data-tools", "on")
+    sections::install(window, &root)
 }
 
 /// Details keep their native no-script behaviour. A single persistent
@@ -82,11 +89,7 @@ fn demos(doc: &Document, root: &Element) -> Result<()> {
     if root.query_selector("details[data-demo]")?.is_none() {
         return Ok(());
     }
-    let status = doc.create_element("span")?;
-    status.set_class_name("ui-sr-only");
-    status.set_attribute("role", "status")?;
-    status.set_attribute("aria-atomic", "true")?;
-    doc.body().ok_or("body")?.append_child(&status)?;
+    let status = status(doc)?;
     each(root, "details[data-demo]", |details| {
         let result = details
             .query_selector(":scope > p")?

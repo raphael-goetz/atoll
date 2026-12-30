@@ -24,22 +24,14 @@ pub(crate) const EVENING_CSS: &str = r#"
 "#;
 
 pub(super) const CSS: &str = r#"
-/* The masthead, reading columns and footer share one outer edge. */
-.site { --guide-width:min(1280px,100% - 64px) }
+/* The reading columns and the footer share one outer edge, and on a wide
+   screen also with the bar. */
+.site { --guide-width:min(1280px,100% - 48px) }
 .site :is(.wide,.ui-section-container,.doc-layout) { inline-size:var(--guide-width) }
-@media (1024px <= width < 1280px) {
-  .site:has(.doc-layout) { --guide-width:min(1024px,100% - 64px) }
-}
-@media (width < 1024px) {
-  .site { --guide-width:calc(100% - 48px) }
-  .site:has(.doc-layout) { --guide-width:min(720px,100% - 48px) }
-}
+@media (width < 1280px) { .site:has(.doc-layout) { --guide-width:min(1024px,100% - 48px) } }
+@media (width < 1024px) { .site:has(.doc-layout) { --guide-width:min(720px,100% - 48px) } }
 
 /* Guide front page */
-.site .brand img { width:152px; height:32px }
-@media (width <= 30rem) {
-  .topbar .brand img { width:108px; object-fit:none; object-position:right }
-}
 .doc-start { padding-block:64px var(--section-space) }
 .doc-intro { display:grid; justify-items:center; gap:16px; text-align:center }
 .doc-intro p { font:var(--type-lead); color:var(--muted); max-width:42ch; text-wrap:balance }
@@ -63,7 +55,8 @@ pub(super) const CSS: &str = r#"
 .doc-layout { display:grid; align-items:start; margin-inline:auto;
   grid-template-columns:264px minmax(0,720px) 208px; gap:44px;
   padding-block:48px var(--section-space) }
-.doc-side,.doc-toc { position:sticky; top:96px; max-height:calc(100dvh - 136px); scrollbar-width:thin }
+/* Both stick where they begin, so scrolling and another page never move them. */
+.doc-side,.doc-toc { position:sticky; top:120px; max-height:calc(100dvh - 160px); scrollbar-width:thin }
 .doc-side { display:flex; flex-direction:column; gap:24px; z-index:2 }
 .doc-menu,.doc-toc { overflow:auto; overscroll-behavior:contain; padding:4px; margin:-4px }
 .doc-menu summary { display:flex; align-items:center; justify-content:space-between; padding:12px; background:var(--card); border:1px solid var(--card-edge) }
@@ -76,6 +69,17 @@ pub(super) const CSS: &str = r#"
   padding:7px 10px; text-decoration:none; font:400 .875rem/1.5 var(--font-body) }
 :is(.chapters,.doc-toc) a:is(:hover,:focus-visible) { color:var(--text); background:var(--surface) }
 :is(.chapters,.doc-toc) a[aria-current] { color:var(--text); border-color:var(--tag-blue); background:var(--raised) }
+.doc-toc a { transition:none }
+/* The list opens with the current page in its middle, before the first paint.
+   Browsers that cannot do that hold it there with a snap point for a moment. */
+@supports (scroll-initial-target:nearest) {
+  html:not([data-reader=on]) .chapters [aria-current] { scroll-initial-target:nearest; scroll-margin-block-start:calc(50dvh - 134px) }
+}
+@supports not (scroll-initial-target:nearest) {
+  .chapters [aria-current] { scroll-snap-align:center; scroll-margin-block:0 }
+  .site .doc-menu { animation:open-at-page .3s!important }
+  @keyframes open-at-page { from,to { scroll-snap-type:y mandatory } }
+}
 @media (width >= 1024px) {
   @supports selector(details::details-content) {
     .doc-menu summary { display:none }
@@ -93,16 +97,18 @@ pub(super) const CSS: &str = r#"
   .doc-menu summary { position:sticky; top:0; z-index:1 }
   .doc-menu[open] { border-bottom:1px solid var(--border) }
   .chapters a { min-height:44px }
-  .topbar :is(.brand,.links a) { min-width:44px; min-height:44px; justify-content:center }
   .topics { grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px }
   .topics .topic { grid-column:auto }
   .topic:last-child:nth-child(odd) { grid-column:1/-1 }
 }
 
-/* Progressive search and copy */
-.doc-search,.prose [data-copy] { display:none }
-[data-reader=on] .doc-search { display:block; width:100%; position:relative; z-index:3 }
-[data-reader=on] .prose [data-copy] { display:flex }
+/* Search, Copy and the mark in the outline wait for the reader. Paint them in
+   their place at once, so that nothing moves when it arrives. */
+.doc-search { width:100%; position:relative; z-index:3 }
+@media (scripting:none) {
+  .doc-search,.prose [data-copy] { display:none }
+  .doc-toc a:not(:hover,:focus-visible) { color:var(--muted); border-color:transparent; background:none }
+}
 .doc-search label { display:flex; align-items:center; gap:10px; padding-inline:12px; min-height:48px;
   color:var(--muted); background:var(--surface); border:1px solid var(--edge); cursor:text }
 .doc-search label:focus-within { outline:2px solid var(--focus); outline-offset:2px }
@@ -123,9 +129,21 @@ pub(super) const CSS: &str = r#"
 .found-text { font-size:.875rem; color:var(--edge-strong) }
 .found mark { background:var(--tag-yellow); color:var(--on-tag-yellow) }
 
+/* From one docs page to another the list of all pages shows its new state at
+   once, without a fade of its own. Next to a page without it, it fades too. */
+@media (width >= 1024px) { .doc-side { view-transition-name:page-list } }
+::view-transition-old(page-list) { display:none }
+::view-transition-group(page-list),::view-transition-new(page-list) { animation:none }
+::view-transition-old(page-list):only-child { display:block; animation:content-in .14s reverse both }
+::view-transition-new(page-list):only-child { animation:content-in .14s both }
+[data-fade] :is(main>*,.doc-toc) { animation:content-in .14s }
+@keyframes content-in { from { opacity:0 } }
+
 /* Guide chapters */
 .prose { font:400 1rem/1.75 var(--font-body); color:var(--edge-strong); overflow-wrap:anywhere; display:flow-root }
 .prose :is(h1,h2,h3,h4,h5,h6,.old-anchor) { scroll-margin-block-start:96px }
+/* The focus goes to a heading so that reading continues there. */
+.prose :is(h1,h2,h3,h4,h5,h6,.old-anchor):focus { outline:none }
 .prose :is(h1,h2,h3,h4,h5,h6):target,.prose :is(p,li,td):has(>.old-anchor:target) { background:var(--selected); outline:4px solid var(--selected) }
 .site .prose h1 { font-size:3.75rem; line-height:.97; margin-top:16px }
 .prose h1+p { font:var(--type-lead); color:var(--muted); text-wrap:pretty }

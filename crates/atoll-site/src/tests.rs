@@ -1,6 +1,7 @@
 mod docs;
 
 use std::{
+    collections::BTreeSet,
     fs,
     io::{Cursor, Read},
     path::Path,
@@ -135,7 +136,7 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
     assert_eq!(home.matches("aria-live=\"polite\"").count(), 2);
     assert_eq!(home.matches("data-copy=\"").count(), 1);
     assert!(!css.contains(".ui-number:not(:hover"));
-    assert!(!css.contains(".ui-number > .ui-btn{ display:none"));
+    assert!(!css.contains(".ui-number > .ui-btn{display:none"));
     for field in ["target", "rounds", "runs"] {
         let binding = format!("id=\"{field}\" data-say=\"arena:{field}\"");
         assert!(home.contains(&binding), "{binding}");
@@ -161,7 +162,13 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
         check_document(&html);
         assert!(html.contains("name=\"robots\" content=\"noindex\""));
         assert!(!html.contains("rel=\"canonical\"") && !html.contains("property=\"og:image\""));
-        assert!(html.contains("rel=\"preload\"") && html.contains(page::HEADLINE_FONT));
+        for font in page::PIXEL_FONTS {
+            assert!(html.contains(&format!("rel=\"preload\" href=\"{font}\" as=\"font\"")));
+        }
+        assert!(html.contains(&format!(
+            "href=\"{}\" as=\"font\" type=\"font/woff2\" media=\"(scripting:enabled)\"",
+            page::TEXT_FONT
+        )));
         assert!(!html.contains(" style="));
         assert!(html.contains(page::LEGAL) && html.contains("Preview. Not published."));
         for url in attributes(&html, "href=\"")
@@ -176,7 +183,8 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
                     assert!(linked.contains(&format!("id=\"{fragment}\"")), "{url}");
                 }
             } else {
-                assert!(path.join(url).is_file(), "{url}");
+                let file = url.split_once("?v=").map_or(url, |(file, _)| file);
+                assert!(path.join(file).is_file(), "{url}");
             }
         }
     }
@@ -230,8 +238,17 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
         attributes(&home, "src=\"")
             .filter(|src| src.ends_with(".webp"))
             .collect::<Vec<_>>(),
-        [SHOTS[0].0]
+        [SHOTS[0].0; 2]
     );
+    // The picture opens large on the page, and as a file without scripts.
+    let (page, large) = home.split_once("<dialog ").unwrap();
+    let (large, _) = large.split_once("</dialog>").unwrap();
+    assert!(page.contains(&format!(
+        "<a href=\"{}\" data-opens=\"studio-picture\"",
+        SHOTS[0].0
+    )));
+    assert!(large.contains("id=\"studio-picture\"") && !large.contains(" open"));
+    assert!(large.contains(&format!("src=\"{}\"", SHOTS[0].0)) && large.contains("Close</button>"));
     for (file, alt, width, height) in SHOTS {
         assert!(press.contains(&format!("download=\"{file}\"")));
         let page = if file == SHOTS[0].0 { &home } else { &press };
@@ -293,11 +310,40 @@ fn the_portable_page_embeds_every_asset_and_keeps_its_font_notices() -> Result<(
         6 + 8 + 5 + 1
     );
     assert_eq!(html.matches("data:image/webp;base64,").count(), 1);
+    assert!(!html.contains("<dialog") && !html.contains("data-opens"));
     assert!(attributes(&html, "src=\"").all(|src| src.starts_with("data:image/")));
-    // Three font faces plus the headline preload.
-    assert_eq!(html.matches("data:font/woff2;base64,").count(), 4);
+    // The file brings its three fonts along, so there is nothing to preload.
+    assert_eq!(html.matches("data:font/woff2;base64,").count(), 3);
+    assert!(!html.contains("rel=\"preload\""));
     assert!(html.matches("SIL OPEN FONT LICENSE").count() >= 3);
     assert!(!html.contains("url(\"fonts/"));
+    Ok(())
+}
+
+/// An open docs page exchanges the text only as long as the look is the same.
+#[test]
+fn another_look_gives_the_style_sheets_another_address() -> Result<()> {
+    let page = |site: &str, docs: &str| -> Result<String> {
+        let sheets =
+            r#"<link rel="stylesheet" href="../site.css"><link rel="stylesheet" href="docs.css">"#;
+        let mut files = export::Files::from([
+            ("site.css".into(), site.into()),
+            ("docs/docs.css".into(), docs.into()),
+            (
+                "docs/page.html".into(),
+                format!("<head>{sheets}</head><p>Edit docs.css\"></p>").into(),
+            ),
+        ]);
+        export::version_sheets(&mut files)?;
+        Ok(String::from_utf8(files.remove("docs/page.html").unwrap())?)
+    };
+    let first = page("a", "b")?;
+    assert_eq!(first, page("a", "b")?);
+    assert_eq!(first.matches("?v=").count(), 2);
+    assert!(first.ends_with("<p>Edit docs.css\"></p>"));
+    for other in [page("new", "b")?, page("a", "new")?] {
+        assert_ne!(first, other);
+    }
     Ok(())
 }
 
@@ -607,18 +653,16 @@ fn publication_installs_a_self_contained_directory_and_matching_zip() -> Result<
     descriptions.sort();
     descriptions.dedup();
     assert_eq!(descriptions.len(), 3);
+    // A host serves the error page at any depth, so every address is complete.
     let error = read("404.html")?;
-    assert_eq!(error.matches("<a ").count(), 3);
-    assert!(error.contains("href=\"#main\""));
-    assert_eq!(error.matches("href=\"/atoll/index.html\"").count(), 2);
-    for file in ["press.html", "numbers.html", "privacy.html", "imprint.html"] {
-        let html = read(file)?;
-        assert!(
-            html.contains("class=\"brand\" href=\"index.html\""),
-            "{file}"
-        );
-    }
-    assert!(error.contains("href=\"/atoll/site.css\""));
+    assert!(error.contains("href=\"/atoll/site.css?v="));
+    assert!(error.contains("class=\"brand\" href=\"/atoll/index.html\""));
+    assert!(attributes(&error, "href=\"").all(|href| {
+        href.starts_with("/atoll/")
+            || href == "#main"
+            || href == "https://source.isles.test/code"
+            || href == page::Page::Missing.canonical(&config)
+    }));
     let privacy = read("privacy.html")?;
     assert!(privacy.contains("Harbour &#38; Bay") || privacy.contains("Harbour &amp; Bay"));
     assert!(!privacy.contains("Harbour & Bay"));
@@ -649,12 +693,21 @@ fn publication_installs_a_self_contained_directory_and_matching_zip() -> Result<
         assert!(imprint.contains(text));
     }
     let home = read("index.html")?;
+    // Contact leads to the address, which also helps without a mail program.
+    assert!(imprint.contains("<a id=\"email\" href=\"mailto:team@isles.test\">"));
+    assert!(home.contains("<a href=\"imprint.html#email\">Contact</a>"));
+    assert!(
+        read("docs/quickstart.html")?.contains("<a href=\"../imprint.html#email\">Contact</a>")
+    );
+    assert!(!home.contains("mailto:"));
     assert!(home.contains("href=\"https://join.isles.test/invite\""));
     assert!(home.contains("Works today") && home.contains("Test distribution"));
     assert!(!home.contains("Jetty Square"));
     for label in ["Impressum", "Datenschutz"] {
-        assert!(home.contains(&format!("<span lang=\"de\">{label}</span>")));
+        assert!(home.contains(&format!(" · <span lang=\"de\">{label}</span>")));
     }
+    // The links are flex boxes, which drop the space after the dot.
+    assert!(read("site.css")?.contains(".legal-links a{gap:"));
     let headers = read("_headers")?;
     for needle in [
         "default-src 'none'",
@@ -688,6 +741,150 @@ fn publication_installs_a_self_contained_directory_and_matching_zip() -> Result<
     Ok(())
 }
 
+/// The words of the still page and the controls that follow them share a place.
+#[test]
+fn nothing_on_the_home_page_moves_when_its_programs_arrive() -> Result<()> {
+    let files = export::build(root(), None, Vec::new())?;
+    let css = std::str::from_utf8(&files["site.css"])?;
+    // A program may only show or hide what has its place already. The caption
+    // below the belt is the exception. Both of its versions are one line.
+    for rule in css
+        .split('}')
+        .filter(|rule| rule.contains("[data-world=on]"))
+    {
+        assert!(
+            !rule.contains("display:") || rule.contains("caption"),
+            "{rule}"
+        );
+    }
+    assert!(!css.contains("[data-tools"));
+    let waiting =
+        "html:not([data-world=on]) .site .live,[data-world=on] .site .static{visibility:hidden}";
+    assert!(css.contains(&format!("@media screen{{\n{waiting}")));
+    // Without scripts or motion nothing is held free for controls.
+    assert!(css.contains(
+        "@media (prefers-reduced-motion:reduce),(scripting:none){.site .live{display:none}}"
+    ));
+    let quiet = css.split_once("@media (scripting:none){").unwrap().1;
+    assert!(quiet.contains(".site .tool{display:none}"));
+
+    let html = std::str::from_utf8(&files["index.html"])?;
+    let pairs: Vec<_> = html.split("<div class=\"swap").skip(1).collect();
+    assert_eq!(pairs.len(), 3);
+    for pair in pairs {
+        assert!(pair.contains("class=\"live") && pair.contains("class=\"static"));
+    }
+    let entries = html.split_once("id=\"status\"").unwrap().1;
+    let entries: Vec<_> = entries
+        .split("<li><span class=\"static\">")
+        .skip(1)
+        .map(|entry| entry.split_once("</li>").unwrap().0)
+        .collect();
+    assert_eq!(entries.len(), 9);
+    for entry in entries {
+        let (name, button) = entry.split_once("</span>").unwrap();
+        assert!(button.ends_with(&format!(">{name}</button>")), "{entry}");
+    }
+    Ok(())
+}
+
+#[test]
+fn every_picture_has_its_place_before_it_arrives() -> Result<()> {
+    let files = export::build(root(), None, Vec::new())?;
+    let css = std::str::from_utf8(&files["site.css"])?;
+    assert!(css.contains(".site :is(.still,canvas){position:absolute;"));
+    assert!(css.contains(".site .sea-still{position:absolute;"));
+    for (name, bytes) in files.iter().filter(|(name, _)| name.ends_with(".html")) {
+        for tag in std::str::from_utf8(bytes)?.split("<img ").skip(1) {
+            let tag = tag.split_once('>').unwrap().0;
+            assert!(
+                tag.contains("width=\"") && tag.contains("height=\"")
+                    || tag.contains("class=\"still\"")
+                    || tag.contains("class=\"sea-still\""),
+                "{name}: {tag}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Where the home page and the docs are, seen from a page of the test site.
+fn landmarks(name: &str) -> (&'static str, &'static str) {
+    match name {
+        "index.html" => ("", "docs/index.html"),
+        "404.html" => ("/atoll/index.html", "/atoll/docs/index.html"),
+        _ if name.starts_with("docs/") => ("../index.html", "index.html"),
+        _ => ("index.html", "docs/index.html"),
+    }
+}
+
+#[test]
+fn every_page_has_the_same_bar() -> Result<()> {
+    let tmp = tempdir()?;
+    let config = configure(tmp.path(), COMPLETE)?;
+    let files = export::build(root(), Some(&config), Vec::new())?;
+    let mut bars = BTreeSet::new();
+    let mut pages = 0;
+    for (name, bytes) in files.iter().filter(|(name, _)| name.ends_with(".html")) {
+        let html = std::str::from_utf8(bytes)?;
+        let (front, docs) = landmarks(name);
+        let (_, bar) = html.split_once("<header class=\"topbar\">").unwrap();
+        let (bar, rest) = bar.split_once("</header>").unwrap();
+        assert!(!rest.contains("class=\"topbar\"") && !html.contains("Back to Atoll"));
+        for part in ["arena", "studio", "deep", "chart"] {
+            assert!(bar.contains(&format!("href=\"{front}#{part}\"")), "{name}");
+        }
+        assert!(bar.contains(&format!("<a href=\"{docs}\"")), "{name}");
+        assert_eq!(
+            bar.contains("aria-current"),
+            name.starts_with("docs/"),
+            "{name}"
+        );
+        let top = if front.is_empty() { "#title" } else { front };
+        bars.insert(
+            bar.replace(&format!("href=\"{top}\""), "href=\"home\"")
+                .replace(&format!("href=\"{docs}\""), "href=\"docs\"")
+                .replace(&format!("href=\"{front}#"), "href=\"#")
+                .replace(" aria-current=\"true\"", ""),
+        );
+        pages += 1;
+    }
+    assert!(pages > 40);
+    assert_eq!(bars.len(), 1);
+    // It has one width too, and the sheet of the docs does not change it.
+    let docs = std::str::from_utf8(&files["docs/docs.css"])?;
+    assert!(!docs.contains("topbar") && !docs.contains(".brand"));
+    assert!(std::str::from_utf8(&files["site.css"])?.contains(".site .topbar .wide{inline-size:"));
+    Ok(())
+}
+
+/// Both ends of a transition need the rule. All pages share the sheet with it.
+#[test]
+fn the_content_fades_from_page_to_page_and_the_bar_stays() -> Result<()> {
+    let files = export::build(root(), None, Vec::new())?;
+    for (name, bytes) in files.iter().filter(|(name, _)| name.ends_with(".html")) {
+        assert!(
+            std::str::from_utf8(bytes)?.contains("site.css?v="),
+            "{name}"
+        );
+    }
+    let css = std::str::from_utf8(&files["site.css"])?;
+    let docs = std::str::from_utf8(&files["docs/docs.css"])?;
+    // Browsers skip it for people who asked for less motion.
+    assert!(css.contains(
+        "@media (prefers-reduced-motion:no-preference){\n@view-transition{navigation:auto}"
+    ));
+    assert_eq!(css.matches("navigation:auto").count(), 1);
+    assert!(!docs.contains("@view-transition"));
+    assert_eq!(css.matches("view-transition-name:").count(), 1);
+    assert!(css.contains(".topbar{view-transition-name:site-bar;"));
+    assert!(css.contains(
+        "::view-transition-group(site-bar),::view-transition-new(site-bar){animation:none}"
+    ));
+    assert!(!docs.contains("site-bar"));
+    Ok(())
+}
+
 #[test]
 fn the_optional_button_and_disabled_imprint_leave_no_stale_links_or_files() -> Result<()> {
     let tmp = tempdir()?;
@@ -716,6 +913,7 @@ name = "Test Crew"
     assert!(!headers.contains("/atoll/"));
     let home = fs::read_to_string(dir.join("index.html"))?;
     assert!(!home.contains("imprint.html") && !home.contains("Join the test"));
+    assert!(home.contains("<a href=\"mailto:team@isles.test\">Contact</a>"));
     assert!(home.contains("href=\"#chart\"") && home.contains("Works today"));
     let privacy = fs::read_to_string(dir.join("privacy.html"))?;
     assert!(!privacy.contains("another service") && !privacy.contains("Jetty Square"));
@@ -906,6 +1104,9 @@ fn first_view_cost_comes_from_the_files_the_page_requests() -> Result<()> {
     // The local body face saves a network request on this path only.
     let stylesheet = std::str::from_utf8(&files["site.css"])?;
     assert!(stylesheet.contains("@media (scripting:none)"));
+    // No font arrives late and moves the text that is already there.
+    assert!(!stylesheet.contains("font-display: swap"));
+    assert_eq!(stylesheet.matches("font-display: optional").count(), 1);
     assert!(stylesheet.contains("--font-body:\"Local Noto Sans\",system-ui,sans-serif"));
     let stills = weight + lazy - files["fonts/notosans/notosans.woff2"].len();
     assert!(stills <= 400_000, "{stills} script-free bytes");
@@ -913,7 +1114,9 @@ fn first_view_cost_comes_from_the_files_the_page_requests() -> Result<()> {
         "index.html",
         "site.css",
         "voyage/title-hero.png",
-        page::HEADLINE_FONT,
+        page::PIXEL_FONTS[0],
+        page::PIXEL_FONTS[1],
+        page::TEXT_FONT,
     ] {
         assert!(weight >= files[essential].len());
     }

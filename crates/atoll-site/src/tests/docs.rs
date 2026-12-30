@@ -1,6 +1,9 @@
-use std::collections::BTreeSet;
-
 use super::*;
+
+/// The browser program reads a docs page with this code before it takes the
+/// place of the open one.
+#[path = "../../../atoll-voyage/src/web/reader/chapter.rs"]
+mod chapter;
 
 fn chapters() -> Result<Vec<String>> {
     let source = fs::read_to_string(root().join("docs/SUMMARY.md"))?;
@@ -69,7 +72,9 @@ fn the_guide_is_complete_and_portable_under_a_project_path() -> Result<()> {
         assert!(headers.contains(&format!(
             "\n/atoll/{name}\n  Cache-Control: public, max-age=300, no-transform"
         )));
-        assert!(html.contains("href=\"../site.css\"") && html.contains("href=\"docs.css\""));
+        let sheets: Vec<_> = attributes(html, "rel=\"stylesheet\" href=\"").collect();
+        assert_eq!(sheets.len(), 2);
+        assert!(sheets[0].starts_with("../site.css?v=") && sheets[1].starts_with("docs.css?v="));
         assert!(
             html.contains("href=\"../privacy.html\"") && html.contains("href=\"../imprint.html\"")
         );
@@ -136,6 +141,15 @@ fn the_guide_is_complete_and_portable_under_a_project_path() -> Result<()> {
             .split_once("data-spy=")
             .map_or("", |(_, tail)| tail.split_once("</nav>").unwrap().0);
         let links: Vec<_> = attributes(outline, "href=\"#").collect();
+        // Reading begins with the first part. The reader has nothing to add.
+        assert_eq!(
+            outline.matches(" aria-current=\"true\"").count(),
+            usize::from(!links.is_empty())
+        );
+        assert!(
+            links.is_empty() || outline.contains(&format!("href=\"#{}\" aria-current", links[0])),
+            "{file}"
+        );
         let sections: Vec<_> = attributes(article, "<h2 id=\"").collect();
         assert_eq!(links, sections, "{file}");
         // The chat filter's literal mask is three stars. Check the prose
@@ -148,6 +162,25 @@ fn the_guide_is_complete_and_portable_under_a_project_path() -> Result<()> {
             );
         }
         assert!(html.contains("Improve this page") && html.contains("class=\"doc-pager\""));
+
+        // Every page can take the place of any other one.
+        let program = "../voyage/reader-1.js";
+        let online = html.replace(
+            "</body>",
+            &format!("<script type=\"module\" src=\"{program}\"></script></body>"),
+        );
+        let loaded = [sheets[0], sheets[1], program].map(str::to_owned);
+        let taken = chapter::read(&online, file.trim_end_matches(".html"), &loaded)
+            .unwrap_or_else(|| panic!("{file} is always loaded anew"));
+        assert_eq!(page::escape(&taken.title), title);
+        assert_eq!(page::escape(&taken.description), description);
+        assert_eq!(taken.canonical, Some(url));
+        assert!(html.contains(&format!(
+            "tabindex=\"-1\">{}</main>{}</div><div class=\"shore\">",
+            taken.main, taken.outline
+        )));
+        assert!(taken.main.contains(article) && taken.main.contains("class=\"improve\""));
+        assert!(taken.outline.contains(outline));
         assert!(html.contains(&format!(
             "{}/blob/main/docs/guide/{}.md",
             page::repository(Some(&config)),
@@ -175,6 +208,40 @@ fn the_guide_is_complete_and_portable_under_a_project_path() -> Result<()> {
         }
     }
     assert_eq!(indexed, pages);
+    Ok(())
+}
+
+/// Whatever waits for the reader has its place in the first paint already.
+#[test]
+fn nothing_on_a_docs_page_moves_when_the_reader_arrives() -> Result<()> {
+    let files = export::build(root(), None, Vec::new())?;
+    let read = |key: &str| std::str::from_utf8(&files[key]).unwrap();
+    let css = read("docs/docs.css");
+    // Only a browser without scripts hides the search field and Copy.
+    let (before, after) = css.split_once("@media (scripting:none) {").unwrap();
+    let (inside, after) = after.split_once("\n}").unwrap();
+    assert!(inside.contains(".doc-search,.prose [data-copy] { display:none }"));
+    let screen = after.split_once("@media print").unwrap().0;
+    for rule in before.split('}').chain(screen.split('}')) {
+        let hides = rule.contains("display:none") || rule.contains("visibility:hidden");
+        let waits = [
+            "data-reader",
+            "[data-copy]",
+            ".doc-search {",
+            ".doc-search,",
+        ]
+        .iter()
+        .any(|part| rule.contains(part));
+        assert!(!(hides && waits), "{rule}");
+    }
+    // The list opens at the current page without the reader.
+    assert!(css.contains("scroll-initial-target:nearest"));
+    assert!(css.contains("@supports not (scroll-initial-target:nearest)"));
+    // A picture takes its whole place before it arrives.
+    for (name, _, width, _) in crate::assets::SHOTS {
+        let rule = format!(".prose img[width=\"{width}\"] {{ width:{width}px }}");
+        assert!(css.contains(&rule), "{name}");
+    }
     Ok(())
 }
 

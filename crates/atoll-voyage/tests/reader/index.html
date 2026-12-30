@@ -6,7 +6,7 @@
 <title>Reader test · Set up a server</title>
 <style>
   body { margin: 2rem auto; max-width: 40rem; padding: 0 1rem; font: 1rem/1.5 system-ui }
-  html:not([data-reader]) form, html:not([data-reader]) button { display: none }
+  @media (scripting: none) { form, button { display: none } }
   nav { position: sticky; top: 0; background: white; padding: .5rem 0 }
   aside { overflow-y: auto; height: 1.5em }
   aside a { display: block }
@@ -19,7 +19,7 @@
   [aria-selected=true] { outline: 2px solid }
   .ui-sr-only { position: absolute; clip-path: inset(50%) }
 </style>
-<aside aria-label="Guide">
+<aside class="doc-menu" aria-label="Guide">
   <a href="#start">Overview</a>
   <a href="index.html" aria-current="page">Set up a server</a>
 </aside>
@@ -34,7 +34,7 @@
 <section id="start">
   <h2>Start</h2>
   <p>Run this command to start the server.</p>
-  <button data-copy="command">Copy</button> <span data-copy-status></span>
+  <button data-copy="command">Copy</button> <span data-copy-status role="status"></span>
   <pre><code id="command">atoll up</code></pre>
 </section>
 <section id="connect">

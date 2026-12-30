@@ -38,7 +38,7 @@ pub(crate) fn home(publish: Option<&Publish>, single: bool) -> Element {
     let repo = repository(publish);
     rsx! {
         a { class: "ui-skip", href: "#main", "Skip to content" }
-        {header(repo, false, single)}
+        {header(repo, "", &crate::docs::overview(repo, single), false)}
         main { id: "main", tabindex: "-1", class: "voyage",
             {title(publish, single)}
             {raise()}
@@ -58,26 +58,23 @@ pub(crate) fn sign(name: &str) -> Element {
     items::item(name)
 }
 
-pub(crate) fn header(repo: &str, docs: bool, single: bool) -> Element {
+/// The same bar on every page, so that nothing in it moves on the way to
+/// another one. `front` is the address of the home page and empty on it.
+pub(crate) fn header(repo: &str, front: &str, docs: &str, reading: bool) -> Element {
     let links = [
         ("arena", "Games"),
         ("studio", "Studio"),
         ("deep", "Numbers"),
         ("chart", "Status"),
     ];
-    let front = if docs { "../index.html" } else { "" };
-    let docs_url = if docs {
-        "index.html".into()
-    } else {
-        crate::docs::overview(repo, single)
-    };
+    let top = if front.is_empty() { "#title" } else { front };
     rsx! {
         header { class: "topbar",
             div { class: "wide",
-                Brand { home: "{front}#title", guide: docs }
+                Brand { home: top.to_owned() }
                 nav { class: "links", aria_label: "Site",
                     for (id, name) in links { a { href: "{front}#{id}", "{name}" } }
-                    a { href: docs_url, aria_current: docs.then_some("true"), "Docs" }
+                    a { href: docs, aria_current: reading.then_some("true"), "Docs" }
                 }
                 CodeLink { repo: repo.to_owned(), small: true }
             }

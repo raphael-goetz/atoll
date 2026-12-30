@@ -1,7 +1,7 @@
 //! The document frame is escaped here. Dioxus renders the entire visible page.
 
 use anyhow::{Result, bail};
-use atoll_ui::{AtollWordmark, Footer, FooterColumn, Glyph, Icon, IslandMark, SectionLink};
+use atoll_ui::{AtollWordmark, Footer, FooterColumn, IslandMark, SectionLink};
 use dioxus::prelude::*;
 
 use crate::{
@@ -20,7 +20,10 @@ pub(crate) fn repository(publish: Option<&Publish>) -> &str {
 }
 pub(crate) const LEGAL: &str =
     "Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.";
-pub(crate) const HEADLINE_FONT: &str = "fonts/jersey10/jersey10.woff2";
+/// The pixel fonts for headlines and labels.
+pub(crate) const PIXEL_FONTS: [&str; 2] =
+    ["fonts/jersey10/jersey10.woff2", "fonts/tiny5/tiny5.woff2"];
+pub(crate) const TEXT_FONT: &str = "fonts/notosans/notosans.woff2";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Page {
@@ -134,13 +137,8 @@ pub(crate) fn render(
             };
             rsx! {
                 a { class: "ui-skip", href: "#main", "Skip to content" }
-                header { class: "mast",
-                    img { src: "{prefix}voyage/{scene}-hero.png", alt: "", aria_hidden: "true" }
-                    div { class: "wide",
-                        Brand { home: "{prefix}index.html" }
-                        a { class: "ui-btn", "data-variant": "primary", href: "{prefix}index.html", Icon { glyph: Glyph::ArrowLeft } "Back to Atoll" }
-                    }
-                }
+                {home::header(repository(publish), &format!("{prefix}index.html"), &format!("{prefix}docs/index.html"), false)}
+                img { class: "scenery", src: "{prefix}voyage/{scene}-hero.png", width: "400", height: "190", alt: "", aria_hidden: "true" }
                 {main}
             }
         }
@@ -212,6 +210,11 @@ pub(crate) fn document(
             .to_owned(),
         None => format!(r#"<link rel="stylesheet" href="{prefix}site.css">"#),
     };
+    let fonts = if inline.is_some() {
+        String::new()
+    } else {
+        preloads(&prefix)
+    };
     format!(
         r#"<!doctype html>
 <html lang="en" data-theme="dark"><head>
@@ -231,11 +234,28 @@ pub(crate) fn document(
 <link rel="icon" href="{prefix}favicon.png" type="image/png" sizes="32x32">
 <link rel="icon" href="{prefix}icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="{prefix}apple-touch-icon.png" sizes="180x180">
-<link rel="preload" href="{prefix}{HEADLINE_FONT}" as="font" type="font/woff2" crossorigin>
-{style}
+{fonts}{style}
 </head><body class="ui site">{body}</body></html>
 "#
     )
+}
+
+/// Ask for the fonts together with the style sheet, so that the first text is
+/// painted in them. Pages without scripts do not use the large text font.
+fn preloads(prefix: &str) -> String {
+    let [headline, label] = PIXEL_FONTS;
+    [
+        (headline, ""),
+        (label, ""),
+        (TEXT_FONT, r#" media="(scripting:enabled)""#),
+    ]
+    .map(|(font, when)| {
+        format!(
+            r#"<link rel="preload" href="{prefix}{font}" as="font" type="font/woff2"{when} crossorigin>
+"#
+        )
+    })
+    .concat()
 }
 
 pub(crate) fn escape(text: &str) -> String {
@@ -290,10 +310,14 @@ fn footer(publish: Option<&Publish>, compact: bool, home: bool, prefix: &str) ->
             SectionLink::new("Licenses", format!("{prefix}licenses.html")),
         ];
         if let Some(config) = publish {
-            project.push(SectionLink::new(
-                "Contact",
-                format!("mailto:{}", config.email),
-            ));
+            // Without a mail program a mailto link does nothing. The imprint
+            // shows the address, and it is a link there as well.
+            let contact = if config.imprint.is_some() {
+                format!("{prefix}imprint.html#email")
+            } else {
+                format!("mailto:{}", config.email)
+            };
+            project.push(SectionLink::new("Contact", contact));
         }
         columns = vec![
             FooterColumn {
@@ -320,7 +344,7 @@ fn footer(publish: Option<&Publish>, compact: bool, home: bool, prefix: &str) ->
         ];
     }
     let brand = rsx! {
-        Brand { guide: prefix == "../" }
+        Brand {}
         p { "{INTRO}" }
         if publish.is_none() {
             p { "Preview. Not published." }
@@ -346,17 +370,12 @@ fn footer(publish: Option<&Publish>, compact: bool, home: bool, prefix: &str) ->
     }
 }
 
-/// The mark and the name. Pages other than the front page pass its address.
+/// The mark and the name, a link wherever the bar shows them.
 #[component]
-pub(crate) fn Brand(home: Option<String>, #[props(default)] guide: bool) -> Element {
-    // Let the browser cache the same two marks across every guide chapter.
-    let artwork = if guide {
-        rsx! { img { src: "../atoll-white.svg", width: "152", height: "32", alt: "Atoll" } }
-    } else {
-        rsx! {
-            IslandMark { size: 32 }
-            AtollWordmark { size: 24, decorative: home.is_some() }
-        }
+pub(crate) fn Brand(home: Option<String>) -> Element {
+    let artwork = rsx! {
+        IslandMark { size: 32 }
+        AtollWordmark { size: 24, decorative: home.is_some() }
     };
     match home {
         Some(href) => rsx! {

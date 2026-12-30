@@ -1,14 +1,14 @@
 r#"
 .ce-screen { justify-content:stretch; justify-items:stretch; padding:var(--space-3); min-inline-size:0 }
-.ce-board { justify-self:end; inline-size:fit-content; max-inline-size:100%; min-inline-size:min(100%,13rem); background:rgb(0 0 0 / .55) }
-.ce-board:has(.ce-screen-write) { inline-size:100% }
+.ce-scoreboard { justify-self:end; inline-size:fit-content; max-inline-size:100%; min-inline-size:min(100%,13rem); background:rgb(0 0 0 / .55) }
+.ce-scoreboard:has(.ce-screen-write) { inline-size:100% }
 .ce-screen-line { min-inline-size:0; max-inline-size:100% }
 .ce-screen-pick {
     display:block; inline-size:100%; min-block-size:2rem; padding:.25rem .75rem; border:0;
     background:transparent; color:#fff; font:400 1.125rem/1.35 var(--font-game,var(--font-body));
     text-shadow:var(--shadow-pixel-text); text-align:inherit; white-space:pre-wrap; overflow-wrap:anywhere; cursor:pointer;
 }
-.ce-board > .ce-screen-line:first-child { text-align:center; background:rgb(0 0 0 / .45) }
+.ce-scoreboard > .ce-screen-line:first-child { text-align:center; background:rgb(0 0 0 / .45) }
 .ce-screen-pick:enabled:hover,.ce-screen-pick[aria-expanded=true] { background:var(--selected); color:var(--text); text-shadow:none }
 .ce-screen-pick:disabled { cursor:default }
 .ce-screen-line[data-invalid=true] > button { border-inline-start:4px solid var(--danger) }
