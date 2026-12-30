@@ -47,6 +47,11 @@ how the client draws them.
   refreshes, retired choices and closing. [`the_current_grant_controls_both_a_chest_and_a_form`](../../crates/atoll-server/src/menus/tests/permissions.rs)
   changes permissions while clicks are queued.
 
+- **Place and use furniture** — [`furniture_keeps_its_turn_cells_audience_and_clicks`](../../crates/atoll-testkit/tests/all/bedrock/things.rs)
+  checks both players using the same post. The Bedrock player then places a
+  post from inventory, both clients see its solid cell and the Java player
+  uses the new piece. The server checks its owner and the consumed item.
+
 ## Connection plan
 
 The optional listener belongs to the proxy. The usual Bedrock port is 19132
