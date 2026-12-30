@@ -92,6 +92,66 @@ async fn click_a_name_then_escape_on_every_players_address() {
     server.abort();
 }
 
+/// A colleague can close the report while somebody writes. The next report
+/// about the same player is a new one then.
+#[tokio::test]
+async fn a_note_stays_with_the_report_it_was_begun_on() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (owner, network, reference, server) = crate::staff::tests::player_pages(&store).await;
+    let scoped = owner
+        .clone()
+        .with_scope(atoll_types::Scope::Network(network));
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(
+        crate::player::permalink(network, reference),
+    ));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(owner);
+    dom.rebuild_in_place();
+    settle(&mut dom, "both note fields of the profile", |html| {
+        html.contains("id=\"profile-note\"") && html.contains("id=\"profile-support-note\"")
+    })
+    .await;
+    let cases = || async {
+        let input = json!({"subject":reference,"limit":10});
+        crate::control::list::<Value>(&scoped, "moderation.case.list", input)
+            .await
+            .unwrap()
+    };
+    let first = cases().await[0]["case"]["id"].clone();
+    interact(&mut dom, "profile-note", Some("Cleaned up the pier"));
+    let input = json!({"id":first,"expected_revision":1,"change":"claim"});
+    change(&scoped, "moderation.case.claim", input).await;
+    let done = json!({"resolve":{"resolution":"no_action","note":"All tidy"}});
+    let input = json!({"id":first,"expected_revision":2,"change":done});
+    change(&scoped, "moderation.case.resolve", input).await;
+    let input = json!({"subject":reference,"reason":"Loud in chat"});
+    change(&scoped, "moderation.case.open", input).await;
+    // The page reads the reports again after every change of this person.
+    interact(&mut dom, "profile-support-note", Some("The boat is back"));
+    interact(&mut dom, "profile-support-note-add", None);
+    let html = settle(&mut dom, "the second report", |html| {
+        html.contains("Loud in chat")
+    })
+    .await;
+    assert!(html.contains("Cleaned up the pier"), "lost what was typed");
+    interact(&mut dom, "profile-note-save", None);
+    settle(&mut dom, "the saved note", |html| {
+        html.contains("Staff notes</h3>")
+    })
+    .await;
+    let reports = cases().await;
+    let noted: Vec<_> = reports
+        .iter()
+        .filter(|row| row.to_string().contains("Cleaned up the pier"))
+        .map(|row| &row["case"]["id"])
+        .collect();
+    assert_eq!(reports.len(), 2);
+    assert_eq!(noted, [&first], "saved on the new report");
+    server.abort();
+}
+
 #[tokio::test]
 async fn players_paginates_offline_visits_and_starts_a_prefix_on_the_first_page() {
     use atoll_auth::players::Subject;

@@ -415,7 +415,7 @@ pub(super) fn Report(id: CaseId) -> Element {
             CaseAssist { case: id.to_string() }
             Answer { subject: case.subject, id, revision: case.revision, status: case.status.clone(),
                 appeal: case.pending(), assignee: case.assignee.clone() }
-            NoteEditor { id, revision: case.revision, prefix: "report" }
+            NoteEditor { reports: vec![(id, case.revision)], prefix: "report" }
             if case.timeline.iter().any(Event::in_history) {
                 Details { label: "History",
                     ol { class: "players-events",
@@ -488,19 +488,29 @@ fn AppealText(id: AppealId) -> Element {
     }
 }
 
+/// A note goes to the first of `reports`, given with their revisions and the
+/// latest first. If somebody closes that report and a new one comes in, what
+/// is typed stays with the report it was begun on.
 #[component]
-pub(crate) fn NoteEditor(id: CaseId, revision: u64, prefix: String) -> Element {
+pub(crate) fn NoteEditor(reports: Vec<(CaseId, u64)>, prefix: String) -> Element {
     let workspace = use_context::<Session>();
     let feedback = use_context::<crate::actions::Feedback>();
     let router = router();
     let mut changes = use_context::<Workload>().changes;
     let mut text = use_signal(String::new);
+    let mut begun = use_signal(|| None::<CaseId>);
     let mut busy = use_signal(|| false);
     let mut failed = use_signal(|| None::<String>);
     if !offers(&workspace.catalog.read(), COMMENT) {
         return rsx! {};
     }
-    let hint = if prefix == "profile" {
+    let known = reports.iter().find(|(id, _)| begun() == Some(*id));
+    let Some(&(id, revision)) = known.or(reports.first()) else {
+        return rsx! {};
+    };
+    let hint = if reports.first().is_some_and(|(latest, _)| *latest != id) {
+        "Only staff can see this note. It goes to the report you began it on, not to the new one."
+    } else if prefix == "profile" {
         "Only staff can see this note on the most recent report."
     } else {
         "Only staff can see this note."
@@ -521,6 +531,7 @@ pub(crate) fn NoteEditor(id: CaseId, revision: u64, prefix: String) -> Element {
                 Ok(()) => {
                     feedback.saved("Staff note saved.", address);
                     text.set(String::new());
+                    begun.set(None);
                 }
                 Err(error) => failed.set(Some(problem(&error))),
             }
@@ -532,7 +543,10 @@ pub(crate) fn NoteEditor(id: CaseId, revision: u64, prefix: String) -> Element {
         Details { label: "Add a note for the team",
             div { class: "ui-stack",
                 TextField { id: "{prefix}-note", label: "Staff note", value: text(), read_only: busy(),
-                    hint: "{hint}", error: failed(), on_edit: move |v| text.set(v) }
+                    hint: "{hint}", error: failed(), on_edit: move |v: String| {
+                        begun.set((!v.is_empty()).then_some(id));
+                        text.set(v);
+                    } }
                 Button { id: "{prefix}-note-save", label: "Add note", variant: ButtonVariant::Secondary,
                     disabled: empty || !workspace.connected(), pending: busy().then(|| "Saving".to_owned()), on_press: add }
             }
