@@ -1,6 +1,7 @@
 //! Integration tests of `atoll-pack`, one module per area, linked as one program.
 
 mod assets;
+mod bedrock_media;
 mod carrier_pin;
 mod compiler;
 mod fonts;
