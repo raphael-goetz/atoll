@@ -647,3 +647,48 @@ fn a_key_completion_cannot_delay_an_expired_hide() {
     assert_eq!(state(&g).turned(), 1);
     assert!(g.mock().take().contains(&Action::Hide(id, None, false)));
 }
+
+#[test]
+fn eight_simultaneous_hides_leave_room_for_the_light_and_every_weapon() {
+    use crate::abilities::Kind;
+    let mut g = with_options(16, &[("house", "2"), ("keys", "1"), ("quota", "50")]);
+    for i in 8..16 {
+        use_item(&mut g, i, Kind::Vanish.item(), 2);
+    }
+    begin_hunt(&mut g);
+    let now = state(&g).since;
+    for i in 0..8 {
+        turn(&mut g, i, i);
+    }
+    g.tick(now + 59);
+    for i in 8..16 {
+        use_item(&mut g, i, Kind::Vanish.item(), 0);
+    }
+    g.mock().take();
+    g.tick(now + 60);
+    let mut calls = g.mock().take();
+    assert!(calls.len() <= 64);
+    for s in &state(&g).seats {
+        assert!(calls.contains(&Action::Effect(s.id, Status::Darkness, 0, 1)));
+        assert!(calls.contains(&Action::SetHealth(s.id, s.hp)));
+    }
+    // A refused kit must catch up without sending any accepted one twice.
+    g.mock()
+        .refuse_next
+        .set(Some(atoll_game_sdk::HostError::LimitExceeded));
+    for elapsed in [61, 62] {
+        g.tick(now + elapsed);
+        calls.extend(g.mock().take());
+    }
+    for s in &state(&g).seats {
+        assert!(s.equipped);
+        assert_eq!(calls.iter().filter(|a| matches!(a, Action::Equip(id, _, items) if *id == s.id && items.iter().any(|e| e.slot == 1 && e.item == assets::CANDLESTICK))).count(), 1);
+    }
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|a| matches!(a, Action::Hide(_, None, false)))
+            .count(),
+        8
+    );
+}

@@ -52,24 +52,68 @@ pub(super) fn night(ctx: &Ctx, r: &mut Round, gear: &Gear) {
     check(ctx, ctx.allow_damage(GHOST, HAUNTED, true));
 }
 
+// Only retry a change that the host refused. Replaying a successful
+// health change after a later hit would heal the player a second time.
+#[derive(Default)]
+pub(super) struct LightChange {
+    combat: bool,
+    vision: u16,
+    health: u16,
+}
+
 pub(super) fn lights(ctx: &Ctx, r: &mut Round, gear: &Gear) {
-    for s in &mut r.seats {
-        abilities::reveal(ctx, s);
-    }
-    check(ctx, ctx.allow_damage(HAUNTED, GHOST, true));
-    for s in r.seats.iter_mut().filter(|s| s.active()) {
-        if s.ghost {
-            check(ctx, ctx.effect(s.id, Status::Resistance, 0, 1));
-        } else {
-            check(ctx, ctx.effect(s.id, Status::Darkness, 0, 1));
-            s.equipped = gear.equip(ctx, s, r.phase);
+    // At most 48 changes here. Leave the other effects for the last turn,
+    // a house strike, weather and the title. Kits can follow on the next tick.
+    let mut budget = 48_usize;
+    r.change.combat = true;
+    for (i, s) in r.seats.iter_mut().enumerate() {
+        if abilities::revealing(s) {
+            budget = budget.saturating_sub(if s.ghost { 3 } else { 1 });
+            abilities::reveal(ctx, s);
         }
-        // A house strike in this callback is still absent from the host
-        // sample. Send the final value even if it matches that sample.
-        check(ctx, ctx.set_health(s.id, s.hp));
+        if s.active() {
+            r.change.vision |= 1 << i;
+            r.change.health |= 1 << i;
+            budget = budget.saturating_sub(2);
+            if !s.ghost {
+                s.equipped = false;
+            }
+        }
     }
+    sync_light(ctx, r, gear, budget);
     if r.seats.len() <= 8 {
         outlines(ctx, r, 14);
+    }
+}
+
+pub(super) fn sync_light(ctx: &Ctx, r: &mut Round, gear: &Gear, mut kits: usize) {
+    let change = &mut r.change;
+    if change.combat {
+        change.combat = ctx.allow_damage(HAUNTED, GHOST, true).is_err();
+    }
+    for (i, s) in r.seats.iter_mut().enumerate() {
+        let bit = 1 << i;
+        if !s.active() {
+            change.vision &= !bit;
+            change.health &= !bit;
+            continue;
+        }
+        let status = if s.ghost {
+            Status::Resistance
+        } else {
+            Status::Darkness
+        };
+        if change.vision & bit != 0 && ctx.effect(s.id, status, 0, 1).is_ok() {
+            change.vision &= !bit;
+        }
+        // A house strike in this callback is still absent from the sample.
+        if change.health & bit != 0 && ctx.set_health(s.id, s.hp).is_ok() {
+            change.health &= !bit;
+        }
+        if !s.ghost && !s.equipped && kits > 0 {
+            kits -= 1;
+            s.equipped = gear.equip(ctx, s, r.phase);
+        }
     }
 }
 

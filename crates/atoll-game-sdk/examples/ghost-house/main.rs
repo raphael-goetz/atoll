@@ -336,6 +336,9 @@ impl Game for House {
         if r.phase != Phase::Hiding {
             abilities::tick(ctx, r);
         }
+        if r.lights {
+            combat::sync_light(ctx, r, &self.gear, 16);
+        }
         if changed {
             for s in r.seats.iter_mut().filter(|s| s.active() && !s.equipped) {
                 s.equipped = self.gear.equip(ctx, s, r.phase);

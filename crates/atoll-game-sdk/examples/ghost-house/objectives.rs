@@ -227,9 +227,7 @@ pub(super) fn progress(ctx: &Ctx, r: &mut Round) -> bool {
             combat::stat(ctx, s.id, "locks", 1);
         }
     }
-    if r.turned() >= r.target {
-        show_open(r);
-    } else {
+    if r.turned() < r.target {
         for (i, v) in r.vaults.iter_mut().enumerate() {
             v.show(if v.open {
                 2
