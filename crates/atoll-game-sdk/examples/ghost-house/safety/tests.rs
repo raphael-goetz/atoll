@@ -64,3 +64,27 @@ fn a_returning_player_cannot_collect_a_pile_from_the_arrival_sample() {
     g.tick(now + 4);
     assert_eq!(state(&g).seats[2].keys, 6);
 }
+
+#[test]
+fn crossing_the_last_block_or_falling_below_the_world_returns_either_side_to_safety() {
+    for outside in [
+        Vec3 { x: 40., ..FLOOR },
+        Vec3 { z: -40.01, ..FLOOR },
+        Vec3 { y: -65., ..FLOOR },
+    ] {
+        for i in [0, 1] {
+            let mut g = with_options(2, &[("bounds", "-40 -64 -40 39 99 39")]);
+            begin_hunt(&mut g);
+            let now = state(&g).since;
+            let id = state(&g).seats[i].id;
+            let edge = Vec3 { x: 39.5, ..FLOOR };
+            move_to(&mut g, i, edge);
+            g.tick(now + 1);
+            g.mock().take();
+            move_to(&mut g, i, outside);
+            g.tick(now + 2);
+            assert!(g.mock().take().contains(&Action::Teleport(id, edge)));
+            assert_eq!(state(&g).seats[i].pos, edge);
+        }
+    }
+}
