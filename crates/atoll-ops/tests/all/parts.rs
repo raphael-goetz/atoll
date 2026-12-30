@@ -457,3 +457,38 @@ async fn abrupt_exit_during_an_update_recovers_the_last_committed_files() {
         );
     }
 }
+
+#[tokio::test]
+async fn backup_reopens_offline_and_refuses_a_missing_part_file() {
+    use atoll_store::backup::{BackupError, BackupOptions, RecoveryKey, Repository};
+
+    let n = Network::new();
+    let files = words("book", "");
+    n.change("part.install", n.upload(&files)).await.unwrap();
+    let backups = tempfile::tempdir().unwrap();
+    let key = RecoveryKey::generate().unwrap();
+    let repo = Repository::init(backups.path(), &key.recipient()).unwrap();
+    let options = BackupOptions {
+        dedup_key: zeroize::Zeroizing::new([7; 32]),
+        max_bytes: None,
+        created_at: Some(1_000),
+    };
+    let backup = n.store.backup(&repo, &options).unwrap();
+    let hash = BlobId::digest(&files["words.json"]).to_string();
+    std::fs::remove_file(n.dir.path().join("blobs").join(&hash[..2]).join(&hash[2..])).unwrap();
+    assert!(matches!(
+        n.store.backup(&repo, &options),
+        Err(BackupError::DamagedSource(_))
+    ));
+    assert!(active(&n.store, n.network).is_err());
+    let target = tempfile::tempdir().unwrap();
+    let path = target.path().join("restored");
+    repo.restore(Some(&backup.id), &key, &path).unwrap();
+    let restored = Store::open(path).unwrap();
+    let set = active(&restored, n.network).unwrap();
+    assert_eq!(set.generation(), 1);
+    assert_eq!(
+        set.part("test.book").unwrap().file("words.json").unwrap(),
+        files["words.json"]
+    );
+}
