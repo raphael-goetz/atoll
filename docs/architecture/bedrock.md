@@ -52,6 +52,11 @@ how the client draws them.
   post from inventory, both clients see its solid cell and the Java player
   uses the new piece. The server checks its owner and the consumed item.
 
+- **See creatures move and play animations** — [`creature_moves_plays_clips_and_takes_side_and_top_hits`](../../crates/atoll-testkit/tests/all/bedrock/things.rs)
+  follows one guard's advance on Java and Bedrock. The phone bot checks
+  the turn and the attack, hurt and death clips on that guard. A sentry
+  without an attack clip gets a native swing.
+
 ## Connection plan
 
 The optional listener belongs to the proxy. The usual Bedrock port is 19132
