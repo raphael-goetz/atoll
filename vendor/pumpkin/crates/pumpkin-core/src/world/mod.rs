@@ -463,6 +463,8 @@ pub struct World {
     pub entity_tracker: entity_tracker::EntityTracker,
     /// Optional host veto over individual cells, installed before players join.
     pub block_guard: std::sync::OnceLock<Arc<dyn BlockWriteGuard>>,
+    /// Optional per-viewer mapping for host-owned block cells.
+    pub bedrock_blocks: std::sync::OnceLock<Arc<dyn BedrockBlockView>>,
     /// Optional host policy local to this world and its lifetime.
     pub player_policy: std::sync::OnceLock<Arc<dyn player_policy::PlayerPolicy>>,
 }
@@ -472,6 +474,17 @@ pub struct World {
 /// neighbour updates and client sync. Returning `false` leaves the cell unchanged.
 pub trait BlockWriteGuard: Send + Sync {
     fn permit(&self, position: &BlockPos, old: BlockStateId, new: BlockStateId) -> bool;
+}
+
+/// Read under the section lock. Return only host-owned cells with the
+/// physical state expected at the time of the logical write.
+pub trait BedrockBlockView: Send + Sync {
+    fn chunk(
+        &self,
+        client: &crate::net::bedrock::BedrockClient,
+        x: i32,
+        z: i32,
+    ) -> Vec<(BlockPos, BlockStateId, u32)>;
 }
 
 #[derive(Clone, Copy)]
@@ -711,6 +724,7 @@ impl World {
             static_chunks: Default::default(),
             entity_tracker: entity_tracker::EntityTracker::new(),
             block_guard: std::sync::OnceLock::new(),
+            bedrock_blocks: std::sync::OnceLock::new(),
             player_policy: std::sync::OnceLock::new(),
         }
     }
