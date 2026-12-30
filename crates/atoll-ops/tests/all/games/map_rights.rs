@@ -225,6 +225,23 @@ async fn saved_map_requires_network_and_map_access_and_audits_the_author() {
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::Forbidden, "{error}");
         assert_private(&json!(error), &source);
+
+        let error = accounts
+            .call(
+                actor,
+                "map.metadata",
+                Mode::default(),
+                json!({"map":source["map"],"branch":"main","game":"ghost-house"}),
+            )
+            .await
+            .unwrap_err();
+        let expected = if actor.principal.scope == f.ctx.principal.scope {
+            ErrorCode::Forbidden
+        } else {
+            ErrorCode::NotFound
+        };
+        assert_eq!(error.code, expected, "{error}");
+        assert_private(&json!(error), &source);
     }
     assert_eq!(f.read("asset.list", json!({})).await["total"], 0);
     let denied = accounts.audit("denied").await;
