@@ -250,14 +250,16 @@ async fn each_part_keeps_its_own_translation_review_and_a_new_vote_invalidates_c
 
 #[tokio::test]
 async fn competing_plans_and_a_failed_audit_publish_only_one_whole_generation() {
-    let n = Network::new();
+    let password = OperationId::generate().to_string();
+    let mut n = Network::provision(tempfile::tempdir().unwrap(), &password);
+    let mut other = n.second_operator(&password).await.unwrap();
     let op = "part.install";
-    let inputs = [n.upload(&words("one", "")), n.upload(&words("two", ""))];
     let mut calls = Vec::new();
-    for input in inputs {
+    for name in ["one", "two"] {
+        let input = n.upload(&words(name, ""));
         let plan = n.plan(op, &input).await;
-        let (ctx, call) = n.approve(&plan, input);
-        calls.push((ctx, call));
+        calls.push(n.approve(&plan, input));
+        std::mem::swap(&mut n.ctx, &mut other);
     }
     let failure = calls[0]
         .0
