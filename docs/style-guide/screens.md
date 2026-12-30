@@ -10,7 +10,7 @@ Select a sole visible network automatically. Omit the name if it is still “def
 
 Keep the header quiet while connected. If data is over 30 seconds old or the connection fails, add one line with the age of the last good reading and what Studio is doing. Remove the line on recovery.
 
-Lists and overviews use the shared display hooks to show the last good answer for the same operation, input and network while refreshing it. A link can start that read on hover, focus or touch. Studio keeps up to 96 answers for two minutes in the signed-in workspace’s memory. A missing record or refused read clears its answer. Use a fresh read for editor fields, permissions, plans, passwords and one-time values. Announce loading immediately and wait 300 ms before showing a placeholder.
+Lists and overviews use the shared display hooks to show the last good answer for the same operation, input and network while refreshing it. Studio keeps up to 96 answers for two minutes in the signed-in workspace’s memory. A missing record or refused read clears its answer. Use a fresh read for editor fields, permissions, plans, passwords and one-time values. Announce loading immediately and wait 300 ms before showing a placeholder.
 
 Show the seven places below in order, subject to access. Put the copyable join address immediately above Settings when known. Count work needing attention beside Home and unanswered requests beside Players. At widths below 1200px use a rail with named icons and tooltips. Below 768px use a drawer and put the highest count on its button.
 
