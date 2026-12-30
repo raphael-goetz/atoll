@@ -20,6 +20,10 @@ pub enum PackPolicy {
     Refuse,
     /// Simulate a client that already has the advertised versions.
     Cached,
+    /// Begin downloading, then report a transfer failure.
+    FailDownload,
+    /// Request transfer information and wait without requesting any bytes.
+    PauseDownload,
     /// Request the files over the game connection and verify their sizes and hashes.
     #[default]
     Download,
@@ -121,7 +125,17 @@ impl Packs {
     ) -> Result<Option<Reply>> {
         let reply = match (id, self.stage) {
             (6, Stage::Initial | Stage::Complete) => Some(self.offer(input, policy)?),
-            (82, Stage::Downloading) => Some(self.begin(input)?),
+            (82, Stage::Downloading) => {
+                let request = self.begin(input)?;
+                match policy {
+                    PackPolicy::PauseDownload => None,
+                    PackPolicy::FailDownload => {
+                        self.downloads.clear();
+                        Some(self.refuse())
+                    }
+                    _ => Some(request),
+                }
+            }
             (83, Stage::Downloading) => self.chunk(input)?,
             (7, Stage::AwaitingStack) => Some(self.apply(input)?),
             _ => return Err(Error::Invalid("unexpected resource pack packet")),
@@ -153,7 +167,7 @@ impl Packs {
             if self.offered.iter().any(|other| other.uuid == pack.uuid) {
                 return Err(Error::Invalid("duplicate resource pack"));
             }
-            if policy == PackPolicy::Download {
+            if !matches!(policy, PackPolicy::Refuse | PackPolicy::Cached) {
                 budget = budget
                     .checked_sub(pack.size)
                     .ok_or(Error::Invalid("resource packs exceed download budget"))?;
@@ -166,20 +180,24 @@ impl Packs {
             self.offered.push(pack);
         }
         match policy {
-            PackPolicy::Refuse if count > 0 => {
-                self.stage = if self.required {
-                    Stage::Refused
-                } else {
-                    Stage::AwaitingStack
-                };
-                Ok(response(0, "refused", &[]))
-            }
-            PackPolicy::Download if count > 0 => {
+            PackPolicy::Refuse if count > 0 => Ok(self.refuse()),
+            PackPolicy::Download | PackPolicy::PauseDownload | PackPolicy::FailDownload
+                if count > 0 =>
+            {
                 self.stage = Stage::Downloading;
                 Ok(response(1, "sendpacks", &self.offered))
             }
             _ => Ok(self.have_all()),
         }
+    }
+
+    fn refuse(&mut self) -> Reply {
+        self.stage = if self.required {
+            Stage::Refused
+        } else {
+            Stage::AwaitingStack
+        };
+        response(0, "refused", &[])
     }
 
     fn begin(&mut self, input: &mut Reader<'_>) -> Result<Reply> {

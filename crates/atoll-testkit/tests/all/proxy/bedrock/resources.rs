@@ -1,11 +1,12 @@
 //! Exercise the published pair through the public listener, not a local ZIP.
 use super::*;
 use atoll_content::{ContentId, ContentSet};
+use atoll_pack::offer::Response;
 use atoll_pack::{
     compiler::{CompileOptions, CompiledPack, Target, compile_release},
     host::PackHost,
 };
-use atoll_proxy::packs::PackConfig;
+use atoll_proxy::packs::{Change as PackChange, PackConfig, PackEvent};
 use atoll_pumpkin::items::{ItemActionKind, ItemEvent, ItemListener};
 use atoll_types::{PlayerId, ReleaseId};
 use atoll_wire::items::ItemPacket;
@@ -57,6 +58,7 @@ struct Visit<'a> {
     seats: &'a Authority,
     edge: &'a Edge,
     publish: &'a mut DirectoryPublisher,
+    reports: mpsc::UnboundedReceiver<PackEvent>,
     address: SocketAddr,
     pack: &'a CompiledPack,
 }
@@ -120,6 +122,10 @@ async fn mixed_in(
     // Keep the advertised assignments identical to the control plane's
     // unpinned test templates. The whole lobby group shares one real pack.
     packs.lobby_pack = Some((lobby.backend.group.context("missing lobby group")?, release));
+    let (events, reports) = mpsc::unbounded_channel();
+    packs.observe = Some(Arc::new(move |event| {
+        let _ = events.send(event);
+    }));
     let seats = Authority::managed(store.clone(), node.network);
     let proxy = Proxy::new(
         offline(),
@@ -140,6 +146,7 @@ async fn mixed_in(
             game: &game,
             edge: &edge,
             publish: &mut publish,
+            reports,
             seats: &seats,
             address,
             pack: &pack,
@@ -556,6 +563,77 @@ async fn turning_and_mining_a_light_changes_one_cell_for_both_players() -> Resul
             assert!(engine.placed_blocks().is_empty());
         }
         Ok(())
+    })
+    .await
+}
+
+async fn pack_report(
+    reports: &mut mpsc::UnboundedReceiver<PackEvent>,
+    expected: Response,
+) -> Result<PackEvent> {
+    Ok(timeout(WAIT, async {
+        while let Some(event) = reports.recv().await {
+            if matches!(event.change, PackChange::Response(_, response) if response == expected) {
+                return Some(event);
+            }
+        }
+        None
+    })
+    .await?
+    .context("pack observer closed")?)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failed_and_interrupted_downloads_release_their_own_seats() -> Result {
+    mixed(true, true, async |mut visit| {
+        visit.pair.together(visit.lobby).await?;
+        ready(&visit.lobby.engine, &visit.pair).await?;
+        seated(visit.edge, visit.seats, visit.lobby).await?;
+        // Only watch subsequent guests.
+        while visit.reports.try_recv().is_ok() {}
+        let guest = |name, policy| {
+            bedrock::Bot::connect(
+                visit.address,
+                bedrock::BotOptions {
+                    packs: policy,
+                    ..bedrock::BotOptions::named(name)
+                },
+            )
+        };
+        let mut slow = Box::pin(guest("Slow", bedrock::PackPolicy::PauseDownload));
+        let waiting = tokio::select! {
+            _ = &mut slow => return Err("interrupted download ended early".into()),
+            report = pack_report(&mut visit.reports, Response::Accepted) => report?,
+        };
+        // A second phone can finish a cache hit on the fourth seat while
+        // the first still has an outstanding offer.
+        let cached = tokio::select! {
+            _ = &mut slow => return Err("waiting phone left before the cache hit".into()),
+            result = guest("Cached", bedrock::PackPolicy::Cached) => result?,
+        };
+        assert_eq!(cached.state().packs.stack.len(), 1);
+        assert!(cached.state().packs.archives.is_empty());
+        assert!(
+            cached
+                .state()
+                .item_names
+                .values()
+                .any(|name| name == "atoll:token")
+        );
+        drop(slow);
+        let gone = pack_report(&mut visit.reports, Response::Discarded).await?;
+        assert_eq!(waiting.offer.session, gone.offer.session);
+        cached.disconnect().await?;
+        seated(visit.edge, visit.seats, visit.lobby).await?;
+        let failed = guest("Broken", bedrock::PackPolicy::FailDownload).await;
+        assert!(
+            matches!(failed, Err(bedrock::Error::Disconnected(ref reason))
+                if reason == "Server resource pack couldn't be applied")
+        );
+        let broken = pack_report(&mut visit.reports, Response::FailedDownload).await?;
+        assert_ne!(broken.offer.session, gone.offer.session);
+        seated(visit.edge, visit.seats, visit.lobby).await?;
+        visit.pair.walk(visit.lobby).await
     })
     .await
 }
