@@ -186,7 +186,7 @@ pub use canonical::canonical_json;
 #[cfg(not(target_arch = "wasm32"))]
 pub use draft::{Draft, DraftEdit, DraftId, DraftStatus, Review, ReviewDecision};
 #[cfg(not(target_arch = "wasm32"))]
-pub use index::ListFilter;
+pub use index::{ListFilter, REFERENCE_INDEX};
 pub use model::{ContentKey, Dependency, InvalidKey, RevisionRef};
 #[cfg(not(target_arch = "wasm32"))]
 pub use model::{ContentRevision, RevisionMetadata};

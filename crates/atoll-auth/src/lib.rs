@@ -49,6 +49,7 @@ pub const STORE_MIGRATIONS: &[StoreMigration] = &[
     players::visits::FILL,
     accounts::passwords::FENCE,
     accounts::recipients::FILL,
+    atoll_kraken::REFERENCE_INDEX,
 ];
 
 /// The installation catalog with control-plane and identity operations.
@@ -381,6 +382,7 @@ mod tests {
                 "players.recent-visits-v1",
                 "auth.temporary-passwords-v1",
                 "auth.staff-recipients-v1",
+                "kraken.reverse-references-v1",
             ]
         );
     }

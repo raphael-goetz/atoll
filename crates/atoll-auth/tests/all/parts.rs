@@ -200,3 +200,87 @@ async fn agent_installs_only_with_live_staff_grants_and_cannot_keep_a_revoked_ri
             .is_none()
     );
 }
+
+#[test]
+fn old_stores_and_backups_protect_references_before_the_first_edit()
+-> Result<(), Box<dyn std::error::Error>> {
+    use atoll_kraken::{Kraken, ListFilter, Schema};
+    use atoll_store::{
+        ReadTransaction, Store, Table, WriteTransaction,
+        backup::{BackupOptions, RecoveryKey, Repository},
+    };
+    use atoll_types::ContentId;
+
+    let root = tempfile::tempdir()?;
+    let original = root.path().join("original");
+    let store = Store::open(&original)?;
+    let plan = atoll_auth::STORE_MIGRATIONS;
+    let before = plan
+        .iter()
+        .position(|m| m.id == "kraken.reverse-references-v1")
+        .unwrap();
+    store.run_migrations(&plan[..before])?;
+    let network = NetworkId::generate();
+    let cms = Kraken::new(store.clone(), network);
+    let mut schema = Schema::new("card", 1, json!({"type":"object"}));
+    schema.references.insert("/link".into(), "card".into());
+    cms.register_schema(schema)?;
+    let target = cms.create("test:target".parse()?, "card", 1, json!({}))?;
+    let mut users = Vec::new();
+    for i in 0..101 {
+        let row = cms.create(
+            format!("test:card{i}").parse()?,
+            "card",
+            1,
+            json!({"link":target.id}),
+        )?;
+        users.push(row.id);
+    }
+    let retired = users.pop().unwrap();
+    cms.delete(retired, 1)?;
+    // Reproduce the previous disk layout. It has immutable edges, schema
+    // and namespace lists, but no headers or members for reverse links.
+    const MEMBERS: Table<(NetworkId, ListFilter, Option<ContentId>), Value> =
+        Table::new("kraken.members", 1);
+    store.write(|tx| {
+        for (key, _) in tx.scan(MEMBERS)? {
+            if matches!(key.1, ListFilter::References(_)) {
+                tx.delete(MEMBERS, &key, None)?;
+            }
+        }
+        Ok(())
+    })?;
+    drop(cms);
+    let key = RecoveryKey::generate()?;
+    let repo = Repository::init(root.path().join("repo"), &key.recipient())?;
+    let backup = store.backup(
+        &repo,
+        &BackupOptions {
+            dedup_key: [7; 32].into(),
+            max_bytes: None,
+            created_at: None,
+        },
+    )?;
+    drop(store);
+    let restored = root.path().join("restored");
+    repo.restore(Some(&backup.id), &key, &restored)?;
+    for directory in [original, restored] {
+        let store = Store::open(directory)?;
+        store.run_migrations(plan)?;
+        assert!(store.run_migrations(plan)?.is_empty());
+        assert!(store.run_migrations(&plan[..before]).is_err());
+        let cms = Kraken::new(store, network);
+        let filter = ListFilter::References(target.id);
+        let found = cms.list(&filter, 100, None)?;
+        assert_eq!(found.items.len(), users.len());
+        assert!(found.next_cursor.is_none());
+        assert!(found.items.iter().all(|row| row.id != retired));
+        assert_eq!(
+            cms.delete(target.id, 1).unwrap_err().code,
+            ErrorCode::Conflict
+        );
+        cms.update(users[0], 1, 1, json!({}))?;
+        assert_eq!(cms.list(&filter, 100, None)?.items.len(), 99);
+    }
+    Ok(())
+}
