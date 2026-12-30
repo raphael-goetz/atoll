@@ -81,28 +81,39 @@ fn use_game_access(session: Session) -> Memo<bool> {
     })
 }
 
+fn use_usage(session: Session) -> Signal<Usage> {
+    use_signal(|| {
+        let mut usage = session
+            .query("game.list", json!({"projection":"map-usage"}))
+            .last::<Usage>()
+            .value
+            .unwrap_or_default();
+        usage.remaining = None;
+        usage
+    })
+}
+
 async fn usage(session: Session, mut index: Signal<Usage>, access: Memo<bool>) {
     if !access() {
         index.set(Usage::default());
         return;
     }
-    let client = (session.client)();
-    let mut next_index = index.peek().clone();
+    let query = session.query("game.list", json!({"projection":"map-usage"}));
+    let previous = index.peek().clone();
+    match query.run(usage_batch((session.client)(), previous)).await {
+        Ok(next) => index.set(next),
+        Err(error) => index.write().interrupted(error.code),
+    }
+}
+
+async fn usage_batch(client: Client, mut next_index: Usage) -> Result<Usage, ApiError> {
     if next_index.remaining.as_ref().is_none_or(|q| q.is_empty()) {
         crate::live::wait_until_visible().await;
-        match control::list::<Game>(&client, "game.list", json!({})).await {
-            Ok(games) => {
-                next_index = Usage {
-                    remaining: Some(games.into()),
-                    ..Usage::default()
-                }
-            }
-            Err(error) => {
-                index.write().interrupted(error.code);
-                failure(session, error);
-                return;
-            }
-        }
+        let games = control::list::<Game>(&client, "game.list", json!({})).await?;
+        next_index = Usage {
+            remaining: Some(games.into()),
+            ..Usage::default()
+        };
     }
     for _ in 0..16 {
         let next = next_index
@@ -121,15 +132,11 @@ async fn usage(session: Session, mut index: Signal<Usage>, access: Memo<bool>) {
             Err(error) if error.code == ErrorCode::NotFound => {
                 next_index.record(&key, None);
             }
-            Err(error) => {
-                index.write().interrupted(error.code);
-                failure(session, error);
-                return;
-            }
+            Err(error) => return Err(error),
         }
     }
     next_index.failed = None;
-    index.set(next_index);
+    Ok(next_index)
 }
 
 #[derive(Deserialize)]
@@ -146,35 +153,37 @@ struct Resolved {
 
 /// The maps of the network's lobbies. This is a help on the card and never a
 /// reason to hide a map, so without an answer the line is just missing.
-fn use_lobbies(session: Session) -> Signal<BTreeSet<String>> {
+fn use_lobbies(session: Session) -> Resource<Result<BTreeSet<String>, ApiError>> {
     let access = use_memo(move || {
         allowed(session, "group.list") && allowed(session, "map.template.resolve")
     });
-    let mut maps = use_signal(BTreeSet::new);
-    use_future(move || async move {
+    crate::live::reads::use_display(
+        move || session.query("group.list",json!({"network_id":session.network,"lobbies":true})),
+        move || async move {
+        let mut maps = BTreeSet::new();
         let Some(network) = session.network.filter(|_| access()) else {
-            return;
+            return Ok(maps);
         };
         crate::live::wait_until_visible().await;
         let client = (session.client)();
         let input = json!({"network_id":network});
-        let Ok(groups) = control::list::<Group>(&client, "group.list", input).await else {
-            return;
-        };
+        let groups = control::list::<Group>(&client, "group.list", input).await?;
         for group in groups
             .into_iter()
             .filter(|group| group.kind.as_deref() == Some("lobby"))
         {
             let input = json!({"network_id":network,"template_id":group.template_id,"revision":group.revision});
-            if let Ok(found) = client
+            match client
                 .read::<Resolved>("map.template.resolve", &input)
                 .await
             {
-                maps.write().insert(found.output.map);
+                Ok(found) => { maps.insert(found.output.map); }
+                Err(error) if error.code == ErrorCode::NotFound => {}
+                Err(error) => return Err(error),
             }
         }
-    });
-    maps
+        Ok(maps)
+    }).0
 }
 
 fn size(metadata: &Value) -> Option<String> {
@@ -205,7 +214,7 @@ struct Edit {
 pub(super) fn Facts(selection: Selection, page: Rc<Page>) -> Element {
     let session = use_context::<Session>();
     let target = selection.clone();
-    let index = use_signal(Usage::default);
+    let index = use_usage(session);
     let access = use_game_access(session);
     let lobbies = use_lobbies(session);
     let mut games = use_resource(move || usage(session, index, access));
@@ -231,7 +240,7 @@ pub(super) fn Facts(selection: Selection, page: Rc<Page>) -> Element {
     let bounds = page.metadata.as_deref().and_then(size);
     let usage = index.read();
     let mut users = Vec::new();
-    if lobbies.read().contains(&selection.map) {
+    if matches!(&*lobbies.read(), Some(Ok(maps)) if maps.contains(&selection.map)) {
         users.push("the lobby");
     }
     if let Some(names) = usage.names.get(&selection.revision) {
@@ -337,11 +346,14 @@ pub(super) fn Gallery() -> Element {
         limit.set(BATCH);
         atoll_ui::preferences::write("maps", "archived", usize::from(value));
     };
-    let (mut library, since) = use_kept(move || async move {
-        let include_archived = archived();
-        records(&(session.client)(), include_archived).await
-    });
-    let index = use_signal(Usage::default);
+    let (mut library, since) = crate::live::reads::use_display(
+        move || session.query("map.list", json!({"include_archived":archived()})),
+        move || async move {
+            let include_archived = archived();
+            records(&(session.client)(), include_archived).await
+        },
+    );
+    let index = use_usage(session);
     let access = use_game_access(session);
     let lobbies = use_lobbies(session);
     let mut games = use_resource(move || async move {
@@ -353,11 +365,28 @@ pub(super) fn Gallery() -> Element {
             usage(session, index, access).await;
         }
     });
-    let open_new = use_callback(move |_| new_map.set(true));
-    let can_create = library.read().as_ref().is_some_and(|result| {
-        result
+    let mut requested = use_signal(|| false);
+    let open_new = use_callback(move |_| requested.set(true));
+    let can_create = !create::methods(
+        session,
+        library
+            .read()
             .as_ref()
-            .is_ok_and(|items| !create::methods(session, items).is_empty())
+            .and_then(|result| result.as_ref().ok())
+            .map_or(&[], Vec::as_slice),
+    )
+    .is_empty();
+    use_effect(move || {
+        // pending() only peeks. Subscribe to the answer before checking it
+        // so an early press wakes up when the first list arrives.
+        if requested()
+            && matches!(&*library.read(), Some(Ok(_)))
+            && !library.pending()
+            && since().is_none()
+        {
+            requested.set(false);
+            new_map.set(true);
+        }
     });
     let reload = use_callback(move |_| {
         refresh += 1;
@@ -379,6 +408,27 @@ pub(super) fn Gallery() -> Element {
     }
     crate::actions::use_actions(actions);
     let query = search().trim().to_lowercase();
+    let head = rsx! {
+        PageHead { title:"Maps", actions:rsx! {
+            if can_create {
+                Button { id:"new-map", label:"New map", variant:ButtonVariant::Game,
+                    icon:Glyph::Plus, on_press:open_new }
+            }
+            atoll_ui::DropdownMenu { id:"map-library-menu", label:"⋯", subject:"Maps",
+                items:vec![
+                    atoll_ui::MenuItem::new("overhead","Overhead pictures").checked(!isometric()),
+                    atoll_ui::MenuItem::new("archived","Include archived").checked(archived()),
+                ],
+                on_select:move |item:String| match item.as_str() {
+                    "overhead" => {
+                        isometric.toggle();
+                        atoll_ui::preferences::write("maps", "isometric", usize::from(isometric()));
+                    }
+                    "archived" => show_archived(!archived()),
+                    _ => (),
+                } }
+        } }
+    };
     let result = library.read();
     let items = match result.as_ref() {
         Some(Ok(items)) => items,
@@ -390,7 +440,14 @@ pub(super) fn Gallery() -> Element {
                 }
             };
         }
-        None => return rsx! { PageHead { title: "Maps" } Waiting { what: "maps" } },
+        None => {
+            return rsx! {
+                section { class:"ui-stack map-library", aria_label:"Map library",
+                    {head}
+                    Waiting { what: "maps" }
+                }
+            };
+        }
     };
     let matches: Vec<_> = items
         .iter()
@@ -405,25 +462,7 @@ pub(super) fn Gallery() -> Element {
     let count = matches.len();
     rsx! {
         section { class:"ui-stack map-library", aria_label:"Map library",
-            PageHead { title:"Maps", actions:rsx! {
-                if can_create {
-                    Button { id:"new-map", label:"New map", variant:ButtonVariant::Game,
-                        icon:Glyph::Plus, on_press:open_new }
-                }
-                atoll_ui::DropdownMenu { id:"map-library-menu", label:"⋯", subject:"Maps",
-                    items:vec![
-                        atoll_ui::MenuItem::new("overhead","Overhead pictures").checked(!isometric()),
-                        atoll_ui::MenuItem::new("archived","Include archived").checked(archived()),
-                    ],
-                    on_select:move |item:String| match item.as_str() {
-                        "overhead" => {
-                            isometric.toggle();
-                            atoll_ui::preferences::write("maps", "isometric", usize::from(isometric()));
-                        }
-                        "archived" => show_archived(!archived()),
-                        _ => (),
-                    } }
-            } }
+            {head}
             if !message.read().is_empty() { p { role:"status", "{message}" } }
             RefreshNotice { since }
             if since().is_some() { Button {label:"Try again", on_press:move |_|library.restart()} }
@@ -445,7 +484,7 @@ pub(super) fn Gallery() -> Element {
                     if let Some(selection) = item.primary() {
                         Card { key:"{item.id}/{selection.revision}", item:item.clone(),reload:refresh(),
                             names:if access() {index.read().names.get(&selection.revision).cloned().unwrap_or_default()} else {Vec::new()},
-                            lobby:lobbies.read().contains(&item.id), selection, isometric:isometric() }
+                            lobby:matches!(&*lobbies.read(),Some(Ok(maps)) if maps.contains(&item.id)), selection, isometric:isometric() }
                     }
                 }
             }

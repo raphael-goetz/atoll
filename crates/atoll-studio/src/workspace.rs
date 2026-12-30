@@ -36,6 +36,7 @@ pub(crate) struct JoinAddress {
 
 #[derive(Clone, Copy)]
 pub(super) struct Session {
+    pub memory: live::memory::Memory,
     pub client: Signal<Client>,
     pub catalog: Signal<Vec<OperationDescriptor>>,
     pub network: Option<NetworkId>,
@@ -70,6 +71,18 @@ impl Session {
     pub(super) fn connected(self) -> bool {
         self.live.read().connection(&[]).is_connected()
             && !matches!(*self.signing_out.read(), WriteState::Pending { .. })
+    }
+
+    /// Wait only for initial discovery. A later disconnect or sign-out
+    /// always requires a new press, never replay a change after recovery.
+    pub(super) async fn ready_to_change(self) -> bool {
+        if self.connected() {
+            return true;
+        }
+        if matches!(*self.signing_out.peek(), WriteState::Pending { .. }) {
+            return false;
+        }
+        live::wait_for_first(self.live, live::wait(10_000)).await && self.connected()
     }
 }
 
@@ -148,6 +161,9 @@ pub(super) fn Workspace(
     on_expired: EventHandler<()>,
 ) -> Element {
     let (networks, reload) = networks::use_directory(installation, catalog, on_expired);
+    let memory = use_hook(live::memory::Memory::new);
+    let access = use_memo(move || memory.scope(&catalog.read()))();
+    let revision = memory.revision();
     let route = use_route::<Route>();
     let nav = use_navigator();
     let directory = networks.read();
@@ -166,11 +182,16 @@ pub(super) fn Workspace(
             main { class: "studio-entry", atoll_ui::page::Waiting { what: "your network" } }
         };
     }
-    rsx! { ScopedWorkspace { client, network, networks, reload_networks: reload, catalog, on_expired } }
+    rsx! {
+        for scope in [access] {
+            ScopedWorkspace { key: "{scope}/{revision}", memory, client, network, networks, reload_networks: reload, catalog, on_expired }
+        }
+    }
 }
 
 #[component]
 fn ScopedWorkspace(
+    memory: live::memory::Memory,
     client: Signal<Client>,
     network: Option<NetworkId>,
     networks: Signal<ReadState<Vec<Network>>>,
@@ -187,13 +208,17 @@ fn ScopedWorkspace(
     let mut signing_out = use_signal(WriteState::default);
     let mut attempts = use_signal(|| 0u64);
     let mut generation = use_signal(|| 0u64);
-    let mut live = use_signal(Live::default);
+    let mut live = use_signal(Live::discovered);
     let read = use_signal(BTreeSet::new);
     let mut changes_open = use_signal(|| false);
     let route = use_route::<Route>();
     let overview = matches!(route, Route::Overview { .. });
     let heartbeat = use_signal(live::Heartbeat::default);
-    let mut refresh = live::use_refresh(client, catalog, live, on_expired, heartbeat);
+    let on_expired = use_callback(move |()| {
+        memory.clear();
+        on_expired.call(());
+    });
+    let mut refresh = live::use_refresh(memory, client, catalog, live, on_expired, heartbeat);
     crate::insights::use_filters();
     navigation::use_last_tab(&route);
     let switch_network = use_callback(move |()| switcher.set(true));
@@ -204,6 +229,7 @@ fn ScopedWorkspace(
         reload_networks.restart();
     });
     let session = use_context_provider(|| Session {
+        memory,
         client,
         network,
         networks,
@@ -264,7 +290,7 @@ fn ScopedWorkspace(
     } else {
         Vec::new()
     };
-    let connection = live.read().connection(&topics);
+    let failed = live.read().failure_since(&topics);
     let throttled = live.read().throttled;
     let registry = crate::actions::use_registry();
     let details = use_context_provider(|| {
@@ -299,7 +325,8 @@ fn ScopedWorkspace(
     crate::games::provide_updates();
     crate::integrations::settings::joining::provide();
     let palette_open = use_signal(|| false);
-    let index = search::use_index(session, palette_open);
+    let palette_query = use_signal(String::new);
+    let (index, search_status) = search::use_index(session, palette_open, palette_query);
     let offered = index.clone();
     let fallback = use_callback(move |text: String| offered.earlier(session, text));
     let waiting = crate::support::use_waiting(session, heartbeat);
@@ -372,15 +399,16 @@ fn ScopedWorkspace(
     rsx! {
         for name in topics.into_iter().filter(|_| !throttled) {
             Watch { key: "{generation}-{name}", operation: name.clone(), client, live, on_expired,
-                on_forbidden: move |_| refresh.restart() }
+                on_forbidden: move |_| { memory.refused("events"); refresh.restart(); } }
         }
         StudioFrame {
             title, current, location: route.to_string(), links, settings, commands, editor, palette_open, fallback,
+            palette_query, search_status,
             home: Route::overview(selected).to_string(), address: address.read().address.clone(), local_only: address.read().local_only,
             door: crate::integrations::settings::door(address.read().access),
             share: address.read().shares.then(|| Route::JoiningSettings { network: selected.map(|id| id.to_string()) }.to_string()),
             network: rsx! { networks::Menu { disabled: busy, expanded: switcher } },
-            notice: rsx! { status::ConnectionLine { connection, throttled, heartbeat } },
+            notice: rsx! { status::ConnectionLine { failed, throttled, heartbeat } },
             on_shortcuts: move |_| shortcuts.set(true),
             on_command: move |intent| {
                 match intent {

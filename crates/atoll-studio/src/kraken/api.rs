@@ -84,14 +84,15 @@ impl Cms {
         result
     }
 
-    fn writer(self, name: &str) -> Result<Client, ApiError> {
+    async fn writer(self, name: &str) -> Result<Client, ApiError> {
+        let connected = self.session.ready_to_change().await;
         if !self.can(name) {
             return Err(ApiError::new(
                 ErrorCode::Forbidden,
                 "This change requires additional permissions.",
             ));
         }
-        if !self.connected() {
+        if !connected {
             return Err(ApiError::new(
                 ErrorCode::Unavailable,
                 "Reconnect before saving changes.",
@@ -120,7 +121,8 @@ impl Cms {
 
     pub(super) async fn dry_run(self, name: &str, input: Value) -> Result<Impact, ApiError> {
         self.result(
-            self.writer(name)?
+            self.writer(name)
+                .await?
                 .dry_run(&format!("kraken.{name}"), &input)
                 .await,
         )
@@ -128,7 +130,8 @@ impl Cms {
 
     pub(super) async fn plan(self, name: &str, input: Value) -> Result<Plan, ApiError> {
         self.result(
-            self.writer(name)?
+            self.writer(name)
+                .await?
                 .plan(&format!("kraken.{name}"), &input)
                 .await,
         )
@@ -141,7 +144,7 @@ impl Cms {
         input: Value,
         plan: &Plan,
     ) -> Result<Value, ApiError> {
-        let client = self.writer(name)?.confirm(&plan.digest);
+        let client = self.writer(name).await?.confirm(&plan.digest);
         self.result(
             client
                 .apply(&format!("kraken.{name}"), &input, plan.plan_id, None)
@@ -165,7 +168,7 @@ impl Cms {
                 "Review and confirm this plan before applying it.",
             ));
         }
-        let client = self.writer(name)?;
+        let client = self.writer(name).await?;
         self.result(
             client
                 .apply(&format!("kraken.{name}"), &input, plan.plan_id, None)

@@ -1,10 +1,50 @@
-use std::{io::Write, os::unix::fs::symlink};
+use std::{io::Write, os::unix::fs::symlink, thread, time::Duration};
 
 use super::super::{private_directory, private_file};
 use super::*;
 use crate::backup::{RecoveryKey, Repository, Retention};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+// Model a fork just before the owner closes its file. The child keeps the
+// same open file description until exec closes the inherited handle.
+fn during_exec<T>(
+    owner: File,
+    operation: impl FnOnce() -> Result<T, BackupError>,
+) -> Result<T, BackupError> {
+    let inherited = owner.try_clone()?;
+    drop(owner);
+    thread::scope(|scope| {
+        scope.spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            drop(inherited);
+        });
+        operation()
+    })
+}
+
+#[test]
+fn repository_work_waits_for_inherited_handles_and_excludes_a_live_writer() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let repo = Repository::init(root.path(), &RecoveryKey::generate()?.recipient())?;
+    let writer = repo.lock()?;
+    assert!(matches!(repo.catalogue(), Err(BackupError::Busy)));
+    assert!(matches!(repo.lock(), Err(BackupError::Busy)));
+    let reader = during_exec(writer, || repo.read_lock())?;
+    during_exec(reader, || repo.prune(&Retention::default(), None))?;
+    Ok(())
+}
+
+#[test]
+fn restore_waits_for_an_inherited_target_handle() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let target = root.path().join("restore");
+    fs::create_dir(&target)?;
+    let owner = File::open(&target)?;
+    exclusive(&owner)?;
+    during_exec(owner, || install(&target, |_| Ok(())))?;
+    Ok(())
+}
 
 #[test]
 fn recovery_readers_share_the_repository_and_exclude_pruning() -> TestResult {

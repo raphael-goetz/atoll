@@ -171,17 +171,18 @@ pub(super) struct Marks {
     jump: Signal<Option<String>>,
 }
 
-pub(super) fn use_marks(edit: Signal<Edit>, template: Option<Template>) -> Marks {
+pub(super) fn use_marks(edit: Option<Signal<Edit>>, template: Option<Template>) -> Marks {
     let actions = use_context::<Actions>();
     let left = use_signal(BTreeSet::new);
     let jump = use_signal(|| None);
-    let wrong = use_memo(move || {
+    let wrong = use_memo(use_reactive((&edit, &template), move |(edit, template)| {
+        let Some(edit) = edit else { return vec![] };
         let edit = edit.read();
         match &template {
             Some(template) if edit.form != edit.base.form() => edit.form.wrong(template),
             _ => vec![],
         }
-    });
+    }));
     Marks {
         wrong,
         refused: actions.problems,

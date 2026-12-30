@@ -179,7 +179,7 @@ pub(super) fn DirectoryView() -> Element {
         .any(|op| op.name == "network.create");
     rsx! {
         match &*list {
-            Directory::Loading => rsx! { p { role: "status", "Loading networks…" } Skeleton {} },
+            Directory::Loading => rsx! { p { class: "ui-loading", role: "status", "Loading networks…" } Skeleton {} },
             Directory::Empty => rsx! {
                 EmptyState { title: "No networks yet", kind: EmptyKind::FirstUse, compact: true, illustration: true,
                     guidance: if can_create { "Create a network to get started." } else { "Ask your operator to create a network or grant access." },

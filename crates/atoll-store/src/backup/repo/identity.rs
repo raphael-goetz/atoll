@@ -2,13 +2,16 @@
 //! directory and the repository marker before using the pinned handles.
 
 use std::{
-    fs::{self, File},
+    fs::File,
     io::ErrorKind,
     path::Path,
     sync::{Arc, OnceLock},
 };
 
-use super::{BackupError, CONFIG, Config, FORMAT, Recipient, Repository, directory};
+use super::{
+    BackupError, CONFIG, Config, FORMAT, Recipient, Repository,
+    directory::{self, Lease},
+};
 
 // Generation encoding stays unchanged. Readers that ignore the erasure
 // inventory must refuse the repository before choosing any generation.
@@ -39,17 +42,14 @@ fn valid(id: &str) -> bool {
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
-fn lease(file: &File, shared: bool) -> Result<(), BackupError> {
-    let result = if shared {
-        file.try_lock_shared()
-    } else {
-        file.try_lock()
-    };
-    match result {
-        Ok(()) => Ok(()),
-        Err(fs::TryLockError::WouldBlock) => Err(BackupError::Busy),
-        Err(fs::TryLockError::Error(error)) => Err(error.into()),
+fn lease(root: &Path, mode: Lease, create: bool) -> Result<File, BackupError> {
+    let folder = directory::open_dir(root, create)?;
+    mode.acquire(&folder, BackupError::Busy)?;
+    // The mount may have changed while we waited on the old directory.
+    if mode != Lease::Probe && !directory::same(&folder, &directory::open_dir(root, false)?)? {
+        return Err(BackupError::RepositoryMismatch);
     }
+    Ok(folder)
 }
 
 fn save(folder: &File, config: &Config) -> Result<(), BackupError> {
@@ -98,8 +98,7 @@ impl Repository {
         recipient: &Recipient,
         expected: Option<&str>,
     ) -> Result<Self, BackupError> {
-        let folder = directory::open_dir(root, true)?;
-        lease(&folder, false)?;
+        let folder = lease(root, Lease::Exclusive, true)?;
         let marker = match config(&folder) {
             Ok(marker) => {
                 if marker.recipient.parse::<Recipient>()? != *recipient {
@@ -201,7 +200,7 @@ impl Repository {
         if !valid(id) {
             return Err(BackupError::RepositoryMismatch);
         }
-        let _lock = self.acquire(false, Some(id))?;
+        let _lock = self.acquire(Lease::Exclusive, Some(id))?;
         self.check(&self.recipient, Some(id))
     }
 
@@ -237,16 +236,19 @@ impl Repository {
     /// Recheck the mounted repository and hold a shared lease until the
     /// caller finishes recording a successful result.
     pub fn read_lock(&self) -> Result<File, BackupError> {
-        self.acquire(true, None)
+        self.acquire(Lease::Shared, None)
+    }
+
+    pub(super) fn try_read_lock(&self) -> Result<File, BackupError> {
+        self.acquire(Lease::Probe, None)
     }
 
     pub(in crate::backup) fn lock(&self) -> Result<File, BackupError> {
-        self.acquire(false, None)
+        self.acquire(Lease::Exclusive, None)
     }
 
-    fn acquire(&self, shared: bool, assign: Option<&str>) -> Result<File, BackupError> {
-        let folder = directory::open_dir(&self.root, false)?;
-        lease(&folder, shared)?;
+    fn acquire(&self, mode: Lease, assign: Option<&str>) -> Result<File, BackupError> {
+        let folder = lease(&self.root, mode, false)?;
         if !directory::same(&folder, &self.folder)? {
             return Err(BackupError::RepositoryMismatch);
         }
@@ -257,7 +259,7 @@ impl Repository {
         {
             return Err(BackupError::RepositoryMismatch);
         }
-        if !shared && marker.id.is_none() {
+        if mode == Lease::Exclusive && marker.id.is_none() {
             let id = match assign {
                 Some(id) => id.to_owned(),
                 None => Self::new_id()?,
@@ -271,7 +273,7 @@ impl Repository {
         }
         self.objects()?;
         self.manifests()?;
-        if !shared && marker.upgrading_shards {
+        if mode == Lease::Exclusive && marker.upgrading_shards {
             self.claim_legacy_shards()?;
             marker.upgrading_shards = false;
             save(&folder, &marker)?;

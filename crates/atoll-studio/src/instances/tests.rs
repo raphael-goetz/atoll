@@ -128,15 +128,15 @@ fn losing_network_access_clears_stale_group_diagnostics() {
     use super::groups::directory_state;
     use atoll_types::{ApiError, ErrorCode};
 
-    for code in [ErrorCode::Forbidden, ErrorCode::Unauthorized] {
+    for code in [
+        ErrorCode::Forbidden,
+        ErrorCode::Unauthorized,
+        ErrorCode::NotFound,
+    ] {
         let mut rows = crate::live::Kept::default();
         rows.update(Ok(vec![row()]));
         let at = rows.last_success;
-        for error in [
-            ErrorCode::Unavailable,
-            ErrorCode::RateLimited,
-            ErrorCode::NotFound,
-        ] {
+        for error in [ErrorCode::Unavailable, ErrorCode::RateLimited] {
             rows.update(Err(ApiError::new(error, "Offline")));
             assert_eq!(rows.stale_since(), at);
             let html = render(

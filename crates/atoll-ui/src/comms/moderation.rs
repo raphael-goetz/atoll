@@ -47,7 +47,7 @@ pub fn ReportCard(
                 p { "{reason}" }
                 match evidence {
                     ReadState::Loading => rsx! {
-                        p { role: "status", "Loading evidence…" }
+                        p { class: "ui-loading", role: "status", "Loading evidence…" }
                         div { aria_busy: "true", Skeleton {} }
                     },
                     ReadState::Failed { message } => rsx! { p { role: "alert", "{message}" } },

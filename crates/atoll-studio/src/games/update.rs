@@ -285,15 +285,14 @@ pub(super) struct Dialog {
     pub open: Callback<(Goal, (u32, u32))>,
 }
 
-pub(super) fn use_dialog(template: Option<Template>, edit: Signal<Edit>) -> Dialog {
+pub(super) fn use_dialog(template: Option<Template>, edit: Option<Signal<Edit>>) -> Dialog {
     let session = use_context::<Session>();
     let actions = use_context::<Actions>();
     let mut proposal = use_signal(|| None);
     let mut checking = use_signal(|| false);
-    let template = use_signal(|| template);
     let installation = use_hook(crate::origin_client);
     let open = use_callback(move |(goal, players): (Goal, (u32, u32))| {
-        let Some(template) = template.peek().clone() else {
+        let (Some(template), Some(edit)) = (template.clone(), edit) else {
             return;
         };
         if *checking.peek() || proposal.peek().is_some() || actions.busy() {

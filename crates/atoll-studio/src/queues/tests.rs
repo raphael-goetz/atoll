@@ -184,16 +184,16 @@ fn a_waiting_player_has_a_game_only_when_there_is_one_answer() {
 
 #[test]
 fn stale_data_survives_temporary_errors_but_never_loss_of_access() {
-    for loss in [ErrorCode::Unauthorized, ErrorCode::Forbidden] {
+    for loss in [
+        ErrorCode::Unauthorized,
+        ErrorCode::Forbidden,
+        ErrorCode::NotFound,
+    ] {
         let mut feed = live::Kept::default();
         let group = GroupId::generate();
         feed.update(Ok(sample(group, InstanceId::generate())));
         let at = feed.last_success;
-        for error in [
-            ErrorCode::RateLimited,
-            ErrorCode::Unavailable,
-            ErrorCode::NotFound,
-        ] {
+        for error in [ErrorCode::RateLimited, ErrorCode::Unavailable] {
             feed.update(Err(ApiError::new(error, "Offline")));
             assert_eq!(feed.stale_since(), at);
             assert!(

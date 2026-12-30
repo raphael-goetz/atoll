@@ -67,7 +67,7 @@ fn replace(mut bindings: Value, slot: &str, file: Value) -> Value {
 fn Textures(form: Form, options: Vec<Choice>, loaded: bool) -> Element {
     let mut selected = use_signal(String::new);
     if !loaded {
-        return rsx! { p { role:"status","Loading pictures…" } };
+        return rsx! { p { class: "ui-loading", role:"status","Loading pictures…" } };
     }
     let Some(slot) = options
         .iter()

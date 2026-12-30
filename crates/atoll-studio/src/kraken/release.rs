@@ -136,7 +136,7 @@ pub(super) fn EffectiveSettings(environment: String) -> Element {
                     p { role: "alert", class: "ui-field-error", "{error.message}" }
                     Button { label: "Retry settings", on_press: move |_| result.restart() }
                 },
-                _ => rsx! { p { role: "status", "Loading settings…" } },
+                _ => rsx! { p { class: "ui-loading", role: "status", "Loading settings…" } },
             }
         }
     }
@@ -238,13 +238,13 @@ impl Schedule {
 pub(super) fn DestinationPicker(versions: bool) -> Element {
     let cms = use_context::<Cms>();
     rsx! {
-        if cms.envs.len() > 1 {
+        if cms.envs.read().len() > 1 {
             Select { id: "kraken-destination", label: if versions { "Published in" } else { "Changes for" },
                 value: cms.environment(),
-                options: cms.envs.iter().map(|&name| Choice::new(name, environment_label(name))).collect(),
+                options:cms.places(),
                 on_select: move |name: String| {
                     let view = if versions { View::Release { draft:String::new() } } else { View::Review { draft:String::new() } };
-                    if name != cms.env { cms.go_in(name, view); }
+                    if name != cms.environment() { cms.go_in(name, view); }
                 }
             }
         }
@@ -327,7 +327,7 @@ fn Versions() -> Element {
                 p { class:"ui-field-error", role:"alert", "{error.message}" }
                 Button { label:"Try again", on_press:move |_|request.restart() }
             } else {
-                p { role:"status", "Loading versions…" }
+                atoll_ui::page::Waiting { what: "versions" }
             }
         }
     }
@@ -348,9 +348,9 @@ async fn gate(cms: Cms, env: &Environment) -> Result<Gate, ApiError> {
 }
 
 async fn version_board(cms: Cms) -> Result<(Environment, Vec<Deployment>), ApiError> {
-    let env = Environment::load(cms, cms.env).await?;
+    let env = Environment::load(cms, &cms.environment()).await?;
     let history: Vec<Deployment> = cms
-        .pages("release.history", json!({"environment":cms.env}))
+        .pages("release.history", json!({"environment":cms.environment()}))
         .await?
         .into_iter()
         .map(decode)
@@ -406,7 +406,7 @@ fn DeliveryOptions(env: Environment, on_change: EventHandler<String>) -> Element
             p { role: "alert", class: "ui-field-error", "{error.message}" }
             Button { label: "Retry delivery settings", on_press: move |_| result.restart() }
         },
-        None => rsx! { p { role: "status", "Checking delivery settings…" } },
+        None => rsx! { p { class: "ui-loading", role: "status", "Checking delivery settings…" } },
     }
 }
 
@@ -422,7 +422,7 @@ pub(super) fn Publication(
     let serial = use_signal(|| 0u64);
     use_context_provider(|| confirm::Sequence(serial));
     let mut result = use_resource(move || async move {
-        let env = Environment::load(cms, cms.env).await?;
+        let env = Environment::load(cms, &cms.environment()).await?;
         let current = gate(cms, &env).await?;
         // Consume this click once. Retrying, rechecking or closing the dialog
         // must never reopen it without another explicit action.
@@ -438,7 +438,9 @@ pub(super) fn Publication(
                 Button { label: "Retry publication", on_press: move |_| result.restart() }
             };
         }
-        None => return rsx! { p { role: "status", "Checking who will receive this version…" } },
+        None => {
+            return rsx! { p { class: "ui-loading", role: "status", "Checking who will receive this version…" } };
+        }
     };
     let reserved = !current.halted && current.candidate.as_ref().is_some_and(|c| c != &candidate);
     let open = *requested && current.plan.is_none() && !current.halted && !current.lost(&draft);
@@ -447,7 +449,7 @@ pub(super) fn Publication(
         candidate: candidate.clone(),
         gate: current.clone(),
     };
-    let destination = environment_label(cms.env);
+    let destination = environment_label(&cms.env.read());
     rsx! {
         if current.plan.is_some() {
             GateDetails { env: env.clone(), gate: current.clone(), on_change: move |_| on_reload.call(()) }
@@ -478,14 +480,14 @@ pub(super) fn Published(receipt: Value) -> Element {
     let mut result = use_resource(move || {
         let selected = selected.clone();
         async move {
-            let env = Environment::load(cms, cms.env).await?;
+            let env = Environment::load(cms, &cms.environment()).await?;
             let raw = cms
                 .read("release.get", json!({"release_id":selected["release_id"]}))
                 .await?;
             if raw["release"] != selected["release_id"]
                 || raw["digest"] != selected["digest"]
                 || raw["generation"] != selected["generation"]
-                || raw["environment"] != cms.env
+                || raw["environment"] != cms.environment()
             {
                 return Err(ApiError::new(
                     ErrorCode::Conflict,
@@ -498,7 +500,7 @@ pub(super) fn Published(receipt: Value) -> Element {
     });
     rsx! {
         section { class: "k-stack",
-            h2 { role: "status", "Published version " {receipt["generation"].to_string()} " to " {environment_label(cms.env)} }
+            h2 { role: "status", "Published version " {receipt["generation"].to_string()} " to " {environment_label(&cms.env.read())} }
             Consumers { environment: cms.environment() }
             match result.read().as_ref() {
                 Some(Ok((env, manifest))) => rsx! {
@@ -511,7 +513,7 @@ pub(super) fn Published(receipt: Value) -> Element {
                     p { class: "ui-field-error", role: "alert", "{error.message}" }
                     Button { label: "Retry version details", on_press: move |_| result.restart() }
                 },
-                None => rsx! { p { role: "status", "Loading version details…" } },
+                None => rsx! { p { class: "ui-loading", role: "status", "Loading version details…" } },
             }
             Link { to: View::Release { draft: String::new() }.route(Some(cms.network), cms.env), "See all versions" }
         }

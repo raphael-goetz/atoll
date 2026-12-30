@@ -66,6 +66,7 @@ impl Thread {
 }
 
 pub(super) async fn refresh(
+    memory: crate::live::memory::Memory,
     client: &Client,
     access: &Access,
     mut facts: Signal<Facts>,
@@ -107,6 +108,7 @@ pub(super) async fn refresh(
             }
             Err(error) if error.code == ErrorCode::Unauthorized => return Err(error),
             Err(error) if error.code == ErrorCode::Forbidden => {
+                memory.refused("support.get");
                 facts.write().previews.clear();
                 record(facts, "player messages", true);
                 return Ok(());
@@ -159,6 +161,9 @@ pub(super) async fn refresh(
                 preview.name.clone_from(&name);
             }
         }
+    }
+    if complete {
+        memory.restored("support.get");
     }
     record(facts, "player messages", complete);
     Ok(())

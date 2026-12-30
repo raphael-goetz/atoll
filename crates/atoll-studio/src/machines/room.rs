@@ -37,17 +37,18 @@ struct Template {
     revisions: BTreeMap<u64, Manifest>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Manifest {
     resources: Profile,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Profile {
     startup: Resources,
     steady: Resources,
 }
 
+#[derive(Clone)]
 struct Survey {
     directory: Directory,
     latest: BTreeMap<NodeId, Timestamp>,
@@ -168,6 +169,7 @@ impl Space {
     }
 }
 
+#[derive(Clone)]
 struct Inventory {
     survey: Survey,
     usage: BTreeMap<NodeId, Usage>,
@@ -355,8 +357,14 @@ fn MachineLines(
     on_machine: EventHandler<()>,
 ) -> Element {
     let session = use_context::<Session>();
-    let (survey, mut refresh) =
-        use_poll(15_000, move |client| survey(client, network, sizes, health));
+    let (survey, mut refresh, _) = crate::instances::polling::use_list(
+        session.query(
+            "node.list",
+            json!({"network_id":network,"sizes":sizes,"health":health}),
+        ),
+        15_000,
+        async move |client, _: &mut ()| survey(client, network, sizes, health).await,
+    );
     let survey = survey.read();
     let now = Timestamp::now();
     let edit_limits =
@@ -398,7 +406,12 @@ fn MachineLines(
                 (_,Some(error)) => rsx! {
                     Trouble { title:"Couldn’t load the machines", body:failure(error),on_retry:move |_|refresh.restart() }
                 },
-                _ => rsx! { Waiting { what:"machine readings" } }
+                _ => rsx! {
+                    div { class:"machine-line",role:"status",
+                        span { class:"ui-sr-only","Loading machine readings" }
+                        atoll_ui::Skeleton {}
+                    }
+                }
             }
         }
     }

@@ -1,5 +1,15 @@
 use super::*;
 
+#[test]
+fn loading_is_announced_immediately_and_only_slow_reads_become_visible() {
+    let markup = dioxus::ssr::render_element(rsx! { Waiting { what: "maps" } });
+    assert!(markup.contains("role=\"status\"") && markup.contains("Loading maps"));
+    let css = crate::stylesheet();
+    assert!(css.contains(".ui-skeleton,.ui-spinner,.ui-loading,.ui-page-wait"));
+    assert!(css.contains("animation:ui-show-loading 100ms ease-out 300ms backwards"));
+    assert!(css.contains("animation:ui-show-loading 0s 300ms backwards !important"));
+}
+
 fn render(view: fn() -> Element) -> String {
     let mut dom = VirtualDom::new(view);
     dom.rebuild_in_place();

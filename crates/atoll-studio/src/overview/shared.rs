@@ -50,7 +50,9 @@ impl Readings {
 pub(crate) fn HomeReadings(on_home: bool) -> Element {
     let session = use_context::<Session>();
     let access = use_memo(move || Access::new(&session.catalog.read()))();
-    let key = format!("{:?}/{access:?}", session.network);
+    // Leaving Home also cancels both outstanding private reads before
+    // either can fill the workspace with a late message or report.
+    let key = format!("{:?}/{access:?}/{on_home}", session.network);
     rsx! { for key in [key] { Reader { key: "{key}", access: access.clone(), on_home } } }
 }
 
@@ -65,8 +67,12 @@ fn Reader(access: Access, on_home: bool) -> Element {
         mut count,
     } = use_context();
     let installation = use_hook(crate::origin_client);
-    let mut home = use_signal(|| on_home);
-    let mut fresh = use_signal(|| true);
+    use_drop(move || {
+        if on_home && let Ok(mut data) = facts.try_write() {
+            data.leave_home();
+        }
+    });
+    let mut fresh = use_signal(|| !facts.peek().counted);
     let reads = access.clone();
     let origin = installation.clone();
     let mut refresh = use_future(move || {
@@ -81,12 +87,14 @@ fn Reader(access: Access, on_home: bool) -> Element {
                     .filter(|&id| steps::eligible(id, &access, Timestamp::now()));
                 setup.set(invited);
                 closed.set(invited.is_none());
+            } else if !on_home {
+                live::wait(data::ELSEWHERE_MS).await;
             }
             for pass in
                 std::iter::once(data::Pass::Initial).chain(data::BACKGROUND.into_iter().cycle())
             {
                 live::wait_until_visible().await;
-                let whole = *home.peek();
+                let whole = on_home;
                 let detail = data::Depth {
                     whole,
                     steps: whole && !*closed.peek(),
@@ -107,15 +115,6 @@ fn Reader(access: Access, on_home: bool) -> Element {
             }
         }
     });
-    // Home starts again with every reading. Leaving it only slows them down.
-    use_effect(use_reactive((&on_home,), move |(now,)| {
-        if *home.peek() != now {
-            home.set(now);
-            if now {
-                refresh.restart();
-            }
-        }
-    }));
     let mut seen = use_signal(|| *attempt.peek());
     use_effect(move || {
         let now = attempt();
@@ -137,7 +136,7 @@ fn Reader(access: Access, on_home: bool) -> Element {
                 return;
             }
             let detail = data::Depth {
-                whole: *home.peek(),
+                whole: on_home,
                 steps: false,
             };
             let _ = data::refresh(session, None, &access, facts, detail, data::Pass::Inbox).await;
@@ -156,6 +155,11 @@ fn Reader(access: Access, on_home: bool) -> Element {
             )
             .needs
             .len()
+                + if on_home {
+                    0
+                } else {
+                    facts.waiting_count.unwrap_or_default() + facts.report_count.unwrap_or_default()
+                }
         })
     };
     use_effect(use_reactive((&current,), move |(current,)| {

@@ -178,9 +178,10 @@ fn Thumbnail(
     let loaded = state.unwrap_or(own);
     rsx! {
         div { class:"map-thumb",
-            MapPicture {map,revision,overhead:!isometric,state:loaded,generation,
+            MapPicture {map,revision,overhead:!isometric,state:loaded,generation,explain:true,
                 fallback:rsx! {
-                    span { class:"ui-row ui-caption", role:"status", Icon { glyph:Glyph::Map,size:24 } {loaded().message()} }
+                    span { class:if loaded()==Picture::Working {"ui-row ui-caption ui-loading"} else {"ui-row ui-caption"},
+                        role:"status", Icon { glyph:Glyph::Map,size:24 } {loaded().message()} }
                 }
             }
         }

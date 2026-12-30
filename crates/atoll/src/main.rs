@@ -326,7 +326,10 @@ async fn execute(
         return backup::keygen(args);
     }
     if let Some(args) = matches.subcommand_matches("restore") {
-        return backup::restore(args);
+        let args = args.clone();
+        return tokio::task::spawn_blocking(move || backup::restore(&args))
+            .await
+            .map_err(|_| ApiError::new(ErrorCode::Internal, "Restore worker stopped"))?;
     }
     if let Some(args) = matches
         .subcommand_matches("map")

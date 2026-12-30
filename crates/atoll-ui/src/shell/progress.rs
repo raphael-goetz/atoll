@@ -92,7 +92,7 @@ pub fn Timeline(
     rsx! {
         section { class: "ui-timeline", aria_label: label, "data-stacked": "{stacked}",
             if let ReadState::Loading = &events {
-                p { role: "status", "Loading events…" }
+                p { class: "ui-loading", role: "status", "Loading events…" }
                 div { aria_busy: "true", crate::Skeleton {} }
             } else if let ReadState::Failed { message } = &events {
                 div { class: "ui-row",

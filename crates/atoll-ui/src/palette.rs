@@ -26,7 +26,7 @@ pub enum CommandIntent {
 }
 
 /// One permitted result. Use stable IDs without whitespace and put recent
-/// destinations first. Filtering is synchronous, with no outstanding requests.
+/// destinations first. The palette filters the supplied choices synchronously.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Command {
     /// Local ID used in active-descendant references.
@@ -134,12 +134,17 @@ pub fn CommandPalette(
     on_select: EventHandler<CommandIntent>,
     on_dismiss: EventHandler<()>,
     #[props(default)] initial_query: String,
+    /// Share the text with the owner when it can search beyond the local choices.
+    query: Option<Signal<String>>,
+    /// Progress or limits for additional results. Local choices stay available.
+    search_status: Option<String>,
     #[props(default)] pending: bool,
     error: Option<String>,
     fallback: Option<Callback<String, Option<Command>>>,
     #[props(default)] studio: bool,
 ) -> Element {
-    let mut query = use_signal(|| initial_query);
+    let local = use_signal(|| initial_query);
+    let mut query = query.unwrap_or(local);
     let mut highlighted = use_signal(|| None::<String>);
     let needle = query.read().trim().to_lowercase();
     let loading = pending && error.is_none();
@@ -235,12 +240,13 @@ pub fn CommandPalette(
                     }
                 }
             }
-            div { class: "ui-row",
+            div { class: "ui-row", "data-search-status": search_status.is_some().then_some("true"),
                 if let Some(message) = &error {
                     span { id: "{id}-notice", role: "alert", "{message}" }
                 } else {
                     span { role: "status", id: loading.then(|| format!("{id}-notice")),
                         if loading { "Loading commands" }
+                        else if let Some(message) = &search_status { "{message}" }
                         else if count == 0 { "No commands found" }
                         else if count == 1 { "1 command" }
                         else { "{count} commands" }
@@ -309,7 +315,7 @@ pub(crate) const CSS: &str = r#"
 .ui-studio .ui-palette .ui-panel-title { position:absolute; inset:0 0 auto; padding:0 var(--space-4);
   min-block-size:3.75rem; border:0; pointer-events:none; justify-content:space-between }
 .ui-studio .ui-palette .ui-panel-title button { pointer-events:auto }
-.ui-studio .ui-palette h2,.ui-studio .ui-palette footer,.ui-studio .ui-palette:has([role=option]) > .ui-row {
+.ui-studio .ui-palette h2,.ui-studio .ui-palette footer,.ui-studio .ui-palette:has([role=option]) > .ui-row:not([data-search-status]) {
   position:absolute; inline-size:1px; block-size:1px; padding:0; overflow:hidden; clip-path:inset(50%) }
 .ui-studio .ui-palette input { min-block-size:3.75rem; padding-inline:3.375rem; border:0;
   border-block-end:1px solid var(--border); background:transparent; font:400 1.25rem/1.4 var(--font-body) }
@@ -436,6 +442,23 @@ mod tests {
         assert!(
             html.find("jump-option-audit").unwrap() < html.find("jump-option-archive").unwrap()
         );
+    }
+
+    #[test]
+    fn a_partial_search_keeps_local_choices_and_never_reports_a_false_miss() {
+        let html = render(|| {
+            let query = use_signal(|| "Logs".to_owned());
+            rsx! {
+                CommandPalette { id: "partial", commands: commands(), query,
+                    search_status: "More matches are available.", on_select: |_| {}, on_dismiss: |_| {} }
+                CommandPalette { id: "checking", commands: vec![], query,
+                    search_status: "Checking for matches…", on_select: |_| {}, on_dismiss: |_| {} }
+            }
+        });
+        assert!(html.contains("partial-option-logs"));
+        assert!(html.contains("More matches are available."));
+        assert!(html.contains("Checking for matches…"));
+        assert!(!html.contains("No commands found"));
     }
 
     #[test]

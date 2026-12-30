@@ -11,7 +11,9 @@ pub(crate) const CSS: &str = r#"
 .ui-page-link:hover { text-decoration:underline }
 .ui-page-tabs { gap:0 var(--space-6); border-block-end:1px solid var(--border); margin-block-end:var(--space-6) }
 .ui-page-tabs .ui-page-link { color:var(--muted); gap:var(--space-2); padding-block:var(--space-2); border-block-end:3px solid transparent }
-.ui-page-tabs [aria-current] { color:var(--text); border-color:var(--series-1) }
+.ui-page-tabs .ui-page-link { transition:none }
+.ui-page-tabs .ui-page-link:is([aria-current],:active) { color:var(--text); border-color:var(--series-1) }
+.ui-page-tabs:has(:active) [aria-current]:not(:active) { color:var(--muted); border-color:transparent }
 .ui-wait-count { display:inline-block; padding-inline:.375rem; font:600 .8125rem/1.4 var(--font-body);
   font-variant-numeric:tabular-nums; background:var(--tag-yellow); color:var(--on-tag-yellow) }
 .ui-state-text { display:inline-flex; align-items:baseline; gap:.5625rem; --square:var(--edge) }
