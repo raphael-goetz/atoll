@@ -1,6 +1,9 @@
-//! Local authoring check. Reading the caller's folder is not a host operation.
+//! Offline author checks and management of parts on a running host.
 
 mod catalogue;
+mod manage;
+
+pub(super) use manage::{manage, review};
 
 use std::{
     collections::BTreeSet,
@@ -16,8 +19,9 @@ use serde_json::{Value, json};
 
 pub(super) fn command() -> Command {
     Command::new("part")
-        .about("Work with parts on this machine")
+        .about("Check a part offline or manage parts on a network")
         .subcommand_required(true)
+        .subcommands(manage::commands())
         .subcommand(Command::new("catalogue").about("Print this build's public names and schemas"))
         .subcommand(
             Command::new("check")
@@ -119,8 +123,11 @@ fn support(checked: &Checked) -> Value {
     const FACTS: &str = "Evaluate facts from permitted records";
     const ALARMS: &str = "Schedule and cancel named alarms";
     const MATCH_STEPS: &str = "Run reusable steps in a match";
-    let mut available = BTreeSet::from(["Check the folder and verify file digests"]);
-    let mut pending = BTreeSet::from(["Install, update and remove parts"]);
+    let mut available = BTreeSet::from([
+        "Check the folder and verify file digests",
+        "Install, update and remove parts",
+    ]);
+    let mut pending = BTreeSet::new();
     let mut records = None;
     for (_, item) in &checked.manifest.provide {
         if let Kind::Service { functions, .. } | Kind::Game { functions, .. } = &item.kind {

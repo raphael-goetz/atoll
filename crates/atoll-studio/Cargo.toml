@@ -12,6 +12,7 @@ atoll-client.workspace = true
 atoll-content.workspace = true
 atoll-mapview.workspace = true
 atoll-model.workspace = true
+atoll-part.workspace = true
 base64.workspace = true
 blake3.workspace = true
 png.workspace = true

@@ -21,7 +21,13 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::{changes, reports, support};
-use crate::{control, instances::read, kraken, live::Kept, workspace::Session};
+use crate::{
+    control,
+    instances::read,
+    kraken,
+    live::{Kept, memory::Memory},
+    workspace::Session,
+};
 
 #[derive(Default)]
 pub(super) struct Facts {
@@ -36,6 +42,9 @@ pub(super) struct Facts {
     pub previews: BTreeMap<TicketId, support::Preview>,
     pub reports: Option<Vec<CaseRow>>,
     pub report_details: reports::Summaries,
+    // The navigation badge needs two numbers away from Home, never rows.
+    pub waiting_count: Option<usize>,
+    pub report_count: Option<usize>,
     pub reviews: Option<Vec<Proposal>>,
     pub maps: Option<Vec<Map>>,
     pub backup: Option<Backup>,
@@ -56,6 +65,13 @@ pub(super) struct Facts {
 }
 
 impl Facts {
+    pub(super) fn leave_home(&mut self) {
+        self.waiting_count = self.support.take().map(|rows| rows.len());
+        self.report_count = self.reports.take().map(|rows| rows.len());
+        self.previews.clear();
+        self.report_details.clear();
+    }
+
     pub(super) fn stale_since(&self) -> Option<Timestamp> {
         self.failures
             .iter()
@@ -371,14 +387,16 @@ impl Access {
 /// A task owns its request. Cancelling the round drops all in-flight futures.
 /// Never hold a signal borrow across an await, including a paged read.
 struct Batch<'a> {
+    memory: Memory,
     facts: Signal<Facts>,
     access: &'a Access,
     jobs: Vec<LocalBoxFuture<'a, Result<(), ApiError>>>,
 }
 
 impl<'a> Batch<'a> {
-    fn new(facts: Signal<Facts>, access: &'a Access) -> Self {
+    fn new(memory: Memory, facts: Signal<Facts>, access: &'a Access) -> Self {
         Self {
+            memory,
             facts,
             access,
             jobs: vec![],
@@ -394,8 +412,10 @@ impl<'a> Batch<'a> {
     ) {
         if self.access.reads.contains(op) {
             let mut facts = self.facts;
+            let memory = self.memory;
             self.jobs.push(Box::pin(async move {
                 let result = request.await;
+                memory.access(label, &result);
                 facts.write().apply(label, field, result)
             }));
         }
@@ -536,6 +556,7 @@ impl Pass {
 }
 
 async fn network_reads(
+    memory: Memory,
     client: &Client,
     network: NetworkId,
     access: &Access,
@@ -546,7 +567,7 @@ async fn network_reads(
     let scope = json!({"network_id":network});
     let empty = json!({});
     let directory = json!({"limit":100});
-    let mut batch = Batch::new(facts, access);
+    let mut batch = Batch::new(memory, facts, access);
     if pass.activity() {
         batch.add(
             "instance.list",
@@ -578,22 +599,29 @@ async fn network_reads(
         }
     }
     if pass.inbox() {
-        batch.add(
+        let tickets = control::list::<Ticket>(
+            client,
             "support.list",
-            "support",
-            control::list(
-                client,
+            json!({"show":"waiting_for_staff","limit":200}),
+        );
+        let reports = control::list::<CaseRow>(client, "insights.cases", empty.clone());
+        if whole {
+            batch.add("support.list", "support", tickets, |s| &mut s.support);
+            batch.add("insights.cases", "reports", reports, |s| &mut s.reports);
+        } else {
+            batch.add(
                 "support.list",
-                json!({"show":"waiting_for_staff","limit":200}),
-            ),
-            |s| &mut s.support,
-        );
-        batch.add(
-            "insights.cases",
-            "reports",
-            control::list(client, "insights.cases", empty.clone()),
-            |s| &mut s.reports,
-        );
+                "support",
+                async move { tickets.await.map(|rows| rows.len()) },
+                |s| &mut s.waiting_count,
+            );
+            batch.add(
+                "insights.cases",
+                "reports",
+                async move { reports.await.map(|rows| rows.len()) },
+                |s| &mut s.report_count,
+            );
+        }
     }
     if pass.places() {
         batch.add(
@@ -654,7 +682,7 @@ async fn network_reads(
         data.directory = None;
         data.failures.remove("online players");
     } else if access.reads.contains("insights.activity") {
-        let mut names = Batch::new(facts, access);
+        let mut names = Batch::new(memory, facts, access);
         names.add(
             "player.directory",
             "online players",
@@ -663,13 +691,13 @@ async fn network_reads(
         );
         names.run(1).await?;
     }
-    support::refresh(client, access, facts).await?;
-    reports::refresh(client, access, facts).await
+    support::refresh(memory, client, access, facts).await?;
+    reports::refresh(memory, client, access, facts).await
 }
 
 async fn installation_reads(
     client: Option<Client>,
-    network: Option<NetworkId>,
+    session: Session,
     access: &Access,
     mut facts: Signal<Facts>,
     Depth {
@@ -677,6 +705,8 @@ async fn installation_reads(
         steps: setup,
     }: Depth,
 ) -> Result<(), ApiError> {
+    let network = session.network;
+    let memory = session.memory;
     if !access.installation() && network.is_none() {
         return Ok(());
     }
@@ -687,7 +717,9 @@ async fn installation_reads(
     };
     let global;
     let access = if network.is_some() {
-        match client.discover().await {
+        let answer = client.discover().await;
+        memory.access("installation access", &answer);
+        match answer {
             Ok(ops) => {
                 global = Access::new(&ops);
                 record(facts, "installation access", true);
@@ -730,7 +762,7 @@ async fn installation_reads(
         }
     }
     let empty = json!({});
-    let mut batch = Batch::new(facts, access);
+    let mut batch = Batch::new(memory, facts, access);
     let legacy = facts.peek().changes.as_ref().is_some_and(|c| c.legacy);
     if whole {
         batch.add(
@@ -832,7 +864,16 @@ pub(super) async fn refresh(
         let Some(network) = session.network else {
             return Ok(());
         };
-        network_reads(&client, network, access, facts, detail.whole, pass).await?;
+        network_reads(
+            session.memory,
+            &client,
+            network,
+            access,
+            facts,
+            detail.whole,
+            pass,
+        )
+        .await?;
         if pass.activity() && access.reads.contains("group.scaling.plan") {
             placement(&client, network, facts).await?;
         }
@@ -866,7 +907,7 @@ pub(super) async fn refresh(
     if pass.maintenance() {
         future::try_join(
             network,
-            installation_reads(installation, session.network, access, facts, detail),
+            installation_reads(installation, session, access, facts, detail),
         )
         .await?;
     } else {
@@ -937,7 +978,7 @@ mod tests {
                         reads: BTreeSet::from(["group.list".into(), "instance.list".into()]),
                         ..Default::default()
                     };
-                    let mut batch = Batch::new(facts, &access);
+                    let mut batch = Batch::new(Memory::new(), facts, &access);
                     batch.add("group.list", "servers", async { Ok(vec![]) }, |s| {
                         &mut s.groups
                     });

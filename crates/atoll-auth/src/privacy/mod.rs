@@ -254,6 +254,11 @@ fn erasure_impact(
     use crate::credentials::privacy::Class;
 
     let (removed, cancelled) = privacy::affected_jobs(tx, who.reference, who.account, current)?;
+    let installations = who
+        .account
+        .map(|id| accounts::privacy::installations(tx, id))
+        .transpose()?
+        .unwrap_or_default();
     let (account, sessions, tokens, drafts) = match who.account {
         Some(id) => (
             tx.get(accounts::ACCOUNTS, &id)?.map(|row| row.value),
@@ -269,6 +274,7 @@ fn erasure_impact(
         "delete_sessions": sessions.len(),
         "delete_delegated_credentials": tokens.len(),
         "discard_unfinished_drafts": drafts.len(),
+        "revoke_part_approvals": installations.len(),
         "delete_jobs": removed.len(),
         "cancel_other_jobs": cancelled.len(),
     });
@@ -279,6 +285,7 @@ fn erasure_impact(
         sessions,
         tokens,
         drafts,
+        installations,
         removed,
         cancelled
     ]);

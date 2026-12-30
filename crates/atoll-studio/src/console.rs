@@ -142,6 +142,7 @@ fn area_name(key: &str) -> &'static str {
         "node" => "Machines",
         "observe" => "Spectating",
         "pack" => "Resource packs",
+        "part" => "Parts",
         "plan" => "Change reviews",
         "player" => "Players",
         "privacy" => "Player data and retention",

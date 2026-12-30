@@ -90,7 +90,11 @@ async fn load(cms: Cms) -> Result<Vec<Source>, ApiError> {
         }
     }
     let changes = cms.pages("draft.list", scope).await?;
-    sources.extend(changes.iter().filter_map(|row| Source::draft(row, cms.env)));
+    sources.extend(
+        changes
+            .iter()
+            .filter_map(|row| Source::draft(row, &cms.env.read())),
+    );
     Ok(sources)
 }
 
@@ -118,7 +122,7 @@ pub(super) fn Packs() -> Element {
         PageHead { title: "Resource pack", back: back(cms),
             summary: selected.map(|source| rsx! {
                 span { "{source.label}"
-                    if cms.envs.len() > 1 { ", {environment_label(cms.env)}" }
+                    if cms.envs.read().len() > 1 { ", {environment_label(&cms.env.read())}" }
                     if target() == COMPATIBILITY { ", Java 1.21.4" }
                 }
             })
@@ -127,9 +131,9 @@ pub(super) fn Packs() -> Element {
         section { class: "k-packs", aria_label: "Resource pack",
             Details { label: "Build options", remember: "content.pack-options",
                 div { class: "k-pack-options",
-                    if cms.envs.len() > 1 {
-                        Select { id: "pack-environment", label: "Where", value: cms.env, disabled: busy(),
-                            options: cms.envs.iter().map(|&e| Choice::new(e, environment_label(e))).collect(),
+                    if cms.envs.read().len() > 1 {
+                        Select { id: "pack-environment", label: "Where", value: cms.environment(), disabled: busy(),
+                            options:cms.places(),
                             on_select: move |name| cms.go_in(name, View::Packs) }
                     }
                     if let (Some(rows), Some(source)) = (rows, selected) {
@@ -344,7 +348,7 @@ fn Build(
                     on_retry: move |_| report.restart() }
             },
             (Some(data),_) => rsx! {
-                Report { data: data.clone(), source: source.clone(), network: cms.network, environment: cms.env,
+                Report { data: data.clone(), source: source.clone(), network: cms.network, environment: cms.environment(),
                     actions: rsx! {
                         if let Some(action) = data.action(&source) {
                             if can(cms,action.operation()) {
@@ -370,7 +374,7 @@ fn Build(
                     let target = if target == JAVA { "Java 26.4.1" } else { "Java 1.21.4" };
                     Scope {
                         network: cms.network(),
-                        environment: environment_label(cms.env),
+                        environment: environment_label(&cms.env.read()),
                         target: format!("{}, {target}",source.label),
                     }
                 },

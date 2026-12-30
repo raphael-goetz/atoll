@@ -91,10 +91,27 @@ impl Scope<'_> {
 
     fn replacements(&self, dependencies: &[&Draft], errors: &mut Problems) {
         for (line, change) in &self.part.replace {
-            let target = self
-                .recipe(&change.recipe)
-                .and_then(|r| r.steps.iter().find(|s| s.id == change.step));
-            let original = target.and_then(|s| {
+            let Some(recipe) = self.recipe(&change.recipe) else {
+                errors.push(Problem::manifest(
+                    *line,
+                    format!(
+                        "Recipe {} is missing. Reset the choice for step {} before updating",
+                        change.recipe, change.step
+                    ),
+                ));
+                continue;
+            };
+            let Some(s) = recipe.steps.iter().find(|s| s.id == change.step) else {
+                errors.push(Problem::manifest(
+                    *line,
+                    format!(
+                        "Step {}.{} is missing. Reset its replacement before updating",
+                        change.recipe, change.step
+                    ),
+                ));
+                continue;
+            };
+            let original = {
                 // The original owner already authorized its step. Comparing
                 // the interface does not grant that action to the replacement.
                 self.step(&s.uses)
@@ -104,7 +121,7 @@ impl Scope<'_> {
                             .iter()
                             .find_map(|d| declared(&d.manifest, &d.documents, &s.uses))
                     })
-            });
+            };
             let substitute = self
                 .recipe(&change.with)
                 .and_then(|_| self.step(&change.with));

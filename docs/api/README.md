@@ -333,18 +333,56 @@ peer throttling returns 429. Supply socket connect info on the listener.
 Clients behind the same reverse proxy share its budget. Listeners without
 connect info share one budget across all peers.
 
+## Manage parts
+
+Select one network. With `parts.read`, call `part.list` with `{}` or
+`part.inspect` with `{"id":"trail.beacon_quests"}`. Changes need
+`parts.manage`. Stage files with the same credential and scope you will use
+to install them.
+
+- Upload a folder as `kind=part` using either route below. Rust clients can
+  use `atoll_part::encode_folder`. Send `ATOLL-PART-1` and a newline, then
+  repeat until the end of the body. Write two little-endian 32-bit unsigned
+  lengths (path bytes, file bytes), the relative UTF-8 path, then the file
+  bytes. Include `part.toml` at the root. Use regular files only, up to 32 MiB
+  total and 1,024 files and directories.
+- Or plan and apply `part.fetch` with `url` and `commit`. Use a public HTTPS
+  Git repository with smart HTTP v2, shallow fetches and a full lowercase
+  commit ID (40 or 64 hex digits). The host needs Git for this step. It
+  follows no redirects and allows up to 20 seconds and 34 MiB on the wire.
+  Staging returns an expiring `upload` and leaves the active set alone.
+
+Use `part.install` with `upload`, or `part.update` with `id` and `upload`.
+Install dependencies first. Inspect `impact.changes` for rights, additions,
+changes, removals and affected entries. Resolve any issues in `blocked`
+and plan again. The host checks the upload and active generation again on
+apply. It keeps earlier releases for readers that still use them.
+
+Use `part.disable` or `part.enable` with `id`. Removal requires
+`part.remove` with `id` and `data: "keep"` and a reviewer with
+`ops.production`. Removal never erases progress. To set a local recipe
+choice, call `part.replace` with `id`, `recipe`, `step` and `with` (the
+inner recipe ID). Omit `with` to restore the folder's choice.
+
+Each switch requires staff confirmation. An MCP client must keep its
+`approval_token` and wait for a person to confirm the exact plan with
+`plan.approve`. The confirming account sets the ceiling for the part's
+rights. A service that needs verified results requires a person with
+`players.read`. The agent gets no access to the player directory.
+
 ## Upload files and manage the asset library
 
 Files reach the host through one streaming route or through chunked
 [operations](../../crates/atoll-ops/src/uploads.rs). Both share one store,
 one set of limits and the same checks, so REST, the CLI and MCP behave alike.
-Uploads need `content.write` and a network scope for assets, or `maps.write`
-for worlds. Browser requests carry the session cookie, the `x-atoll-csrf`
+Uploads need `content.write` for assets, `parts.manage` for parts and
+`maps.write` for worlds. Select a network for assets and parts.
+Browser requests carry the session cookie, the `x-atoll-csrf`
 proof and the trusted `Origin`, like every other browser mutation.
 
 | Route or operation | Grant | Input and result |
 | --- | --- | --- |
-| `POST /v1/uploads?kind=asset\|world&name=` | per kind | Raw body, streamed to disk with bounded memory. Returns `201` with `upload`, `size`, `digest` (BLAKE3) and `expires_at`. For a world the ZIP is checked and staged at once; `map_upload` goes to `map.import`, and `findings` lists what was left out of the archive (`skipped_workspace_data`, `skipped_system_file`, `skipped_empty_region`) or changed in it (`removed_item_identity`). A refusal names the entry in the message and in `details.path`. |
+| `POST /v1/uploads?kind=asset\|world\|part&name=` | per kind | Raw body, streamed to disk with bounded memory. Returns `201` with `upload`, `size`, `digest` (BLAKE3) and `expires_at`. For a world the ZIP is checked and staged at once; `map_upload` goes to `map.import`, and `findings` lists what was left out of the archive (`skipped_workspace_data`, `skipped_system_file`, `skipped_empty_region`) or changed in it (`removed_item_identity`). A refusal names the entry in the message and in `details.path`. |
 | `upload.begin` | per kind | `kind`, exact `size`, optional `name`. Returns the handle and `chunk_bytes`. |
 | `upload.append` | per kind | `upload`, `offset` (bytes received so far), `data_base64` of at most `chunk_bytes` (96 KiB, which fits the JSON body limit). |
 | `POST /v1/uploads/{upload}/parts?offset=` | per kind | Raw part of up to 4 MiB for an open upload; Studio uses it to show progress. |

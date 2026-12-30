@@ -210,7 +210,6 @@ file="member.json"
         result["pending"],
         json!([
             "Evaluate facts from permitted records",
-            "Install, update and remove parts",
             "Store and update records by key"
         ])
     );

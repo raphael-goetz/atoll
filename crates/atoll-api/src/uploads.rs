@@ -107,7 +107,7 @@ pub(super) async fn upload(
     let Query(query) = query.map_err(|_| {
         Failure::new(
             ctx.request_id,
-            crate::invalid("Add ?kind=asset or ?kind=world and an optional name"),
+            crate::invalid("Add ?kind=asset, ?kind=world or ?kind=part and an optional name"),
         )
     })?;
     // Refuse before reading any byte of the body.

@@ -38,7 +38,7 @@ const OTHER: &str = "
     control.seat_receipt_log control.seat_receipts control.transitions
     up.followed_lobbies up.local_resources up.local_ports
 
-    assets.index
+    assets.index parts.files
     import.octopus.latest import.octopus.owners import.octopus.reports
     import.octopus.runs import.octopus.versions
     kraken.audit_tail kraken.blobs kraken.cache.active kraken.candidates
@@ -148,7 +148,7 @@ const KINDS: &str = "
     .backup-erasures.key erasures.json erasures.pending
     secrets.key webhook-urls.key webhooks.key forwarding.secret sessions.json
     atoll.toml node.toml proxy.toml pumpkin.toml capacity.toml lobby.toml
-    Cargo.toml Cargo.lock rust-toolchain.toml {name}.toml {value}.toml
+    Cargo.toml Cargo.lock rust-toolchain.toml {name}.toml {value}.toml part.toml
     pictures icon.svg banner.gif banner-slogan.png
     up.json identity.json status.json launch.json diagnostics.log
     server.log stdout.log stderr.log instance-{instance_id}-generation-{generation}.log

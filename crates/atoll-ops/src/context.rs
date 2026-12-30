@@ -140,6 +140,13 @@ impl Principal {
         self.authorize(capability, None).is_ok()
     }
 
+    /// Protect optional fields throughout a review. Losing access between
+    /// preview and storage must not remove the field's protection. This only
+    /// selects a required grant. The registry checks it against live authority.
+    pub(crate) fn review_grant(&self, capability: &str) -> Option<String> {
+        self.capabilities.get(capability).cloned()
+    }
+
     /// Check a grant in the transaction of a [`crate::ReadCheck`].
     pub fn allows_in(&self, capability: &str, tx: &atoll_store::View<'_>) -> bool {
         self.authorize(capability, tx.writer()).is_ok()

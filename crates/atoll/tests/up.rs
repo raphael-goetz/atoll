@@ -19,6 +19,8 @@ mod hot_reload;
 mod live;
 #[path = "up/live_games.rs"]
 mod live_games;
+#[path = "up/parts.rs"]
+mod parts;
 #[path = "up/recovery.rs"]
 mod recovery;
 #[path = "up/redaction.rs"]
@@ -5631,7 +5633,7 @@ async fn the_bundled_lobby_has_a_platform_under_the_spawn() -> Result<()> {
 }
 
 #[tokio::test]
-#[ignore = "Needs part installation, managed types, services, settlement and Studio pages"]
+#[ignore = "Needs managed types, services, settlement and Studio pages"]
 async fn beacon_quests_survives_transfer_restart_and_a_lost_receipt() -> Result<()> {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/parts/beacon-quests");
     let output = atoll()

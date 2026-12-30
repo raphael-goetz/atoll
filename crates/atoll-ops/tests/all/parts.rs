@@ -1,0 +1,495 @@
+//! Exercise the registry, including its writer, retry receipts and audit.
+#![cfg(test)]
+use std::{collections::BTreeMap, path::Path};
+
+use atoll_auth::{Authenticator, Scope};
+use atoll_ops::{
+    AuditEvent, AuditSink, Call, Context, Mode, Plan, PrincipalKind, Registry, WriteServices,
+    parts::active,
+    uploads::{UploadKind, Uploads},
+};
+use atoll_store::{BlobId, ReadTransaction, Storage, Store, WriteTx, parts};
+use atoll_types::{ApiError, ErrorCode, NetworkId, OperationId};
+use serde_json::{Value, json};
+
+struct Network {
+    store: Store,
+    network: NetworkId,
+    registry: Registry,
+    ctx: Context,
+    dir: tempfile::TempDir,
+}
+
+type Files = BTreeMap<String, Vec<u8>>;
+
+impl Network {
+    fn new() -> Self {
+        Self::open(tempfile::tempdir().unwrap())
+    }
+
+    fn open(dir: tempfile::TempDir) -> Self {
+        let store = Store::open(dir.path()).unwrap();
+        let network = NetworkId::generate();
+        let auth = Authenticator::new(store.clone());
+        let password = OperationId::generate().to_string();
+        auth.bootstrap("owner", "Owner", &password).unwrap();
+        let session = auth.login("owner", &password, "test").unwrap();
+        let staff = auth
+            .authenticate(
+                &session.token,
+                PrincipalKind::Staff,
+                Some(Scope::Network(network)),
+            )
+            .unwrap();
+        Self {
+            store,
+            network,
+            registry: atoll_auth::registry().unwrap(),
+            ctx: auth.context(staff),
+            dir,
+        }
+    }
+
+    fn upload(&self, files: &Files) -> Value {
+        let bytes = atoll_part::encode_folder(files).unwrap();
+        let receipt = Uploads::default()
+            .receive(
+                &self.store,
+                &self.ctx.principal,
+                UploadKind::Part,
+                None,
+                bytes.as_slice(),
+            )
+            .unwrap();
+        json!({"upload":receipt.upload.unwrap()})
+    }
+
+    async fn plan(&self, name: &str, input: &Value) -> Plan {
+        let call = Call {
+            mode: Mode::Plan,
+            input: input.clone(),
+            plan_id: None,
+        };
+        serde_json::from_value(
+            self.registry
+                .dispatch(&self.ctx.fresh(), name, call)
+                .await
+                .unwrap(),
+        )
+        .unwrap()
+    }
+
+    fn approve(&self, plan: &Plan, input: Value) -> (Context, Call) {
+        (
+            self.ctx.fresh().with_approval(plan, &self.ctx.principal),
+            Call {
+                mode: Mode::Apply,
+                input,
+                plan_id: Some(plan.plan_id),
+            },
+        )
+    }
+
+    async fn change(&self, name: &str, input: Value) -> Result<Value, ApiError> {
+        let plan = self.plan(name, &input).await;
+        let (ctx, call) = self.approve(&plan, input);
+        self.registry.dispatch(&ctx, name, call).await
+    }
+
+    fn generation(&self) -> u64 {
+        active(&self.store, self.network).unwrap().generation()
+    }
+}
+
+fn words(id: &str, extra: &str) -> Files {
+    let header = format!(
+        r#"
+format = 1
+id = "test.{id}"
+version = "1.0.0"
+host = "^1"
+provide = [{{id="test.{id}_text",kind="texts",file="words.json"}}]
+{extra}
+"#
+    );
+    BTreeMap::from([
+        ("part.toml".into(), header.into_bytes()),
+        ("words.json".into(), br#"{"hello":"Hello"}"#.to_vec()),
+    ])
+}
+
+struct Unavailable;
+impl AuditSink for Unavailable {
+    fn record(&self, _: &mut WriteTx, _: &AuditEvent<'_>) -> Result<(), ApiError> {
+        Err(ApiError::new(ErrorCode::Unavailable, "Audit storage full"))
+    }
+}
+
+#[tokio::test]
+async fn git_staging_checks_the_hosts_pending_upload_limit_before_fetching() {
+    let n = Network::new();
+    let uploads = n.registry.uploads();
+    let mut limits = uploads.limits();
+    limits.pending_per_scope = 1;
+    uploads.configure(limits);
+    n.upload(&words("pending", ""));
+    let source = json!({"url":"https://example.invalid/repo", "commit":"a".repeat(40)});
+    let error = n.change("part.fetch", source).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+    assert!(error.message.contains("unused uploads"));
+    assert_eq!(n.generation(), 0);
+}
+
+#[tokio::test]
+async fn competing_plans_and_a_failed_audit_publish_only_one_whole_generation() {
+    let n = Network::new();
+    let op = "part.install";
+    let inputs = [n.upload(&words("one", "")), n.upload(&words("two", ""))];
+    let mut calls = Vec::new();
+    for input in inputs {
+        let plan = n.plan(op, &input).await;
+        let (ctx, call) = n.approve(&plan, input);
+        calls.push((ctx, call));
+    }
+    let failure = calls[0]
+        .0
+        .clone()
+        .with_service(WriteServices::new(n.store.clone(), Unavailable));
+    let before = n.store.read(|tx| tx.outbox_tail()).unwrap();
+    let error = n
+        .registry
+        .dispatch(&failure, op, calls[0].1.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Unavailable);
+    assert_eq!(n.generation(), 0);
+    assert_eq!(n.store.read(|tx| tx.outbox_tail()).unwrap(), before);
+    assert!(n.store.read(|tx| tx.scan(parts::FILES)).unwrap().is_empty());
+    let ((a, x), (b, y)) = (calls.remove(0), calls.remove(0));
+    let (one, two) = tokio::join!(
+        n.registry.dispatch(&a, op, x.clone()),
+        n.registry.dispatch(&b, op, y.clone())
+    );
+    let (ctx, call, winner, error) = match (one, two) {
+        (Ok(v), Err(e)) => (a, x, v, e),
+        (Err(e), Ok(v)) => (b, y, v, e),
+        other => panic!("expected exactly one winner, got {other:?}"),
+    };
+    assert_eq!(error.code, ErrorCode::Conflict);
+    assert_eq!(n.registry.dispatch(&ctx, op, call).await.unwrap(), winner);
+    let set = active(&n.store, n.network).unwrap();
+    assert_eq!(set.generation(), 1);
+    assert_eq!(set.parts().count(), 1);
+    let part = set.part(winner["id"].as_str().unwrap()).unwrap();
+    assert_eq!(part.file("words.json").unwrap(), br#"{"hello":"Hello"}"#);
+    assert_eq!(n.store.read(|tx| tx.scan(parts::FILES)).unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn missing_dependencies_and_dependents_are_named_even_when_off() {
+    let n = Network::new();
+    let consumer = words("consumer", r#"require = [{id="test.base",version="^1"}]"#);
+    let upload = n.upload(&consumer);
+    let plan = n.plan("part.install", &upload).await;
+    assert!(
+        plan.impact.changes["blocked"]
+            .to_string()
+            .contains("test.base")
+    );
+    assert!(n.change("part.install", upload.clone()).await.is_err());
+    n.change("part.install", n.upload(&words("base", "")))
+        .await
+        .unwrap();
+    n.change("part.install", upload).await.unwrap();
+    let disable = json!({"id":"test.base"});
+    assert!(
+        n.change("part.disable", disable)
+            .await
+            .unwrap_err()
+            .message
+            .contains("test.consumer")
+    );
+    n.change("part.disable", json!({"id":"test.consumer"}))
+        .await
+        .unwrap();
+    let remove = json!({"id":"test.base","data":"keep"});
+    assert!(
+        n.change("part.remove", remove)
+            .await
+            .unwrap_err()
+            .message
+            .contains("test.consumer")
+    );
+    assert_eq!(n.generation(), 3);
+}
+
+#[tokio::test]
+async fn corrupt_upload_and_wrong_grants_never_replace_a_working_part() {
+    let n = Network::new();
+    let files = words("base", "");
+    n.change("part.install", n.upload(&files)).await.unwrap();
+    let denied = words("forbidden", r#"rights = ["auth.admin"]"#);
+    let input = n.upload(&denied);
+    let plan = n.plan("part.install", &input).await;
+    assert_eq!(plan.impact.changes["denied"], json!(["auth.admin"]));
+    assert_eq!(
+        n.change("part.install", input).await.unwrap_err().code,
+        ErrorCode::Forbidden
+    );
+    let mut update = files;
+    version(&mut update, "1.1.0");
+    let mut input = n.upload(&update);
+    input["id"] = json!("test.base");
+    let plan = n.plan("part.update", &input).await;
+    let (ctx, call) = n.approve(&plan, input);
+    let id = BlobId::digest(&atoll_part::encode_folder(&update).unwrap()).to_string();
+    std::fs::write(
+        n.dir
+            .path()
+            .join("blobs/uploads")
+            .join(&id[..2])
+            .join(&id[2..]),
+        b"changed",
+    )
+    .unwrap();
+    assert!(
+        n.registry
+            .dispatch(&ctx, "part.update", call)
+            .await
+            .is_err()
+    );
+    assert_eq!(n.generation(), 1);
+}
+
+fn version(files: &mut Files, version: &str) {
+    let text = std::str::from_utf8(&files["part.toml"])
+        .unwrap()
+        .replacen("1.0.0", version, 1);
+    files.insert("part.toml".into(), text.into_bytes());
+    files.remove("part.lock");
+}
+
+#[tokio::test]
+async fn beacon_quests_rebases_local_choices_by_id_and_refuses_a_lost_step() {
+    let n = Network::new();
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/parts/beacon-quests");
+    let mut files = atoll_part::read_folder(&path).unwrap();
+    let id = "trail.beacon_quests";
+    version(&mut files, "1.0.0");
+    let header = std::str::from_utf8(&files["part.toml"]).unwrap().replacen(
+        "provide = [",
+        "provide = [\n{kind='recipe',id='trail.other',file='other.json'},",
+        1,
+    );
+    files.insert("part.toml".into(), header.into_bytes());
+    files.insert("other.json".into(), files["recipes/qualify.json"].clone());
+    n.change("part.install", n.upload(&files)).await.unwrap();
+    let replace = json!({"id":id,"recipe":"trail.advance","step":"win","with":"trail.other"});
+    n.change("part.replace", replace).await.unwrap();
+    let old = active(&n.store, n.network).unwrap();
+    let update = |files: &Files| json!({"id":id,"upload":n.upload(files)["upload"]});
+    version(&mut files, "1.1.0");
+    n.change("part.update", update(&files)).await.unwrap();
+    let set = active(&n.store, n.network).unwrap();
+    assert_eq!(
+        set.resolution().bindings["trail.advance"]["win"],
+        "trail.other"
+    );
+    assert_eq!(old.part(id).unwrap().lock.version.to_string(), "1.0.0");
+    assert_eq!(set.part(id).unwrap().lock.version.to_string(), "1.1.0");
+    let recipe = std::str::from_utf8(&files["recipes/advance.json"])
+        .unwrap()
+        .replace("win", "winner");
+    files.insert("recipes/advance.json".into(), recipe.into_bytes());
+    let input = update(&files);
+    let plan = n.plan("part.update", &input).await;
+    assert!(
+        plan.impact.changes["blocked"]
+            .to_string()
+            .contains("Step trail.advance.win is missing")
+    );
+    assert!(n.change("part.update", input).await.is_err());
+    assert_eq!(n.generation(), 3);
+}
+
+#[tokio::test]
+async fn removal_checks_authored_heads_and_published_pins_after_retirement() {
+    use atoll_kraken::{DraftEdit, Kraken, Schema};
+    use atoll_types::AccountId;
+    let n = Network::new();
+    let folder = BTreeMap::from([
+        (
+            "part.toml".into(),
+            br#"
+            format = 1
+            id = "demo.rules"
+            version = "1.0.0"
+            host = "^1"
+            provide = [{kind="type", id="demo.rule", file="rule.json"}]
+        "#
+            .to_vec(),
+        ),
+        (
+            "rule.json".into(),
+            br#"{"version":1,"json_schema":{"type":"object"}}"#.to_vec(),
+        ),
+    ]);
+    n.change("part.install", n.upload(&folder)).await.unwrap();
+    let input = json!({"id":"demo.rules","data":"keep"});
+    let remove = "part.remove";
+    let stale = n.plan(remove, &input).await;
+
+    // Model the content owner's installed family through Kraken's public API.
+    let cms = Kraken::new(n.store.clone(), n.network);
+    cms.register_schema(Schema::new("demo.rule", 1, json!({"type":"object"})))
+        .unwrap();
+    let row = cms
+        .create("hub:entry".parse().unwrap(), "demo.rule", 1, json!({}))
+        .unwrap();
+    let (ctx, call) = n.approve(&stale, input.clone());
+    assert_eq!(
+        n.registry
+            .dispatch(&ctx, remove, call)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Conflict
+    );
+    let plan = n.plan(remove, &input).await;
+    assert!(
+        plan.impact.changes["blocked"]
+            .to_string()
+            .contains("hub:entry")
+    );
+
+    let author = AccountId::generate();
+    let publish = |edit| {
+        let draft = cms.create_draft("dev", "rules", author).unwrap();
+        let draft = cms
+            .save_draft(draft.id, draft.edit_version, &[edit])
+            .unwrap();
+        let candidate = cms.submit_draft(draft.id, draft.edit_version).unwrap();
+        cms.publish(candidate.draft, candidate.digest, author)
+            .unwrap();
+    };
+    publish(DraftEdit::Pin(row.reference()));
+    n.change("part.disable", json!({"id":"demo.rules"}))
+        .await
+        .unwrap();
+    cms.delete(row.id, row.revision).unwrap();
+    let error = n.change(remove, input.clone()).await.unwrap_err();
+    assert!(error.message.contains("hub:entry in dev"), "{error}");
+    publish(DraftEdit::Remove(row.id));
+    n.change(remove, input).await.unwrap();
+    assert_eq!(n.generation(), 3);
+}
+
+/// Bypass Drop at a known point in the real switch, then reopen the same
+/// store. The old release must be usable without any source or upload.
+#[tokio::test]
+async fn abrupt_exit_during_an_update_recovers_the_last_committed_files() {
+    use std::process::{self, Command};
+    const CHILD: &str = "ATOLL_TEST_PART_SWITCH";
+    const INTERRUPTED: i32 = 62;
+
+    struct StopAtAudit;
+    impl AuditSink for StopAtAudit {
+        fn record(&self, tx: &mut WriteTx, event: &AuditEvent<'_>) -> Result<(), ApiError> {
+            assert_eq!(event.operation, "part.update");
+            assert_eq!(tx.scan(parts::SETS)?[0].1.value.generation, 2);
+            assert_eq!(tx.scan(parts::FILES)?.len(), 2);
+            process::exit(INTERRUPTED)
+        }
+    }
+
+    if let Some(phase) = std::env::var_os(CHILD) {
+        let n = Network::open(tempfile::tempdir_in(".").unwrap());
+        let mut files = words("book", "");
+        n.change("part.install", n.upload(&files)).await.unwrap();
+        version(&mut files, "1.1.0");
+        files.insert("words.json".into(), br#"{"hello":"Welcome"}"#.to_vec());
+        let input = json!({"id":"test.book","upload":n.upload(&files)["upload"]});
+        let plan = n.plan("part.update", &input).await;
+        let (mut ctx, call) = n.approve(&plan, input);
+        if phase == "switch" {
+            ctx = ctx.with_service(WriteServices::new(n.store.clone(), StopAtAudit));
+        }
+        n.registry
+            .dispatch(&ctx, "part.update", call)
+            .await
+            .unwrap();
+        assert_eq!(phase, "committed");
+        process::exit(INTERRUPTED)
+    }
+
+    for (phase, generation, version, greeting) in [
+        ("switch", 1, "1.0.0", "Hello"),
+        ("committed", 2, "1.1.0", "Welcome"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let process = Command::new(std::env::current_exe().unwrap())
+            .current_dir(dir.path())
+            .args([
+                "--exact",
+                "parts::abrupt_exit_during_an_update_recovers_the_last_committed_files",
+            ])
+            .env(CHILD, phase)
+            .output()
+            .unwrap();
+        assert_eq!(process.status.code(), Some(INTERRUPTED), "{process:?}");
+        let data = std::fs::read_dir(dir.path())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let store = Store::open(data).unwrap();
+        let rows = store.read(|tx| tx.scan(parts::SETS)).unwrap();
+        assert_eq!(rows.len(), 1);
+        let set = active(&store, rows[0].0).unwrap();
+        assert_eq!(set.generation(), generation);
+        let part = set.part("test.book").unwrap();
+        assert_eq!(part.lock.version.to_string(), version);
+        let text: Value = serde_json::from_slice(&part.file("words.json").unwrap()).unwrap();
+        assert_eq!(text["hello"], greeting);
+        assert_eq!(
+            store.read(|tx| tx.scan(parts::FILES)).unwrap().len() as u64,
+            generation
+        );
+    }
+}
+
+#[tokio::test]
+async fn backup_reopens_offline_and_refuses_a_missing_part_file() {
+    use atoll_store::backup::{BackupError, BackupOptions, RecoveryKey, Repository};
+
+    let n = Network::new();
+    let files = words("book", "");
+    n.change("part.install", n.upload(&files)).await.unwrap();
+    let backups = tempfile::tempdir().unwrap();
+    let key = RecoveryKey::generate().unwrap();
+    let repo = Repository::init(backups.path(), &key.recipient()).unwrap();
+    let options = BackupOptions {
+        dedup_key: zeroize::Zeroizing::new([7; 32]),
+        max_bytes: None,
+        created_at: Some(1_000),
+    };
+    let backup = n.store.backup(&repo, &options).unwrap();
+    let hash = BlobId::digest(&files["words.json"]).to_string();
+    std::fs::remove_file(n.dir.path().join("blobs").join(&hash[..2]).join(&hash[2..])).unwrap();
+    assert!(matches!(
+        n.store.backup(&repo, &options),
+        Err(BackupError::DamagedSource(_))
+    ));
+    assert!(active(&n.store, n.network).is_err());
+    let target = tempfile::tempdir().unwrap();
+    let path = target.path().join("restored");
+    repo.restore(Some(&backup.id), &key, &path).unwrap();
+    let restored = Store::open(path).unwrap();
+    let set = active(&restored, n.network).unwrap();
+    assert_eq!(set.generation(), 1);
+    assert_eq!(
+        set.part("test.book").unwrap().file("words.json").unwrap(),
+        files["words.json"]
+    );
+}

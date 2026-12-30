@@ -843,6 +843,8 @@ mod clients;
 mod erasure;
 #[path = "cli/networks.rs"]
 mod networks;
+#[path = "cli/parts.rs"]
+mod parts;
 #[path = "cli/uploads.rs"]
 mod uploads;
 
@@ -1567,7 +1569,8 @@ fn beacon_quests_reports_exactly_what_is_still_missing() {
             "Check content schemas and reference paths",
             "Check recipe connections",
             "Check service component exports",
-            "Check the folder and verify file digests"
+            "Check the folder and verify file digests",
+            "Install, update and remove parts"
         ])
     );
     // Remove a line only with a passing acceptance test for that host path.
@@ -1576,7 +1579,6 @@ fn beacon_quests_reports_exactly_what_is_still_missing() {
         json!([
             "Deliver custom types and nested references to servers and games",
             "Evaluate facts from permitted records",
-            "Install, update and remove parts",
             "Load texts and pack files from parts",
             "Open contributed pages and forms in Studio",
             "Publish and replay events from parts",

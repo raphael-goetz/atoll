@@ -144,6 +144,7 @@ impl Authenticator {
         Context::new(principal)
             .with_service(Service(self.clone()))
             .with_service(Arc::new(self.clone()) as Arc<dyn atoll_ops::ReviewerAuthority>)
+            .with_service(Arc::new(self.clone()) as Arc<dyn auth::PartAuthority>)
             .with_service(Arc::new(self.clone()) as Arc<dyn atoll_ops::social::PlayerReferences>)
             .with_service(
                 Arc::new(self.clone()) as Arc<dyn atoll_ops::moderation_staff::StaffAccounts>

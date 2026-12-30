@@ -18,6 +18,7 @@ mod maps;
 mod moderation_team;
 mod octopus;
 mod packs;
+mod parts;
 mod plans;
 mod registry;
 mod sanctions;

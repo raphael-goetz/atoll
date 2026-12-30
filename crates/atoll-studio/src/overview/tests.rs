@@ -178,9 +178,8 @@ fn a_live_game_uses_its_own_host_map_round_and_waiting_players() {
     assert!(html.contains("Round 4") && html.contains("3 are playing, 1 waiting"));
     assert!(html.contains("Isometric preview"));
     assert_eq!(html.matches("<canvas").count(), 1);
-    // Native rendering has no bitmap. The shared canvas stays hidden until
-    // the browser has a complete picture, leaving only the fallback visible.
-    assert!(html.contains("home-game") && html.contains("hidden"));
+    // The pinned preview keeps a neutral space until the bitmap is complete.
+    assert!(!html.contains("home-game") && html.contains("hidden"));
     assert!(!html.contains("Only from this computer") && !html.contains("Copy address"));
     assert!(html.contains("/games/manor?network="));
     for (minimum, detail) in [

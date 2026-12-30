@@ -24,7 +24,8 @@ pub struct Git {
 }
 
 impl Git {
-    fn valid(&self) -> bool {
+    /// Require a credential-free HTTPS address and a full lowercase commit ID.
+    pub fn valid(&self) -> bool {
         self.url.len() <= 512
             && self
                 .url

@@ -83,7 +83,8 @@ pub(super) fn builtins() -> Vec<Source> {
             tables: accounts::privacy::TABLES,
             discover: |tx, who| match who.account {
                 None => Ok(false),
-                Some(id) => Ok(tx.get(accounts::ACCOUNTS, &id)?.is_some()),
+                Some(id) => Ok(tx.get(accounts::ACCOUNTS, &id)?.is_some()
+                    || !accounts::privacy::installations(tx, id)?.is_empty()),
             },
             export: |tx, who, limits| match who.account {
                 None => Ok(None),
@@ -99,6 +100,7 @@ pub(super) fn builtins() -> Vec<Source> {
                         "created_at",
                         "last_login",
                         "sessions",
+                        "part_approvals",
                     ],
                 )?;
                 account["sessions"] = project_rows(

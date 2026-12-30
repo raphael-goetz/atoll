@@ -99,6 +99,10 @@ impl Desk {
 // Read lines until one contains `expected`. Returns every support line seen,
 // and fails on a note.
 async fn until(bot: &mut Bot, expected: &str) -> Result<Vec<String>> {
+    within(bot, expected, WAIT).await
+}
+
+async fn within(bot: &mut Bot, expected: &str, limit: Duration) -> Result<Vec<String>> {
     let mut lines = vec![];
     bot.wait_for(
         |event| {
@@ -111,7 +115,7 @@ async fn until(bot: &mut Bot, expected: &str) -> Result<Vec<String>> {
             }
             text.contains(expected)
         },
-        WAIT,
+        limit,
     )
     .await
     .map_err(|error| format!("waiting for {expected:?} after {lines:?}: {error}"))?;
@@ -300,8 +304,10 @@ async fn a_lost_control_plane_loses_and_repeats_nothing() -> Result {
         until(&mut bot, "Support is unavailable right now").await?;
         assert_eq!(desk.thread(id)?.messages.len(), 2);
         control.partition.store(false, SeqCst);
+        // A request lost in the gap fails after three seconds, the next one
+        // starts a second later. A busy machine needs more than `WAIT` for that.
         assert_eq!(
-            until(&mut bot, "cut off").await?,
+            within(&mut bot, "cut off", WAIT * 4).await?,
             [line("While you were cut off")]
         );
         desk.delivered(id).await?;

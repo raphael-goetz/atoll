@@ -11,6 +11,9 @@ use clap::{Command, error::ErrorKind};
 
 use crate::{command, remote};
 
+/// Values a guide has the reader add to the code before the command that uses them.
+const ADDED: [(&str, &str); 1] = [("docs/guide/add-a-template.md", "sprint")];
+
 fn markdown(root: &Path) -> Vec<PathBuf> {
     let mut found = vec![root.join("README.md")];
     let mut open: Vec<_> = ["guide", "architecture", "api", "development"]
@@ -205,7 +208,13 @@ fn documented_command_lines_exist() {
                 checked += 1;
                 if let Err(error) = check(&registry, &args, mention) {
                     let file = path.strip_prefix(&root).unwrap().display();
-                    wrong.push(format!("{file}: atoll {}\n{error}", args.join(" ")));
+                    let added = |(guide, value): (&str, &str)| {
+                        path.ends_with(guide)
+                            && error.starts_with(&format!("error: invalid value '{value}'"))
+                    };
+                    if !ADDED.into_iter().any(added) {
+                        wrong.push(format!("{file}: atoll {}\n{error}", args.join(" ")));
+                    }
                 }
             }
         }
@@ -276,6 +285,14 @@ fn remote_options_are_listed_exactly_where_they_work() {
             "atoll ops import-world: server token scope",
             "atoll ops list: server token scope",
             "atoll ops upload: server token scope",
+            "atoll part disable: server token scope",
+            "atoll part enable: server token scope",
+            "atoll part inspect: server token scope",
+            "atoll part install: server token scope",
+            "atoll part list: server token scope",
+            "atoll part remove: server token scope",
+            "atoll part replace: server token scope",
+            "atoll part update: server token scope",
             "atoll system info: server token scope",
         ]
     );
