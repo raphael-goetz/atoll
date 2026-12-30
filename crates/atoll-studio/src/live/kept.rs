@@ -78,7 +78,9 @@ pub(crate) fn use_listing<T: Clone + 'static, F: Future<Output = Result<T, ApiEr
         move || first.last(),
         move || {
             let query = query.clone();
-            let read = load();
+            // Catalog reads can contain several large nested futures. Move
+            // the loader to the heap before wrapping it for the handoff.
+            let read = Box::pin(load());
             async move { query.run(read).await }
         },
     )

@@ -82,7 +82,7 @@ pub(crate) fn use_display<T: Clone + 'static, F: Future<Output = Result<T, ApiEr
 ) -> Read<T> {
     use_read(query, super::memory::Query::last, move |query| {
         let query = query.clone();
-        let pending = load();
+        let pending = Box::pin(load());
         async move { query.run(pending).await }
     })
 }
