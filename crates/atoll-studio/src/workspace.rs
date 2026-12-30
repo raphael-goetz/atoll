@@ -271,7 +271,7 @@ fn ScopedWorkspace(
     } else {
         Vec::new()
     };
-    let connection = live.read().connection(&topics);
+    let failed = live.read().failure_since(&topics);
     let throttled = live.read().throttled;
     let registry = crate::actions::use_registry();
     let details = use_context_provider(|| {
@@ -387,7 +387,7 @@ fn ScopedWorkspace(
             door: crate::integrations::settings::door(address.read().access),
             share: address.read().shares.then(|| Route::JoiningSettings { network: selected.map(|id| id.to_string()) }.to_string()),
             network: rsx! { networks::Menu { disabled: busy, expanded: switcher } },
-            notice: rsx! { status::ConnectionLine { connection, throttled, heartbeat } },
+            notice: rsx! { status::ConnectionLine { failed, throttled, heartbeat } },
             on_shortcuts: move |_| shortcuts.set(true),
             on_command: move |intent| {
                 match intent {

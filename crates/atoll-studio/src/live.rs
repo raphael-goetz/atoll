@@ -1,7 +1,7 @@
 //! A single scoped workspace owns the refresh task and its bounded event
 //! subscriptions. Navigating inside it keeps both replay positions and the current join address.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use atoll_client::Client;
 use atoll_types::{ErrorCode, GroupId, OperationDescriptor, Timestamp};
@@ -100,10 +100,9 @@ pub(super) struct Live {
     pub paused: Option<Snapshot>,
     pub join: Option<JoinAddress>,
     positions: BTreeMap<String, u64>,
-    open: BTreeSet<String>,
-    failed: BTreeSet<String>,
+    failed: BTreeMap<String, Timestamp>,
     api_ok: bool,
-    unavailable: bool,
+    unavailable: Option<Timestamp>,
     pub throttled: bool,
 }
 
@@ -113,7 +112,6 @@ impl Live {
     }
 
     pub(super) fn reconnect(&mut self) {
-        self.open.clear();
         self.failed.clear();
         self.api_ok = false;
     }
@@ -135,17 +133,16 @@ impl Live {
     fn refresh(&mut self) {
         self.latest.updated = Some(Timestamp::now().to_string());
         self.api_ok = true;
-        self.unavailable = false;
+        self.unavailable = None;
         self.throttled = false;
     }
 
     fn unavailable(&mut self, code: ErrorCode) {
         self.api_ok = false;
-        self.unavailable = true;
+        self.unavailable.get_or_insert_with(Timestamp::now);
         if code == ErrorCode::RateLimited {
             // Socket permits count against the same principal's HTTP limit.
             self.throttled = true;
-            self.open.clear();
             self.failed.clear();
         }
         if code == ErrorCode::Forbidden {
@@ -154,11 +151,24 @@ impl Live {
         }
     }
 
+    /// Opening a page adds subscriptions. An unopened subscription says
+    /// nothing about connectivity. Only a failed request starts the clock.
+    pub(super) fn failure_since(&self, topics: &[String]) -> Option<Timestamp> {
+        self.unavailable
+            .into_iter()
+            .chain(
+                topics
+                    .iter()
+                    .filter_map(|name| self.failed.get(name).copied()),
+            )
+            .min()
+    }
+
     pub(super) fn connection(&self, topics: &[String]) -> Connection {
         let last_updated = self.latest.updated.clone().unwrap_or_default();
-        if self.unavailable || topics.iter().any(|name| self.failed.contains(name)) {
+        if self.failure_since(topics).is_some() {
             Connection::Offline { last_updated }
-        } else if !self.api_ok || topics.iter().any(|name| !self.open.contains(name)) {
+        } else if !self.api_ok {
             Connection::Reconnecting { last_updated }
         } else {
             Connection::Connected
@@ -168,12 +178,13 @@ impl Live {
     /// Home shows its own partial-read warning only when the frame has
     /// no connection failure to explain first.
     pub(super) fn updates_available(&self) -> bool {
-        self.api_ok && !self.unavailable && self.failed.is_empty()
+        self.api_ok && self.failed.is_empty()
     }
 
     fn disconnected(&mut self, operation: &str, code: ErrorCode) {
-        self.open.remove(operation);
-        self.failed.insert(operation.into());
+        self.failed
+            .entry(operation.into())
+            .or_insert_with(Timestamp::now);
         if matches!(code, ErrorCode::Forbidden | ErrorCode::Conflict) {
             self.positions.remove(operation);
             self.latest.events.retain(|_, name| name != operation);
@@ -184,8 +195,7 @@ impl Live {
     }
 
     fn retain(&mut self, topics: &[String]) {
-        self.open.retain(|name| topics.contains(name));
-        self.failed.retain(|name| topics.contains(name));
+        self.failed.retain(|name, _| topics.contains(name));
         self.positions.retain(|name, _| topics.contains(name));
         self.latest.events.retain(|_, name| topics.contains(name));
         self.latest
@@ -397,7 +407,6 @@ pub(super) fn Watch(
     let name = operation.clone();
     use_drop(move || {
         if let Ok(mut state) = live.try_write() {
-            state.open.remove(&name);
             state.failed.remove(&name);
         }
     });
@@ -411,8 +420,9 @@ pub(super) fn Watch(
                 let error = match client().events(&operation, after).await {
                     Ok(mut stream) => {
                         asked_again = false;
-                        live.write().failed.remove(&operation);
-                        live.write().open.insert(operation.clone());
+                        if live.peek().failed.contains_key(&operation) {
+                            live.write().failed.remove(&operation);
+                        }
                         loop {
                             match stream.recv().await {
                                 Ok(event) => {
@@ -549,6 +559,23 @@ mod tests {
         assert_eq!(live.positions["group.scale"], 2);
         assert_eq!(live.latest.events.len(), 1);
         assert_eq!(live.latest.events[&2], "group.scale");
+    }
+
+    #[test]
+    fn new_topics_are_quiet_and_only_an_actual_failure_has_an_age() {
+        let mut live = Live::default();
+        live.refresh();
+        let home = ["group.scale".to_string()];
+        assert!(live.connection(&home).is_connected());
+        assert_eq!(live.failure_since(&home), None);
+        live.disconnected("group.scale", ErrorCode::Unavailable);
+        let failed = live.failure_since(&home);
+        assert!(failed.is_some());
+        live.refresh();
+        assert_eq!(live.failure_since(&home), failed);
+        assert_eq!(live.failure_since(&[]), None);
+        live.retain(&[]);
+        assert!(live.connection(&home).is_connected());
     }
 
     #[test]
