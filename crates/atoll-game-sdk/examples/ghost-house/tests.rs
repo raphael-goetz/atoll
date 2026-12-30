@@ -440,6 +440,34 @@ fn keys_and_one_result_survive_random_departures_deaths_and_pickups() {
 }
 
 #[test]
+fn turning_and_attacking_end_vanish_but_mist_blocks_both_directions() {
+    use crate::abilities::Kind;
+    let mut g = with_options(2, &[("keys", "1")]);
+    use_item(&mut g, 0, Kind::Mist.item(), 2);
+    use_item(&mut g, 1, Kind::Vanish.item(), 2);
+    begin_hunt(&mut g);
+    let now = state(&g).since;
+    let id = state(&g).seats[1].id;
+    use_item(&mut g, 1, Kind::Vanish.item(), 0);
+    turn(&mut g, 1, 0);
+    let actions = g.mock().take();
+    assert!(actions.contains(&Action::Hide(id, None, true)));
+    assert!(actions.contains(&Action::Hide(id, None, false)));
+    g.tick(now + 60);
+    assert_eq!(state(&g).phase, Phase::Lights);
+    use_item(&mut g, 0, Kind::Mist.item(), 1);
+    hit(&mut g, 0, 1);
+    hit(&mut g, 1, 0);
+    assert!(state(&g).seats.iter().all(|s| s.hp.current == 20.));
+    g.tick(now + 35 * SECOND);
+    g.mock().take();
+    use_item(&mut g, 1, Kind::Vanish.item(), 0);
+    hit(&mut g, 1, 0);
+    assert_eq!(state(&g).seats[0].hp.current, 14.);
+    assert!(g.mock().take().contains(&Action::Hide(id, None, false)));
+}
+
+#[test]
 fn the_last_turn_sends_every_survivors_final_health_within_one_callback() {
     let mut g = with_options(16, &[("house", "2"), ("keys", "1"), ("quota", "90")]);
     begin_hunt(&mut g);
