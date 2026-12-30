@@ -389,8 +389,8 @@ impl MapStore {
             }
         }
         if releasing {
-            self.verify_objects(revision)?;
             self.check_arena_size(revision)?;
+            self.verify_objects(revision)?;
         } else {
             self.verify_snapshot(revision, &manifest)?;
         }
@@ -834,6 +834,24 @@ mod tests {
         let revision = maps.put(&manifest).unwrap();
         rejects(maps.validate_release(revision, &profile), "map");
         maps.validate_published(revision, &profile).unwrap();
+    }
+
+    #[test]
+    fn oversized_arenas_stop_before_touching_editor_history() {
+        let (_temp, maps) = maps();
+        let (base, profile) = arena(&maps);
+        let mut m = maps.manifest(base.id()).unwrap();
+        m.parents = vec![BlobId::digest(b"unavailable parent")];
+        let level = m.files["level.dat"];
+        for i in 0..crate::ARENA_MAP_OBJECTS {
+            m.files.insert(format!("data/extra{i}.dat"), level);
+        }
+        let revision = maps.put(&m).unwrap();
+        let error = maps.validate_release(revision, &profile).unwrap_err();
+        assert!(
+            matches!(error, WorldError::Invalid { reason, .. } if reason.contains("4,096")),
+            "{error}"
+        );
     }
 
     #[test]
