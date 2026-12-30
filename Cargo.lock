@@ -1200,6 +1200,7 @@ dependencies = [
  "hex",
  "hkdf",
  "hmac 0.13.0",
+ "pumpkin-auth",
  "pumpkin-data",
  "pumpkin-nbt",
  "pumpkin-protocol",
