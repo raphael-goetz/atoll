@@ -147,6 +147,7 @@ impl Book {
         tx: &WriteTx,
         network: NetworkId,
         row: &crate::StoredResult,
+        empty_start: bool,
     ) -> atoll_store::Result<bool> {
         let Some(lease) = self
             .leases
@@ -162,15 +163,7 @@ impl Book {
         lease.finished = true;
         lease.view.phase = MatchPhase::Closing;
         // A guest can finish before the draw if it lost its minimum roster.
-        // A committed draw, a scored game and an operator abort are all final.
-        let record = &row.record;
-        if record.outcome != crate::RoundEnd::Finished
-            || record.result_at.is_some()
-            || record.winner.is_some()
-            || !record.summary.is_empty()
-            || !record.placements.is_empty()
-            || !record.stats.is_empty()
-        {
+        if !empty_start {
             return Ok(true);
         }
         let policy = queues::settings(tx, network)?.policy;
