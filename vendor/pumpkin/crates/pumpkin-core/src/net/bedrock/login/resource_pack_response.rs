@@ -4,6 +4,18 @@ use pumpkin_config::resource_pack::BedrockPack;
 
 const BEDROCK_PACK_CHUNK_SIZE: u32 = 1024 * 1024;
 
+fn pack_chunk(pack: &BedrockStreamingPack, index: u32) -> Option<(u64, &[u8])> {
+    if index >= pack.chunk_count || pack.chunk_size == 0 {
+        return None;
+    }
+    let size = u64::from(pack.chunk_size);
+    let offset = u64::from(index) * size;
+    let end = (offset + size).min(pack.total_size);
+    let range = usize::try_from(offset).ok()?..usize::try_from(end).ok()?;
+    let data = pack.data.get(range)?;
+    (!data.is_empty()).then_some((offset, data))
+}
+
 fn resolve_pack_path(pack: &BedrockPack) -> Option<std::path::PathBuf> {
     pack.path.as_ref().map_or_else(
         || {
@@ -253,26 +265,16 @@ impl BedrockClient {
             return;
         };
 
-        let offset = u64::from(packet.chunk_index) * u64::from(pack.chunk_size);
-        if offset >= pack.total_size && pack.total_size > 0 {
-            tracing::warn!(
-                "Bedrock: Chunk request out of bounds: chunk {} offset {} size {}",
-                packet.chunk_index,
-                offset,
-                pack.total_size
-            );
+        let Some((offset, data)) = pack_chunk(&pack, packet.chunk_index) else {
+            self.try_kick(DisconnectReason::BadPacket, "Invalid pack chunk".into());
             return;
-        }
-
-        let start = offset as usize;
-        let end = (start + pack.chunk_size as usize).min(pack.data.len());
-        let chunk_data = pack.data[start..end].to_vec();
+        };
 
         self.enqueue_client_packet(&CResourcePackChunkData {
             pack_id: packet.pack_id,
             chunk_index: packet.chunk_index,
             data_offset: offset,
-            data: chunk_data,
+            data: data.to_vec(),
         })
         .await;
     }
@@ -282,6 +284,24 @@ impl BedrockClient {
 mod tests {
     use super::*;
     use uuid::Uuid;
+
+    #[test]
+    fn pack_chunks_end_at_the_last_byte_and_an_empty_pack_has_none() {
+        let mut pack = BedrockStreamingPack {
+            pack_id: String::new(),
+            chunk_size: 2,
+            chunk_count: 2,
+            total_size: 3,
+            data: Arc::new(vec![1, 2, 3]),
+        };
+        assert_eq!(pack_chunk(&pack, 1), Some((2, &[3][..])));
+        assert_eq!(pack_chunk(&pack, 2), None);
+        pack.total_size = 0;
+        pack.chunk_count = 0;
+        pack.data = Arc::default();
+        assert_eq!(pack_chunk(&pack, 0), None);
+        assert_eq!(pack_chunk(&pack, u32::MAX), None);
+    }
 
     #[test]
     fn resolve_pack_path_custom_file() {
