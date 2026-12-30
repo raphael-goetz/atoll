@@ -211,6 +211,13 @@ impl BedrockLink {
 
 /// Additional definitions for this player's negotiated resource pack.
 pub trait BedrockResources: Send + Sync + std::any::Any {
+    /// Resolve pack-specific font characters without changing chat routing.
+    fn component(
+        &self,
+        _text: &pumpkin_util::text::TextComponent,
+    ) -> Option<pumpkin_util::text::TextComponent> {
+        None
+    }
     fn blocks(&self, entries: &mut Vec<pumpkin_protocol::bedrock::client::BlockProperty>);
     fn items(&self, entries: &mut Vec<pumpkin_protocol::bedrock::client::ItemData>);
     fn actor_identifiers(&self) -> Option<Bytes>;

@@ -8496,7 +8496,12 @@ impl Player {
     pub fn send_system_message_raw(&self, text: &TextComponent, overlay: bool) {
         let je_packet = CSystemChatMessage::new(text, overlay);
         let locale = Locale::from_str(&self.config.load().locale).unwrap_or(Locale::EnUs);
-        let be_packet = World::component_to_bedrock_text(text, locale);
+        let mapped = self
+            .client
+            .bedrock()
+            .and_then(|client| client.resources.get())
+            .and_then(|resources| resources.component(text));
+        let be_packet = World::component_to_bedrock_text(mapped.as_ref().unwrap_or(text), locale);
         self.try_enqueue_packet_editioned(&je_packet, &be_packet);
     }
 
