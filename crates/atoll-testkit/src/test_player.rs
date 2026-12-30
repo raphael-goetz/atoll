@@ -46,8 +46,26 @@ pub trait TestPlayer: Send + Sync {
     async fn move_to(&mut self, x: f64, y: f64, z: f64) -> Result<(), Self::Error>;
     /// Change the viewing direction in degrees.
     async fn look(&mut self, yaw: f32, pitch: f32) -> Result<(), Self::Error>;
+    /// Send one tick at a position in feet coordinates.
+    async fn step(
+        &mut self,
+        position: [f64; 3],
+        yaw: f32,
+        pitch: f32,
+        on_ground: bool,
+    ) -> Result<(), Self::Error>;
+    /// Swing the main hand.
+    async fn swing(&self) -> Result<(), Self::Error>;
     /// Attack a nearby entity.
     async fn attack(&self, entity_id: i32) -> Result<(), Self::Error>;
+    /// Interact with a nearby entity.
+    async fn interact(&self, entity_id: i32) -> Result<(), Self::Error>;
+    /// Use the selected item. Java also sends the action sequence.
+    async fn use_item(&self, hand: i32, sequence: i32) -> Result<(), Self::Error>;
+    /// Use the main hand on a block. Java also sends the action sequence.
+    async fn use_item_on(&self, position: [i32; 3], sequence: i32) -> Result<(), Self::Error>;
+    /// Stop using a held item.
+    async fn release_item(&self) -> Result<(), Self::Error>;
     /// Select a slot from zero through eight.
     async fn select_hotbar(&self, slot: i16) -> Result<(), Self::Error>;
     /// Request a new spawn after death.
@@ -80,8 +98,36 @@ macro_rules! player {
             async fn look(&mut self, yaw: f32, pitch: f32) -> Result<(), Self::Error> {
                 self.look(yaw, pitch).await
             }
+            async fn step(
+                &mut self,
+                position: [f64; 3],
+                yaw: f32,
+                pitch: f32,
+                on_ground: bool,
+            ) -> Result<(), Self::Error> {
+                self.step(position, yaw, pitch, on_ground).await
+            }
+            async fn swing(&self) -> Result<(), Self::Error> {
+                self.swing().await
+            }
             async fn attack(&self, id: i32) -> Result<(), Self::Error> {
                 self.attack(id).await
+            }
+            async fn interact(&self, id: i32) -> Result<(), Self::Error> {
+                self.interact(id).await
+            }
+            async fn use_item(&self, hand: i32, sequence: i32) -> Result<(), Self::Error> {
+                self.use_item(hand, sequence).await
+            }
+            async fn use_item_on(
+                &self,
+                position: [i32; 3],
+                sequence: i32,
+            ) -> Result<(), Self::Error> {
+                self.use_item_on(position, sequence).await
+            }
+            async fn release_item(&self) -> Result<(), Self::Error> {
+                self.release_item().await
             }
             async fn select_hotbar(&self, slot: i16) -> Result<(), Self::Error> {
                 self.select_hotbar(slot).await
