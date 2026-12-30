@@ -187,7 +187,7 @@ impl Guest for Quests {
             .filter(|p| matches!(p.status, Status::Active))
             .and_then(|p| quest.steps.iter().position(|s| s.id == p.step));
         Ok(match (input.function.as_str(), current) {
-            ("accept", None) if interaction && state.version == 0 && progress.is_none() => {
+            ("accept", None) if interaction && progress.is_none() => {
                 save(state, &wins[0], Status::Active, "trail.accepted")
             }
             ("abandon", Some(i)) if interaction => {

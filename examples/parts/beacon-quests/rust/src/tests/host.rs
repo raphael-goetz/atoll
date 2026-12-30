@@ -94,3 +94,30 @@ fn a_current_write_cannot_reuse_a_stale_qualification() {
     );
     assert_eq!(live.state, action.state);
 }
+
+#[test]
+fn deletion_keeps_the_version_ahead_of_an_old_create() {
+    let pending = delivery();
+    let create = Quests::handle(pending.clone()).unwrap();
+    let mut live = pending.clone();
+    apply(&mut live, &create);
+    let mut delete = output(Value::Null);
+    delete.changes.push(Change {
+        handle: live.state[0].handle.clone(),
+        expected: live.state[0].version,
+        value: None,
+    });
+    apply(&mut live, &delete);
+    assert!(live.state[0].value.is_none());
+    assert_eq!(live.state[0].version, 2);
+    assert_eq!(
+        Host::default().commit(&mut live, "trail.accept", &[&pending], &create),
+        Err("stale read")
+    );
+    live.trigger.id = "new-acceptance".into();
+    live.state[0].enrolment = Some("new-enrolment".into());
+    let fresh = Quests::handle(live.clone()).unwrap();
+    assert_eq!(fresh.changes[0].expected, 2);
+    apply(&mut live, &fresh);
+    assert_eq!(live.state[0].version, 3);
+}
