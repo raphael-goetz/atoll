@@ -18,12 +18,14 @@ for effect in game.take_effects() {
 }
 ```
 
-- Capabilities: `messages`, `teleport`, `blocks`, `timers`, `scores`,
-  `positions`, `kits`, `stats`, `results`. A build
-  that requests or imports one the policy does not permit is rejected. A call
-  to one the manifest did not request answers `denied` and is recorded.
-- Budgets: fuel per callback, memory and table limits, host calls, effects,
-  text and timers. An overrun or trap ends only that match with an `EndReason`.
+- The host rejects a build that requests or imports a
+  [capability](src/manifest.rs) the policy forbids. If the policy allows it
+  but the manifest omits it, the call returns `denied` and the host records
+  the refusal.
+- A call such as `messages.send` returns `limit-exceeded` if it would exceed
+  the call or effect [budget](../../docs/architecture/game-host.md#budgets).
+  The match can continue. A trap or exhausted fuel ends that match with an
+  `EndReason`.
 - Progress: loadouts, statistics and results are validated match state. Each
   round end seals one `RoundRecord` for the `ProgressSink` given to
   `GameHost::with_progress`; refused records wait in the match outbox.
