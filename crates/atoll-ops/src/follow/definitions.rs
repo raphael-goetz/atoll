@@ -31,7 +31,7 @@ impl Guest for Route {
         assert_eq!(name, "start");
         let wire: Value = serde_json::from_str(&settings).map_err(|e| e.to_string())?;
         let entries = &wire["entries"];
-        let root = &entries[wire["root"]["id"].as_str().unwrap()];
+        let root = &entries[wire["root"]["id"].as_str().ok_or("Missing route ID")?];
         assert_eq!(root["revision"], wire["root"]["revision"]);
         let steps: Vec<Step> =
             serde_json::from_value(root["payload"]["steps"].clone()).map_err(|e| e.to_string())?;
@@ -43,7 +43,7 @@ impl Guest for Route {
         {
             assert_eq!(entries[&step.map]["key"], key);
         }
-        let place = &entries[steps[2].place.as_ref().unwrap()];
+        let place = &entries[steps[2].place.as_ref().ok_or("Missing final place")?];
         assert_eq!(place["payload"]["map"], steps[2].map);
         assert_eq!(place["payload"]["marker"], "beacon");
         Ok(())
