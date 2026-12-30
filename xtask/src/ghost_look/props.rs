@@ -25,7 +25,7 @@ static KEY: Tile = Tile {
         b".......43.......",
         b".......31.......",
         b".......32332....",
-        b".......31111....",
+        b".......31.......",
         b".......31.......",
         b".......424332...",
         b".......211111...",
@@ -40,15 +40,15 @@ static SICKLE: Tile = Tile {
         0xffda73,
     ],
     rows: [
-        b"33221.33321.2321",
-        b"22212.32212.2211",
-        b"43443.24443.3443",
-        b"................",
-        b"23.321.23443....",
-        b"23.321..........",
-        b"14.421....2321..",
-        b"14.421....1920..",
-        b"13........0110..",
+        b".....233332.....",
+        b"..323443322211..",
+        b"..343322222221..",
+        b"..321344432121..",
+        b".32........12...",
+        b".32........12...",
+        b".24.......2321..",
+        b".13.......1920..",
+        b"..134.....0110..",
         b"...........85...",
         b"...........76...",
         b"...........76...",
@@ -68,22 +68,22 @@ static CANDLE: Tile = Tile {
         0xff772c, 0xffc23b, 0xfffcd3,
     ],
     rows: [
-        b"34444433328877..",
+        b"34444433328887..",
         b"43333333228776..",
-        b"43222222218765..",
+        b"43222222218775..",
         b"43211112218765..",
         b"4321111221......",
-        b"3321111221.A....",
-        b"3321111221BA....",
-        b"3322222221A9....",
-        b"2222222111......",
-        b"2111111110......",
-        b"34433223324331..",
-        b"12211111213221..",
-        b"443322321042....",
-        b"122211110031....",
-        b"..........31....",
-        b"..........42....",
+        b"3321111221BA..42",
+        b"3321111221A9..32",
+        b"3322222221....31",
+        b"2222222111....31",
+        b"2111111110....21",
+        b"3443322321433131",
+        b"4332221110221042",
+        b"4443322110......",
+        b"3222111100......",
+        b"1221110000......",
+        b"................",
     ],
 };
 
@@ -108,7 +108,7 @@ pub(super) fn key() -> Model {
         [10, 2, 2, 4, 2],
         [5, 6, 6, 2, 2],
         [7, 8, 2, 8, 2],
-        [9, 11, 3, 2, 2],
+        [9, 11, 3, 1, 1],
         [9, 14, 4, 2, 2],
     ] {
         bar(&mut model, rect, KEY.at(x, y)).light = 6;
@@ -118,46 +118,43 @@ pub(super) fn key() -> Model {
 
 pub(super) fn sickle() -> Model {
     let mut model = Model::default();
-    bar(&mut model, [11, 9, 2, 7, 2], SICKLE.at(11, 9));
-    bar(&mut model, [10, 6, 4, 3, 3], SICKLE.at(10, 6));
-    // Alternate thickness at the bends. The joints overlap without putting
-    // two iron faces in the same plane. The bright edge follows the inside.
-    for ([x, y], [w, h, d], angle, u, v) in [
-        ([11.75, 4.5], [3, 4, 2], -22.5, 3, 4),
-        ([10.5, 2.25], [4, 3, 1], 22.5, 12, 0),
-        ([6.75, 1.5], [5, 3, 2], 0., 0, 0),
-        ([3.5, 2.75], [5, 3, 1], -22.5, 6, 0),
-        ([2., 5.75], [2, 5, 2], 0., 0, 4),
-        ([3.75, 8.5], [5, 1, 1], 22.5, 7, 4),
+    for rect @ [x, y, ..] in [
+        [11, 9, 2, 7, 2],
+        [10, 6, 4, 3, 3],
+        [11, 4, 2, 2, 1],
+        [11, 1, 3, 3, 1],
+        [5, 0, 6, 4, 1],
+        [2, 1, 3, 3, 1],
+        [1, 4, 2, 4, 1],
+        [2, 8, 3, 1, 1],
     ] {
-        let centre = [16. - x, 16. - y, 8.];
-        let size = [w, h, d];
-        let from = std::array::from_fn(|i| centre[i] - f64::from(size[i]) * 0.5);
-        model.add("Blade", from, size, SICKLE.at(u, v)).angle = angle;
+        bar(&mut model, rect, SICKLE.at(x, y));
     }
     model
 }
 
 pub(super) fn candlestick() -> Model {
     let mut model = Model::default();
-    for (y, width, height, u, v) in [
-        (14, 8, 2, 0, 12),
-        (13, 4, 1, 10, 11),
-        (9, 2, 4, 10, 12),
-        (8, 4, 1, 10, 10),
-        (6, 10, 2, 0, 10),
+    // Cross the two brass bars to round off the foot. The shallow bar
+    // starts just above the floor so their undersides never coincide.
+    for (rect, u, v) in [
+        ([5, 13, 6, 3, 8], 0, 12),
+        ([7, 6, 2, 7, 2], 14, 5),
+        ([6, 7, 4, 2, 4], 10, 10),
+        ([4, 5, 8, 1, 6], 0, 10),
     ] {
-        let part = bar(
-            &mut model,
-            [8 - width / 2, y, width, height, width],
-            CANDLE.at(u, v),
-        );
+        let part = bar(&mut model, rect, CANDLE.at(u, v));
         part.paint(Up, CANDLE.at(0, 0));
         part.paint(Down, CANDLE.at(0, 0));
     }
-    bar(&mut model, [6, 3, 4, 3, 4], CANDLE.at(10, 0));
-    bar(&mut model, [7, 1, 2, 2, 2], CANDLE.at(10, 6)).light = 15;
-    bar(&mut model, [8, 0, 1, 1, 1], CANDLE.at(11, 5)).light = 15;
+    let rim = model.add("Foot", [3., 0.125, 6.], [10, 2, 4], CANDLE.at(0, 12));
+    rim.paint(Up, CANDLE.at(0, 0));
+    rim.paint(Down, CANDLE.at(0, 0));
+    bar(&mut model, [6, 3, 4, 2, 4], CANDLE.at(10, 0));
+    bar(&mut model, [7, 1, 2, 2, 2], CANDLE.at(10, 5)).light = 15;
+    let tip = bar(&mut model, [8, 0, 1, 1, 1], CANDLE.at(11, 5));
+    tip.light = 15;
+    tip.angle = 22.5;
     model
 }
 

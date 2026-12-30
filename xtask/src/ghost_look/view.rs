@@ -95,7 +95,7 @@ impl View {
 
     fn draw(&mut self, model: &Model) {
         for part in &model.cubes {
-            // Rotate the sight line into the local frame of the blade.
+            // Rotate the sight line into the local frame of the rotated box.
             let (sin, cos) = part.angle.to_radians().sin_cos();
             let [dx, dy, nz] = self.camera.near;
             let (nx, ny) = (cos * dx + sin * dy, cos * dy - sin * dx);
