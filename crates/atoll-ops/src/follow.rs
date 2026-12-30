@@ -265,11 +265,16 @@ pub(crate) fn register(registry: &mut Registry) -> Result<(), RegistrationError>
 /// Whether a release has definitions that become part of a Java pack.
 /// Servers with only server-side content are joinable without one.
 pub fn needs_pack(store: &Store, network: NetworkId, release: ReleaseId) -> Result<bool, ApiError> {
-    Ok(Kraken::new(store.clone(), network)
-        .release(release)?
-        .content
-        .values()
-        .any(|row| in_pack(&row.schema, row.schema_version)))
+    let release = Kraken::new(store.clone(), network).release(release)?;
+    Ok(release
+        .artifacts
+        .keys()
+        .filter_map(|name| library_file(name))
+        .any(atoll_pack::parts::is_part_file)
+        || release
+            .content
+            .values()
+            .any(|row| in_pack(&row.schema, row.schema_version)))
 }
 
 // The servers read the item registry from the Java build, and players need
