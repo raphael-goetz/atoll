@@ -134,6 +134,59 @@ pub(super) fn remove(doc: &mut Value, id: &str) {
     }
 }
 
+/// Put back one removed step in the author's order. A successor may already
+/// have been rewired in the meantime, so restore only unclaimed inputs.
+pub(super) fn restore(doc: &mut Value, base: &Value, id: &str) {
+    fn insert(doc: &mut Value, base: &Value, list: &str, row: &Value) {
+        let Some(rows) = doc[list].as_array_mut() else {
+            return;
+        };
+        let Some(before) = base[list].as_array() else {
+            return;
+        };
+        let next = before
+            .iter()
+            .skip_while(|item| item["id"] != row["id"])
+            .skip(1)
+            .find_map(|following| rows.iter().position(|item| item["id"] == following["id"]));
+        rows.insert(next.unwrap_or(rows.len()), row.clone());
+    }
+
+    let Some(row) = step(base, id) else { return };
+    if step(doc, id).is_some() {
+        return;
+    }
+    insert(doc, base, "steps", row);
+    for edge in base["connections"].as_array().into_iter().flatten() {
+        let Some((from, _)) = edge["from"].as_str().and_then(|path| path.split_once('.')) else {
+            continue;
+        };
+        let Some((to, port)) = edge["to"].as_str().and_then(|path| path.split_once('.')) else {
+            continue;
+        };
+        if from != id && to != id {
+            continue;
+        }
+        if from != "input" && step(doc, from).is_none() {
+            continue;
+        }
+        if to != "output"
+            && step(doc, to).is_none_or(|target| target["constants"].get(port).is_some())
+        {
+            continue;
+        }
+        if doc["connections"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|other| other["to"] == edge["to"] || other["id"] == edge["id"])
+        {
+            continue;
+        }
+        insert(doc, base, "connections", edge);
+    }
+}
+
 pub(super) enum Input {
     Wire(String),
     Constant(Value),
@@ -231,6 +284,32 @@ mod tests {
         assert_eq!(merged["connections"], base.saved["connections"]);
         update.saved["steps"][1]["uses"] = json!("custom.other");
         assert!(update.rebase(&base, &local).unwrap_err().contains("win"));
+    }
+
+    #[test]
+    fn restoring_a_removed_step_never_overwrites_a_new_source() {
+        let file = file();
+        let mut local = file.saved.clone();
+        remove(&mut local, "win");
+        restore(&mut local, &file.saved, "win");
+        assert_eq!(local, file.saved);
+        remove(&mut local, "win");
+        connect(
+            &mut local,
+            "advance",
+            "eligible",
+            Input::Constant(json!(false)),
+        );
+        restore(&mut local, &file.saved, "win");
+        assert_eq!(local["steps"][1]["constants"]["eligible"], false);
+        assert!(
+            local["connections"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|wire| wire["to"] != "advance.eligible")
+        );
+        file.check(&local).unwrap();
     }
 
     #[test]

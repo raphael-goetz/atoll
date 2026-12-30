@@ -24,15 +24,21 @@ pub(super) fn sources<'a>(doc: &'a Value, owner: &str) -> BTreeMap<&'a str, &'a 
         .collect()
 }
 
+pub(super) fn describe(source: &str) -> String {
+    match source.split_once('.') {
+        Some(("input", port)) => format!("{} from the start", words(port)),
+        Some((id, port)) => format!("{} from {}", words(port), words(id)),
+        None => words(source),
+    }
+}
+
 fn candidates(state: &Draft, owner: &str, ty: &str) -> Vec<Choice> {
     let mut options = Vec::new();
     if let Some(inputs) = state.value["inputs"].as_object() {
         for (port, kind) in inputs {
             if kind == ty {
-                options.push(Choice::new(
-                    format!("input.{port}"),
-                    format!("{} from the start", words(port)),
-                ));
+                let source = format!("input.{port}");
+                options.push(Choice::new(&source, describe(&source)));
             }
         }
     }
@@ -48,10 +54,8 @@ fn candidates(state: &Draft, owner: &str, ty: &str) -> Vec<Choice> {
         };
         for (name, kind) in &sig.outputs {
             if kind == ty {
-                options.push(Choice::new(
-                    format!("{id}.{name}"),
-                    format!("{} from {}", words(name), words(id)),
-                ));
+                let source = format!("{id}.{name}");
+                options.push(Choice::new(&source, describe(&source)));
             }
         }
     }

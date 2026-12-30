@@ -165,6 +165,14 @@ fn Editor(title: String, name: String, generation: u64, file: Rc<File>, stale: b
         return rsx! { PageHead { title } p { role:"alert", "This recipe couldn’t be read." } };
     };
     let offset = usize::from(doc.on.is_some());
+    let removed = state.file.original["steps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row["id"].as_str())
+        .filter(|id| step(&state.value, id).is_none())
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
     let reset = file.clone();
     rsx! {
         PageHead { title, summary:rsx! {
@@ -197,6 +205,20 @@ fn Editor(title: String, name: String, generation: u64, file: Rc<File>, stale: b
                     draft, disabled, whole }
             }
         }
+        for id in removed {
+            div { key:"{id}", class:"ui-row",
+                span { {format!("{} · Removed here",words(&id))} }
+                if whole {
+                    Button { label:format!("Restore {}",words(&id)), disabled,
+                        on_press:move |_| {
+                            let mut state = draft.write();
+                            let file = state.file.clone();
+                            let base = if step(&file.saved,&id).is_some() { &file.saved } else { &file.original };
+                            model::restore(&mut state.value,base,&id);
+                        } }
+                }
+            }
+        }
         if whole {
             for (port, ty) in &doc.outputs {
                 ports::Source { key:"{port}", id:"output", port:port.clone(), ty:ty.clone(), draft, disabled }
@@ -206,7 +228,16 @@ fn Editor(title: String, name: String, generation: u64, file: Rc<File>, stale: b
             details { class:"ui-page-details", summary { "As supplied by the part" }
                 div { class:"ui-stack",
                     for row in state.file.original["steps"].as_array().into_iter().flatten() {
-                        if let Some(name) = row["uses"].as_str() { p { {state.file.label(name)} } }
+                        if let (Some(name),Some(id)) = (row["uses"].as_str(),row["id"].as_str()) {
+                            p { strong { {words(id)} " · " } {state.file.label(name)}
+                                if let Some(inputs) = row["constants"].as_object() {
+                                    for (key,value) in inputs { br {} {format!("{} · {}",words(key),value)} }
+                                }
+                                for (key,source) in ports::sources(&state.file.original,id) {
+                                    br {} {format!("{} · {}",words(key),ports::describe(source))}
+                                }
+                            }
+                        }
                     }
                     Button { label:"Use original recipe", disabled,
                         on_press:move |_| { draft.write().value = file.original.clone(); } }
@@ -268,7 +299,7 @@ fn StepEditor(
     rsx! {
         ConnectedStep { number, sentence, detail, status:changed.then(|| "Changed here".to_owned()),
             if options.len() > 1 {
-                Select { id:format!("step-{id}"), label:"Use this step", value:name.to_owned(), options, disabled,
+                Select { id:format!("step-{id}-kind"), label:"Use this step", value:name.to_owned(), options, disabled,
                     on_select:move |next| replace(&mut draft.write().value, &choose, next) }
             }
             if let Some(signature) = file.signatures.get(name) {
