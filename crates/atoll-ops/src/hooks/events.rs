@@ -34,8 +34,11 @@ macro_rules! bodies {
             struct $body { $($field: $ty),* }
             $(pub(super) const $name: &str = $topic;)+
         )*
-        fn native() -> impl Iterator<Item = EventDescriptor> {
-            [$($(EventDescriptor::native::<$body>($name),)+)*].into_iter()
+        fn native() -> impl Iterator<Item = &'static EventDescriptor> {
+            static BODIES: std::sync::LazyLock<Vec<EventDescriptor>> = std::sync::LazyLock::new(|| {
+                vec![$($(EventDescriptor::native::<$body>($name),)+)*]
+            });
+            BODIES.iter()
         }
     };
 }

@@ -107,7 +107,11 @@ impl EventDescriptor {
             name: name.into(),
             version: 1,
             right: "webhooks.manage".into(),
-            schema: schemars::schema_for!(T).to_value(),
+            schema: schemars::generate::SchemaSettings::default()
+                .for_serialize()
+                .into_generator()
+                .into_root_schema_for::<T>()
+                .into(),
             pin: None,
         }
     }
@@ -208,10 +212,19 @@ impl EventDescriptor {
 type Catalog = BTreeMap<String, EventDescriptor>;
 
 impl Registry {
+    /// Built-in public contracts for the offline checker. Use
+    /// [Self::public_events] for discovery in a caller's scope.
+    pub fn builtin_events(&self) -> impl Iterator<Item = &'static EventDescriptor> {
+        native()
+    }
+
     /// Public projections in this caller's current scope. Test sends are
     /// private to one webhook and can never be subscribed to.
     pub fn public_events(&self, ctx: &Context) -> Result<Catalog, ApiError> {
-        let mut catalog: Catalog = native().map(|d| (d.name.clone(), d)).collect();
+        let mut catalog: Catalog = self
+            .builtin_events()
+            .map(|d| (d.name.clone(), d.clone()))
+            .collect();
         if let Some(index) = self.index(ctx)? {
             let network = kraken::network(ctx)?;
             for part in index.active.parts() {
