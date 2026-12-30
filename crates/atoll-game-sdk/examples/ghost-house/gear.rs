@@ -124,6 +124,11 @@ impl Gear {
         if seat.equipped && seat.ghost {
             // Leave just the head model and hand visible. Mist hides both.
             check(ctx, ctx.effect(seat.id, Status::Invisibility, 72_000, 1));
+            if matches!(phase, Phase::Hiding | Phase::Night) {
+                // The side matrix stops player attacks before knockback.
+                // Resistance also prevents ordinary environmental damage.
+                check(ctx, ctx.effect(seat.id, Status::Resistance, 72_000, 5));
+            }
         }
         self.cooldown(ctx, seat);
     }

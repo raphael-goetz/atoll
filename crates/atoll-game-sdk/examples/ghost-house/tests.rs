@@ -440,6 +440,33 @@ fn keys_and_one_result_survive_random_departures_deaths_and_pickups() {
 }
 
 #[test]
+fn ghosts_ignore_other_ghosts_and_the_dark_house_protects_them_from_falls() {
+    let mut g = with_options(3, &[("ghosts", "2"), ("keys", "1")]);
+    begin_hunt(&mut g);
+    let ghost = state(&g).seats[0].id;
+    let fall = InputEvent::Hit(HitInfo {
+        player: ghost,
+        attacker: None,
+        damage: 8.,
+    });
+    g.on_input(fall.clone());
+    hit(&mut g, 2, 0);
+    assert_eq!(state(&g).seats[0].hp.current, 20.);
+    turn(&mut g, 2, 0);
+    g.tick(state(&g).since + 60);
+    assert!(
+        g.mock()
+            .take()
+            .contains(&Action::Effect(ghost, Status::Resistance, 0, 1))
+    );
+    hit(&mut g, 1, 0);
+    assert_eq!(state(&g).seats[0].hp.current, 20.);
+    g.on_input(fall);
+    hit(&mut g, 2, 0);
+    assert_eq!(state(&g).seats[0].hp.current, 6.);
+}
+
+#[test]
 fn the_draw_gives_more_tickets_to_players_who_waited_longer() {
     let mut draws = [0; 2];
     for seed in 0..200 {

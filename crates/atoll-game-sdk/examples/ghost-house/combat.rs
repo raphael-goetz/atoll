@@ -55,7 +55,9 @@ pub(super) fn night(ctx: &Ctx, r: &mut Round, gear: &Gear) {
 pub(super) fn lights(ctx: &Ctx, r: &mut Round, gear: &Gear) {
     check(ctx, ctx.allow_damage(HAUNTED, GHOST, true));
     for s in r.seats.iter_mut().filter(|s| s.active()) {
-        if !s.ghost {
+        if s.ghost {
+            check(ctx, ctx.effect(s.id, Status::Resistance, 0, 1));
+        } else {
             check(ctx, ctx.effect(s.id, Status::Darkness, 0, 1));
             s.equipped = gear.equip(ctx, s, r.phase);
         }
