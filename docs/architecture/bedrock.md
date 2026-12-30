@@ -66,6 +66,12 @@ needs a test name and a path so another contributor can repeat it.
   and [`studio_shows_the_live_edition_and_totals_beyond_the_visible_page`](../../crates/atoll-studio/src/players_board.rs)
   check the Joining and Players views. The address is the server's join address.
 
+- Update and restart without losing players: [`bedrock_and_java_stay_through_an_update_and_a_lobby_restart`](../../crates/atoll/tests/up/bedrock_rollout.rs)
+  publishes a compatible message release, stops the only lobby and brings it
+  back. Both sessions must keep their epochs, regain seats together and see
+  each other move. This covers game servers. Restarting the proxy
+  itself closes its connections. Changed item or block tables require a rejoin.
+
 ## Connection plan
 
 The optional listener belongs to the proxy. The usual Bedrock port is 19132
