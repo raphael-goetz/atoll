@@ -64,6 +64,16 @@ They cannot confirm how a device draws a frame or plays audio.
   listener and its stop packet.
   [`the_published_music_category_stops_without_stopping_the_same_effect`](../../crates/atoll-testkit/tests/all/bedrock/screens/pictures.rs)
   checks the same published sound on two channels.
+- **Play all four games and Ghost House in mixed rounds** —
+  [`capture_bedrock_holds_the_hill_and_both_hear_the_win`,
+  `ring_returns_both_players_between_bouts_and_scores_the_majority` and
+  `parkour_records_both_finishers_after_the_checkpoint`](../../crates/atoll/tests/games/bedrock/courses.rs),
+  [`skirmish_counts_a_bedrock_sword_hit_on_a_java_player`](../../crates/atoll/tests/games/bedrock.rs)
+  and [`ghost_house_java_ghost` and `ghost_house_bedrock_ghost`](../../crates/atoll/tests/games/bedrock/house.rs)
+  run the games in small arenas and check saved results. Both ghost draws
+  include the lights coming on at three of four keys.
+  [`bedrock_and_java_play_ghost_house_from_the_gate_to_the_result`](../../crates/atoll/tests/up/ghost_house.rs)
+  also covers the public route into a generated manor.
 
 ## Connection plan
 
