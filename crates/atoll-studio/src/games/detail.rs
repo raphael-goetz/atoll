@@ -301,57 +301,40 @@ fn Controls(
     let next = main_button(&game, versions.in_review, dirty);
     // The head says how far the update is. Its button comes back afterwards.
     let main = if running { Main::Nothing } else { next };
+    let start = use_callback(move |()| {
+        let Some(room) = room else {
+            pressed.set(main);
+            return;
+        };
+        match main {
+            Main::Test => actions.start.call(Change::Test),
+            Main::Open => {
+                if let Some(n) = room.selected() {
+                    dialog.open.call((Goal::Open, (n, room.maximum)));
+                }
+            }
+            Main::Update => dialog
+                .open
+                .call((Goal::Update, (room.minimum, room.maximum))),
+            _ => {}
+        }
+    });
     use_effect(use_reactive(
         (&known, &main, &checking, &room),
         move |(known, main, checking, room)| {
-            let Some(room) = room else { return };
-            if !known || checking || pressed() == Main::Nothing {
+            if room.is_none() || !known || checking || pressed() == Main::Nothing {
                 return;
             }
             let wanted = pressed();
             pressed.set(Main::Nothing);
             if main == wanted && !actions.busy() {
-                match main {
-                    Main::Test => actions.start.call(Change::Test),
-                    Main::Open => {
-                        if let Some(n) = room.selected() {
-                            dialog.open.call((Goal::Open, (n, room.maximum)));
-                        }
-                    }
-                    Main::Update => dialog
-                        .open
-                        .call((Goal::Update, (room.minimum, room.maximum))),
-                    _ => {}
-                }
+                start.call(());
             }
         },
     ));
-    let buttons = if let (Some(edit), Some(room)) = (edit, room) {
-        rsx! { GameActions { game:game.clone(), template:template.clone(),
-        history:versions.clone(), dirty, room, main, marks, dialog, checking,
-        outdated:dirty && edit.read().outdated(&game), on_look:look } }
-    } else {
-        let action = match main {
-            Main::Test if allowed(session, "game.test") => Some(("game-test", "Test with bots")),
-            Main::Open | Main::Update
-                if steps(&game, false)
-                    .first()
-                    .is_some_and(|op| allowed(session, op)) =>
-            {
-                Some(if main == Main::Open {
-                    ("game-open", "Open to players")
-                } else {
-                    ("game-update-start", "Update for players")
-                })
-            }
-            _ => None,
-        };
-        rsx! {
-            if template.is_some() && let Some((id,label)) = action {
-                Button { id,label,variant:ButtonVariant::Game,disabled:checking,on_press:move |_| pressed.set(main) }
-            }
-        }
-    };
+    let buttons = rsx! { GameActions { game:game.clone(), template:template.clone(),
+    history:versions.clone(), dirty, room, main, marks, dialog, checking,
+    outdated:dirty && edit.is_some_and(|e| e.read().outdated(&game)), on_look:look, on_main:start } };
     rsx! {
         PageHead { title:game.name.clone(),back:back(session.network),summary,actions:buttons }
         if template.is_none() {
@@ -516,11 +499,12 @@ fn GameActions(
     dirty: bool,
     /// Somebody else saved the game while its rules are being edited here.
     outdated: bool,
-    room: Room,
+    room: Option<Room>,
     main: Main,
     marks: Marks,
     dialog: Dialog,
     on_look: EventHandler<()>,
+    on_main: EventHandler<()>,
 ) -> Element {
     let session = use_context::<Session>();
     let actions = use_context::<Actions>();
@@ -537,7 +521,7 @@ fn GameActions(
         && steps(&game, dirty)
             .first()
             .is_some_and(|operation| allowed(session, operation));
-    let selected = room.selected();
+    let invalid_count = room.is_some_and(|room| room.selected().is_none());
     let mut items = Vec::new();
     if can_test && main != Main::Test {
         items.push(MenuItem::new("test", "Test with bots").disabled(disabled || dirty));
@@ -578,23 +562,20 @@ fn GameActions(
             match main {
                 Main::Test if can_test => rsx! {
                     Button { id:"game-test",label:"Test with bots",variant:ButtonVariant::Game,disabled,
-                        pending:actions.working(),on_press:move |_| actions.start.call(Change::Test) }
+                        pending:actions.working(),on_press:on_main }
                 },
                 Main::Review => rsx! {
                     Button { label:"Open review", href:content(session.network,&game,None).to_string(),shell_link:true }
                 },
                 Main::Open if can_start => rsx! {
                     Button { id:"game-open",label:"Open to players",variant:ButtonVariant::Game,pending,
-                        disabled:disabled || selected.is_none(),
-                        on_press:move |_| if let Some(minimum) = selected {
-                            dialog.open.call((Goal::Open,(minimum,room.maximum)));
-                        } }
+                        disabled:disabled || invalid_count, on_press:on_main }
                 },
                 Main::Update if can_start => rsx! {
                     NeedsLook { marks,on_look }
                     Button { id:"game-update-start",label:"Update for players",variant:ButtonVariant::Game,pending,
                         disabled:disabled || waits || outdated,
-                        on_press:move |_| dialog.open.call((Goal::Update,(room.minimum,room.maximum))) }
+                        on_press:on_main }
                 },
                 _ => rsx! {},
             }
@@ -602,7 +583,7 @@ fn GameActions(
         if renaming() && let Some(template) = template {
             super::rename::RenameDialog { game:game.clone(),template,open:renaming }
         }
-        if !items.is_empty() {
+        if room.is_some() && !items.is_empty() {
             ContextMenu { id:"game-more",label:"More actions",icon:atoll_ui::Glyph::More,subject:game.name.clone(),items,
                 on_select:move |value:String| match value.as_str() {
                     "close" => if let Some(live) = &game.live && let Some(host) = &live.host {

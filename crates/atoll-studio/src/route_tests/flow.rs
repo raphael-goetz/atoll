@@ -299,6 +299,7 @@ async fn tabbing_to_rules_during_the_refresh_keeps_the_focused_link_mounted() {
     set_event_converter(Box::new(SerializedHtmlEventConverter));
     let link = |dom: &VirtualDom| control(dom, dom.base_scope().root_node(), &rules).unwrap();
     let focused = link(&dom);
+    let action = control(&dom, dom.base_scope().root_node(), "game-test").unwrap();
     let data = PlatformEventData::new(Box::new(SerializedFocusData {}));
     dom.runtime().handle_event(
         "focus",
@@ -310,6 +311,10 @@ async fn tabbing_to_rules_during_the_refresh_keeps_the_focused_link_mounted() {
     })
     .await;
     assert_eq!(focused, link(&dom));
+    assert_eq!(
+        Some(action),
+        control(&dom, dom.base_scope().root_node(), "game-test")
+    );
     host.abort();
 }
 
