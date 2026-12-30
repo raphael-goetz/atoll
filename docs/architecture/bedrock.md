@@ -49,6 +49,11 @@ needs a test name and a path so another contributor can repeat it.
   [Mojang's direct server response](https://mojang.github.io/bedrock-protocol-docs/guides/nether-net-onboarding-guide/)
   defines no picture field. The Java icon does not reach that list. This part remains open.
 
+- Ask for support and receive a reply: [`bedrock_support_follows_the_player_and_stays_private_from_java`](../../crates/atoll-testkit/tests/all/proxy/bedrock/support.rs)
+  opens a ticket from Bedrock, moves both players and checks the staff reply,
+  acknowledgement and history. The Java namesake has no conversation and
+  neither player sees the staff note.
+
 ## Connection plan
 
 The optional listener belongs to the proxy. The usual Bedrock port is 19132

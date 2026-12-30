@@ -7,6 +7,8 @@ mod party;
 mod rejoin;
 #[path = "bedrock/resources.rs"]
 pub(crate) mod resources;
+#[path = "bedrock/support.rs"]
+mod support;
 
 use std::{
     net::{Ipv4Addr, SocketAddr},
@@ -477,11 +479,16 @@ async fn authenticated(
     Ok((edge, api))
 }
 
+struct Network<'a> {
+    store: &'a Store,
+    id: atoll_types::NetworkId,
+}
+
 /// Run a mixed visit with two managed servers, refreshing their leases
 /// through both moves. Each scenario must bring both clients back home.
 async fn mixed_visit(
     phase: Option<&str>,
-    check: impl AsyncFnOnce(&mut Pair, &Edge, &Authority, &Server, &Server) -> Result,
+    check: impl AsyncFnOnce(&mut Pair, &Edge, &Authority, &Server, &Server, Network<'_>) -> Result,
 ) -> Result {
     let root = tempfile::tempdir()?;
     let store = Store::open(root.path().join("control"))?;
@@ -540,7 +547,18 @@ async fn mixed_visit(
             vec![lobby.backend.clone(), game.backend.clone()],
         )?)?;
 
-        check(&mut pair, &edge, &seats, &lobby, &game).await?;
+        check(
+            &mut pair,
+            &edge,
+            &seats,
+            &lobby,
+            &game,
+            Network {
+                store: &store,
+                id: node.network,
+            },
+        )
+        .await?;
         assert!(
             edge.metrics
                 .render_prometheus()
@@ -571,7 +589,7 @@ async fn mixed_visit(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bedrock_walks_past_java_and_returns_on_the_same_connection() -> Result {
-    mixed_visit(None, async |pair, edge, seats, lobby, game| {
+    mixed_visit(None, async |pair, edge, seats, lobby, game, _| {
         // A refused admission must leave the original world usable.
         game.refuse.store(true, Ordering::SeqCst);
         assert_eq!(
