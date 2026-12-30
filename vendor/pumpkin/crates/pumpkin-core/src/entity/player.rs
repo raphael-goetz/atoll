@@ -876,7 +876,8 @@ pub struct Player {
     /// Ticks spent gliding, vanilla `fallFlyTicks`
     pub fall_fly_ticks: AtomicI32,
     pub fishing_bobber: AtomicI32,
-    pub bedrock_skin: arc_swap::ArcSwap<pumpkin_protocol::bedrock::client::Skin>,
+    pub(crate) bedrock_skin:
+        std::sync::OnceLock<Arc<ArcSwap<pumpkin_protocol::bedrock::client::Skin>>>,
     pub seen_credits: AtomicBool,
     /// Vanilla `wonGame`: the credits are rolling and the client's `PERFORM_RESPAWN`
     /// takes the player out of the End.
@@ -1104,16 +1105,6 @@ impl Player {
         let mut abilities = Abilities::default();
         abilities.set_for_gamemode(gamemode);
 
-        let mut bedrock_skin = pumpkin_protocol::bedrock::client::Skin::steve();
-
-        // Standard_Custom is a shared placeholder. Give fallback skins a stable,
-        // per-player identity so Bedrock never sees duplicate skin IDs.
-        if bedrock_skin.skin_id == "Standard_Custom" {
-            let skin_id = format!("pumpkin:{player_uuid}");
-            bedrock_skin.skin_id.clone_from(&skin_id);
-            bedrock_skin.full_id = skin_id;
-        }
-
         let supports_player_loaded = match client.as_ref() {
             ClientPlatform::Java(client) => client.version.load() >= JavaMinecraftVersion::V_1_21_4,
             ClientPlatform::Bedrock(_) => true,
@@ -1257,7 +1248,7 @@ impl Player {
             respawn_location: AtomicCell::new(None),
             hidden_players: Mutex::new(std::collections::HashSet::new()),
             fishing_bobber: AtomicI32::new(-1),
-            bedrock_skin: ArcSwap::new(Arc::new(bedrock_skin)),
+            bedrock_skin: std::sync::OnceLock::new(),
             seen_credits: AtomicBool::new(false),
             won_game: AtomicBool::new(false),
             warden_spawn_tracker: std::sync::Mutex::new(WardenSpawnTracker::default()),
@@ -1560,6 +1551,33 @@ impl Player {
         Some(player)
     }
 
+    fn skin_for_bedrock(&self) -> pumpkin_protocol::bedrock::client::Skin {
+        let skin = self.bedrock_skin.get_or_init(|| {
+            let mut fallback = pumpkin_protocol::bedrock::client::Skin::steve();
+            let id = format!("pumpkin:{}", self.gameprofile.id);
+            if fallback.skin_id == "Standard_Custom" {
+                fallback.skin_id.clone_from(&id);
+                fallback.full_id.clone_from(&id);
+            }
+            let skin = Arc::new(ArcSwap::from_pointee(fallback));
+            let properties = self.gameprofile.properties.load_full();
+            if !properties.is_empty() {
+                let target = skin.clone();
+                drop(self.spawn_task(async move {
+                    if let Some(mut loaded) = Self::fetch_skin(&properties).await {
+                        if loaded.skin_id == "Standard_Custom" {
+                            loaded.skin_id.clone_from(&id);
+                            loaded.full_id = id;
+                        }
+                        target.store(Arc::new(loaded));
+                    }
+                }));
+            }
+            skin
+        });
+        (**skin.load()).clone()
+    }
+
     /// Bedrock tab-list entry -> carries the skin, so it must precede `AddPlayer`.
     #[must_use]
     pub fn bedrock_player_list(&self) -> CPlayerList {
@@ -1572,7 +1590,7 @@ impl Player {
                 xuid: String::new(),
                 platform_chat_id: String::new(),
                 build_platform: BuildPlatform::Unknown,
-                skin: (**self.bedrock_skin.load()).clone(),
+                skin: self.skin_for_bedrock(),
                 is_teacher: false,
                 is_host: false,
                 is_sub_client: self.client.bedrock().is_some_and(|c| c.is_sub_client()),
@@ -3896,6 +3914,10 @@ impl Player {
         let mut count = 0;
 
         while let Some(mut packet) = self.inbound_packets.pop() {
+            if let Some(client) = self.client.bedrock() {
+                // Release the original size before a plugin can replace the payload.
+                client.release_input(packet.payload.len());
+            }
             if self.client.closed() {
                 break;
             }

@@ -97,6 +97,9 @@ use pumpkin_world::{CURRENT_BEDROCK_MC_PROTOCOL, level::SyncChunk};
 pub use versions::BedrockVersions;
 
 const MAX_PENDING_INPUTS: usize = 4096;
+const MAX_INPUT_BYTES: usize = 4 << 20;
+// Include room for the packet ID and the retained private frame tag.
+const INPUT_OVERHEAD: usize = 64;
 
 tokio::task_local! {
     static PACKET_WRITER: u64;
@@ -232,6 +235,8 @@ pub trait BedrockResources: Send + Sync + std::any::Any {
 pub struct BedrockClient {
     /// Set once before joining the world, absent on ordinary connections.
     pub resources: std::sync::OnceLock<Arc<dyn BedrockResources>>,
+    // The host can still send the reason after the writer is cancelled.
+    forwarded_disconnect: std::sync::OnceLock<Bytes>,
     pub id: u64,
     /// Sub-client slot (`Main` for the primary player, `SubClient0..=2` for split-screen players).
     pub sub_client_id: SubClient,
@@ -267,6 +272,7 @@ pub struct BedrockClient {
 
     /// Tracks total buffered payload bytes in the outgoing queues.
     pub pending_bytes: Arc<AtomicUsize>,
+    queued_input_bytes: AtomicUsize,
 
     /// The packet encoder for outgoing packets.
     network_writer: Arc<RwLock<BedrockBatchEncoder>>,
@@ -326,6 +332,7 @@ impl BedrockClient {
         Self {
             id,
             resources: Default::default(),
+            forwarded_disconnect: Default::default(),
             sub_client_id: SubClient::Main,
             parent: None,
             sub_clients: std::sync::Mutex::new(HashMap::new()),
@@ -350,6 +357,7 @@ impl BedrockClient {
             writer_id: id,
             writer_callback: Arc::new(Mutex::new(())),
             pending_bytes: Arc::new(AtomicUsize::new(0)),
+            queued_input_bytes: AtomicUsize::new(0),
             next_form_id: AtomicU32::new(0),
             pending_forms: Default::default(),
             inventory_opened: AtomicBool::new(false),
@@ -396,6 +404,7 @@ impl BedrockClient {
         Arc::new(Self {
             id,
             resources: Default::default(),
+            forwarded_disconnect: Default::default(),
             sub_client_id,
             parent: Some(Arc::downgrade(self)),
             sub_clients: std::sync::Mutex::new(HashMap::new()),
@@ -420,6 +429,7 @@ impl BedrockClient {
             writer_id: self.writer_id,
             writer_callback: Arc::clone(&self.writer_callback),
             pending_bytes: self.pending_bytes.clone(),
+            queued_input_bytes: AtomicUsize::new(0),
             next_form_id: AtomicU32::new(0),
             pending_forms: Default::default(),
             inventory_opened: AtomicBool::new(false),
@@ -619,6 +629,13 @@ impl BedrockClient {
     }
 
     async fn tick_connection(&self) -> bool {
+        // A forwarded login has its own seat and pack deadlines. There may be
+        // no game packets at all while the client downloads the archive.
+        if matches!(self.session, BedrockLink::Forwarded { .. })
+            && !self.ever_loaded.load(Ordering::Acquire)
+        {
+            return !self.is_closed();
+        }
         if self.last_seen.load().elapsed() > std::time::Duration::from_secs(10) {
             debug!("Bedrock client {} timed out", self.address);
             self.close().await;
@@ -658,7 +675,7 @@ impl BedrockClient {
         if !matches!(self.session, BedrockLink::Forwarded { .. })
             || id > 0x3ff
             || !self.packet_limiter.check_packet()
-            || player.inbound_packets.len() >= MAX_PENDING_INPUTS
+            || !self.reserve_input(player.inbound_packets.len(), payload.len())
         {
             return Err(Error::other("Bedrock input refused"));
         }
@@ -668,6 +685,23 @@ impl BedrockClient {
             payload,
         });
         Ok(())
+    }
+
+    fn reserve_input(&self, count: usize, bytes: usize) -> bool {
+        count < MAX_PENDING_INPUTS
+            && self
+                .queued_input_bytes
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+                    used.checked_add(bytes)?
+                        .checked_add(INPUT_OVERHEAD)
+                        .filter(|total| *total <= MAX_INPUT_BYTES)
+                })
+                .is_ok()
+    }
+
+    pub(crate) fn release_input(&self, bytes: usize) {
+        self.queued_input_bytes
+            .fetch_sub(bytes + INPUT_OVERHEAD, Ordering::AcqRel);
     }
 
     /// The player's own runtime ID, reserved by the host for this visit.
@@ -708,7 +742,27 @@ impl BedrockClient {
             .set_prefixed_compression(prefixed);
     }
 
+    /// A reason-only disconnect for the authenticated host. The game server's
+    /// free-form diagnostic is not suitable for display on a public connection.
+    pub fn forwarded_disconnect(&self) -> Option<&[u8]> {
+        self.forwarded_disconnect.get().map(AsRef::as_ref)
+    }
+
+    fn retain_forwarded_disconnect(&self, reason: i32) -> bool {
+        if !matches!(self.session, BedrockLink::Forwarded { .. }) {
+            return false;
+        }
+        if let Ok(data) = self.serialize_packet(&CDisconnect::new(reason, String::new())) {
+            let _ = self.forwarded_disconnect.set(data);
+        }
+        self.close_token.cancel();
+        true
+    }
+
     pub fn try_kick(&self, reason: DisconnectReason, message: String) {
+        if self.retain_forwarded_disconnect(reason as i32) {
+            return;
+        }
         warn!("Closing connection for {}: {message}", self.address);
         let packet = CDisconnect::new(reason as i32, message);
         if let Some(data) = self
@@ -758,6 +812,10 @@ impl BedrockClient {
     }
 
     async fn send_disconnect_and_close(self: &Arc<Self>, packet: CDisconnect) {
+        if self.retain_forwarded_disconnect(packet.reason.0) {
+            self.close().await;
+            return;
+        }
         if self.is_in_writer_callback() {
             let client = Arc::clone(self);
             self.spawn_task(async move {
@@ -1770,7 +1828,7 @@ impl BedrockClient {
         }
         self.close().await;
         self.await_tasks().await;
-        let _writes = server.player_data_storage.writes.lock().await;
+        let _writes = server.player_data_storage.writes.departure().await;
         player.remove().await;
         player.save_on_disconnect(server).await;
         server.remove_player(player);
@@ -1887,7 +1945,7 @@ impl BedrockClient {
 
     pub async fn progress_player_packets(self: &Arc<Self>, player: &Arc<Player>) {
         while let Some(packet) = self.get_packet().await {
-            if player.inbound_packets.len() >= MAX_PENDING_INPUTS {
+            if !self.reserve_input(player.inbound_packets.len(), packet.payload.len()) {
                 self.try_kick(
                     DisconnectReason::BadPacket,
                     "Too many pending packets".into(),
@@ -1988,7 +2046,8 @@ impl BedrockClient {
                     player,
                     &SSetLocalPlayerAsInitialized::read(reader)?,
                 );
-                self.ever_loaded.store(true, Ordering::Relaxed);
+                self.last_seen.store(Instant::now());
+                self.ever_loaded.store(true, Ordering::Release);
             }
             SShowCredits::PACKET_ID => {
                 self.handle_show_credits(player, &SShowCredits::read(reader)?);
@@ -2154,6 +2213,78 @@ impl BedrockClient {
 mod tests {
     use super::*;
     use pumpkin_protocol::bedrock::client::biome_definition_list::CBiomeDefinitionList;
+
+    #[tokio::test]
+    async fn stalled_tick_limits_bytes_and_releases_capacity_on_dequeue() {
+        let (packets, _receiver) = tokio::sync::mpsc::channel(1);
+        let client = BedrockClient::new(
+            1,
+            BedrockLink::Forwarded {
+                packets,
+                entity_id: 1,
+            },
+            ([127, 0, 0, 1], 0).into(),
+            Arc::default(),
+            PacketRateLimiter::new(false, 0.0, 0.0),
+            std::sync::Weak::new(),
+        );
+        let size = (256 << 10) - INPUT_OVERHEAD;
+        for count in 0..16 {
+            assert!(client.reserve_input(count, size));
+        }
+        assert!(!client.reserve_input(16, 1));
+        client.release_input(size);
+        assert!(!client.reserve_input(MAX_PENDING_INPUTS, 1));
+        assert!(client.reserve_input(15, size));
+        assert!(!client.reserve_input(16, size));
+    }
+
+    #[tokio::test]
+    async fn forwarded_kick_survives_writer_cancellation_without_private_text() {
+        let (packets, _receiver) = tokio::sync::mpsc::channel(1);
+        let client = BedrockClient::new(
+            1,
+            BedrockLink::Forwarded {
+                packets,
+                entity_id: 1,
+            },
+            ([127, 0, 0, 1], 0).into(),
+            Arc::default(),
+            PacketRateLimiter::new(false, 0.0, 0.0),
+            std::sync::Weak::new(),
+        );
+        client.try_kick(DisconnectReason::BadPacket, "Internal detail".into());
+        client.close().await;
+        let expected = client
+            .serialize_packet(&CDisconnect::new(90, String::new()))
+            .unwrap();
+        assert!(client.is_closed());
+        assert_eq!(client.forwarded_disconnect(), Some(expected.as_ref()));
+    }
+
+    #[tokio::test]
+    async fn forwarded_pack_wait_is_not_idle_play() {
+        let (packets, _receiver) = tokio::sync::mpsc::channel(1);
+        let client = BedrockClient::new(
+            1,
+            BedrockLink::Forwarded {
+                packets,
+                entity_id: 1,
+            },
+            ([127, 0, 0, 1], 0).into(),
+            Arc::default(),
+            PacketRateLimiter::new(false, 0.0, 0.0),
+            std::sync::Weak::new(),
+        );
+        client
+            .last_seen
+            .store(Instant::now() - std::time::Duration::from_secs(12));
+        assert!(client.tick_connection().await);
+        assert!(!client.is_closed());
+        client.ever_loaded.store(true, Ordering::Release);
+        assert!(!client.tick_connection().await);
+        assert!(client.is_closed());
+    }
 
     #[test]
     fn raw_packet_framing_roundtrips_high_and_0xfe_packet_ids() {

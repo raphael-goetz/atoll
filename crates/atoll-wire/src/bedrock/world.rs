@@ -42,7 +42,7 @@ pub use chat::{incoming_chat, player_chat};
 pub use commands::{Arguments, command_list, is_command_list};
 pub use input::{
     command, disconnected, initialize, initialized, keep_alive, latency, message, pack_response,
-    play_input, radius, request_radius, spawned, transfer,
+    play_input, player_kick, radius, request_radius, spawned, transfer,
 };
 pub use limbo::{limbo, limbo_chunks, limbo_spawn, limbo_with, login, pack_stack};
 

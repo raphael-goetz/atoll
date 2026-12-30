@@ -3433,7 +3433,6 @@ impl World {
             let chunk_pos = Vector2::new(chunk_section.x, chunk_section.z);
             if updates.len() == 1 {
                 let (block_pos, block_state_id) = updates[0];
-                let be_block_id = BlockState::to_be_network_id(block_state_id);
                 self.broadcast_terrain_with(
                     chunk_pos,
                     || {
@@ -3444,141 +3443,75 @@ impl World {
                     },
                     &mut before_enqueue,
                 );
-                if self.bedrock_blocks.get().is_none() {
-                    self.broadcast_to_chunk_bedrock(
-                        chunk_pos,
-                        &pumpkin_protocol::bedrock::client::CUpdateBlock::new(
-                            block_pos,
-                            be_block_id,
-                        ),
-                    );
-                } else {
-                    for p in self.players.load().iter() {
-                        if let Some(client) = p.client.bedrock()
-                            && p.watched_section
-                                .load()
-                                .is_within_distance(chunk_pos.x, chunk_pos.y)
-                        {
-                            let id = self.bedrock_block_id(client, &block_pos, block_state_id);
-                            client.try_enqueue_client_packet(
-                                &pumpkin_protocol::bedrock::client::CUpdateBlock::new(
-                                    block_pos, id,
-                                ),
-                            );
-                        }
-                    }
-                }
-                if let Some(block_entity) = self.get_block_entity(&block_pos)
+            } else {
+                self.broadcast_terrain_with(
+                    chunk_pos,
+                    || Ok(CMultiBlockUpdate::new(&updates)),
+                    &mut before_enqueue,
+                );
+            }
+            for (block_pos, _) in &updates {
+                if let Some(block_entity) = self.get_block_entity(block_pos)
                     && let Some(nbt) = block_entity.update_packet_nbt()
                 {
                     let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
                     self.broadcast_terrain(
                         chunk_pos,
                         CBlockEntityData::new(
-                            block_pos,
+                            *block_pos,
                             VarInt(block_entity.get_id() as i32),
                             bytes.as_ref().into(),
                         ),
                     );
                 }
-                if let Some(data) = self.bedrock_block_entity_data(block_state_id, block_pos) {
-                    self.broadcast_to_chunk_bedrock(
-                        chunk_pos,
-                        &CBlockActorData::new(block_pos, data),
-                    );
-                }
-            } else {
-                let players = self.players.load();
+            }
 
-                let recipients = players.iter().filter(|p| {
-                    p.watched_section
-                        .load()
-                        .is_within_distance(chunk_pos.x, chunk_pos.y)
-                });
-
-                let mut bedrock_packets = Vec::new();
-                for (block_pos, block_state_id) in &updates {
-                    let actor_packet = self
-                        .bedrock_block_entity_data(*block_state_id, *block_pos)
-                        .map(|data| CBlockActorData::new(*block_pos, data));
-                    bedrock_packets.push((*block_pos, *block_state_id, actor_packet));
-                }
-
-                let mut bedrock_recipients = Vec::new();
-                for p in recipients {
-                    if let ClientPlatform::Bedrock(be_client) = p.client.as_ref() {
-                        bedrock_recipients.push(be_client);
-                    }
-                }
-
-                for be_client in bedrock_recipients {
-                    for (pos, state, actor_packet) in &bedrock_packets {
-                        let id = self.bedrock_block_id(be_client, pos, *state);
-                        let update_packet =
-                            pumpkin_protocol::bedrock::client::CUpdateBlock::new(*pos, id);
-                        if let Ok(data) = be_client.serialize_packet(&update_packet) {
-                            be_client.try_enqueue_packet(data);
+            self.with_bedrock_viewers(chunk_pos, |clients| {
+                for (pos, state) in &updates {
+                    let actor = self
+                        .bedrock_block_entity_data(*state, *pos)
+                        .map(|data| CBlockActorData::new(*pos, data));
+                    for client in clients {
+                        let id = self.bedrock_block_id(client, pos, *state);
+                        let update = pumpkin_protocol::bedrock::client::CUpdateBlock::new(*pos, id);
+                        if let Ok(data) = client.serialize_packet(&update) {
+                            client.try_enqueue_packet(data);
                         }
-                        if let Some(actor_packet) = actor_packet
-                            && let Ok(data) = be_client.serialize_packet(actor_packet)
+                        if let Some(packet) = &actor
+                            && let Ok(data) = client.serialize_packet(packet)
                         {
-                            be_client.try_enqueue_packet(data);
+                            client.try_enqueue_packet(data);
                         }
                     }
                 }
-
-                self.broadcast_terrain_with(
-                    chunk_pos,
-                    || Ok(CMultiBlockUpdate::new(&updates)),
-                    &mut before_enqueue,
-                );
-
-                for (block_pos, _) in &updates {
-                    if let Some(block_entity) = self.get_block_entity(block_pos)
-                        && let Some(nbt) = block_entity.update_packet_nbt()
-                    {
-                        let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
-                        self.broadcast_terrain(
-                            chunk_pos,
-                            CBlockEntityData::new(
-                                *block_pos,
-                                VarInt(block_entity.get_id() as i32),
-                                bytes.as_ref().into(),
-                            ),
-                        );
-                    }
+                for (pos, state) in &updates {
+                    let water = pumpkin_protocol::bedrock::client::CUpdateBlock::with_layer(
+                        *pos,
+                        BlockState::to_be_network_id(bedrock_water_state(*state)),
+                        1,
+                    );
+                    Self::broadcast_bedrock_grouped(&water, clients.iter().copied());
                 }
-            }
+            });
+        }
+    }
 
-            let mut bedrock_water_packets = Vec::new();
-            for (block_pos, block_state_id) in &updates {
-                let water_state = bedrock_water_state(*block_state_id);
-                let packet = pumpkin_protocol::bedrock::client::CUpdateBlock::with_layer(
-                    *block_pos,
-                    BlockState::to_be_network_id(water_state),
-                    1,
-                );
-                bedrock_water_packets.push(packet);
-            }
-
-            if !bedrock_water_packets.is_empty() {
-                let players = self.players.load();
-                let recipients = players.iter().filter(|player| {
-                    player
+    fn with_bedrock_viewers(&self, chunk: Vector2<i32>, send: impl FnOnce(&[&Arc<BedrockClient>])) {
+        let players = self.players.load();
+        let clients = players
+            .iter()
+            .filter_map(|player| {
+                let client = player.client.bedrock()?;
+                (!client.is_closed()
+                    && player
                         .watched_section
                         .load()
-                        .is_within_distance(chunk_pos.x, chunk_pos.y)
-                });
-                for player in recipients {
-                    if let ClientPlatform::Bedrock(client) = player.client.as_ref() {
-                        for packet in &bedrock_water_packets {
-                            if let Ok(data) = client.serialize_packet(packet) {
-                                client.try_enqueue_packet(data);
-                            }
-                        }
-                    }
-                }
-            }
+                        .is_within_distance(chunk.x, chunk.y))
+                .then_some(client)
+            })
+            .collect::<Vec<_>>();
+        if !clients.is_empty() {
+            send(&clients);
         }
     }
 
@@ -4924,6 +4857,9 @@ impl World {
         player.living_entity.entity.set_pos(position);
         player.living_entity.entity.set_rotation(yaw, pitch);
         player.living_entity.entity.last_pos.store(position);
+        // Publish the transform to periodic and final saves before the next
+        // await. A first visit cancelled during the chunk fetch has no Pos.
+        player.has_played_before.store(true, Ordering::Release);
 
         // Todo make the data less spread
         let level_settings = LevelSettings {
@@ -5314,7 +5250,6 @@ impl World {
         }
         // Actors come from the tracker, in range only.
         self.pair_new_player_with_tracked_entities(&player);
-        player.has_played_before.store(true, Ordering::Relaxed);
 
         self.announce_player_join(&player, server).await;
     }
@@ -5924,7 +5859,7 @@ impl World {
             return;
         }
 
-        let (player_list, mut add_player) = subject.bedrock_spawn_packets();
+        let mut spawn = None;
         let remove = CRemoveActor::new(VarLong(subject.entity_id().into()));
 
         let Some(tracked) = self.entity_tracker.get_tracked_entity(subject.entity_id()) else {
@@ -5933,11 +5868,14 @@ impl World {
         for recipient in self.players.load().iter() {
             if tracked.is_seen_by(&recipient.gameprofile.id)
                 && let ClientPlatform::Bedrock(client) = recipient.client.as_ref()
+                && !client.is_closed()
             {
+                let (player_list, add_player) =
+                    spawn.get_or_insert_with(|| subject.bedrock_spawn_packets());
                 add_player.carried_item = client.item_descriptor(&subject.inventory.held_item());
                 client.send_packet(&remove).await;
-                client.send_packet(&player_list).await;
-                client.send_packet(&add_player).await;
+                client.send_packet(&*player_list).await;
+                client.send_packet(&*add_player).await;
                 if !subject.tab_list_listed.load(Ordering::Relaxed)
                     && let Ok(data) =
                         client.serialize_packet(&subject.bedrock_player_list_removal())
@@ -7085,9 +7023,9 @@ impl World {
             Self::broadcast_java_players(&java, recipients.clone());
             Self::send_bedrock_tab_list_visibility(&server, player, recipients);
         } else {
-            Self::broadcast_editioned_to(
+            Self::broadcast_list_to(
                 &java,
-                &player.bedrock_tab_list_update(),
+                || player.bedrock_tab_list_update(),
                 self.players
                     .load()
                     .iter()
@@ -7109,7 +7047,12 @@ impl World {
                 player,
                 server.audience_for(player).iter(),
             );
-        } else {
+        } else if self
+            .players
+            .load()
+            .iter()
+            .any(|p| p.client.bedrock().is_some_and(|c| !c.is_closed()))
+        {
             self.broadcast_bedrock_all(&player.bedrock_tab_list_update());
         }
     }
@@ -7119,9 +7062,28 @@ impl World {
         player: &Player,
         recipients: impl Iterator<Item = &'a Arc<Player>>,
     ) {
-        let packet = player.bedrock_tab_list_update();
-        for client in recipients.filter_map(|recipient| recipient.client.bedrock()) {
-            Self::enqueue_bedrock_player_list_entry(server, client, player, &packet);
+        let mut packet = None;
+        for client in recipients
+            .filter_map(|p| p.client.bedrock())
+            .filter(|c| !c.is_closed())
+        {
+            let entry = packet.get_or_insert_with(|| player.bedrock_tab_list_update());
+            Self::enqueue_bedrock_player_list_entry(server, client, player, entry);
+        }
+    }
+
+    fn broadcast_list_to<'a, J: ClientPacket>(
+        java: &J,
+        packet: impl FnOnce() -> CPlayerList,
+        recipients: impl Iterator<Item = &'a Arc<Player>> + Clone,
+    ) {
+        Self::broadcast_java_players(java, recipients.clone());
+        let mut clients = recipients
+            .filter_map(|p| p.client.bedrock())
+            .filter(|c| !c.is_closed())
+            .peekable();
+        if clients.peek().is_some() {
+            Self::broadcast_bedrock_grouped(&packet(), clients);
         }
     }
 
@@ -7444,7 +7406,7 @@ impl World {
         }
         let ids = [player.gameprofile.id];
         let java = CRemovePlayerInfo::new(&ids);
-        let bedrock = player.bedrock_player_list_removal();
+        let bedrock = || player.bedrock_player_list_removal();
         if let Some(server) = server {
             let recipients = server.audience_for(player);
             if recipients
@@ -7453,13 +7415,20 @@ impl World {
             {
                 return;
             }
-            Self::broadcast_editioned_to(
+            Self::broadcast_list_to(
                 &java,
-                &bedrock,
+                bedrock,
                 recipients.iter().filter(|p| p.gameprofile.id != ids[0]),
             );
         } else {
-            self.broadcast_packet_except_editioned(&ids, &java, &bedrock);
+            Self::broadcast_list_to(
+                &java,
+                bedrock,
+                self.players
+                    .load()
+                    .iter()
+                    .filter(|p| p.gameprofile.id != ids[0]),
+            );
         }
     }
 
@@ -11824,8 +11793,10 @@ mod tests {
         let client = joining.client.java().ok_or("missing Java client")?;
         let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
 
+        assert!(departing.bedrock_skin.get().is_none());
         let snapshot = [departing.clone(), remaining.clone()];
         assert!(world.remove_player(&departing, true).await.is_some());
+        assert!(departing.bedrock_skin.get().is_none());
         World::enqueue_java_player_list_snapshot(&server, client, &snapshot, false);
         let marker = 1234;
         assert!(client.try_send_packet(&CKeepAlive::new(marker)));
@@ -11921,6 +11892,22 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn java_only_chunk_does_not_build_bedrock_updates()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support;
+        use pumpkin_data::dimension::Dimension;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (_player, _peer) = test_support::java_sound_recipient(&server, &world, "Viewer")?;
+        world.with_bedrock_viewers(super::Vector2::new(0, 0), |_| {
+            panic!("built block updates without a Bedrock viewer");
+        });
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn bedrock_login_skips_a_departed_player_from_its_snapshot()
     -> Result<(), Box<dyn std::error::Error>> {
         use super::{CPlayerList, World};
@@ -11978,6 +11965,7 @@ mod tests {
         };
 
         let snapshot = departing.bedrock_player_list();
+        assert!(departing.bedrock_skin.get().is_some());
         World::enqueue_bedrock_player_list_entry(&server, client, departing, &snapshot);
         assert_eq!(
             list_actions(test_packets(client).await),

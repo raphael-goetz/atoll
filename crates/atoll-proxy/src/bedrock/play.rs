@@ -24,6 +24,83 @@ use crate::{
 
 const WRITE_TIMEOUT: Duration = Duration::from_secs(15);
 
+// The compressed size says little about the cost of inflation. Keep even
+// small compressed batches off the shared async workers.
+static CODECS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+const INLINE_BYTES: usize = 4096;
+
+type Decoded = Result<Vec<Vec<u8>>, login::LoginError>;
+
+enum Decoding {
+    Waiting(axum::body::Bytes),
+    Running(tokio::task::JoinHandle<Decoded>),
+}
+
+impl Decoding {
+    // receive() races backend packets and control messages. Keep both the
+    // consumed batch and any live job in the client across a lost select.
+    async fn finish(
+        &mut self,
+        slots: &'static tokio::sync::Semaphore,
+    ) -> Result<Vec<Vec<u8>>, ProxyError> {
+        if let Self::Waiting(batch) = self {
+            if batch.first() == Some(&0xff) && batch.len() <= INLINE_BYTES {
+                return login::decode(batch).map_err(refusal);
+            }
+            let permit = slots.acquire().await.map_err(|_| ProxyError::Limit)?;
+            let batch = std::mem::take(batch);
+            *self = Self::Running(tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                login::decode(&batch)
+            }));
+        }
+        let Self::Running(job) = self else {
+            return Err(ProxyError::Denied);
+        };
+        job.await.map_err(|_| ProxyError::Limit)?.map_err(refusal)
+    }
+}
+
+async fn encode(packet: &[u8]) -> Result<Vec<u8>, ProxyError> {
+    if packet.len() <= INLINE_BYTES {
+        return login::encode(packet).map_err(refusal);
+    }
+    let permit = CODECS.acquire().await.map_err(|_| ProxyError::Limit)?;
+    let packet = packet.to_vec();
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        login::encode(&packet)
+    })
+    .await
+    .map_err(|_| ProxyError::Limit)?
+    .map_err(refusal)
+}
+
+// A signed frame can still be too large for the public batch or its fragment
+// count. Never let a packet the client cannot receive change its cleanup state.
+async fn frame_world(view: &mut world::World, packet: &[u8]) -> Result<Vec<u8>, ProxyError> {
+    let batch = encode(packet).await.map_err(|_| ProxyError::Backend)?;
+    view.observe(packet).map_err(|_| ProxyError::Backend)?;
+    Ok(batch)
+}
+
+// Client acknowledgements keep their full configuration deadline. Once a
+// move is acknowledged, reserve half the remaining time for recovery. Use an
+// absolute deadline so unrelated traffic cannot keep a stalled world alive.
+async fn destination_progress<T>(
+    deadline: Option<Instant>,
+    operation: impl Future<Output = Result<T, ProxyError>>,
+) -> Result<T, ProxyError> {
+    let Some(until) = deadline else {
+        return operation.await;
+    };
+    tokio::select! {
+        biased;
+        () = tokio::time::sleep_until(until) => Err(ProxyError::Backend),
+        result = operation => result,
+    }
+}
+
 /// A reservation is still provisional here. Do not disturb the old world
 /// until the new server has authenticated and supplied a matching StartGame.
 pub(crate) struct Game {
@@ -132,8 +209,10 @@ impl Game {
 /// or player input across the dimension acknowledgement boundary.
 pub(crate) struct Client {
     socket: Arc<atoll_nethernet::Session>,
+    admission: Option<super::Admission>,
     passport: Arc<Passport>,
     pending: VecDeque<Vec<u8>>,
+    decoding: Option<Decoding>,
     world: world::World,
     radius: i32,
     resumed: bool,
@@ -145,11 +224,17 @@ pub(crate) struct Client {
 }
 
 impl Client {
-    pub(super) fn new(socket: Arc<atoll_nethernet::Session>, passport: Arc<Passport>) -> Self {
+    pub(super) fn new(
+        socket: Arc<atoll_nethernet::Session>,
+        passport: Arc<Passport>,
+        admission: super::Admission,
+    ) -> Self {
         Self {
             socket,
+            admission: Some(admission),
             passport,
             pending: VecDeque::new(),
+            decoding: None,
             world: world::World::default(),
             radius: 8,
             resumed: false,
@@ -159,6 +244,11 @@ impl Client {
             packets: 0,
             bytes: 0,
         }
+    }
+
+    /// The peer remains charged to the transport pool until it closes.
+    pub(crate) fn retire_admission(&mut self) {
+        drop(self.admission.take());
     }
 
     pub(crate) fn playing(&self) -> bool {
@@ -220,13 +310,19 @@ impl Client {
 
     pub(crate) async fn receive(&mut self) -> Result<Vec<u8>, ProxyError> {
         if self.pending.is_empty() {
-            let batch = self
-                .socket
-                .recv()
-                .await
-                .ok_or(io::ErrorKind::UnexpectedEof)
-                .map_err(io::Error::from)?;
-            self.pending = login::decode(&batch).map_err(refusal)?.into();
+            if self.decoding.is_none() {
+                let batch = self
+                    .socket
+                    .recv()
+                    .await
+                    .ok_or(io::ErrorKind::UnexpectedEof)
+                    .map_err(io::Error::from)?;
+                self.decoding = Some(Decoding::Waiting(batch));
+            }
+            let decoding = self.decoding.as_mut().ok_or(ProxyError::Denied)?;
+            let result = decoding.finish(&CODECS).await;
+            self.decoding = None;
+            self.pending = result?.into();
             if self.interval.elapsed() >= Duration::from_secs(1) {
                 self.interval = Instant::now();
                 self.bytes = 0;
@@ -239,6 +335,9 @@ impl Client {
             }
         }
         let packet = self.pending.pop_front().ok_or(ProxyError::Denied)?;
+        if packet.len() > atoll_wire::bedrock::link::MAX_INPUT {
+            return Err(ProxyError::Limit);
+        }
         if world::disconnected(&packet) {
             return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
         }
@@ -249,7 +348,11 @@ impl Client {
     }
 
     pub(crate) async fn send(&self, packet: &[u8]) -> Result<(), ProxyError> {
-        let batch = login::encode(packet).map_err(refusal)?;
+        let batch = encode(packet).await?;
+        self.send_batch(batch).await
+    }
+
+    async fn send_batch(&self, batch: Vec<u8>) -> Result<(), ProxyError> {
         timeout(WRITE_TIMEOUT, self.socket.send(batch.into()))
             .await
             .map_err(|_| ProxyError::Timeout)??;
@@ -299,15 +402,23 @@ impl Client {
             return Ok(());
         }
         if world::disconnected(packet) {
+            if world::player_kick(packet) {
+                // A phone can close as soon as it sees the packet. Even a
+                // failed final flush must release the seat without grace.
+                let _ = timeout(
+                    Duration::from_secs(1),
+                    self.dismiss("The game server ended your session."),
+                )
+                .await;
+                return Err(ProxyError::Denied);
+            }
             return Err(ProxyError::Backend);
         }
-        if self.resumed && world::initial_only(packet)? {
+        if self.resumed && world::initial_only(packet).map_err(|_| ProxyError::Backend)? {
             return Ok(());
         }
-        self.world
-            .observe(packet)
-            .map_err(|_| ProxyError::Backend)?;
-        self.send(packet).await?;
+        let batch = frame_world(&mut self.world, packet).await?;
+        self.send_batch(batch).await?;
         self.remember_dimension();
         Ok(())
     }
@@ -326,7 +437,12 @@ impl Client {
         Ok(())
     }
 
-    pub(crate) async fn configure(&mut self, backend: Option<&mut Peer>) -> Result<(), ProxyError> {
+    pub(crate) async fn configure(
+        &mut self,
+        backend: Option<&mut Peer>,
+        limit: Duration,
+    ) -> Result<(), ProxyError> {
+        let end = Instant::now() + limit;
         self.resumed = self.playing();
         let entity = self.passport.entity as u64;
         let game = match backend {
@@ -340,16 +456,19 @@ impl Client {
                 .map_err(|_| ProxyError::Backend)?;
         }
         let spawn = game.spawn.ok_or(ProxyError::Backend)?;
+        let mut progress = None;
         if self.resumed {
             self.switch(spawn).await?;
-            game.send(&world::request_radius(self.radius)?).await?;
+            let now = Instant::now();
+            progress = Some(now + end.saturating_duration_since(now) / 2);
+            destination_progress(progress, game.send(&world::request_radius(self.radius)?)).await?;
         }
         // Only initialization may cross before the common arrival proof and
         // seat commit. The client's dimension ACK is its load signal on moves.
         let mut spawned = false;
         loop {
             tokio::select! {
-                packet = game.receive() => {
+                packet = destination_progress(progress, game.receive()) => {
                     let packet = packet?;
                     self.deliver(&packet).await?;
                     if !self.resumed && self.playing() && self.passport.tables.get().is_none() {
@@ -358,7 +477,7 @@ impl Client {
                     }
                     if world::spawned(&packet) {
                         if self.resumed {
-                            return game.send(&world::initialize(entity)?).await;
+                            return destination_progress(progress, game.send(&world::initialize(entity)?)).await;
                         }
                         spawned = true;
                         self.attempt().mark("spawn", "Minecraft did not confirm it had loaded the world.");
@@ -374,7 +493,7 @@ impl Client {
                         if !spawned {
                             self.attempt().mark("radius", "The game server did not finish loading the spawn.");
                         }
-                        game.send(&packet).await?;
+                        destination_progress(progress, game.send(&packet)).await?;
                     }
                 }
             }
@@ -430,10 +549,76 @@ mod tests {
 
     use super::*;
 
+    #[tokio::test]
+    async fn unframeable_world_requests_fallback_without_committing_the_spawn() -> anyhow::Result<()>
+    {
+        let mut view = world::World::default();
+        let start = world::limbo(1 << 30)?
+            .into_iter()
+            .find(|packet| matches!(world::start(packet), Ok(Some(_))))
+            .ok_or(ProxyError::Backend)?;
+        let mut oversized = start.clone();
+        oversized.resize(8 << 20, 0);
+        assert!(world::start(&oversized)?.is_some());
+        assert!(matches!(
+            frame_world(&mut view, &oversized).await,
+            Err(ProxyError::Backend)
+        ));
+        assert!(view.spawn().is_none());
+        frame_world(&mut view, &start).await?;
+        assert_eq!(view.spawn(), world::start(&start)?);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn compressed_input_survives_interrupted_worker_admission() -> anyhow::Result<()> {
+        static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+        let busy = SLOTS.acquire().await?;
+        let packet = vec![1; 64 * 1024];
+        let batch = encode(&packet).await?;
+        assert!(batch.len() < INLINE_BYTES);
+        let mut decoding = Decoding::Waiting(batch.into());
+        tokio::select! {
+            biased;
+            _ = decoding.finish(&SLOTS) => anyhow::bail!("inflated on a busy runtime"),
+            () = std::future::ready(()) => {}
+        }
+        drop(busy);
+        assert_eq!(decoding.finish(&SLOTS).await?, vec![packet]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn silent_destination_after_dimension_ack_requests_fallback() -> anyhow::Result<()> {
+        let (send, receive) = tokio::sync::oneshot::channel();
+        let mut game = prepare_destination(Some(0), 1, TABLES, Some(send)).await??;
+        let mut backend = receive.await?;
+        game.opening.clear();
+        game.send(&world::request_radius(8)?).await?;
+        assert_eq!(world::radius(&backend.receive().await?), Some(8));
+        let end = Instant::now() + Duration::from_millis(10);
+        let result = timeout(
+            Duration::from_secs(2),
+            destination_progress(Some(end), game.receive()),
+        )
+        .await?;
+        assert!(matches!(result, Err(ProxyError::Backend)));
+        Ok(())
+    }
+
     async fn destination(
         offset: Option<u64>,
         dimension: i32,
         tables: Tables,
+    ) -> io::Result<io::Result<Game>> {
+        prepare_destination(offset, dimension, tables, None).await
+    }
+
+    async fn prepare_destination(
+        offset: Option<u64>,
+        dimension: i32,
+        tables: Tables,
+        keep: Option<tokio::sync::oneshot::Sender<Link<TcpStream>>>,
     ) -> io::Result<io::Result<Game>> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let socket = TcpStream::connect(listener.local_addr()?).await?;
@@ -488,6 +673,9 @@ mod tests {
                         break;
                     }
                 }
+            }
+            if let Some(send) = keep {
+                let _ = send.send(link);
             }
             io::Result::Ok(())
         };

@@ -77,6 +77,11 @@ impl Session {
     ) -> Result<(Self, String), OfferError> {
         use OfferError::Description;
 
+        let slot = state
+            .peers
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| OfferError::Unavailable)?;
         let offer = RTCSessionDescription::offer(description).map_err(|_| Description)?;
         let (sender, receiver) = mpsc::channel(128);
         let channels = Arc::new(Channels {
@@ -133,10 +138,14 @@ impl Session {
         let closed = session.channels.closed.clone();
         let finished = session.finished.clone();
         tokio::spawn(async move {
+            // A dropped Session signals closure, but does not free capacity.
+            // Wake close waiters even if the peer implementation panics.
+            let _finished = finished.drop_guard();
+            let _slot = slot;
             closed.cancelled().await;
             let _ = closing.close().await;
+            drop(closing);
             drop(socket);
-            finished.cancel();
         });
 
         peer.set_remote_description(offer)

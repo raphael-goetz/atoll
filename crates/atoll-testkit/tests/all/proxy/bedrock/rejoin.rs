@@ -8,7 +8,7 @@ use atoll_wire::bedrock::{
     link::{Header, Link, TABLES, Tables},
     world,
 };
-use tokio::net::TcpStream;
+use tokio::{io::AsyncWriteExt, net::TcpStream};
 
 use super::*;
 
@@ -53,8 +53,12 @@ impl World {
     }
 
     async fn spawn(&self, secret: &str) -> Result<Link<TcpStream>> {
+        self.spawn_from(secret, None).await
+    }
+
+    async fn spawn_from(&self, secret: &str, dimension: Option<i32>) -> Result<Link<TcpStream>> {
         let (mut link, header, seat) = self.offer(secret).await?;
-        assert_eq!(header.dimension, None);
+        assert_eq!(header.dimension, dimension);
         let entity = header.entity as u64;
         for packet in world::limbo(entity)? {
             link.send(&packet).await?;
@@ -67,6 +71,165 @@ impl World {
         seat.loaded().await?;
         Ok(link)
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancel_is_suggested_only_until_the_waiting_player_arrives() -> Result {
+    let root = tempfile::tempdir()?;
+    let key = secret()?;
+    let lobby = World::new(true, TABLES).await?;
+    let (mut publish, directory) = DirectoryPublisher::new(Snapshot::new(1, Vec::new())?);
+    let seats = Authority::standalone();
+    let proxy = Proxy::new(
+        offline(),
+        key.clone(),
+        Arc::new(directory),
+        Arc::new(Sessions::default()),
+    )
+    .await?
+    .with_authority(seats.clone());
+    let (edge, address) = listen(proxy, root.path()).await?;
+    let bot = bedrock::Bot::connect(address, bedrock::BotOptions::named("Waiting")).await?;
+    bot.wait_until(|s| s.commands.contains_key("cancel"), WAIT)
+        .await?;
+    assert_eq!(seats.inspect_queues()?.queued, 1);
+    publish.replace(Snapshot::new(2, vec![lobby.backend.clone()])?)?;
+    let _link = timeout(WAIT, lobby.spawn_from(&key, Some(0))).await??;
+    until(|| edge.switches.occupied().len() == 1).await?;
+    bot.wait_until(|s| !s.commands.contains_key("cancel"), WAIT)
+        .await?;
+    until(|| seats.inspect_queues().is_ok_and(|q| q.tickets.is_empty())).await?;
+    bot.disconnect().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_game_kick_ends_the_visit_without_visiting_another_lobby() -> Result {
+    use atoll_wire::bedrock::login;
+
+    let root = tempfile::tempdir()?;
+    let key = secret()?;
+    let lobby = World::new(true, TABLES).await?;
+    let spare = World::new(true, TABLES).await?;
+    let (mut publish, directory) =
+        DirectoryPublisher::new(Snapshot::new(1, vec![lobby.backend.clone()])?);
+    let seats = Authority::standalone();
+    let proxy = Proxy::new(
+        offline(),
+        key.clone(),
+        Arc::new(directory),
+        Arc::new(Sessions::default()),
+    )
+    .await?
+    .with_authority(seats.clone());
+    let (edge, address) = listen(proxy, root.path()).await?;
+    let join = async {
+        Result::<_>::Ok(
+            bedrock::Bot::connect(address, bedrock::BotOptions::named("Visitor")).await?,
+        )
+    };
+    let (mut bot, mut source) =
+        timeout(WAIT, async { tokio::try_join!(join, lobby.spawn(&key)) }).await??;
+    until(|| edge.switches.occupied().len() == 1).await?;
+    publish.replace(Snapshot::new(
+        2,
+        vec![lobby.backend.clone(), spare.backend.clone()],
+    )?)?;
+    let kick = login::decode(&login::disconnect("Private game diagnostic", true)?)?;
+    assert_eq!(kick.len(), 1);
+    source.send(&kick[0]).await?;
+    tokio::select! {
+        biased;
+        _ = spare.listener.accept() => return Err("a player kick started a fallback".into()),
+        event = bot.wait_for(|event| matches!(event, bedrock::Event::Disconnected(_)), WAIT) => {
+            assert_eq!(event?, bedrock::Event::Disconnected("The game server ended your session.".into()));
+        }
+    }
+    until(|| {
+        edge.switches.occupied().is_empty()
+            && seats.inspect().is_ok_and(|s| s.reservations.is_empty())
+            && seats.inspect_queues().is_ok_and(|q| q.tickets.is_empty())
+    })
+    .await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stalled_private_frame_after_dimension_ack_returns_to_a_single_lobby_seat() -> Result {
+    let root = tempfile::tempdir()?;
+    let key = secret()?;
+    let lobby = World::new(true, TABLES).await?;
+    let game = World::new(false, TABLES).await?;
+    let (mut publish, directory) =
+        DirectoryPublisher::new(Snapshot::new(1, vec![lobby.backend.clone()])?);
+    let seats = Authority::standalone();
+    let proxy = Proxy::new(
+        offline(),
+        key.clone(),
+        Arc::new(directory),
+        Arc::new(Sessions::default()),
+    )
+    .await?
+    .with_authority(seats.clone());
+    let (edge, address) = listen(proxy, root.path()).await?;
+    timeout(WAIT * 2, async {
+        let join = async {
+            Result::<_>::Ok(
+                bedrock::Bot::connect(address, bedrock::BotOptions::named("Visitor")).await?,
+            )
+        };
+        let (bot, _original) = tokio::try_join!(join, lobby.spawn(&key))?;
+        until(|| edge.switches.occupied().len() == 1).await?;
+        let player = edge.switches.occupied()[0].member.player;
+        publish.replace(Snapshot::new(
+            2,
+            vec![lobby.backend.clone(), game.backend.clone()],
+        )?)?;
+        let switch = async {
+            assert_eq!(
+                edge.switches.switch(player.0, &game.backend.replica).await,
+                Err(SwitchError::Unavailable)
+            );
+            Result::Ok(())
+        };
+        let stall = async {
+            let (mut socket, _) = game.listener.accept().await?;
+            let _seat = handoff::accept(&mut socket, key.as_bytes(), (game.id, 1)).await?;
+            {
+                let (mut link, header) = Link::accept(&mut socket, key.as_bytes()).await?;
+                link.send_tables(TABLES).await?;
+                assert_eq!(header.player, player);
+                assert_eq!(header.dimension, Some(0));
+                for packet in world::limbo(header.entity as u64)? {
+                    link.send(&packet).await?;
+                }
+                // The proxy requests chunks only after both dimension replies.
+                assert!(world::radius(&link.receive().await?).is_some());
+            }
+            socket.write_all(&[0, 0]).await?;
+            // Keep the socket and proof open, with half the length missing.
+            let mut back = lobby.spawn_from(&key, Some(0)).await?;
+            back.send(&world::message("Welcome back")?).await?;
+            Result::<_>::Ok(back)
+        };
+        let ((), _back) = tokio::try_join!(switch, stall)?;
+        bot.wait_until(|s| s.chat.iter().any(|text| text == "Welcome back"), WAIT)
+            .await?;
+        until(|| {
+            let claims = edge.switches.occupied();
+            claims.len() == 1
+                && claims[0].member.player == player
+                && claims[0].target.replica == lobby.backend.replica
+                && seats
+                    .inspect()
+                    .is_ok_and(|s| s.held == 0 && s.occupied == 1)
+                && seats.inspect_queues().is_ok_and(|q| q.tickets.is_empty())
+        })
+        .await?;
+        bot.disconnect().await?;
+        Result::Ok(())
+    })
+    .await?
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -89,8 +252,10 @@ async fn changed_tables_send_the_player_back_to_the_same_proxy_and_on_to_the_gam
             now
         }
     });
+    let mut settings = offline();
+    settings.max_connections = 2; // One Bedrock slot and the Java reserve.
     let proxy = Proxy::new(
-        offline(),
+        settings,
         key.clone(),
         Arc::new(directory),
         Arc::new(Sessions::default()),
@@ -134,7 +299,7 @@ async fn changed_tables_send_the_player_back_to_the_same_proxy_and_on_to_the_gam
                     reload_world: true,
                 }
             );
-            first.disconnect().await?;
+            // Retail may start the replacement before closing its old peer.
             drop(original);
             until(|| {
                 seats
@@ -157,7 +322,9 @@ async fn changed_tables_send_the_player_back_to_the_same_proxy_and_on_to_the_gam
                 );
                 Result::<_>::Ok(bot)
             };
-            tokio::try_join!(reconnect, game.spawn(&key))
+            let joined = tokio::try_join!(reconnect, game.spawn(&key))?;
+            let _ = first.disconnect().await;
+            Result::<_>::Ok(joined)
         };
         let switch = async {
             edge.switches

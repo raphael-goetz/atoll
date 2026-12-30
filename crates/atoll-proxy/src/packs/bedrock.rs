@@ -19,8 +19,10 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use super::{Change, PackConfig, PackEvent};
+use super::{Change, PackConfig, PackEvent, read_pack};
 use crate::{Backend, Proxy, ProxyError, bedrock::Client, placement::Target};
+
+static BEDROCK_READS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 
 pub(crate) struct Companion {
     transfer: BedrockTransfer,
@@ -95,7 +97,7 @@ impl PackConfig {
             .companion
             .get_or_try_init(|| async {
                 let config = self.clone();
-                tokio::task::spawn_blocking(move || {
+                read_pack(&BEDROCK_READS, move || {
                     match config.host.bedrock_transfer(&config.scope, release, None) {
                         Ok(transfer) => {
                             let data = config
@@ -117,7 +119,6 @@ impl PackConfig {
                     }
                 })
                 .await
-                .map_err(|_| ProxyError::PackUnavailable)?
             })
             .await?;
         Ok(companion.clone())
@@ -374,15 +375,14 @@ async fn exchange(
                 remaining -= 1;
                 let shared = resources.clone();
                 let id = id.to_owned();
-                let packet = tokio::task::spawn_blocking(move || {
+                let packet = read_pack(&BEDROCK_READS, move || {
                     let piece = shared
                         .transfer
                         .chunk(&id, index)
                         .map_err(|_| ProxyError::PackUnavailable)?;
                     Ok::<_, ProxyError>(packs::chunk(&id, index, piece.offset, piece.data)?)
                 })
-                .await
-                .map_err(|_| ProxyError::PackUnavailable)??;
+                .await?;
                 client.send(&packet).await?;
             }
             Some(Reply::Ready) if !stacked => {

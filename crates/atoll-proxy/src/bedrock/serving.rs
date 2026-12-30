@@ -10,7 +10,12 @@ use std::{
 
 use atoll_nethernet::{Session, SocketPool};
 use atoll_ops::bedrock::Host;
-use tokio::{net::TcpListener, sync::mpsc, time::sleep};
+use atoll_types::bedrock::BedrockSettings;
+use tokio::{
+    net::TcpListener,
+    sync::{mpsc, watch},
+    time::sleep,
+};
 
 use super::{BedrockConfig, BedrockListener, Login, rejoin::Returns};
 use crate::{Proxy, ProxyError};
@@ -18,6 +23,7 @@ use crate::{Proxy, ProxyError};
 type Ready = (Arc<Session>, SocketAddr, Login);
 
 pub(crate) enum Source {
+    Configured(BedrockConfig),
     Fixed(BedrockListener),
     Managed(Host, PathBuf),
 }
@@ -38,6 +44,22 @@ impl Proxy {
 impl Source {
     pub(crate) async fn serve(self, proxy: &Proxy, send: mpsc::Sender<Ready>) {
         let (host, key) = match self {
+            Self::Configured(config) => {
+                while !proxy.switches.draining() {
+                    match proxy.bind_bedrock(config.clone()).await {
+                        Ok(listener) => {
+                            admit(&listener, proxy, &send).await;
+                            listener.transport.retire().await;
+                            return;
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "Bedrock unavailable, retrying in five seconds");
+                            sleep(Duration::from_secs(5)).await;
+                        }
+                    }
+                }
+                return;
+            }
             Self::Fixed(listener) => {
                 admit(&listener, proxy, &send).await;
                 listener.transport.retire().await;
@@ -46,7 +68,7 @@ impl Source {
             Self::Managed(host, key) => (host, key),
         };
         let mut changes = host.subscribe();
-        let mut pool = SocketPool::default();
+        let mut pool = SocketPool::for_connections(proxy.config.max_connections);
         pool.observe(super::reporter(Some(host.clone())));
         // A live player keeps its route table alive across an off/on cycle.
         // The idle listener owns neither the table nor its expiry task.
@@ -127,10 +149,10 @@ impl Source {
             host.report(&settings, Ok(()));
             tokio::select! {
                 biased;
-                _ = changes.changed() => {}
+                () = endpoint_changed(&mut changes, &settings, online, &host, &listener.prefix) => {}
                 () = admit(&listener, proxy, &send) => {
                     listener.returns.set_open(false);
-                    host.report(&settings, Err("The proxy is closing. New players cannot join."));
+                    host.report(&changes.borrow(), Err("The proxy is closing. New players cannot join."));
                     listener.transport.retire().await;
                     return;
                 }
@@ -140,6 +162,29 @@ impl Source {
             endpoint = Some(address);
             listener.transport.retire().await;
         }
+    }
+}
+
+// A name change affects future logins only. Keep the same sockets, outstanding
+// offers, key refresh task and one-use return routes for this endpoint.
+pub(super) async fn endpoint_changed(
+    changes: &mut watch::Receiver<BedrockSettings>,
+    bound: &BedrockSettings,
+    online: bool,
+    host: &Host,
+    prefix: &watch::Sender<String>,
+) {
+    while changes.changed().await.is_ok() {
+        let next = changes.borrow_and_update().clone();
+        if !next.enabled
+            || next.port != bound.port
+            || (online && next.public_address != bound.public_address)
+            || !atoll_wire::bedrock::login::valid_prefix(&next.name_mark)
+        {
+            return;
+        }
+        prefix.send_replace(next.name_mark.clone());
+        host.report(&next, Ok(()));
     }
 }
 

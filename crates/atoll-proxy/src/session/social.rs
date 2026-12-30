@@ -101,6 +101,10 @@ pub(super) struct Notices {
 }
 
 impl Notices {
+    pub(super) fn invitations(&self) -> Vec<String> {
+        self.offers.iter().map(ToString::to_string).collect()
+    }
+
     pub(super) fn new(receiver: Option<mpsc::Receiver<Notification>>) -> Self {
         Self {
             receiver,
@@ -177,7 +181,11 @@ impl Play<'_> {
             };
             inbox = current;
         }
+        let offers_changed = self.notices.offers.iter().ne(inbox.offers.keys());
         let message = self.notices.messages(&inbox);
+        if offers_changed {
+            self.command_palette().await?;
+        }
         if !message.is_empty() {
             self.client.link.status(&message).await?;
         }

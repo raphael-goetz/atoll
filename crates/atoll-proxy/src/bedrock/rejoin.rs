@@ -314,6 +314,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_name_mark_change_does_not_retire_the_endpoint_or_its_transfer() {
+        use atoll_types::{NetworkId, bedrock::BedrockSettings};
+        use tokio::sync::watch;
+
+        let host = atoll_ops::bedrock::Host::new(NetworkId::generate(), true, Vec::new);
+        let bound = BedrockSettings {
+            enabled: true,
+            ..Default::default()
+        };
+        let (settings, mut changes) = watch::channel(bound.clone());
+        let prefix = watch::Sender::new(bound.name_mark.clone());
+        let returns = Returns::default();
+        let player = PlayerId(uuid::Uuid::new_v4());
+        let (sent, reply) = ticket(Instant::now() + LIFETIME);
+        returns.insert(player, sent, 1).unwrap().sent();
+        let change =
+            super::super::serving::endpoint_changed(&mut changes, &bound, true, &host, &prefix);
+        tokio::pin!(change);
+        settings.send_modify(|s| s.name_mark = "!".into());
+        tokio::select! {
+            biased;
+            () = &mut change => panic!("a new name mark retired a live listener"),
+            () = std::future::ready(()) => {}
+        }
+        assert_eq!(&*prefix.borrow(), "!");
+        returns.take(player).unwrap().receipt.finish(Ok(()));
+        assert_eq!(reply.await.unwrap(), Ok(()));
+        settings.send_modify(|s| s.port += 1);
+        change.await;
+    }
+
+    #[tokio::test]
     async fn a_closed_listener_stops_reloads_until_the_address_is_back() {
         let returns = Returns::default();
         let player = PlayerId(uuid::Uuid::new_v4());

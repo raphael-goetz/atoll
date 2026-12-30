@@ -26,6 +26,17 @@ pub fn disconnected(packet: &[u8]) -> bool {
     split(packet).is_ok_and(|(id, _)| id == SDisconnect::PACKET_ID)
 }
 
+/// A player-specific refusal must not be retried on another game server.
+/// Parse only the reason code. Backend diagnostic text stays private.
+pub fn player_kick(packet: &[u8]) -> bool {
+    let Ok((SDisconnect::PACKET_ID, mut body)) = split(packet) else {
+        return false;
+    };
+    // Invalid player or account, forbidden packet, kick, exploit, idle, bad packet.
+    VarInt::read(&mut body)
+        .is_ok_and(|code| matches!(code.0, 42..=43 | 45..=46 | 48..=50 | 55..=57 | 90))
+}
+
 /// Is this the server's signal that terrain is ready for the player?
 pub fn spawned(packet: &[u8]) -> bool {
     split(packet).is_ok_and(|(id, data)| {
@@ -107,6 +118,9 @@ pub fn command(packet: &[u8]) -> io::Result<Option<&str>> {
 /// Forward only known play input. Login, split-screen, resource packs, cache,
 /// chat, commands and the one-time load acknowledgement belong to the edge.
 pub fn play_input(packet: &[u8]) -> bool {
+    if packet.len() > super::super::link::MAX_INPUT {
+        return false;
+    }
     split(packet).is_ok_and(|(id, _)| {
         matches!(
             id,

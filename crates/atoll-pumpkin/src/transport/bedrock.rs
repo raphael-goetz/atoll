@@ -137,6 +137,42 @@ impl Incoming {
     }
 }
 
+static PLAYER_LOADS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
+async fn load_slot<'a>(
+    link: &mut Link<TcpStream>,
+    workers: &'a tokio::sync::Semaphore,
+) -> Option<tokio::sync::SemaphorePermit<'a>> {
+    // The pack exchange is complete. There can be no more input until
+    // StartGame. The engine's output channel alone cannot detect proxy EOF.
+    tokio::select! {
+        biased;
+        _ = link.receive() => None,
+        permit = workers.acquire() => permit.ok(),
+    }
+}
+
+// add_player reads the world, player file and advancements synchronously. Once
+// registration starts, always collect its result and run the disconnect path
+// even if shutdown or the seat deadline wins during the read.
+async fn load_on_worker<T: Send + 'static>(
+    permit: tokio::sync::SemaphorePermit<'static>,
+    load: impl FnOnce() -> Option<T> + Send + 'static,
+) -> Option<T> {
+    match tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        load()
+    })
+    .await
+    {
+        Ok(player) => player,
+        Err(_) => {
+            tracing::error!("Bedrock player loading task failed");
+            None
+        }
+    }
+}
+
 impl Accepted {
     pub(super) async fn serve(
         self,
@@ -198,15 +234,31 @@ impl Accepted {
             {
                 return None;
             }
-            server.add_player(
-                Arc::new(ClientPlatform::Bedrock(client.clone())),
-                profile,
-                Some(config),
-            )
+            load_slot(&mut link, &PLAYER_LOADS).await
         };
-        let admitted = tokio::select! {
+        let slot = tokio::select! {
             () = server.stop_token.cancelled() => None,
             result = timeout_at(deadline, admit) => result.ok().flatten(),
+        };
+        let admitted = if let Some(slot) = slot {
+            let engine = server.clone();
+            let connection = client.clone();
+            load_on_worker(slot, move || {
+                if engine.stop_token.is_cancelled()
+                    || Instant::now() >= deadline
+                    || connection.is_closed()
+                {
+                    return None;
+                }
+                engine.add_player(
+                    Arc::new(ClientPlatform::Bedrock(connection)),
+                    profile,
+                    Some(config),
+                )
+            })
+            .await
+        } else {
+            None
         };
         let Some((player, world)) = admitted else {
             client.close().await;
@@ -231,7 +283,6 @@ impl Accepted {
                     tokio::select! {
                         biased;
                         () = server.stop_token.cancelled() => return,
-                        () = client.await_close_interrupt() => return,
                         result = &mut proof, if pending => {
                             if !matches!(result, Ok(Ok(()))) {
                                 return;
@@ -251,6 +302,14 @@ impl Accepted {
     }
 }
 
+// Never interrupt a signed frame and append another to a partial write.
+// Check for a retained kick only at frame boundaries.
+async fn write_game(link: &mut Link<TcpStream>, data: &[u8]) -> io::Result<()> {
+    tokio::time::timeout(Duration::from_secs(15), link.send(data))
+        .await
+        .map_err(|_| io::ErrorKind::TimedOut)?
+}
+
 async fn relay(
     mut link: Link<TcpStream>,
     client: &BedrockClient,
@@ -261,10 +320,17 @@ async fn relay(
     let mut spawned = false;
     let mut initialized = false;
     loop {
+        if client.is_closed() {
+            if let Some(packet) = client.forwarded_disconnect() {
+                write_game(&mut link, packet).await?;
+            }
+            return Ok(());
+        }
         tokio::select! {
+            () = client.await_close_interrupt() => continue,
             outbound = outgoing.recv() => {
                 let data = outbound.ok_or(io::ErrorKind::BrokenPipe)?;
-                link.send(&data).await?;
+                write_game(&mut link, &data).await?;
                 spawned |= world::spawned(&data);
             }
             inbound = link.receive() => {
@@ -272,9 +338,12 @@ async fn relay(
                 if !initialized && spawned && world::initialized(&data, entity) {
                     initialized = true;
                 } else if !(world::radius(&data).is_some() || initialized && world::play_input(&data)) {
-                    return Err(io::ErrorKind::PermissionDenied.into());
+                    client.try_kick(pumpkin_core::net::DisconnectReason::BadPacket, String::new());
+                    continue;
                 }
-                client.receive_forwarded(player, data.into())?;
+                if client.receive_forwarded(player, data.into()).is_err() {
+                    client.try_kick(pumpkin_core::net::DisconnectReason::BadPacket, String::new());
+                }
             }
         }
     }
@@ -290,6 +359,21 @@ mod tests {
     };
 
     use super::*;
+
+    #[tokio::test]
+    async fn persistent_reads_do_not_run_on_the_connection_thread() -> io::Result<()> {
+        static SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+        let runtime = std::thread::current().id();
+        let slot = SLOT.acquire().await.map_err(io::Error::other)?;
+        let result = load_on_worker(slot, || {
+            assert_eq!(SLOT.available_permits(), 0);
+            Some(std::thread::current().id())
+        })
+        .await;
+        assert!(result.is_some_and(|thread| thread != runtime));
+        assert_eq!(SLOT.available_permits(), 1);
+        Ok(())
+    }
 
     fn seat() -> io::Result<ManagedArrival> {
         Ok(ManagedArrival {
@@ -308,6 +392,43 @@ mod tests {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let client = TcpStream::connect(listener.local_addr()?).await?;
         Ok((client, listener.accept().await?.0))
+    }
+
+    #[tokio::test]
+    async fn a_vanished_proxy_does_not_wait_for_a_player_load() -> io::Result<()> {
+        let seat = seat()?;
+        let (client, socket) = pair().await?;
+        let key: [u8; 32] = rand::random();
+        let header = Header {
+            player: seat.player,
+            name: ".Visitor".into(),
+            verified: false,
+            xuid: 0,
+            address: client.local_addr()?,
+            client_data: "{}".into(),
+            entity: 1 << 30,
+            epoch: seat.epoch,
+            expires_at: seat.expires_at,
+            spectator: false,
+            dimension: None,
+            tables: TABLES,
+            resources: None,
+        };
+        let (proxy, (mut link, _)) = tokio::try_join!(
+            Link::connect(client, &key, &header),
+            Link::accept(socket, &key)
+        )?;
+        let workers = tokio::sync::Semaphore::new(1);
+        assert!(load_slot(&mut link, &workers).await.is_some());
+        let busy = workers.acquire().await.map_err(io::Error::other)?;
+        drop(proxy);
+        let slot = tokio::time::timeout(Duration::from_secs(5), load_slot(&mut link, &workers))
+            .await
+            .map_err(io::Error::other)?;
+        assert!(slot.is_none());
+        drop(busy);
+        assert!(load_slot(&mut link, &workers).await.is_none());
+        Ok(())
     }
 
     #[tokio::test]

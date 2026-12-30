@@ -9,7 +9,9 @@ use std::{
 
 use tokio::time::Instant;
 
-const MAX_PENDING: usize = 64;
+// Leave room for a hundred distinct players during a scheduled opening.
+// A single address still cannot consume this budget.
+pub(super) const MAX_PENDING: usize = 128;
 const PER_ADDRESS: usize = 4;
 const STARTS_PER_SECOND: usize = 16;
 const MAX_ADDRESSES: usize = 4096;
@@ -114,6 +116,15 @@ mod tests {
         assert!(gate.admit(ip.into()).is_none());
         tokio::time::advance(Duration::from_secs(1)).await;
         assert!(gate.admit(ip.into()).is_some());
+    }
+
+    #[test]
+    fn opening_burst_from_a_hundred_addresses_has_room() {
+        let gate = Arc::new(Gate::default());
+        let requests: Vec<_> = (1..=100)
+            .map(|n| gate.admit(Ipv4Addr::new(192, 0, 2, n).into()))
+            .collect();
+        assert!(requests.iter().all(Option::is_some));
     }
 
     #[test]

@@ -16,7 +16,7 @@ use atoll_nethernet::{Listener, Status};
 use atoll_wire::bedrock::login::{self, LoginError, XboxKeys};
 use serde::Deserialize;
 use tokio::{
-    sync::{Semaphore, watch},
+    sync::{OwnedSemaphorePermit, Semaphore, watch},
     time::{Instant, sleep, timeout},
 };
 
@@ -60,8 +60,7 @@ pub struct BedrockListener {
     transport: Listener,
     owner: SwitchHandle,
     keys: watch::Sender<Option<XboxKeys>>,
-    prefix: String,
-    sign_ins: Arc<Semaphore>,
+    prefix: watch::Sender<String>,
     returns: Arc<rejoin::Returns>,
 }
 
@@ -105,17 +104,54 @@ impl BedrockListener {
     pub(super) fn login(&self) -> Login {
         Login {
             keys: self.keys.borrow().clone(),
-            prefix: self.prefix.clone(),
-            sign_ins: self.sign_ins.clone(),
+            prefix: self.prefix.borrow().clone(),
             returns: self.returns.clone(),
         }
+    }
+}
+
+// Limiting just the CPU workers lets bursts wait inside the login deadline.
+// Workers keep their permit even if the caller times out or the listener changes.
+static SIGN_INS: Semaphore = Semaphore::const_new(8);
+
+async fn sign_in_slot(workers: &Semaphore) -> Result<tokio::sync::SemaphorePermit<'_>, ProxyError> {
+    workers.acquire().await.map_err(|_| ProxyError::Limit)
+}
+
+/// Count active visits, not tasks still flushing a transfer. Bedrock alone
+/// cannot take the last Java slot unless there is only one slot to share.
+pub(super) struct Capacity {
+    all: Arc<Semaphore>,
+    native: OnceLock<Arc<Semaphore>>,
+    native_limit: usize,
+}
+
+pub(super) type Admission = (OwnedSemaphorePermit, OwnedSemaphorePermit);
+
+impl Capacity {
+    pub(super) fn new(limit: usize) -> Self {
+        Self {
+            all: Arc::new(Semaphore::new(limit)),
+            native: OnceLock::new(),
+            native_limit: limit.saturating_sub(1).max(1),
+        }
+    }
+
+    pub(super) fn java(&self) -> Option<OwnedSemaphorePermit> {
+        self.all.clone().try_acquire_owned().ok()
+    }
+
+    pub(super) fn bedrock(&self) -> Option<Admission> {
+        let native = self
+            .native
+            .get_or_init(|| Arc::new(Semaphore::new(self.native_limit)));
+        Some((native.clone().try_acquire_owned().ok()?, self.java()?))
     }
 }
 
 pub(super) struct Login {
     keys: Option<XboxKeys>,
     prefix: String,
-    sign_ins: Arc<Semaphore>,
     returns: Arc<rejoin::Returns>,
 }
 
@@ -133,7 +169,7 @@ pub(super) struct Passport {
 impl Proxy {
     /// Reserve the public sockets before starting [Self::serve_with_bedrock].
     pub async fn bind_bedrock(&self, config: BedrockConfig) -> Result<BedrockListener, ProxyError> {
-        let mut pool = atoll_nethernet::SocketPool::default();
+        let mut pool = atoll_nethernet::SocketPool::for_connections(self.config.max_connections);
         pool.observe(reporter(None));
         self.bind_in(config, &mut pool).await
     }
@@ -200,8 +236,7 @@ impl Proxy {
             transport,
             owner: self.switches.clone(),
             keys,
-            prefix: config.username_prefix,
-            sign_ins: Arc::new(Semaphore::new(8)),
+            prefix: watch::Sender::new(config.username_prefix),
             returns: Arc::default(),
         })
     }
@@ -211,6 +246,7 @@ impl Proxy {
         socket: Arc<atoll_nethernet::Session>,
         address: SocketAddr,
         login: Login,
+        admission: Admission,
     ) -> Result<(), ProxyError> {
         let started = Instant::now();
         let deadline = watch::Sender::new(started + self.deadline());
@@ -231,10 +267,7 @@ impl Proxy {
             attempt.mark("settings", "Minecraft did not finish signing in.");
             let batch = socket.recv().await.ok_or(ProxyError::Denied)?;
             let peer = socket.peer_key().map(<[u8]>::to_vec);
-            let permit = login
-                .sign_ins
-                .try_acquire_owned()
-                .map_err(|_| ProxyError::Limit)?;
+            let permit = sign_in_slot(&SIGN_INS).await?;
             let identity = tokio::task::spawn_blocking(move || {
                 let _permit = permit;
                 login::authenticate(&batch, login.keys.as_ref(), peer.as_deref(), &login.prefix)
@@ -263,7 +296,7 @@ impl Proxy {
                 returns: login.returns,
                 receipt: Default::default(),
             });
-            let mut client = Client::new(socket.clone(), passport.clone());
+            let mut client = Client::new(socket.clone(), passport.clone(), admission);
             let (registration, (target, _)) = self
                 .admit_player(&profile, ip, &mut host, &deadline, Entry::Bedrock(passport))
                 .await?;
@@ -466,6 +499,59 @@ mod tests {
                 assert!(success.is_empty());
             }
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_burst_waits_for_sign_in_and_leaves_java_room() -> anyhow::Result<()> {
+        assert!(Capacity::new(1).bedrock().is_some());
+        let slots = Capacity::new(2);
+        let first = slots.bedrock().ok_or(ProxyError::Limit)?;
+        assert!(slots.bedrock().is_none());
+        let _java = slots.java().ok_or(ProxyError::Limit)?;
+        assert!(slots.java().is_none());
+        drop(first);
+        // A Java player already using the reserve must not cost two slots.
+        let _replacement = slots.bedrock().ok_or(ProxyError::Limit)?;
+        assert!(slots.java().is_none());
+        let workers = Semaphore::new(1);
+        let first = sign_in_slot(&workers).await?;
+        let next = sign_in_slot(&workers);
+        tokio::pin!(next);
+        tokio::select! {
+            biased;
+            _ = &mut next => anyhow::bail!("busy workers must queue the next login"),
+            () = std::future::ready(()) => {}
+        }
+        drop(first);
+        let _second = tokio::time::timeout(Duration::from_secs(1), next).await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn occupied_bedrock_port_does_not_stop_java_and_is_retried() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        let java = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let busy = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let address = java.local_addr()?;
+        let listen = busy.local_addr()?;
+        let mut edge = proxy(false).await?;
+        edge.config.bedrock = Some(BedrockConfig {
+            listen,
+            identity_key: home.path().join("identity"),
+            ..Default::default()
+        });
+        let task = tokio::spawn(edge.serve(java));
+        tokio::time::timeout(Duration::from_secs(10), atoll_wire::ping(address)).await??;
+        drop(busy);
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while tokio::net::TcpStream::connect(listen).await.is_err() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await?;
+        tokio::time::timeout(Duration::from_secs(10), atoll_wire::ping(address)).await??;
+        task.abort();
         Ok(())
     }
 

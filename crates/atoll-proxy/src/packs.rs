@@ -36,6 +36,26 @@ use crate::{
     transport::Peer,
 };
 
+// The connection can time out while a disk read is still in progress. Acquire
+// before spawning and return capacity only when the worker actually exits.
+static CATALOG_READS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
+async fn read_pack<T: Send + 'static>(
+    slots: &'static tokio::sync::Semaphore,
+    read: impl FnOnce() -> Result<T, ProxyError> + Send + 'static,
+) -> Result<T, ProxyError> {
+    let permit = slots
+        .acquire()
+        .await
+        .map_err(|_| ProxyError::PackUnavailable)?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        read()
+    })
+    .await
+    .map_err(|_| ProxyError::PackUnavailable)?
+}
+
 /// Trusted network pack catalog. Install with [Proxy::with_packs].
 pub struct PackConfig {
     host: PackHost,
@@ -151,7 +171,7 @@ impl PackConfig {
             .published
             .get_or_try_init(|| async {
                 let config = self.clone();
-                tokio::task::spawn_blocking(move || {
+                read_pack(&CATALOG_READS, move || {
                     let target = PackTarget::Java26_4_1;
                     match config.host.get(&config.scope, release, target) {
                         Err(HostError::NotFound)
@@ -159,12 +179,10 @@ impl PackConfig {
                         {
                             Ok(None)
                         }
-                        result => result.map(Some),
+                        result => result.map(Some).map_err(|_| ProxyError::PackUnavailable),
                     }
                 })
                 .await
-                .map_err(|_| ProxyError::PackUnavailable)?
-                .map_err(|_| ProxyError::PackUnavailable)
             })
             .await?;
         Ok(published.is_some().then_some(entry))
@@ -798,6 +816,26 @@ pub(super) async fn wake(viewer: &mut Option<Box<Viewer>>, attached: bool) -> Wa
 mod tests {
     use super::*;
     use atoll_store::Store;
+
+    #[tokio::test]
+    async fn cancelled_pack_read_holds_capacity_until_the_worker_exits() -> anyhow::Result<()> {
+        static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+        let (started, running) = tokio::sync::oneshot::channel();
+        let (finish, release) = tokio::sync::oneshot::channel();
+        let request = tokio::spawn(read_pack(&SLOTS, move || {
+            let _ = started.send(());
+            release
+                .blocking_recv()
+                .map_err(|_| ProxyError::PackUnavailable)
+        }));
+        running.await?;
+        request.abort();
+        assert!(request.await.is_err());
+        assert!(SLOTS.try_acquire().is_err());
+        assert!(finish.send(()).is_ok());
+        tokio::time::timeout(Duration::from_secs(5), read_pack(&SLOTS, || Ok(()))).await??;
+        Ok(())
+    }
 
     #[test]
     fn lobby_pack_overrides_the_offer_of_its_own_group_only() -> anyhow::Result<()> {

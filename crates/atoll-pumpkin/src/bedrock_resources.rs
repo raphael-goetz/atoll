@@ -23,7 +23,10 @@ use std::{
     io,
     sync::{Arc, LazyLock, Mutex, Weak},
 };
-use tokio::{net::TcpStream, sync::OnceCell};
+use tokio::{
+    net::TcpStream,
+    sync::{OnceCell, Semaphore},
+};
 
 type Slot = OnceCell<Arc<Registry>>;
 struct Installed {
@@ -121,6 +124,22 @@ pub(super) fn registry(
     crate::packs::usable(&installed.gate, release?).then_some(&installed.registry)
 }
 
+// A cancelled OnceCell initializer may be retried while the old blocking
+// decode still runs. Reserve room before requesting an index of up to 8 MiB.
+async fn load_registry(
+    workers: &'static Semaphore,
+    fetch: impl Future<Output = io::Result<Vec<u8>>>,
+) -> io::Result<Arc<Registry>> {
+    let permit = workers.acquire().await.map_err(io::Error::other)?;
+    let bytes = fetch.await?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        Registry::decode(&bytes).map(Arc::new)
+    })
+    .await
+    .map_err(io::Error::other)?
+}
+
 pub(crate) async fn install(
     link: &mut Link<TcpStream>,
     pin: Option<Pin>,
@@ -141,11 +160,9 @@ pub(crate) async fn install(
     let mut requested = false;
     let registry = slot
         .get_or_try_init(|| async {
+            static WORKERS: Semaphore = Semaphore::const_new(4);
             requested = true;
-            let bytes = pin.fetch(link).await?;
-            tokio::task::spawn_blocking(move || Registry::decode(&bytes).map(Arc::new))
-                .await
-                .map_err(io::Error::other)?
+            load_registry(&WORKERS, pin.fetch(link)).await
         })
         .await?
         .clone();
@@ -231,5 +248,34 @@ impl BedrockResources for Installed {
     }
     fn actor_identifiers(&self) -> Option<Bytes> {
         self.registry.actors().map(Bytes::copy_from_slice)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_busy_decoder_does_not_request_another_index() -> io::Result<()> {
+        static SLOTS: Semaphore = Semaphore::const_new(1);
+        let busy = SLOTS.acquire().await.map_err(io::Error::other)?;
+        let fetched = std::cell::Cell::new(false);
+        let request = load_registry(&SLOTS, async {
+            fetched.set(true);
+            assert_eq!(SLOTS.available_permits(), 0);
+            Ok(Vec::new())
+        });
+        tokio::pin!(request);
+        tokio::select! {
+            biased;
+            _ = &mut request => panic!("a busy decoder accepted another index"),
+            () = std::future::ready(()) => {}
+        }
+        assert!(!fetched.get());
+        drop(busy);
+        assert!(request.await.is_err());
+        assert!(fetched.get());
+        assert_eq!(SLOTS.available_permits(), 1);
+        Ok(())
     }
 }

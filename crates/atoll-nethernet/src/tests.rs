@@ -219,6 +219,7 @@ async fn switching_off_and_back_on_keeps_only_live_udp_routes() {
     timeout(Duration::from_secs(60), async {
         let dir = tempfile::tempdir().unwrap();
         let mut pool = SocketPool::default();
+        let capacity = pool.peers.available_permits();
         let (send, reports) = std::sync::mpsc::channel();
         pool.observe(Arc::new(move |report| {
             send.send(report).unwrap();
@@ -259,9 +260,13 @@ async fn switching_off_and_back_on_keeps_only_live_udp_routes() {
         other.send(Bytes::from_static(b"joined")).await.unwrap();
         assert_eq!(friend.read().await.as_ref(), b"\0joined");
         second.retire().await;
+        assert_eq!(pool.peers.available_permits(), capacity - 2);
         drop((peer, other));
+        // This current-thread runtime has not polled either close task yet.
+        assert_eq!(pool.peers.available_permits(), capacity - 2);
         closed.cancelled().await;
         other_closed.cancelled().await;
+        assert_eq!(pool.peers.available_permits(), capacity);
         player.peer.close().await.unwrap();
         friend.peer.close().await.unwrap();
         while UdpSocket::bind(address).is_err() {

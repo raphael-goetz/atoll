@@ -181,7 +181,7 @@ impl Client {
                         }
                     }
                     let backend = target.server.as_mut().map(|server| &mut server.link);
-                    return timeout(self.limit, client.configure(backend)).await.map_err(|_| ProxyError::Timeout)?;
+                    return timeout(self.limit, client.configure(backend, self.limit)).await.map_err(|_| ProxyError::Timeout)?;
                 }
                 match &mut target.server {
                     Some(server) => self.configure_backend(server, &mut target.gate, registration).await,
