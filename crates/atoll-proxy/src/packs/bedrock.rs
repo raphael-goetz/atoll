@@ -11,6 +11,7 @@ use atoll_types::ReleaseId;
 use atoll_wire::bedrock::world::{
     self,
     packs::{self, Reply, Resource},
+    resources::{Pin, Registry},
 };
 use tokio::{
     sync::watch,
@@ -23,6 +24,40 @@ use crate::{Backend, Proxy, ProxyError, bedrock::Client, placement::Target};
 
 pub(crate) struct Companion {
     transfer: BedrockTransfer,
+    pub(crate) pin: Pin,
+    pub(crate) data: Vec<u8>,
+    pub(crate) registry: Registry,
+}
+
+impl Companion {
+    pub(crate) async fn supply(
+        &self,
+        link: &mut atoll_wire::bedrock::link::Link<tokio::net::TcpStream>,
+        session: Option<Uuid>,
+    ) -> std::io::Result<()> {
+        use atoll_wire::pack_gate::{Layer, Snapshot};
+        let offer = self.transfer.offer();
+        let data = if let Some(session) = session {
+            let snapshot = Snapshot {
+                session,
+                revision: 1,
+                release: offer.release,
+                ready: true,
+                layers: vec![Layer {
+                    uuid: offer.uuid,
+                    name: "base".into(),
+                    required: offer.required,
+                    usable: true,
+                }],
+            };
+            link.send(&serde_json::to_vec(&snapshot)?).await?;
+            Some(self.data.as_slice())
+        } else {
+            link.send(&[0]).await?;
+            None
+        };
+        self.pin.supply(link, data).await
+    }
 }
 
 impl PackConfig {
@@ -39,7 +74,22 @@ impl PackConfig {
                 let config = self.clone();
                 tokio::task::spawn_blocking(move || {
                     match config.host.bedrock_transfer(&config.scope, release, None) {
-                        Ok(transfer) => Ok(Some(Arc::new(Companion { transfer }))),
+                        Ok(transfer) => {
+                            let index = config
+                                .host
+                                .bedrock_index(&config.scope, release)
+                                .map_err(|_| ProxyError::PackUnavailable)?;
+                            let data = serde_json::to_vec(&index)
+                                .map_err(|_| ProxyError::PackUnavailable)?;
+                            let pin = Pin::new(&data, transfer.offer().sha256)?;
+                            let registry = Registry::decode(&data)?;
+                            Ok(Some(Arc::new(Companion {
+                                transfer,
+                                pin,
+                                data,
+                                registry,
+                            })))
+                        }
                         // Published legacy and capacity-limited builds are Java-only.
                         Err(HostError::NotFound) => Ok(None),
                         Err(_) => Err(ProxyError::PackUnavailable),
@@ -99,8 +149,12 @@ impl Proxy {
         let Some(config) = &self.packs else {
             return client.packs().await;
         };
-        let backend = target.server.as_ref().map(|s| &s.assignment.backend);
-        let Some(resources) = self.companion(backend).await? else {
+        let selected = match target.server.as_ref().map(|s| &s.link) {
+            Some(crate::transport::Peer::Managed(game)) => game.pending.clone(),
+            Some(_) => return Err(ProxyError::Backend),
+            None => self.companion(None).await?,
+        };
+        let Some(resources) = selected else {
             return client.packs().await;
         };
         deadline.send_modify(|at| *at += config.timeout);
@@ -202,6 +256,7 @@ impl Proxy {
                 }
             }
         }
+        client.install_pack(resources, session.fully_applied().then_some(push.session));
         target.check().await?;
         Ok(())
     }

@@ -298,6 +298,7 @@ impl Proxy {
                 self.secret.as_bytes(),
                 &assignment.seat.claim,
                 passport,
+                self.companion(Some(&assignment.backend)).await?,
             )
             .await
             .map_err(|_| ProxyError::Backend)?;

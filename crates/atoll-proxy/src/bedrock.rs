@@ -124,6 +124,7 @@ pub(super) struct Passport {
     entity: i32,
     dimension: AtomicI32,
     tables: OnceLock<atoll_wire::bedrock::link::Tables>,
+    resources: OnceLock<(Arc<crate::packs::bedrock::Companion>, uuid::Uuid)>,
     returns: Arc<rejoin::Returns>,
     receipt: std::sync::Mutex<Option<rejoin::Receipt>>,
 }
@@ -218,6 +219,7 @@ impl Proxy {
                 entity: (rand::random::<i32>() & i32::MAX) | (1 << 30),
                 dimension: AtomicI32::new(-1),
                 tables: OnceLock::new(),
+                resources: OnceLock::new(),
                 returns: login.returns,
                 receipt: Default::default(),
             });
@@ -352,6 +354,7 @@ mod tests {
             entity: 1 << 30,
             dimension: AtomicI32::new(-1),
             tables: OnceLock::new(),
+            resources: OnceLock::new(),
             returns: Arc::default(),
             receipt: Default::default(),
         });

@@ -82,6 +82,10 @@ pub struct State {
     pub stack_ids: BTreeMap<(u8, u8), i32>,
     /// Item identifiers announced by this server.
     pub item_names: Arc<BTreeMap<i16, String>>,
+    /// Data-driven block names and their encoded definitions from StartGame.
+    pub block_definitions: Arc<BTreeMap<String, Vec<u8>>>,
+    /// Actor types by resource pack runtime identifier.
+    pub actor_names: Arc<BTreeMap<i32, String>>,
     /// Shaped and shapeless recipes by network ID.
     pub recipes: Arc<BTreeMap<u32, Recipe>>,
     /// Active container, if any.
@@ -258,6 +262,10 @@ impl State {
                 }
                 Event::Respawn { state, position }
             }
+            119 => {
+                self.actor_names = Arc::new(inventory::actor_names(input)?);
+                return Ok(None);
+            }
             46..=50 | 52 | 148 | 162 => return self.observe_inventory(id, input),
             61 => {
                 self.dimension = input.signed()?;
@@ -322,6 +330,9 @@ impl State {
         input.bytes()?; // education product
         self.rain = input.f32()?;
         self.thunder = input.f32()?;
+        if !input.remaining().is_empty() {
+            self.block_definitions = Arc::new(inventory::blocks(input)?);
+        }
         Ok(())
     }
 }

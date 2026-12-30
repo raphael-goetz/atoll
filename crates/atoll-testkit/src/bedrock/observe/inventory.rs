@@ -275,6 +275,91 @@ fn recipe(input: &mut Reader<'_>, shaped: bool) -> Result<(u32, Recipe)> {
     ))
 }
 
+// Continue from the weather fields of the StartGame sent by our engine.
+pub(super) fn blocks(input: &mut Reader<'_>) -> Result<BTreeMap<String, Vec<u8>>> {
+    input.take(3)?;
+    input.signed()?;
+    input.signed()?;
+    input.take(2)?;
+    for _ in 0..input.var()? {
+        input.bytes()?;
+        input.bool()?;
+        match input.var()? {
+            0 => {}
+            1 => {
+                input.bool()?;
+            }
+            2 => {
+                input.var()?;
+            }
+            3 => {
+                input.f32()?;
+            }
+            _ => return Err(Error::Invalid("unknown game rule")),
+        }
+    }
+    for _ in 0..input.u32()? {
+        input.bytes()?;
+        input.bool()?;
+    }
+    input.take(18)?; // toggled, chest, map, permission, distance and ten flags
+    input.bytes()?; // game version
+    input.take(9)?;
+    input.bytes()?;
+    input.bytes()?;
+    input.take(3)?;
+    input.signed()?;
+    input.bool()?;
+    input.bytes()?;
+    input.bytes()?;
+    input.bytes()?;
+    input.bool()?;
+    input.signed()?;
+    input.take(9)?;
+    input.signed()?;
+    let mut blocks = BTreeMap::new();
+    for _ in 0..input.var()? {
+        let name = input.string()?;
+        let start = input.remaining();
+        skip_nbt(input)?;
+        blocks.insert(
+            name,
+            start[..start.len() - input.remaining().len()].to_vec(),
+        );
+    }
+    Ok(blocks)
+}
+
+pub(super) fn actor_names(input: &mut Reader<'_>) -> Result<BTreeMap<i32, String>> {
+    if input.byte()? != 10
+        || !input.bytes()?.is_empty()
+        || input.byte()? != 9
+        || input.bytes()? != b"idlist"
+        || input.byte()? != 10
+    {
+        return Err(Error::Invalid("invalid actor list"));
+    }
+    let mut actors = BTreeMap::new();
+    for _ in 0..input.signed()? {
+        let (mut name, mut id) = (None, None);
+        loop {
+            let tag = input.byte()?;
+            if tag == 0 {
+                break;
+            }
+            match (tag, input.bytes()?) {
+                (8, b"id") => name = Some(input.string()?),
+                (3, b"rid") => id = Some(input.signed()?),
+                _ => skip_value(input, tag, 1)?,
+            }
+        }
+        if let (Some(id), Some(name)) = (id, name) {
+            actors.insert(id, name);
+        }
+    }
+    Ok(actors)
+}
+
 // Definition components have no byte length. Traverse network NBT without
 // allocating tags or trusting a count to reserve memory.
 pub(super) fn skip_nbt(input: &mut Reader<'_>) -> Result<()> {
