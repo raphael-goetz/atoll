@@ -3,12 +3,12 @@
 package atoll:service@0.1.0;
 
 interface handler {
-    /// Set only for a result confirmed against the roster by the host.
-    record round-proof {
-        instance: string,
-        generation: u64,
-        round: u64,
-        release: string,
+    /// Only the host can supply verified evidence. Its named, versioned
+    /// schema determines how the guest reads the JSON body.
+    record evidence {
+        kind: string,
+        version: u32,
+        body: string,
     }
 
     /// The host authenticates the source and supplies an opaque subject.
@@ -19,7 +19,7 @@ interface handler {
         version: u32,
         source: string,
         subject: string,
-        proof: option<round-proof>,
+        proof: option<evidence>,
         body: string,
     }
 
