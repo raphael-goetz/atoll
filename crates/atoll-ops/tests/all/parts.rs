@@ -415,6 +415,35 @@ fn rules() -> Files {
 }
 
 #[tokio::test]
+async fn installing_an_identical_type_cannot_claim_a_network_family()
+-> Result<(), Box<dyn std::error::Error>> {
+    use atoll_kraken::{Kraken, Schema};
+    let n = Network::new();
+    let cms = Kraken::new(n.store.clone(), n.network);
+    let input = n.upload(&rules());
+    let stale = n.plan("part.install", &input).await;
+    let original = Schema::new("demo.rule", 1, json!({"type":"object"}));
+    cms.register_schema(original.clone())?;
+    let (ctx, call) = n.approve(&stale, input.clone());
+    assert!(
+        n.registry
+            .dispatch(&ctx, "part.install", call)
+            .await
+            .is_err()
+    );
+    let error = n.refused_plan("part.install", input).await;
+    assert_eq!(error.code, ErrorCode::Conflict);
+    assert!(
+        error.message.contains("Rename the part type demo.rule"),
+        "{error}"
+    );
+    assert_eq!(n.generation(), 0);
+    assert_eq!(cms.schema("demo.rule", 1)?, Some(original));
+    cms.register_schema(Schema::new("demo.rule", 2, json!({"type":"string"})))?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn upgrading_requires_a_direct_migration_for_saved_published_and_provisional_versions()
 -> Result<(), Box<dyn std::error::Error>> {
     use atoll_kraken::{DraftEdit, Kraken};

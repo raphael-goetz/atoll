@@ -146,13 +146,27 @@ impl PartTypes {
     /// Check every version the network still uses, including provisional
     /// entries and frozen reviews. A named migration is a single direct step,
     /// just like an explicit draft patch. Never infer one from a similar shape.
-    pub fn check_upgrades(
+    pub fn check_install(
         &self,
         tx: &impl ReadTransaction,
         network: NetworkId,
         visible: bool,
     ) -> Result<()> {
         let before = versions(tx, network)?;
+        // A byte-identical version still belongs to the network. Accepting
+        // it would silently reserve all of the family's other versions.
+        if let Some(catalog) = tx.get(crate::operations::CATALOG, &network)? {
+            for (id, _) in catalog.value {
+                if self.versions.contains_key(&id) && !before.contains_key(&id) {
+                    return Err(ApiError::new(
+                        ErrorCode::Conflict,
+                        format!(
+                            "Rename the part type {id} because the network already has its own type with that name."
+                        ),
+                    ));
+                }
+            }
+        }
         let updating = self
             .schemas
             .iter()
@@ -218,26 +232,11 @@ impl PartTypes {
         who: history::Attribution,
     ) -> Result<()> {
         let network = cms.network;
-        self.check_upgrades(tx, network, true)?;
+        self.check_install(tx, network, true)?;
         let before = versions(tx, network)?;
         let mut after = self.versions.clone();
         for id in before.keys() {
             after.entry(id.clone()).or_default();
-        }
-        if let Some(catalog) = tx.get(crate::operations::CATALOG, &network)? {
-            for (id, _) in catalog.value {
-                if let Some(Some(version)) = after.get(&id)
-                    && !before.contains_key(&id)
-                    && tx
-                        .get(crate::storage::SCHEMAS, &(network, id.clone(), *version))?
-                        .is_none()
-                {
-                    return Err(ApiError::new(
-                        ErrorCode::Conflict,
-                        format!("The network already has its own type {id}"),
-                    ));
-                }
-            }
         }
         crate::install(tx, network, &self.schemas, true)?;
         if before != after {

@@ -557,10 +557,10 @@ impl Proposal {
         if let Some(content) = &self.content {
             content
                 .types
-                .check_upgrades(tx, self.network, self.can_read)?;
+                .check_install(tx, self.network, self.can_read)?;
         }
         if let Some(types) = &self.disabled_update {
-            types.check_upgrades(tx, self.network, self.can_read)?;
+            types.check_install(tx, self.network, self.can_read)?;
         }
         let mut text_review = None;
         if let Some(content) = &self.content
