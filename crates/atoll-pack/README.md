@@ -1,6 +1,7 @@
 # Pack compilation and delivery
 
-The [compiler](src/compiler/mod.rs) builds a frozen content set for one target.
+The [compiler](src/compiler/mod.rs) builds Java resources with `compile`.
+Use `compile_release` to also build the [Bedrock pack and private index](../../docs/architecture/bedrock-pack.md).
 The [host](src/host/mod.rs) publishes verified ZIPs. A [pack session](src/offer.rs)
 decides when a particular connection can use the release. Hosting a ZIP leaves
 the environment head and all connected viewers unchanged.

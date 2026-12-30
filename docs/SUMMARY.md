@@ -103,6 +103,7 @@
 - [Backups](architecture/backups.md)
 - [Store versions and upgrades](architecture/store-versions.md)
 - [Pack hosting](architecture/pack-hosting.md)
+- [Bedrock resource packs](architecture/bedrock-pack.md)
 - [Pack Studio](architecture/pack-studio.md)
 - [Map metadata](architecture/map-metadata.md)
 - [Map tiles](architecture/map-tiles.md)
