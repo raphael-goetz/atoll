@@ -125,6 +125,27 @@ fn team_state(active: usize) -> String {
     }
 }
 
+async fn joining_summary(session: Session) -> Result<Option<String>, atoll_types::ApiError> {
+    if session.network.is_none() || !offers(&session.catalog.read(), "network.access.get") {
+        return Ok(None);
+    }
+    crate::live::wait_until_visible().await;
+    let view = read::<atoll_types::access::AccessView>(
+        &(session.client)(),
+        "network.access.get",
+        &json!({}),
+    )
+    .await?;
+    Ok(Some(joining::words(&view, atoll_types::Timestamp::now())))
+}
+
+pub(crate) async fn prefetch(session: Session) {
+    session
+        .query("network.access.get", json!({"summary":true}))
+        .warm(joining_summary(session))
+        .await;
+}
+
 #[component]
 fn Index(client: Signal<Client>, accounts: bool, allowed: Vec<Section>) -> Element {
     let session = use_context::<Session>();
@@ -174,16 +195,7 @@ fn Index(client: Signal<Client>, accounts: bool, allowed: Vec<Section>) -> Eleme
     );
     let (who, _) = crate::live::reads::use_display(
         move || session.query("network.access.get", json!({"summary":true})),
-        move || async move {
-            if network.is_none() || !offers(&session.catalog.read(), "network.access.get") {
-                return Ok(None);
-            }
-            crate::live::wait_until_visible().await;
-            let view =
-                read::<atoll_types::access::AccessView>(&local(), "network.access.get", &json!({}))
-                    .await?;
-            Ok(Some(joining::words(&view, atoll_types::Timestamp::now())))
-        },
+        move || joining_summary(session),
     );
     let link = |section: Section| section.route(network).to_string();
     let place = session

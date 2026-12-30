@@ -9,6 +9,32 @@ use dioxus::{dioxus_core::Task, prelude::*};
 use super::Session;
 use crate::{Route, insights, live, overview::Readings};
 
+/// Keep a long keyboard traversal or repeated passes over the menu from
+/// spending the account's request allowance on speculative work.
+#[derive(Default)]
+struct Interests(Vec<(Timestamp, String)>);
+
+impl Interests {
+    fn admit(&mut self, now: Timestamp, path: String) -> bool {
+        self.0.retain(|(at, _)| {
+            now.duration_since(*at)
+                .is_some_and(|age| age.as_secs() < 60)
+        });
+        if self.0.len() >= 12
+            || self.0.iter().any(|(at, previous)| {
+                now.duration_since(*at).is_some_and(|age| {
+                    age < Duration::from_millis(350)
+                        || (previous == &path && age < Duration::from_secs(5))
+                })
+            })
+        {
+            return false;
+        }
+        self.0.push((now, path));
+        true
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 fn saving_data() -> bool {
     let Some(window) = web_sys::window() else {
@@ -32,7 +58,7 @@ pub(super) fn use_prefetch(session: Session, readings: Readings) {
     let location = router();
     let filters = use_context::<insights::Filters>();
     let mut hover = use_hook(|| CopyValue::new(None::<Task>));
-    let mut last = use_hook(|| CopyValue::new(None::<(Timestamp, String)>));
+    let mut interests = use_hook(|| CopyValue::new(Interests::default()));
     let start = use_callback(move |path: String| {
         if path == location.full_route_string()
             || saving_data()
@@ -47,16 +73,9 @@ pub(super) fn use_prefetch(session: Session, readings: Readings) {
         if route.network().ok().flatten() != Some(network) {
             return;
         }
-        let now = Timestamp::now();
-        if last.read().as_ref().is_some_and(|(at, previous)| {
-            now.duration_since(*at).is_some_and(|age| {
-                age < Duration::from_millis(350)
-                    || (previous == &path && age < Duration::from_secs(5))
-            })
-        }) {
+        if !interests.write().admit(Timestamp::now(), path) {
             return;
         }
-        last.set(Some((now, path)));
         spawn(async move {
             match route {
                 Route::Overview { .. } => readings.prefetch(),
@@ -90,6 +109,7 @@ pub(super) fn use_prefetch(session: Session, readings: Readings) {
                     crate::kraken::prefetch(session, network, nav, environment, library).await;
                 }
                 Route::Insights { .. } => insights::prefetch(session, filters).await,
+                Route::Settings { .. } => crate::integrations::settings::prefetch(session).await,
                 _ => {}
             }
         });
@@ -109,4 +129,25 @@ pub(super) fn use_prefetch(session: Session, readings: Readings) {
         }
     });
     use_context_provider(|| ShellPrefetch(prepare));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeated_focus_and_fast_pointer_traversal_have_a_shared_limit() {
+        let mut budget = Interests::default();
+        let start = Timestamp::now();
+        let after = |ms| start.checked_add(Duration::from_millis(ms)).unwrap();
+        assert!(budget.admit(start, "/games".into()));
+        assert!(!budget.admit(after(50), "/maps".into()));
+        assert!(budget.admit(after(400), "/maps".into()));
+        assert!(!budget.admit(after(900), "/games".into()));
+        for i in 1..=10 {
+            assert!(budget.admit(after(i * 1000), format!("/games/{i}")));
+        }
+        assert!(!budget.admit(after(20_000), "/settings".into()));
+        assert!(budget.admit(after(60_000), "/settings".into()));
+    }
 }
