@@ -199,6 +199,42 @@ async fn changing_the_branch_or_its_policy_invalidates_a_plan_and_hides_the_map(
 }
 
 #[tokio::test]
+async fn a_denied_release_rolls_back_the_copy_and_the_game_together() {
+    let f = Fixture::new().await;
+    let mut game = house("restricted");
+    let branch = saved(&f);
+    game["map"] = branch.clone();
+    let policy = |version: u64, actions: &[&str]| {
+        json!({"map":branch["map"], "version":version,
+            "policy":{"world":{(f.ctx.principal.id.clone()):actions}}})
+    };
+    // The creator may copy the map. The copy inherits the same restrictions,
+    // so the subsequent release must fail inside the writer.
+    let restricted = f
+        .change("map.access.set", policy(0, &["read", "admin"]))
+        .await;
+    let before = f.read("map.list", json!({})).await;
+    let error = f.refused("game.scaffold", game.clone()).await;
+    assert_eq!(error.code, ErrorCode::Forbidden, "{error}");
+    assert_eq!(f.read("map.list", json!({})).await, before);
+    assert_eq!(f.read("game.list", json!({})).await, json!([]));
+
+    f.change(
+        "map.access.set",
+        policy(
+            restricted["version"].as_u64().unwrap(),
+            &["read", "edit", "admin", "release", "review"],
+        ),
+    )
+    .await;
+    let written = f.change("game.scaffold", game).await;
+    assert_eq!(written["source_map"], branch);
+    let maps = f.read("map.list", json!({})).await;
+    assert_eq!(maps.as_array().unwrap().len(), 2);
+    assert_eq!(f.agent().read("map.list", json!({})).await, json!([]));
+}
+
+#[tokio::test]
 async fn a_builder_gets_one_message_for_all_missing_places() {
     let f = Fixture::new().await;
     let map = f
