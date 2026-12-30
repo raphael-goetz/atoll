@@ -66,6 +66,13 @@ interface handler {
         value: option<string>,
     }
 
+    /// A named, host-evaluated value. The caller cannot see the backing
+    /// record. The host checks the right and membership again at commit.
+    record fact {
+        name: string,
+        value: string,
+    }
+
     /// The host freezes all reads for the entire recipe, including nested
     /// steps. Each invocation sees the same versions. Only the records and
     /// private facts declared by this function may be supplied.
@@ -77,6 +84,7 @@ interface handler {
         trigger: event,
         caller: caller,
         accounts: list<account>,
+        facts: list<fact>,
         definitions: list<definition>,
         /// Only declared records, up to the page limit (at most 256).
         state: list<snapshot>,

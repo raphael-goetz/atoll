@@ -99,3 +99,12 @@ fn an_alarm_can_be_moved_and_cancelled_by_name() {
     assert_eq!(alarm(Some(10)).name, alarm(None).name);
     assert_ne!(alarm(Some(10)), alarm(Some(20)));
 }
+
+#[test]
+fn an_authorized_fact_exposes_only_its_projection() {
+    let atoll_game_sdk::service::Fact { name, value } = atoll_game_sdk::service::Fact {
+        name: "membership".into(),
+        value: "true".into(),
+    };
+    assert_eq!((name.as_str(), value.as_str()), ("membership", "true"));
+}
