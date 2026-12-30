@@ -90,6 +90,47 @@ pub fn PageTabs(label: String, current: String, tabs: Vec<PageTab>) -> Element {
     }
 }
 
+/// A connected sequence in reading order. Give every child a stable key so
+/// changing a nearby step leaves keyboard focus and disclosures in place.
+#[component]
+pub fn StepList(label: String, children: Element) -> Element {
+    rsx! { ol { class: "ui-step-list", aria_label: label, {children} } }
+}
+
+/// One step. The summary is a native disclosure when there are controls.
+/// A first, read-only event may have a description without any controls.
+#[component]
+pub fn ConnectedStep(
+    number: usize,
+    sentence: String,
+    detail: Option<String>,
+    status: Option<String>,
+    children: Option<Element>,
+) -> Element {
+    rsx! {
+        li { class: "ui-connected-step",
+            span { class: "ui-step-number", aria_hidden: "true", "{number}" }
+            if let Some(controls) = children {
+                details {
+                    summary {
+                        "{sentence}"
+                        if let Some(status) = status {
+                            span { class: "ui-caption", " · {status}" }
+                        }
+                    }
+                    if let Some(detail) = detail { p { class: "ui-caption", "{detail}" } }
+                    div { class: "ui-stack", {controls} }
+                }
+            } else {
+                div {
+                    strong { "{sentence}" }
+                    if let Some(detail) = detail { p { class: "ui-caption", "{detail}" } }
+                }
+            }
+        }
+    }
+}
+
 /// The square is decorative. The text always carries the meaning.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mood {

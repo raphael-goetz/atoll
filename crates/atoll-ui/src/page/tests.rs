@@ -1,6 +1,24 @@
 use super::*;
 
 #[test]
+fn connected_steps_keep_their_order_and_expose_native_disclosures() {
+    let html = render(|| {
+        rsx! {
+            StepList { label: "Round",
+                ConnectedStep { number: 1, sentence: "When a round ends" }
+                ConnectedStep { number: 2, sentence: "Check who won", status: "Changed here",
+                    Button { label: "Use original" }
+                }
+            }
+        }
+    });
+    assert!(html.contains("aria-label=\"Round\""));
+    assert_eq!(html.matches("<summary").count(), 1);
+    assert!(html.find("When a round ends") < html.find("Check who won"));
+    assert!(html.contains("Changed here") && html.contains("Use original"));
+}
+
+#[test]
 fn loading_is_announced_immediately_and_only_slow_reads_become_visible() {
     let markup = dioxus::ssr::render_element(rsx! { Waiting { what: "maps" } });
     assert!(markup.contains("role=\"status\"") && markup.contains("Loading maps"));

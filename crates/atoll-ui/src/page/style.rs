@@ -16,6 +16,18 @@ pub(crate) const CSS: &str = r#"
 .ui-page-tabs:has(:active) [aria-current]:not(:active) { color:var(--muted); border-color:transparent }
 .ui-wait-count { display:inline-block; padding-inline:.375rem; font:600 .8125rem/1.4 var(--font-body);
   font-variant-numeric:tabular-nums; background:var(--tag-yellow); color:var(--on-tag-yellow) }
+.ui-step-list { list-style:none; margin:0; padding:0; max-inline-size:48rem }
+.ui-connected-step { position:relative; display:grid; grid-template-columns:2rem minmax(0,1fr);
+  gap:var(--space-3); padding-block-end:var(--space-6) }
+.ui-connected-step:not(:last-child)::before { content:""; position:absolute; inset-inline-start:1rem;
+  inset-block:2rem 0; border-inline-start:1px solid var(--edge) }
+.ui-step-number { display:grid; place-items:center; block-size:2rem; background:var(--raised);
+  font:var(--type-label); letter-spacing:var(--tracking-label); font-variant-numeric:tabular-nums }
+.ui-connected-step:has(details[open]) .ui-step-number { color:var(--accent); background:var(--selected) }
+.ui-connected-step > details { border-block-end:1px solid var(--border); padding-block-end:var(--space-3) }
+.ui-connected-step > details > summary { padding-block:var(--space-1); min-block-size:var(--size-sm) }
+.ui-connected-step > details > summary .ui-caption { color:var(--accent) }
+.ui-connected-step > details > .ui-stack { margin-block-start:var(--space-3); max-inline-size:32rem }
 .ui-state-text { display:inline-flex; align-items:baseline; gap:.5625rem; --square:var(--edge) }
 .ui-state-text::before { content:""; flex:none; inline-size:.5625rem; block-size:.5625rem; background:var(--square) }
 .ui-state-text[data-mood=good] { --square:var(--success) }
