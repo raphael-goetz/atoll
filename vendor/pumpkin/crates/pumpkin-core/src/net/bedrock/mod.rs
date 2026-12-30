@@ -274,6 +274,7 @@ pub struct BedrockClient {
     pub ever_loaded: AtomicBool,
     pub client_cache_supported: AtomicBool,
     pub blob_cache: std::sync::Mutex<blob_cache::BlobCache>,
+    pack_login: login::resource_pack_response::PackLogin,
     pub streaming_packs: std::sync::Mutex<HashMap<String, BedrockStreamingPack>>,
     /// An notifier that is triggered when this client is closed.
     close_token: CancellationToken,
@@ -338,6 +339,7 @@ impl BedrockClient {
             ever_loaded: AtomicBool::new(false),
             client_cache_supported: AtomicBool::new(false),
             blob_cache: std::sync::Mutex::new(blob_cache::BlobCache::new()),
+            pack_login: Default::default(),
             streaming_packs: std::sync::Mutex::new(HashMap::new()),
             close_token: CancellationToken::new(),
             last_seen: Arc::new(AtomicCell::new(std::time::Instant::now())),
@@ -405,6 +407,7 @@ impl BedrockClient {
             ever_loaded: AtomicBool::new(false),
             client_cache_supported: AtomicBool::new(false),
             blob_cache: std::sync::Mutex::new(blob_cache::BlobCache::new()),
+            pack_login: Default::default(),
             streaming_packs: std::sync::Mutex::new(HashMap::new()),
             close_token: CancellationToken::new(),
             last_seen: self.last_seen.clone(),
@@ -1867,6 +1870,9 @@ impl BedrockClient {
             }
             SResourcePackClientResponse::PACKET_ID => {
                 let packet = SResourcePackClientResponse::read(reader)?;
+                if !self.pack_login.accept(packet.response) {
+                    return Err(Error::other("Unexpected resource pack response"));
+                }
                 let client = self.clone();
                 let server_c = server.clone();
                 server.spawn_task(async move {

@@ -4,6 +4,39 @@ use pumpkin_config::resource_pack::BedrockPack;
 
 const BEDROCK_PACK_CHUNK_SIZE: u32 = 1024 * 1024;
 
+// Only direct primary logins receive an offer. Claim transitions in packet
+// order before dispatching asynchronous file reads or world initialization.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Phase {
+    #[default]
+    Inactive,
+    Offered,
+    Downloading,
+    Stack,
+}
+
+#[derive(Default)]
+pub(in crate::net::bedrock) struct PackLogin(crossbeam::atomic::AtomicCell<Phase>);
+
+impl PackLogin {
+    pub(super) fn offer(&self) {
+        self.0.store(Phase::Offered);
+    }
+
+    pub(in crate::net::bedrock) fn accept(&self, response: u8) -> bool {
+        use SResourcePackClientResponse as Reply;
+        let current = self.0.load();
+        let next = match (current, response) {
+            (Phase::Inactive, _) => return false,
+            (Phase::Offered, Reply::STATUS_SEND_PACKS) => Phase::Downloading,
+            (Phase::Offered | Phase::Downloading, Reply::STATUS_HAVE_ALL_PACKS) => Phase::Stack,
+            (Phase::Stack, Reply::STATUS_COMPLETED) | (_, Reply::STATUS_REFUSED) => Phase::Inactive,
+            _ => return false,
+        };
+        self.0.compare_exchange(current, next).is_ok()
+    }
+}
+
 fn pack_chunk(pack: &BedrockStreamingPack, index: u32) -> Option<(u64, &[u8])> {
     if index >= pack.chunk_count || pack.chunk_size == 0 {
         return None;
@@ -40,8 +73,9 @@ impl BedrockClient {
         packet: SResourcePackClientResponse,
         server: &Arc<Server>,
     ) {
-        // TODO: warn & ignore if the player is already spawned in
-
+        if self.is_closed() {
+            return;
+        }
         match packet.response {
             SResourcePackClientResponse::STATUS_REFUSED => {
                 debug!("Bedrock: SResourcePackResponse::STATUS_REFUSED");
@@ -53,15 +87,18 @@ impl BedrockClient {
             }
             SResourcePackClientResponse::STATUS_SEND_PACKS => {
                 debug!(
-                    "Bedrock: SResourcePackResponse::STATUS_SEND_PACKS for {} packs: {:?}",
-                    packet.pack_ids.len(),
-                    packet.pack_ids
+                    pack_count = packet.pack_ids.len(),
+                    "Bedrock pack download requested"
                 );
                 self.handle_status_send_packs(&packet.pack_ids, server)
                     .await;
             }
             SResourcePackClientResponse::STATUS_HAVE_ALL_PACKS => {
                 debug!("Bedrock: SResourcePackResponse::STATUS_HAVE_ALL_PACKS");
+                self.streaming_packs
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clear();
                 let br_config = &server.advanced_config.resource_pack.bedrock;
                 // Convert your config packs into protocol stack entries
                 let resource_packs = if br_config.enabled {
@@ -221,6 +258,10 @@ impl BedrockClient {
                 .streaming_packs
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // A file read may finish after the client reported its cache hit.
+            if self.pack_login.0.load() != Phase::Downloading {
+                return false;
+            }
             lock.insert(requested_id.to_string(), streaming_pack.clone());
             lock.insert(pack.uuid.to_string(), streaming_pack.clone());
             lock.insert(format!("{}_{}", pack.uuid, pack.version), streaming_pack);
@@ -284,6 +325,24 @@ impl BedrockClient {
 mod tests {
     use super::*;
     use uuid::Uuid;
+
+    #[test]
+    fn only_a_direct_pack_exchange_can_finish_login_once() {
+        use SResourcePackClientResponse as Reply;
+        for download in [false, true] {
+            let login = PackLogin::default();
+            assert!(!login.accept(Reply::STATUS_HAVE_ALL_PACKS));
+            login.offer();
+            assert!(!login.accept(Reply::STATUS_COMPLETED));
+            if download {
+                assert!(login.accept(Reply::STATUS_SEND_PACKS));
+            }
+            assert!(login.accept(Reply::STATUS_HAVE_ALL_PACKS));
+            assert!(login.accept(Reply::STATUS_COMPLETED));
+            assert!(!login.accept(Reply::STATUS_COMPLETED));
+            assert!(!login.accept(Reply::STATUS_HAVE_ALL_PACKS));
+        }
+    }
 
     #[test]
     fn pack_chunks_end_at_the_last_byte_and_an_empty_pack_has_none() {
