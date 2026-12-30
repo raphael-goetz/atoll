@@ -7,6 +7,14 @@ use pumpkin_core::server::Server;
 
 use crate::RunningEngine;
 
+/// Both transports can leave play before the world drops the player.
+pub(crate) fn connected(player: &pumpkin_core::entity::player::Player) -> bool {
+    if let Some(client) = player.client.bedrock() {
+        return !client.is_closed() && client.ever_loaded.load(Ordering::Relaxed);
+    }
+    crate::scenes::connected(player)
+}
+
 // Pumpkin's has_client_loaded() also accepts an elapsed timeout. Only
 // the actual client acknowledgement can confirm this arrival. Both retain
 // the first acknowledgement across respawns.

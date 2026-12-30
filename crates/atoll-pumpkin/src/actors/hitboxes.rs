@@ -102,6 +102,8 @@ pub(super) struct Children {
     pub(super) permission: Option<String>,
     /// Volumes the paired viewers have.
     feed: VolumeFeed,
+    /// Last target dimensions advertised by a single-entity renderer.
+    size: Option<(f32, f32)>,
     players: BTreeMap<ViewerId, PlayerId>,
 }
 
@@ -127,6 +129,7 @@ impl Children {
             entities,
             permission,
             feed: VolumeFeed::default(),
+            size: None,
             players: BTreeMap::new(),
         }
     }
@@ -182,6 +185,9 @@ impl Children {
                     (0..self.entities.len()).map(|i| HitboxEvent::Removed(player, hitbox(i))),
                 );
             }
+            if !step.java(&viewer) {
+                continue;
+            }
             let gone = self.entities.iter().map(|&(entity, _)| entity);
             queues
                 .entry(viewer)
@@ -191,26 +197,45 @@ impl Children {
         }
 
         for batch in self.feed.step(&volumes, due, &close) {
+            let mut java = batch.viewers.iter().filter(|id| step.java(id)).peekable();
+            if java.peek().is_none() {
+                continue;
+            }
             let packets = self.moves(&batch.changes);
-            for viewer in &batch.viewers {
+            for viewer in java {
                 let queue = queues.entry(*viewer).or_default();
                 queue.packets.extend(packets.iter().cloned());
                 queue.hitbox_updates += packets.len() as u64;
             }
         }
 
+        if step.native
+            && let Some(&(entity, _)) = self.entities.first()
+        {
+            let size = super::bedrock::bounds(instance.transform.translation, &volumes);
+            if self
+                .size
+                .is_some_and(|(w, h)| (size.0 - w).abs().max((size.1 - h).abs()) > 1. / 64.)
+            {
+                let packet = std::cell::OnceCell::new();
+                for viewer in self.players.keys().filter(|id| !step.java(id)) {
+                    let packet = packet.get_or_init(|| super::bedrock::resize(entity, size));
+                    queues
+                        .entry(*viewer)
+                        .or_default()
+                        .packets
+                        .extend(packet.iter().cloned());
+                }
+                self.size = Some(size);
+            } else if self.size.is_none() {
+                self.size = Some(size);
+            }
+        }
         if entered.is_empty() {
             return;
         }
         let volumes = self.feed.current();
-        let mut packets = Vec::with_capacity(volumes.len() * 2);
-        for (&(entity, uuid), volume) in self.entities.iter().zip(volumes) {
-            packets.extend(
-                wire::interaction(entity, uuid, volume)
-                    .into_iter()
-                    .flatten(),
-            );
-        }
+        let packets = std::cell::OnceCell::new();
         for viewer in entered {
             let Some(session) = step.sessions.get(&viewer) else {
                 continue;
@@ -218,6 +243,20 @@ impl Children {
             let player = PlayerId(session.player.gameprofile.id);
             self.players.insert(viewer, player);
             events.extend((0..self.entities.len()).map(|i| HitboxEvent::Paired(player, hitbox(i))));
+            if session.native.is_some() {
+                continue;
+            }
+            let packets = packets.get_or_init(|| {
+                let mut packets = Vec::with_capacity(volumes.len() * 2);
+                for (&(entity, uuid), volume) in self.entities.iter().zip(volumes) {
+                    packets.extend(
+                        wire::interaction(entity, uuid, volume)
+                            .into_iter()
+                            .flatten(),
+                    );
+                }
+                packets
+            });
             let queue = queues.entry(viewer).or_default();
             queue.packets.extend(packets.iter().cloned());
             queue.hitbox_spawns += self.entities.len() as u64;
@@ -368,7 +407,7 @@ fn decide(
     let Some(children) = state
         .actors
         .get(&click.actor)
-        .filter(|actor| !actor.removing)
+        .filter(|actor| !actor.removing && !actor.creature.as_ref().is_some_and(|c| c.dying))
         .and_then(|actor| actor.children.as_ref())
     else {
         return Some(Err(Refusal::Stale));
