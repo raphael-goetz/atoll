@@ -296,7 +296,7 @@ fn Card(
         }
         previous.set(now);
     }));
-    let can_make = picture() == Picture::Large && !item.archived && allowed(session, "map.render");
+    let can_make = picture().can_make() && allowed(session, "map.render");
     rsx! {
         ThingCard { title:item.name.clone(), top_level:true,
             href:selection.route(session.network, None).to_string(),

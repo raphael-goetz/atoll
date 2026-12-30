@@ -157,9 +157,9 @@ impl Picture {
         match self {
             Self::Ready => "",
             Self::Working => "The picture is being made",
-            Self::Large => "This map has more than 1,024 chunks.",
-            Self::Failed => "The picture couldn’t be made.",
-            Self::Manual => "No picture for this version.",
+            Self::Large(_) => "This map has more than 1,024 chunks.",
+            Self::Failed(_) => "The picture couldn’t be made.",
+            Self::Manual(_) => "No picture for this version.",
             #[cfg(target_arch = "wasm32")]
             Self::Unavailable => "Couldn’t load the picture.",
         }
@@ -204,6 +204,8 @@ struct Report {
     report: String,
     atlas: Option<String>,
     refresh: Option<String>,
+    #[serde(default)]
+    can_render: bool,
     tiles: Vec<Source>,
     diagnostics: Vec<Diagnostic>,
 }
@@ -258,7 +260,7 @@ async fn read_page(client: &Client, selection: &Selection) -> Result<Rc<Page>, A
         record,
         metadata,
         report: None,
-        picture: Picture::Manual,
+        picture: Picture::Manual(false),
     }
     .with_preview(client, selection)
     .await
@@ -296,10 +298,13 @@ impl Page {
                         "Unsupported or mismatched map preview.",
                     ));
                 }
-                let picture = Picture::refresh(data.refresh.as_deref());
+                let picture = Picture::refresh(data.refresh.as_deref(), data.can_render);
                 (Some(Rc::new(data)), picture)
             }
-            Err(e) if e.code == ErrorCode::NotFound && self.metadata.is_some() => {
+            Err(e)
+                if e.code == ErrorCode::NotFound
+                    && (self.metadata.is_some() || e.details["preview"].is_string()) =>
+            {
                 (None, Picture::missing(&e))
             }
             Err(e) => return Err(e),
@@ -466,7 +471,7 @@ fn Revision(selection: Selection, link: Option<String>) -> Element {
                 }
                 if page_data.report.is_some() {
                     render::Status { selection:selection.clone(), report:page_data.report.clone(),
-                        picture:page_data.picture, writable:editable && allowed(session,"map.render"),
+                        picture:page_data.picture, writable:page_data.report.as_ref().is_some_and(|report|report.can_render) && allowed(session,"map.render"),
                         on_refresh:refresh }
                 }
             }

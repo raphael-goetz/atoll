@@ -71,7 +71,21 @@ fn finish(registry: &Registry, store: &Store, job: JobRef) -> State {
 }
 
 async fn preview_error(registry: &Registry, store: &Store, key: &Target) -> ApiError {
-    let mut actor = Principal::new("reader", ["maps.read"]);
+    preview_as(
+        registry,
+        store,
+        key,
+        Principal::new("reader", ["maps.read"]),
+    )
+    .await
+}
+
+async fn preview_as(
+    registry: &Registry,
+    store: &Store,
+    key: &Target,
+    mut actor: Principal,
+) -> ApiError {
     actor.scope.clone_from(&key.0);
     let ctx = Context::new(actor).with_service(WriteServices::new(store.clone(), Audit));
     registry
@@ -311,6 +325,80 @@ async fn manual(registry: &Registry, store: &Store, key: &Target) -> Context {
         .await
         .unwrap();
     ctx
+}
+
+#[tokio::test]
+async fn picture_for_an_archived_head_is_manual_until_somebody_starts_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let registry = host();
+    let key = world(&store, "local", 1);
+    let maps = MapStore::new(store.clone());
+    let archive = atoll_world::MapEdit::Archive {
+        map: key.1,
+        archived: true,
+    }
+    .prepare(&maps, &key.0)
+    .unwrap();
+    store.write(|tx| Ok(archive.commit(&maps, tx)?)).unwrap();
+    assert!(candidate(&store, &mut HashSet::new()).unwrap().is_none());
+    let reader = preview_error(&registry, &store, &key).await;
+    assert_eq!(reader.details["preview"], "manual");
+    assert_eq!(reader.details["can_render"], false);
+    let editor = Principal::new("builder", ["maps.read", "maps.write"]);
+    assert_eq!(
+        preview_as(&registry, &store, &key, editor).await.details["can_render"],
+        true
+    );
+    manual(&registry, &store, &key).await;
+    assert_eq!(
+        preview_error(&registry, &store, &key).await.details["preview"],
+        "working"
+    );
+}
+
+#[tokio::test]
+async fn picture_for_a_retained_large_revision_can_be_rebuilt_after_the_head_moves() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let registry = host();
+    let key = world(&store, "local", 1025);
+    let maps = MapStore::new(store.clone());
+    let mut metadata = maps.metadata(key.2).unwrap();
+    metadata.players.max += 1;
+    maps.update_metadata("local", key.1, "main", key.2, &metadata)
+        .unwrap();
+    let ctx = Context::new(Principal::new("builder", [Render::CAPABILITY]))
+        .with_service(WriteServices::new(store.clone(), Audit));
+    let unkept = Call {
+        input: serde_json::json!({"map":key.1,"revision":key.2,"branch":"main"}),
+        mode: Mode::Plan,
+        plan_id: None,
+    };
+    assert_eq!(
+        registry
+            .dispatch(&ctx, Render::NAME, unkept)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Conflict
+    );
+    store
+        .write(|tx| {
+            tx.put(BUILDS, &key, &vec![BlobId::digest(b"retained")], None)?;
+            settings::set_policy(tx, VanillaSource::Disabled, 1)?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        preview_error(&registry, &store, &key).await.details["preview"],
+        "large"
+    );
+    manual(&registry, &store, &key).await;
+    assert_eq!(
+        preview_error(&registry, &store, &key).await.details["preview"],
+        "working"
+    );
 }
 
 #[tokio::test]

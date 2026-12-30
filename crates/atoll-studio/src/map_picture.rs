@@ -16,26 +16,36 @@ use serde_json::json;
 pub(crate) enum Picture {
     Ready,
     Working,
-    Large,
-    Failed,
-    Manual,
+    Large(bool),
+    Failed(bool),
+    Manual(bool),
     #[cfg(target_arch = "wasm32")]
     Unavailable,
 }
 
 impl Picture {
     pub(crate) fn missing(error: &ApiError) -> Self {
-        Self::refresh(Some(error.details["preview"].as_str().unwrap_or("manual")))
+        Self::refresh(
+            Some(error.details["preview"].as_str().unwrap_or("manual")),
+            error.details["can_render"] == true,
+        )
     }
 
-    pub(crate) fn refresh(state: Option<&str>) -> Self {
+    pub(crate) fn refresh(state: Option<&str>, can_render: bool) -> Self {
         match state {
             None => Self::Ready,
-            Some("large") => Self::Large,
+            Some("large") => Self::Large(can_render),
             Some("working") => Self::Working,
-            Some("failed") => Self::Failed,
-            _ => Self::Manual,
+            Some("failed") => Self::Failed(can_render),
+            _ => Self::Manual(can_render),
         }
+    }
+
+    pub(crate) fn can_make(self) -> bool {
+        matches!(
+            self,
+            Self::Large(true) | Self::Failed(true) | Self::Manual(true)
+        )
     }
 }
 
@@ -45,6 +55,9 @@ struct Previews {
     revision: String,
     isometric: Option<String>,
     thumbnail: Option<String>,
+    #[cfg(target_arch = "wasm32")]
+    #[serde(default)]
+    can_render: bool,
     #[cfg(target_arch = "wasm32")]
     refresh: Option<String>,
 }
@@ -202,7 +215,7 @@ async fn load(
     overhead: bool,
     session: Session,
     mut loaded: Signal<Option<(&'static str, String)>>,
-) -> Result<(&'static str, String), Picture> {
+) -> Result<(&'static str, String, Picture), Picture> {
     let input = json!({"map":map,"revision":revision});
     let mut delay = 4_000;
     loop {
@@ -221,7 +234,11 @@ async fn load(
                             loaded.set(Some((preset, ground)));
                             break;
                         }
-                        return Ok((preset, ground));
+                        return Ok((
+                            preset,
+                            ground,
+                            Picture::refresh(status.refresh.as_deref(), status.can_render),
+                        ));
                     }
                 }
                 if !refreshing {
@@ -316,9 +333,9 @@ fn Canvas(
                     spawn(async move {
                         let outcome=load(&map,&revision,&id,overhead,session,loaded).await;
                         if let Some(mut state)=state {
-                            state.set(outcome.as_ref().map_or_else(|e|*e, |_| Picture::Ready));
+                            state.set(outcome.as_ref().map_or_else(|e|*e, |p| p.2));
                         }
-                        loaded.set(outcome.ok());
+                        loaded.set(outcome.ok().map(|(preset, ground, _)| (preset, ground)));
                     });
                 }
             }
@@ -330,6 +347,18 @@ fn Canvas(
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_editors_can_make_a_missing_or_retained_picture() {
+        for reason in ["large", "manual", "failed"] {
+            let mut error = ApiError::new(atoll_types::ErrorCode::NotFound, "No picture");
+            error.details = json!({"preview":reason, "can_render":false});
+            assert!(!Picture::missing(&error).can_make());
+            error.details["can_render"] = true.into();
+            assert!(Picture::missing(&error).can_make());
+        }
+        assert!(!Picture::refresh(Some("working"), true).can_make());
+    }
 
     #[test]
     fn a_new_revision_requests_a_new_canvas_but_a_refresh_keeps_the_picture() {

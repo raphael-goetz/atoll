@@ -133,7 +133,7 @@ impl Operation for Render {
     type Output = JobRef;
     const NAME: &'static str = "map.render";
     const SUMMARY: &'static str = "Render an immutable map revision in the background";
-    const DESCRIPTION: &'static str = "Pin the current branch revision. Poll job.get for progress and tiles.status for the published preview.";
+    const DESCRIPTION: &'static str = "Pin a branch head or a retained revision of this map. Poll job.get for progress and tiles.status for the published preview.";
     const CAPABILITY: &'static str = "maps.write";
     const RISK: Risk = Risk::Write;
     const IDEMPOTENT: bool = false;
@@ -147,9 +147,9 @@ fn missing() -> ApiError {
     ApiError::new(ErrorCode::NotFound, "Map preview not found")
 }
 
-fn pending(state: &str) -> ApiError {
+fn pending(state: &str, can_render: bool) -> ApiError {
     let mut error = missing();
-    error.details = serde_json::json!({"preview": state});
+    error.details = serde_json::json!({"preview": state, "can_render": can_render});
     error
 }
 
@@ -166,28 +166,41 @@ impl JobOperation for Render {
     ) -> Result<Preview, ApiError> {
         // Check the branch and all affected regions again at publication.
         let store = &ctx.service::<WriteServices>()?.store;
-        let revision = if automatic::requested(ctx) && input.branch == "main" {
-            let head = MapStore::main_head(tx, &ctx.principal.scope, input.map)?;
-            let key = (ctx.principal.scope.clone(), input.map, input.revision);
-            // A background refresh can revisit a comparison only while the
-            // same map still owns the published revision and is not archived.
-            if head != input.revision && tx.get(BUILDS, &key)?.is_some() {
-                input.revision
-            } else {
-                head
-            }
+        let maps = MapStore::new(store.clone());
+        let scope = &ctx.principal.scope;
+        let automatic = automatic::requested(ctx) && input.branch == "main";
+        let head = if automatic {
+            MapStore::main_head(tx, scope, input.map)?
         } else {
-            MapStore::new(store.clone()).authorize_branch(
+            maps.authorize_branch(
                 tx,
-                &ctx.principal.scope,
+                scope,
                 input.map,
                 &input.branch,
                 &ctx.principal.id,
-                MapAction::Edit,
+                MapAction::Read,
             )?
         };
-        if revision != input.revision {
+        // A digest from a different map or a pruned build is never a target.
+        // Bind the plan to whether this was a head, so a moving branch still
+        // invalidates a job that was started against the current revision.
+        let retained = head != input.revision;
+        if retained
+            && tx
+                .get(BUILDS, &(scope.clone(), input.map, input.revision))?
+                .is_none()
+        {
             return Err(conflict());
+        }
+        if !automatic {
+            maps.authorize_map(
+                tx,
+                scope,
+                input.map,
+                &ctx.principal.id,
+                MapAction::Edit,
+                input.revision,
+            )?;
         }
         let (generation, config) = RenderService::from_context(ctx).configured(tx)?;
         let warnings = match &config.vanilla {
@@ -205,7 +218,7 @@ impl JobOperation for Render {
             _ => Vec::new(),
         };
         Ok(Preview {
-            observed: encode((input.revision, digest((generation, &config))?))?,
+            observed: encode((input.revision, retained, digest((generation, &config))?))?,
             impact: Impact {
                 resources: vec![input.map.to_string()],
                 changes: encode(input)?,
@@ -377,6 +390,8 @@ struct Status {
     /// While enabling real blocks, the palette stays available until publication.
     #[serde(skip_serializing_if = "Option::is_none")]
     refresh: Option<&'static str>,
+    /// Whether this caller may request a new picture of this revision.
+    can_render: bool,
     #[serde(flatten)]
     data: RenderReport,
 }
@@ -409,34 +424,55 @@ fn artifact(
 async fn read<T: Send + 'static>(
     ctx: &Context,
     selection: Selection,
+    check_edit: bool,
     consume: impl FnOnce(&Store, Status) -> Result<T, ApiError> + Send + 'static,
 ) -> Result<T, ApiError> {
     let store = ctx.service::<WriteServices>()?.store.clone();
     let scope = ctx.principal.scope.clone();
     let actor = ctx.principal.id.clone();
+    let editor = check_edit && ctx.principal.allows(Render::CAPABILITY);
     let staff =
         ctx.principal.kind() == crate::PrincipalKind::Staff && ctx.agent_surface().is_none();
     tokio::task::spawn_blocking(move || {
         let key = (scope, selection.map, selection.revision);
         let maps = MapStore::new(store.clone());
-        let (builds, real, refresh) = store.read(|tx| {
+        let (builds, real, refresh, can_render) = store.read(|tx| {
             let builds = tx.get(BUILDS, &key)?;
-            if builds.is_none()
-                && (selection.report.is_some()
-                    || MapStore::main_head(tx, &key.0, selection.map).ok()
-                        != Some(selection.revision))
-            {
-                return Err(missing().into());
+            if builds.is_none() {
+                if selection.report.is_some()
+                    || maps.authorize_branch(
+                        tx,
+                        &key.0,
+                        selection.map,
+                        "main",
+                        &actor,
+                        MapAction::Read,
+                    )? != selection.revision
+                {
+                    return Err(missing().into());
+                }
+            } else {
+                // A historical preview is still subject to the live access policy.
+                maps.authorize_map(
+                    tx,
+                    &key.0,
+                    selection.map,
+                    &actor,
+                    MapAction::Read,
+                    selection.revision,
+                )?;
             }
-            // A historical preview is still subject to the live access policy.
-            maps.authorize_map(
-                tx,
-                &key.0,
-                selection.map,
-                &actor,
-                MapAction::Read,
-                selection.revision,
-            )?;
+            let can_render = editor
+                && maps
+                    .authorize_map(
+                        tx,
+                        &key.0,
+                        selection.map,
+                        &actor,
+                        MapAction::Edit,
+                        selection.revision,
+                    )
+                    .is_ok();
             let policy = settings::policy(tx)?;
             let real = matches!(
                 policy.source,
@@ -453,7 +489,7 @@ async fn read<T: Send + 'static>(
                 }
                 let state = automatic::state(tx, &key, &maps)?;
                 if builds.is_none() || !real || !staff {
-                    return Err(pending(state).into());
+                    return Err(pending(state, can_render).into());
                 }
                 Some(state)
             } else {
@@ -466,7 +502,7 @@ async fn read<T: Send + 'static>(
                 )
                 .into());
             }
-            Ok((builds.ok_or_else(missing)?.value, real, refresh))
+            Ok((builds.ok_or_else(missing)?.value, real, refresh, can_render))
         })?;
         let report = match selection.report {
             Some(id) if builds.contains(&id) => id,
@@ -491,7 +527,7 @@ async fn read<T: Send + 'static>(
             return Err(if selection.report.is_some() {
                 missing()
             } else {
-                pending(state)
+                pending(state, can_render)
             });
         }
         consume(
@@ -499,6 +535,7 @@ async fn read<T: Send + 'static>(
             Status {
                 report,
                 refresh,
+                can_render,
                 data,
             },
         )
@@ -555,7 +592,7 @@ query!(
 
 impl ReadOperation for Atlas {
     async fn execute(&self, ctx: &Context, input: Selection) -> Result<Artifact, ApiError> {
-        read(ctx, input, |store, status| {
+        read(ctx, input, false, |store, status| {
             let atlas = status.data.atlas.ok_or_else(missing)?;
             artifact(store, atlas, atlas, "application/octet-stream")
         })
@@ -565,7 +602,7 @@ impl ReadOperation for Atlas {
 
 impl ReadOperation for Inspect {
     async fn execute(&self, ctx: &Context, input: Selection) -> Result<Status, ApiError> {
-        read(ctx, input, |_, status| Ok(status)).await
+        read(ctx, input, true, |_, status| Ok(status)).await
     }
 }
 
@@ -584,6 +621,7 @@ impl ReadOperation for Fetch {
                 revision,
                 report,
             },
+            false,
             move |store, status| {
                 let tile = status
                     .data
@@ -613,6 +651,7 @@ impl ReadOperation for Thumbnail {
                 revision,
                 report,
             },
+            false,
             move |store, status| {
                 let id = match preset {
                     ThumbnailPreset::Overhead => status.data.thumbnail,

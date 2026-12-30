@@ -468,7 +468,7 @@ pub(super) fn Viewer(
                 } else {
                     div { class:"map-placeholder",
                         render::Status { selection:selection.clone(), report:None, picture:page.picture,
-                            writable:!page.record.archived && allowed(session, "map.render"), on_refresh }
+                            writable:page.picture.can_make() && allowed(session, "map.render"), on_refresh }
                     }
                 }
             }
@@ -651,7 +651,7 @@ mod tests {
                 serde_json::json!({"dimensions": {"minecraft:overworld": {"bounds": bounds}}}),
             )),
             report: None,
-            picture: Picture::Manual,
+            picture: Picture::Manual(false),
         };
         let chunks = page(serde_json::json!({"min": [-512, 0, -256], "max": [255, 255, 255]}));
         let dim = "minecraft:overworld";

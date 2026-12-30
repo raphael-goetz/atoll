@@ -43,7 +43,7 @@ pub(crate) fn PickBlock(
             }
         },
         Some(Ok(_)) => rsx! {
-            p { "There is no picture of this map yet. Open it once in Maps to make one, or write the three numbers." }
+            p { "There is no picture yet. For a large map, open Maps and choose Make a picture, or enter the three numbers here." }
         },
         Some(Err(_)) => rsx! {
             p { "The map could not be opened. You can still write the three numbers." }

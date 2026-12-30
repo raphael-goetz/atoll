@@ -87,7 +87,7 @@ pub(super) fn admit(
     Ok(())
 }
 
-// The caller has already checked the live main head and the reader's access.
+// The caller has checked that this is a readable head or retained build.
 pub(super) fn state(
     tx: &impl ReadTransaction,
     key: &Target,
@@ -102,6 +102,7 @@ pub(super) fn state(
         Some(job) if !active(tx, job.value)? => "failed",
         Some(_) => "working",
         None if !small(maps, key.2)? => "large",
+        None if maps.is_archived(tx, &key.0, key.1)? => "manual",
         None => "working",
     };
     Ok(state)
