@@ -6,9 +6,7 @@ use atoll_types::{
     ApiError, ErrorCode,
     game::{check_places, check_places_with},
 };
-use atoll_world::{
-    MapAction, MapEdit, MapId, MapMetadata, MapStore, ValidationProfile, WorldError,
-};
+use atoll_world::{GameArena, MapAction, MapEdit, MapId, MapMetadata, MapStore, WorldError};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -254,12 +252,12 @@ impl Selection {
         template: Template,
         values: &Values,
         explicit_players: bool,
-    ) -> Result<MapMetadata, ApiError> {
+    ) -> Result<(MapMetadata, GameArena), ApiError> {
         let revision = self.pin.revision;
         let maps = store(ctx)?;
         let metadata = maps.metadata(revision)?;
         let invalid = |message| refuse(&[Issue::new("/map", message)]);
-        checked_blocks(ctx, template, revision, &metadata)?;
+        let blocks = checked_blocks(ctx, template, revision, &metadata)?;
         let limits = metadata.players;
         if let Some(players) = values.players
             && (players < limits.min || (explicit_players && players > limits.max))
@@ -272,22 +270,20 @@ impl Selection {
                 ),
             )]));
         }
-        // Check before writing a draft. The real release checks again with
-        // the game's component after that component is in the blob store.
+        // Carry the verified graph into the copy and publication. Only the
+        // component still needs checking when it arrives with the writer.
         if values.dynamic_light == Some(true) {
             atoll_control::check_lit_match(&ctx.service::<WriteServices>()?.store, revision)?;
         }
-        maps.validate_release(
-            revision,
-            &ValidationProfile::vanilla(lab(ctx)?.runtime().pin),
-        )
-        .map_err(|error| match error {
-            WorldError::Invalid { path, reason } if path.starts_with("/spawns/") => {
-                let name = path.split('/').nth(2).unwrap_or_default();
-                invalid(format!("Check the floor and space at {name}. {reason}."))
-            }
-            other => crate::maps::diagnostic(other),
-        })?;
-        Ok(metadata)
+        let arena = maps
+            .prepare_game_arena(&blocks.snapshot, lab(ctx)?.runtime().pin)
+            .map_err(|error| match error {
+                WorldError::Invalid { path, reason } if path.starts_with("/spawns/") => {
+                    let name = path.split('/').nth(2).unwrap_or_default();
+                    invalid(format!("Check the floor and space at {name}. {reason}."))
+                }
+                other => crate::maps::diagnostic(other),
+            })?;
+        Ok((metadata, arena))
     }
 }

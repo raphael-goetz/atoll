@@ -476,7 +476,14 @@ impl MapStore {
 
     fn evidence(&self, key: CandidateKey, profile: &ReleaseProfile) -> Result<ValidationEvidence> {
         self.validate_release(key.revision, &profile.profile)?;
-        let size_bytes = self.release_size(key.revision)?;
+        Self::report(key, profile, self.release_size(key.revision)?)
+    }
+
+    fn report(
+        key: CandidateKey,
+        profile: &ReleaseProfile,
+        size_bytes: u64,
+    ) -> Result<ValidationEvidence> {
         Ok(ValidationEvidence {
             key,
             profile: profile.digest,
@@ -493,9 +500,36 @@ impl MapStore {
         actor: &str,
         key: CandidateKey,
     ) -> Result<ReleasePlan<ValidationEvidence>> {
+        self.validate_for(tx, scope, actor, key, None)
+    }
+
+    fn validate_for(
+        &self,
+        tx: &impl ReadTransaction,
+        scope: &str,
+        actor: &str,
+        key: CandidateKey,
+        arena: Option<&crate::GameArena>,
+    ) -> Result<ReleasePlan<ValidationEvidence>> {
         let (mut w, mut candidate) =
             self.checked_candidate(tx, scope, actor, key, MapAction::Edit)?;
-        let evidence = self.evidence(key, w.next.profile()?)?;
+        let target = w.next.profile()?;
+        let evidence = if let Some(checked) = arena {
+            checked.world.check(tx)?;
+            let mut profile = ValidationProfile::vanilla(checked.runtime);
+            profile.seed = target.profile.seed;
+            profile.game = target.profile.game;
+            if checked.world.id() != key.revision || profile != target.profile {
+                return Err(WorldError::Conflict);
+            }
+            // The component may only have arrived with this transaction.
+            if let Some(game) = profile.game {
+                self.store.blobs().verify(game)?;
+            }
+            Self::report(key, target, checked.size_bytes)?
+        } else {
+            self.evidence(key, target)?
+        };
         if candidate.evidence.as_ref() != Some(&evidence) {
             candidate.approvals.clear();
         }
@@ -553,6 +587,38 @@ impl MapStore {
         key: CandidateKey,
         evidence: BlobId,
     ) -> Result<ReleasePlan<MapRelease>> {
+        self.publish_with(tx, scope, actor, key, evidence, None)
+    }
+
+    /// The game's apply is one review of its own copy. Keep the normal
+    /// edit, review and release checks, sharing evidence only in this writer.
+    pub fn publish_game(
+        &self,
+        tx: &mut WriteTx,
+        scope: &str,
+        actor: &str,
+        reviewer: &str,
+        key: CandidateKey,
+        arena: Option<&crate::GameArena>,
+    ) -> Result<MapRelease> {
+        let fresh = self
+            .validate_for(tx, scope, actor, key, arena)?
+            .commit(tx)?;
+        self.review(tx, scope, reviewer, key, Decision::Approve)?
+            .commit(tx)?;
+        self.publish_with(tx, scope, actor, key, fresh.digest, Some(&fresh))?
+            .commit(tx)
+    }
+
+    fn publish_with(
+        &self,
+        tx: &impl ReadTransaction,
+        scope: &str,
+        actor: &str,
+        key: CandidateKey,
+        evidence: BlobId,
+        fresh: Option<&ValidationEvidence>,
+    ) -> Result<ReleasePlan<MapRelease>> {
         let (mut w, mut candidate) =
             self.checked_candidate(tx, scope, actor, key, MapAction::Release)?;
         let profile = w.next.profile()?.clone();
@@ -577,7 +643,11 @@ impl MapStore {
                 "approval of this exact candidate is required",
             ));
         }
-        if &self.evidence(key, &profile)? != report {
+        let current = match fresh {
+            Some(checked) => checked == report,
+            None => &self.evidence(key, &profile)? == report,
+        };
+        if !current {
             return Err(invalid("evidence", "validation inputs have changed"));
         }
         let record = MapRelease {

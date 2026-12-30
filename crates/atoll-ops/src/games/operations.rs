@@ -14,7 +14,8 @@ use atoll_kraken::{
 use atoll_store::{BlobId, ReadTransaction, Storage, Store, WriteTx};
 use atoll_types::{ApiError, ContentId, ErrorCode, NetworkId};
 use atoll_world::{
-    Decision, MapId, MapRelease, MapStore, PortableWorld, Prepared, PreparedEdit, ValidationProfile,
+    GameArena, MapId, MapRelease, MapStore, PortableWorld, Prepared, PreparedEdit,
+    ValidationProfile,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -142,14 +143,14 @@ struct Staged {
 
 enum World {
     Built(PortableWorld),
-    Saved(saved_map::Selection),
+    Saved(saved_map::Selection, Box<GameArena>),
 }
 
 impl World {
     fn selection(&self) -> Option<&saved_map::Selection> {
         match self {
             Self::Built(_) => None,
-            Self::Saved(selection) => Some(selection),
+            Self::Saved(selection, _) => Some(selection),
         }
     }
 
@@ -217,7 +218,7 @@ fn stage(
     };
     let staging = Store::open(scratch.path())?;
     let (world, revision, metadata) = if let Some(selected) = selected {
-        let metadata =
+        let (metadata, arena) =
             selected.metadata(ctx, input.template, &values, input.values.players.is_some())?;
         if input.values.players.is_none() {
             values.players = values.players.map(|n| n.min(metadata.players.max));
@@ -227,7 +228,7 @@ fn stage(
                 .map_err(|issues| refuse(&issues))?;
         }
         let revision = selected.pin.revision;
-        (World::Saved(selected), revision, metadata)
+        (World::Saved(selected, Box::new(arena)), revision, metadata)
     } else {
         let platform = input.template.world(&values, input.seed);
         let maps = MapStore::new(staging.clone());
@@ -494,7 +495,49 @@ pub(super) fn publish_world(
         ctx,
         known.filter(|_| own.is_some()),
         map,
-        world.id(),
+        (world.id(), None),
+        profile,
+    )
+}
+
+fn publish_saved(
+    tx: &mut WriteTx,
+    maps: &MapStore,
+    ctx: &Context,
+    previous: Option<&Record>,
+    name: &str,
+    arena: &GameArena,
+    profile: &ValidationProfile,
+) -> Result<MapRelease, ApiError> {
+    let revision = arena.revision();
+    let own = own_map(tx, maps, ctx, previous, revision)?;
+    let map = if let Some(id) = own {
+        id
+    } else {
+        let copy = if let Some(game) = previous {
+            maps.clone_release(
+                tx,
+                &ctx.principal.scope,
+                &ctx.principal.id,
+                (game.map, game.map_release),
+                name,
+                Some("Games"),
+            )?
+        } else {
+            ctx.service::<PreparedEdit>()?.commit(maps, tx)?
+        };
+        if copy.revision("main")? != revision {
+            return Err(conflict("The map changed. Review the game again."));
+        }
+        copy.id
+    };
+    publish_on(
+        tx,
+        maps,
+        ctx,
+        previous.filter(|_| own.is_some()),
+        map,
+        (revision, Some(arena)),
         profile,
     )
 }
@@ -505,7 +548,7 @@ fn publish_on(
     ctx: &Context,
     known: Option<&Record>,
     map: MapId,
-    world: BlobId,
+    (world, arena): (BlobId, Option<&GameArena>),
     profile: &ValidationProfile,
 ) -> Result<MapRelease, ApiError> {
     let scope = &ctx.principal.scope;
@@ -535,18 +578,13 @@ fn publish_on(
         .submit(tx, scope, who, map, "main", world)?
         .commit(tx)?
         .key();
-    let evidence = maps.validate_candidate(tx, scope, who, key)?.commit(tx)?;
     // The plan of this operation is the review of the game's own map.
     // A staff session gives it by applying the plan. The plan of a token was
     // confirmed by someone else, and the approval is theirs.
     let reviewer = ctx
         .service::<VerifiedReview>()
         .map_or(who.as_str(), |review| review.reviewer.as_str());
-    maps.review(tx, scope, reviewer, key, Decision::Approve)?
-        .commit(tx)?;
-    let release = maps
-        .publish(tx, scope, who, key, evidence.digest)?
-        .commit(tx)?;
+    let release = maps.publish_game(tx, scope, who, reviewer, key, arena)?;
     crate::hooks::events::map_published(tx, scope, map, release.id)?;
     Ok(release)
 }
@@ -712,14 +750,15 @@ impl Mutation for Scaffold {
                     .map(|game| game.effective(&kraken::service(ctx)?))
                     .transpose()?;
                 let staged = staged(ctx, input, tx, known.as_ref())?;
-                if let World::Saved(selection) = &staged.world
+                if let World::Saved(selection, arena) = &staged.world
                     && staged.world.reusable(known.as_ref()).is_none()
                 {
                     let maps = MapStore::new(store.clone());
-                    let edit = selection.pin.edit(&input.name).prepare_for(
+                    let edit = selection.pin.edit(&input.name).prepare_game_copy(
                         &maps,
                         &ctx.principal.scope,
                         &ctx.principal.id,
+                        arena,
                     )?;
                     prepared = prepared.clone().with_service(edit);
                 }
@@ -905,37 +944,8 @@ impl Mutation for Scaffold {
                 let world = maps.keep(tx, portable)?;
                 publish_world(tx, &maps, ctx, previous, &input.name, &world, &profile)?
             }
-            World::Saved(source) => {
-                let own = own_map(tx, &maps, ctx, previous, source.pin.revision)?;
-                let map = if let Some(id) = own {
-                    id
-                } else {
-                    let copy = if let Some(game) = previous {
-                        maps.clone_release(
-                            tx,
-                            &ctx.principal.scope,
-                            &ctx.principal.id,
-                            (game.map, game.map_release),
-                            &input.name,
-                            Some("Games"),
-                        )?
-                    } else {
-                        ctx.service::<PreparedEdit>()?.commit(&maps, tx)?
-                    };
-                    if copy.revision("main")? != source.pin.revision {
-                        return Err(conflict("The map changed. Review the game again."));
-                    }
-                    copy.id
-                };
-                publish_on(
-                    tx,
-                    &maps,
-                    ctx,
-                    previous.filter(|_| own.is_some()),
-                    map,
-                    source.pin.revision,
-                    &profile,
-                )?
+            World::Saved(_, arena) => {
+                publish_saved(tx, &maps, ctx, previous, &input.name, arena, &profile)?
             }
         };
         let written = write_entries(
@@ -1116,6 +1126,7 @@ struct Exam {
 
 /// A component that passed its checks, with what its author states about it.
 struct Checked {
+    arena: Option<GameArena>,
     warnings: Vec<String>,
     bytes: Vec<u8>,
     before: Exam,
@@ -1195,7 +1206,20 @@ impl Push {
         };
         let mut warnings = lab(ctx)?.check(&manifest, bytes.clone())?;
         warnings.push("Earlier test reports do not count for the new build.".into());
+        let arena = known
+            .source_map
+            .as_ref()
+            .map(|_| {
+                let maps = MapStore::new(store.clone());
+                let snapshot = maps
+                    .arena_snapshot(known.world)
+                    .map_err(crate::maps::diagnostic)?;
+                maps.prepare_game_arena(&snapshot, lab(ctx)?.runtime().pin)
+                    .map_err(crate::maps::diagnostic)
+            })
+            .transpose()?;
         Ok(Checked {
+            arena,
             warnings,
             bytes,
             before: Exam {
@@ -1305,7 +1329,8 @@ impl Mutation for Push {
         let cms = kraken::service(ctx)?;
         let maps = MapStore::new(ctx.service::<WriteServices>()?.store.clone());
         uploads::consume(tx, &ctx.principal, input.upload)?;
-        keep(ctx, &ctx.service::<PushCheck>()?.clone()?.bytes)?;
+        let checked = ctx.service::<PushCheck>()?.clone()?;
+        keep(ctx, &checked.bytes)?;
         let pushed = Pushed {
             capabilities: input
                 .capabilities
@@ -1313,15 +1338,23 @@ impl Mutation for Push {
             secrets: input.secrets,
             scenario: input.scenario,
         };
-        let release = publish_world(
-            tx,
-            &maps,
-            ctx,
-            Some(&known),
-            &known.name,
-            &maps.verify(known.world)?,
-            &profile(ctx, input.digest, known.seed)?,
-        )?;
+        let profile = profile(ctx, input.digest, known.seed)?;
+        let release = if let Some(arena) = &checked.arena {
+            if arena.revision() != known.world {
+                return Err(conflict("The map changed. Review the game again."));
+            }
+            publish_saved(tx, &maps, ctx, Some(&known), &known.name, arena, &profile)?
+        } else {
+            publish_world(
+                tx,
+                &maps,
+                ctx,
+                Some(&known),
+                &known.name,
+                &maps.verify(known.world)?,
+                &profile,
+            )?
+        };
         let draft = open_draft(&cms, Some(&known))?;
         known.before_draft = known.before_edit();
         known.component = input.digest;

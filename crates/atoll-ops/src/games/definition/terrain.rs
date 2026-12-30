@@ -9,7 +9,10 @@ use atoll_world::{
     chunk::{BlockState, Palette},
 };
 
-pub(in crate::games) struct PinnedBlocks(HashMap<[i32; 3], Palette<BlockState>>);
+pub(in crate::games) struct PinnedBlocks {
+    sections: HashMap<[i32; 3], Palette<BlockState>>,
+    pub(in crate::games) snapshot: atoll_world::ArenaSnapshot,
+}
 
 impl PinnedBlocks {
     pub(in crate::games) fn can_stand(&self, [x, y, z]: [i32; 3]) -> bool {
@@ -31,7 +34,7 @@ impl PinnedBlocks {
         {
             return None;
         }
-        let section = self.0.get(&at.map(|n| n.div_euclid(16)))?;
+        let section = self.sections.get(&at.map(|n| n.div_euclid(16)))?;
         let [x, y, z] = at.map(|n| n.rem_euclid(16) as u8);
         let name = section.get(x, y, z)?.name.as_str();
         (!matches!(
@@ -49,38 +52,41 @@ pub(in crate::games) fn pinned_blocks(
 ) -> Result<PinnedBlocks, ApiError> {
     let maps = MapStore::new(store.clone());
     let mut sections = HashMap::new();
-    maps.arena_terrain(world, |[x, z], chunk| {
-        for (y, section) in chunk.sections {
-            let Some(mut palette) = section.blocks.filter(|_| (-4..20).contains(&y)) else {
-                continue;
-            };
-            for state in &mut palette.entries {
-                if !state.properties.is_empty() {
-                    state.name.push('[');
-                    for (i, (key, value)) in std::mem::take(&mut state.properties)
-                        .into_iter()
-                        .enumerate()
-                    {
-                        if i > 0 {
-                            state.name.push(',');
-                        }
-                        state.name.push_str(&key);
-                        state.name.push('=');
-                        state.name.push_str(&value);
-                    }
-                    state.name.push(']');
-                }
-            }
-            sections.insert([x, y, z], palette);
-        }
-    })
-    .map_err(|e| match e {
+    let diagnostic = |e| match e {
         WorldError::Invalid { path, reason } if path == "map" => {
             ApiError::new(ErrorCode::InvalidInput, reason)
         }
         other => crate::maps::diagnostic(other),
-    })?;
-    Ok(PinnedBlocks(sections))
+    };
+    let snapshot = maps.arena_snapshot(world).map_err(diagnostic)?;
+    snapshot
+        .visit_terrain(|[x, z], chunk| {
+            for (y, section) in chunk.sections {
+                let Some(mut palette) = section.blocks.filter(|_| (-4..20).contains(&y)) else {
+                    continue;
+                };
+                for state in &mut palette.entries {
+                    if !state.properties.is_empty() {
+                        state.name.push('[');
+                        for (i, (key, value)) in std::mem::take(&mut state.properties)
+                            .into_iter()
+                            .enumerate()
+                        {
+                            if i > 0 {
+                                state.name.push(',');
+                            }
+                            state.name.push_str(&key);
+                            state.name.push('=');
+                            state.name.push_str(&value);
+                        }
+                        state.name.push(']');
+                    }
+                }
+                sections.insert([x, y, z], palette);
+            }
+        })
+        .map_err(diagnostic)?;
+    Ok(PinnedBlocks { sections, snapshot })
 }
 
 #[cfg(test)]

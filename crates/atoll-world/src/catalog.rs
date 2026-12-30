@@ -683,13 +683,28 @@ impl MapEdit {
     /// Stage an unrestricted host edit. A restricted map requires
     /// [Self::prepare_for] with the authenticated subject.
     pub fn prepare(self, maps: &MapStore, scope: &str) -> Result<PreparedEdit> {
-        self.stage(maps, scope, None)
+        self.stage(maps, scope, None, None)
     }
 
     /// Check world and region access before expensive verification, then
     /// fence publication against changes to the observed policy.
     pub fn prepare_for(self, maps: &MapStore, scope: &str, actor: &str) -> Result<PreparedEdit> {
-        self.stage(maps, scope, Some(actor))
+        self.stage(maps, scope, Some(actor), None)
+    }
+
+    /// Clone the exact source already checked for a game. Bind access and
+    /// the head to this edit just as for a standalone copy.
+    pub fn prepare_game_copy(
+        self,
+        maps: &MapStore,
+        scope: &str,
+        actor: &str,
+        arena: &crate::GameArena,
+    ) -> Result<PreparedEdit> {
+        if !matches!(self, Self::CloneMap { .. }) {
+            return Err(WorldError::Conflict);
+        }
+        self.stage(maps, scope, Some(actor), Some(arena))
     }
 
     fn preflight(
@@ -711,12 +726,24 @@ impl MapEdit {
         Ok((observed, policy_version))
     }
 
-    fn stage(self, maps: &MapStore, scope: &str, actor: Option<&str>) -> Result<PreparedEdit> {
+    fn stage(
+        self,
+        maps: &MapStore,
+        scope: &str,
+        actor: Option<&str>,
+        arena: Option<&crate::GameArena>,
+    ) -> Result<PreparedEdit> {
         let (observed, policy_version) = maps
             .store
             .read(|tx| Ok(self.preflight(maps, tx, scope, actor)))??;
-        let snapshot = match self {
-            Self::Create { generator, .. } => Some(maps.stage_new(generator)?),
+        let snapshot = match (&self, arena) {
+            (Self::CloneMap { .. }, Some(checked)) => {
+                if observed.source != Some(checked.world.id()) {
+                    return Err(WorldError::Conflict);
+                }
+                Some(checked.world.clone())
+            }
+            (Self::Create { generator, .. }, _) => Some(maps.stage_new(*generator)?),
             _ => observed.source.map(|id| maps.verify(id)).transpose()?,
         };
         Ok(PreparedEdit {

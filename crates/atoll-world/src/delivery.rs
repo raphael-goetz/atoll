@@ -30,6 +30,14 @@ fn deliverable() -> MutexGuard<'static, HashSet<(PathBuf, BlobId)>> {
     DELIVERABLE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The bounded native files for a game, read before any editor history.
+/// This handle cannot be supplied by an API caller.
+pub struct ArenaSnapshot {
+    pub(crate) revision: BlobId,
+    pub(crate) epoch: atoll_types::OperationId,
+    pub(crate) objects: HashMap<BlobId, Vec<u8>>,
+}
+
 impl MapStore {
     fn delivery_key(&self, revision: BlobId) -> (PathBuf, BlobId) {
         (self.store.data_dir().to_path_buf(), revision)
@@ -81,17 +89,32 @@ impl MapStore {
         self.arena_graph(revision, false, None)
     }
 
+    /// Read and authenticate one native snapshot within the delivery budget.
+    pub fn arena_snapshot(&self, revision: BlobId) -> Result<ArenaSnapshot> {
+        Ok(ArenaSnapshot {
+            revision,
+            epoch: self.epoch()?,
+            objects: self.arena_tree(revision)?,
+        })
+    }
+}
+
+impl ArenaSnapshot {
     /// Visit the saved Overworld once, within the match delivery limits.
     /// Use the checked payloads, without reopening the index for each chunk.
-    pub fn arena_terrain(
+    pub fn visit_terrain(
         &self,
-        revision: BlobId,
         mut visit: impl FnMut([i32; 2], crate::chunk::ChunkData),
     ) -> Result<()> {
-        let objects = self.arena_tree(revision)?;
-        let manifest = self.manifest(revision)?;
+        let object = |id| {
+            self.objects
+                .get(&id)
+                .map(Vec::as_slice)
+                .ok_or(WorldError::Conflict)
+        };
+        let manifest: crate::Manifest = serde_json::from_slice(object(self.revision)?)?;
         for (path, id) in manifest.regions {
-            let index: crate::RegionIndex = serde_json::from_slice(&objects[&id])?;
+            let index: crate::RegionIndex = serde_json::from_slice(object(id)?)?;
             if index.dimension != "minecraft:overworld" || index.kind != ChunkKind::Terrain {
                 continue;
             }
@@ -111,7 +134,7 @@ impl MapStore {
                         "Cannot read the terrain. Open the map in Build and save it again.",
                     )
                 };
-                let bytes = crate::region::expand(&path, entry.compression, &objects[&entry.blob])
+                let bytes = crate::region::expand(&path, entry.compression, object(entry.blob)?)
                     .map_err(|_| unreadable())?;
                 let data =
                     crate::chunk::Chunk::decode(bytes, x, z, manifest.data_version, index.kind)
@@ -122,7 +145,9 @@ impl MapStore {
         }
         Ok(())
     }
+}
 
+impl MapStore {
     /// Refuse to release a map that no match could load, because it has too
     /// much in it. An import may still be in the Anvil format at this point.
     pub(crate) fn check_arena_size(&self, revision: BlobId) -> Result<()> {
@@ -156,7 +181,12 @@ impl MapStore {
                 }
                 bytes.clone()
             } else {
-                let store = self.store.blobs().clone().with_max_bytes(remaining as u64);
+                let store = self
+                    .store
+                    .blobs()
+                    .clone()
+                    .with_verify_on_read(true)
+                    .with_max_bytes(remaining as u64);
                 store.get(id).map_err(|error| match error {
                     BlobError::TooLarge { .. } => invalid(
                         "map",
