@@ -58,6 +58,18 @@ pub(crate) fn versions(tx: &impl ReadTransaction, network: NetworkId) -> Result<
         .unwrap_or_default())
 }
 
+/// Families actually installed by each provider, including retired ones.
+/// A folder updated while switched off can declare types it never owned.
+pub fn type_owners(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+) -> Result<BTreeMap<String, String>> {
+    Ok(tx
+        .get(PROVIDERS, &network)?
+        .map(|row| row.value.owners)
+        .unwrap_or_default())
+}
+
 /// Visit live entries selected by open drafts in this network. Include
 /// provisional rows without heads, explicit pins, and the complete graph
 /// frozen for review. A draft can be invalid and still contain people's work.

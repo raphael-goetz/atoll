@@ -868,6 +868,36 @@ async fn a_canary_cannot_lose_the_part_needed_to_recover_its_parent()
 }
 
 #[tokio::test]
+async fn a_disabled_folder_cannot_hold_another_providers_entries_hostage()
+-> Result<(), Box<dyn std::error::Error>> {
+    let n = Network::new();
+    let original = words("inactive", "");
+    n.change("part.install", n.upload(&original)).await?;
+    n.change("part.disable", json!({"id":"test.inactive"}))
+        .await?;
+    // The disabled update passes validation but cannot claim the family.
+    let mut inactive = rules();
+    let header = String::from_utf8(inactive.remove("part.toml").unwrap())?
+        .replace("demo.rules", "test.inactive");
+    inactive.insert("part.toml".into(), header.into_bytes());
+    version(&mut inactive, "1.1.0");
+    n.change(
+        "part.update",
+        json!({"id":"test.inactive","upload":n.upload(&inactive)["upload"]}),
+    )
+    .await?;
+    n.change("part.install", n.upload(&rules())).await?;
+    let cms = atoll_kraken::Kraken::new(n.store.clone(), n.network);
+    let entry = cms.create("test:rule".parse()?, "demo.rule", 1, json!({}))?;
+    let remove = |id| json!({"id":id,"data":"keep"});
+    n.change("part.remove", remove("test.inactive")).await?;
+    assert_eq!(cms.get(entry.id, None)?, Some(entry));
+    assert!(n.change("part.remove", remove("demo.rules")).await.is_err());
+    assert_eq!(n.generation(), 5);
+    Ok(())
+}
+
+#[tokio::test]
 async fn installing_an_identical_type_cannot_claim_a_network_family()
 -> Result<(), Box<dyn std::error::Error>> {
     use atoll_kraken::{Kraken, Schema};

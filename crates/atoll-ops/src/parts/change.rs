@@ -411,6 +411,7 @@ impl Proposal {
         }
         let mut members = BTreeSet::from([id.clone()]);
         members.extend(folders.pins.keys().cloned());
+        let owners = atoll_kraken::parts::type_owners(tx, network)?;
         let mut removed_types = Vec::new();
         for name in &members {
             let old = previous.parts.get(name);
@@ -427,7 +428,9 @@ impl Proposal {
                     }
                 }
             }
-            removed_types.extend(changes.compare(old, new));
+            removed_types.extend(changes.compare(old, new).into_iter().filter(|family| {
+                old.is_some_and(|part| part.enabled) || owners.get(family) == Some(name)
+            }));
             if name != &id {
                 changes.coordinated.push(companion(
                     name,
