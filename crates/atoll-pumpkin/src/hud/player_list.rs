@@ -1,7 +1,8 @@
 //! The native list owns membership, names and visibility. Its captions are
 //! specific to the viewer, including their language and private bindings.
 use super::{
-    HudDeliveryError, HudError, Huds, Json, Player, PlayerId, TextComponent, Viewer, bedrock, empty,
+    HudDeliveryError, Huds, Json, Player, PlayerId, TextComponent, Viewer, bedrock, component,
+    empty,
 };
 
 impl Huds {
@@ -12,35 +13,12 @@ impl Huds {
         &self,
         mut render: impl FnMut(PlayerId) -> Option<[Json; 2]>,
     ) -> Result<(), HudDeliveryError> {
-        let server = self.server()?;
-        let mut result = Ok(());
-        server.for_each_player(|player| {
-            if !crate::scenes::connected(player) {
-                return;
-            }
-            let id = player.gameprofile.id;
-            let captions = match render(PlayerId(id)) {
-                Some([header, footer]) => {
-                    let (Ok(header), Ok(footer)) = (
-                        serde_json::from_value(header),
-                        serde_json::from_value(footer),
-                    ) else {
-                        result = Err(HudDeliveryError::Layout(HudError::Values));
-                        return;
-                    };
-                    Some([header, footer])
-                }
-                None => None,
-            };
-            let mut viewers = self.viewers();
-            if !crate::scenes::connected(player)
-                || (captions.is_none() && !viewers.contains_key(&id))
-            {
-                return;
-            }
-            viewers.entry(id).or_default().list(player, captions);
-        });
-        result
+        self.update_visible(
+            |player| {
+                render(player).map(|[header, footer]| Ok([component(header)?, component(footer)?]))
+            },
+            Viewer::list,
+        )
     }
 }
 

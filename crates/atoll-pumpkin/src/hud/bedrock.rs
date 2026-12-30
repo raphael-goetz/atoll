@@ -1,5 +1,5 @@
 //! Stock surfaces. A handle keeps its score or bar ID across value changes.
-use super::{BosseventAction, Player, SIDEBAR, Shown, TextComponent, Uuid, bar_uuid};
+use super::{BosseventAction, Player, SIDEBAR, TextComponent, Uuid};
 use crate::bedrock_resources::line;
 use pumpkin_core::net::bedrock::BedrockClient;
 use pumpkin_protocol::{
@@ -9,11 +9,6 @@ use pumpkin_protocol::{
     },
     codec::{var_int::VarInt, var_long::VarLong},
 };
-
-fn id(shown: &Shown) -> i64 {
-    // Stay out of the positive ID range used by real actors.
-    bar_uuid(&shown.handle).as_u128() as i64 | i64::MIN
-}
 
 pub(super) fn boss(client: &BedrockClient, player: &Player, uuid: Uuid, action: BosseventAction) {
     let boss = VarLong(uuid.as_u128() as i64 | i64::MIN);
@@ -79,23 +74,27 @@ pub(super) fn list(
     client.try_enqueue_client_packet(&packet);
 }
 
-pub(super) fn sidebar(client: &BedrockClient) {
+pub(super) fn sidebar(client: &BedrockClient, heading: String) {
     client.try_enqueue_client_packet(&CSetDisplayObjective {
         display_slot_name: "sidebar".into(),
         objective_name: SIDEBAR.into(),
-        objective_display_name: " ".into(),
+        objective_display_name: if heading.is_empty() {
+            " ".into()
+        } else {
+            heading
+        },
         criteria_name: "dummy".into(),
         sort_order: VarInt(1),
     });
 }
 
-pub(super) fn score(client: &BedrockClient, shown: &Shown, row: Option<(i32, String)>) {
+pub(super) fn score(client: &BedrockClient, scoreboard_id: i64, row: Option<(i32, String)>) {
     let remove = row.is_none();
     let (value, label) = row.unwrap_or_default();
     client.try_enqueue_client_packet(&CSetScore {
         action: VarInt(i32::from(remove)),
         entries: vec![ScoreEntry {
-            scoreboard_id: id(shown),
+            scoreboard_id,
             objective_name: SIDEBAR.into(),
             score: VarInt(value),
             entry_type: VarInt(3),

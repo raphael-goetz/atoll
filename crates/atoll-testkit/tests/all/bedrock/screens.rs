@@ -140,6 +140,85 @@ async fn hud_lines(server: &RunningEngine, address: SocketAddr) -> Result<()> {
         WAIT,
     )
     .await?;
+    // A released template shares the objective with live handles. Only the
+    // changing line should receive a new value, including after a row hides.
+    let board = |online: u8| {
+        huds.update_sidebars(|viewer| {
+            let de = huds.locale(viewer)?.starts_with("de");
+            let title = if de { "Hafen" } else { "Harbor" };
+            let label = if de { "Spieler" } else { "Players" };
+            let mut rows = vec![serde_json::json!({"text": format!("{label} {online}")})];
+            if online == 2 {
+                rows.push(serde_json::json!({"text":"Bonus"}));
+            }
+            Some((serde_json::json!({"text":title}), rows))
+        })
+    };
+    board(2)?;
+    let BotEvent::Hud(HudPacket::Score { entry, .. }) = java
+        .wait_for(
+            |e| matches!(e, BotEvent::Hud(HudPacket::Score {display:Some(t),..}) if t=="Players 2"),
+            WAIT,
+        )
+        .await?
+    else {
+        anyhow::bail!("missing released sidebar")
+    };
+    bed.wait_until(
+        |s| {
+            s.sidebar
+                .as_ref()
+                .is_some_and(|b| b.title.contains("Hafen"))
+                && s.scores
+                    .get("atoll_hud")
+                    .is_some_and(|rows| rows.len() == 3 && rows.contains_key(&row))
+        },
+        WAIT,
+    )
+    .await?;
+    let fixed = bed.state().scores["atoll_hud"]
+        .iter()
+        .find_map(|(&id, r)| r.label.as_ref()?.contains("Spieler 2").then_some(id))
+        .context("missing released score")?;
+    board(3)?;
+    java.wait_for(
+        |e| {
+            matches!(e, BotEvent::Hud(HudPacket::Score {entry:id,display:Some(t),..})
+        if id==&entry && t=="Players 3")
+        },
+        WAIT,
+    )
+    .await?;
+    bed.wait_until(
+        |s| {
+            s.scores.get("atoll_hud").is_some_and(|rows| {
+                rows.len() == 2
+                    && rows
+                        .get(&fixed)
+                        .and_then(|r| r.label.as_ref())
+                        .is_some_and(|s| s.contains("Spieler 3"))
+                    && rows.contains_key(&row)
+            })
+        },
+        WAIT,
+    )
+    .await?;
+    huds.update_sidebars(|_| None)?;
+    java.wait_for(
+        |e| matches!(e, BotEvent::Hud(HudPacket::ResetScore{entry:id,..}) if id==&entry),
+        WAIT,
+    )
+    .await?;
+    bed.wait_until(
+        |s| {
+            s.scores
+                .get("atoll_hud")
+                .is_some_and(|rows| rows.len() == 1 && rows.contains_key(&row))
+        },
+        WAIT,
+    )
+    .await?;
+
     for (viewer, scope) in scopes {
         huds.close_scope(viewer, scope)?;
     }
