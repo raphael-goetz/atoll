@@ -286,6 +286,52 @@ mod tests {
         assert!(update.rebase(&base, &local).unwrap_err().contains("win"));
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn changing_the_mounted_condition_submits_the_authors_document() {
+        use super::super::{Draft, StepEditor};
+        use dioxus::prelude::*;
+        use std::{cell::RefCell, rc::Rc};
+
+        fn page() -> Element {
+            let result = use_context::<Rc<RefCell<Value>>>();
+            let draft = use_signal(|| {
+                let mut file = file();
+                file.labels.insert(
+                    "trail.qualify".into(),
+                    "Check that the player won on this map.".into(),
+                );
+                file.labels.insert(
+                    "custom.tournament".into(),
+                    "Count only tournament wins.".into(),
+                );
+                Draft::open(8, Rc::new(file))
+            });
+            let change = draft.read().request("trail.advance", true).unwrap();
+            *result.borrow_mut() = change.input;
+            rsx! { atoll_ui::page::StepList { label:"Recipe steps",
+                StepEditor { id:"win", number:1, draft, disabled:false, whole:true }
+                StepEditor { id:"advance", number:2, draft, disabled:false, whole:true }
+            } }
+        }
+        let candidate = Rc::new(RefCell::new(Value::Null));
+        let mut dom = VirtualDom::new(page).with_root_context(candidate.clone());
+        dom.rebuild_in_place();
+        let mut expected = file().original;
+        assert_eq!(candidate.borrow()["document"], expected);
+        assert!(dioxus::ssr::render(&dom).contains("Check that the player won on this map."));
+        crate::route_tests::interact(&mut dom, "step-win-kind", Some("custom.tournament"));
+        let html = dioxus::ssr::render(&dom);
+        assert!(html.contains("Changed here") && html.contains("Use original step"));
+        expected["steps"][0]["uses"] = json!("custom.tournament");
+        assert_eq!(
+            serde_json::to_vec(&candidate.borrow()["document"]).unwrap(),
+            serde_json::to_vec(&expected).unwrap()
+        );
+        crate::route_tests::interact(&mut dom, "step-win-kind", Some("trail.qualify"));
+        assert_eq!(candidate.borrow()["document"], file().original);
+    }
+
     #[test]
     fn restoring_a_removed_step_never_overwrites_a_new_source() {
         let file = file();

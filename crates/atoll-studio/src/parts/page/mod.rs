@@ -349,6 +349,105 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[cfg(unix)]
+    #[test]
+    fn beacon_quests_reopens_by_its_checked_address_with_a_failed_delivery_beside_the_draft() {
+        use crate::parts::Index;
+        use atoll_part::ActiveSet;
+        use atoll_types::{ContentId, NetworkId, OperationDescriptor};
+        use std::path::Path;
+
+        fn mount() -> Element {
+            let (route, document, entry) = use_context::<(Route, Rc<Description>, ContentId)>();
+            let mut snapshot = Snapshot::from_route(&route);
+            snapshot.put("published", json!({"revision":3}));
+            snapshot.put("proposed", json!({"revision":4}));
+            snapshot.put(
+                "entries",
+                json!({"items":[{"id":entry,"key":"Light the beacon","revision":3}]}),
+            );
+            snapshot.put(
+                "drafts",
+                json!({"items":[{"draft_id":"drf_01J00000000000000000000001",
+                "name":"New route","edit_version":6,"status":"draft","changes":[{"id":entry}]}]}),
+            );
+            snapshot.put("progress", json!({"active":12,"completed":4,"steps":[]}));
+            snapshot.put(
+                "delivery",
+                json!({"items":[{"consumer":"Lobby","desired":4,"active":3,
+                "reason":"The map is missing.","blocked_reason":null}]}),
+            );
+            let view = ViewState {
+                route: &route,
+                page: &document.page,
+                catalog: &Catalog::new(),
+                snapshot: &snapshot,
+                request: use_signal(|| None),
+                drafts: use_signal(forms::Drafts::new),
+                submitted: use_signal(BTreeSet::new),
+                forms: &forms::Prepared::new(),
+                options: &forms::Options::new(),
+                turn: use_callback(|_| {}),
+                generation: 3,
+                disabled: false,
+            };
+            view.blocks(&document.page.blocks)
+        }
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/parts/beacon-quests");
+        let set = ActiveSet::from_folders(3, &[root]).unwrap();
+        let pages = set
+            .parts()
+            .flat_map(|part| part.documents.pages.values())
+            .collect::<Vec<_>>();
+        let items = pages
+            .iter()
+            .map(|page| {
+                json!({
+                    "kind":"page","address":page.address,"title":page.title,"area":page.area,
+                    "operations":page.reads.values().map(|call|&call.operation).collect::<Vec<_>>()
+                })
+            })
+            .collect::<Vec<_>>();
+        let index: Index =
+            serde_json::from_value(json!({"generation":set.generation(),"items":items})).unwrap();
+        let network = NetworkId::generate();
+        let url = format!("/parts/quests?network={network}");
+        let route = url.parse::<Route>().unwrap();
+        let item = index.find(&route).unwrap();
+        let input = item.request(index.generation);
+        assert_eq!(input, json!({"generation":3,"address":"quests"}));
+        let page = pages
+            .iter()
+            .find(|p| p.address == input["address"].as_str().unwrap())
+            .unwrap();
+        let doc = Description::parse(json!({"page":page}), "quests").unwrap();
+        let registry = atoll_auth::registry().unwrap();
+        let read = &doc.page.reads["entries"];
+        let descriptor = registry.descriptor(&read.operation).unwrap();
+        let op: OperationDescriptor = serde_json::from_value(json!(descriptor)).unwrap();
+        assert_eq!(
+            Snapshot::from_route(&route).input(read, &op).unwrap(),
+            json!({"schema":"trail.quest"})
+        );
+        let entry = ContentId::generate();
+        let doc = Rc::new(doc);
+        for route in [item.route(network), route] {
+            let mut dom = VirtualDom::new(mount).with_root_context((route, doc.clone(), entry));
+            dom.rebuild_in_place();
+            let html = dioxus::ssr::render(&dom);
+            for label in [
+                "Light the beacon",
+                "New route",
+                "The map is missing.",
+                "Draft revision",
+            ] {
+                assert!(html.contains(label), "{label}");
+            }
+            assert!(!html.contains("part-action-publish"));
+        }
+    }
+
     #[test]
     fn unknown_operations_and_fields_stay_beside_their_controls() {
         fn page() -> Element {
