@@ -19,6 +19,17 @@ a game and Minecraft Java Edition.
    can pick the room. See [launch commands](open-a-game.md#on-the-command-line)
    for the terminal steps.
 
+New rooms give friends five seconds to join once enough players are waiting.
+A full room starts immediately. For a group that wants to play together,
+set **Players needed** to the size of the group. Existing rooms keep their
+countdown.
+
+Once the queue picks the group, only those players can join the draw.
+If you arrive alone, the game waits three more seconds before the house
+hunts you. With `house` set to 0, it waits up to 30 seconds for a second
+player, then ends the start without a score. A connected player returns to
+the same queue if the room still has space and admission allows it.
+
 For the models, sounds and catch picture, choose **Publish only** first,
 then build and publish the Java pack for that release with `pack.build` and
 `pack.publish`. Accept the pack when you join. Without it you see vanilla
@@ -26,7 +37,9 @@ gear and a skull. Type `/pictures off` to skip the picture and lightning.
 
 ## Play a round
 
-The game picks the ghosts at random each round.
+The game draws ghosts at random. The longer since you last played a ghost
+on this server, the better your chances. The server remembers up to 16
+recent rounds for this game and forgets them on restart.
 Right-click a kit in slots 1–4 during the first 20 seconds or get one at random.
 The haunted can run while the ghosts wait blind.
 
@@ -45,8 +58,9 @@ slot 1. Three hits kill. You win if you catch everyone, keep the manor dark for 
 or survive the two minutes of light.
 
 Dead players and late arrivals watch. A disconnect holds your seat for
-30 seconds, then leaves your keys at your last safe spot. If everyone
-leaves, the round ends at once.
+30 seconds, then leaves your keys at your last safe spot. A ghost with
+time left on that reservation still counts when the clock runs out.
+If everyone leaves, the round ends at once.
 
 ## Kits
 
@@ -88,11 +102,12 @@ player. Everyone on that side gets the same number of keys. Fewer places
 can mean fewer keys per player.
 
 The [bot walk](../../crates/atoll-ops/src/games/template/ghost/bots.rs)
-uses the saved floors, stairs and doors. Studio plans it for you. If the
-bots cannot reach enough of the chosen key blocks, check the routes from
-`haunted_1` to the named markers. When the house never hunts, a second
-bot plays the ghost. An author’s custom [bot script](game-rules.md#write-a-bot-script)
-takes priority.
+uses the saved floors, stairs and doors. Studio checks that a player can
+walk from `haunted_1` to every key block marker even with all vaults in
+place. Leave a path around vaults and avoid relying on one as a step.
+The bots then play one draw. When the house never hunts, a second bot
+plays the ghost. A custom [bot script](game-rules.md#write-a-bot-script)
+replaces that walk. The map still has to pass the route check.
 
 Games made with the earlier Ghost House keep their running version. Their
 **Rules** tab is read-only. Make a new game to use these rules.

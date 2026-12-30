@@ -420,6 +420,14 @@ queues an engine effect:
   It accepts changes from round start through the `round-ended` callback.
   Between rounds it returns `invalid-argument` and leaves both totals unchanged.
   A round changes at most 768 statistics, counted by player and name.
+- During a round, `stats.rounds-since-stat` looks up a current player's
+  most recent positive change to a named statistic. Zero means the previous
+  round. A missing value means no increase in the available history.
+  At round start, the host snapshots up to 16 rounds of the same game
+  from its last 64 finished rounds with statistics. Aborts and delivery
+  retries do not count. The history stays in memory on that host and
+  starts empty after a restart. Hosts without a progress sink, including
+  offline replays, have no history.
 - `results.commit` and `results.commit-team` share one result per active
   round, with at most 256 placements of current players. The first binds a
   winning name to a unique matching player. The second requires a team
