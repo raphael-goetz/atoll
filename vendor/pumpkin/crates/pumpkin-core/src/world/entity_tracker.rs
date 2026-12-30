@@ -893,8 +893,7 @@ impl TrackedEntity {
             }
             ClientPlatform::Bedrock(client) => {
                 if lock_if_current().is_some() {
-                    let spawn = self.entity.get_entity().entity_type == &EntityType::WARDEN
-                        && self.is_bedrock_actor_spawn(&data);
+                    let spawn = self.is_bedrock_actor_spawn(&data);
                     let queued = client.try_enqueue_with_replacement(
                         data,
                         lock_if_current,
@@ -1607,14 +1606,39 @@ impl TrackedEntity {
         }
     }
 
-    // A cancelled AddActor may be replaced by an observer. Neither motion
+    // A cancelled spawn may be replaced by an observer. Neither motion
     // nor a spawn for another actor makes this viewer ready for metadata.
     fn is_bedrock_actor_spawn(&self, mut payload: &[u8]) -> bool {
-        use pumpkin_protocol::bedrock::client::CAddActor;
+        use pumpkin_protocol::bedrock::client::{CAddActor, CAddPlayer};
 
-        VarUInt::read(&mut payload).is_ok_and(|id| id.0 as i32 == CAddActor::PACKET_ID)
-            && VarLong::read(&mut payload).is_ok_and(|id| id.0 == i64::from(self.entity_id))
-            && VarULong::read(&mut payload).is_ok_and(|id| id.0 == self.entity_id as u64)
+        let Ok(packet) = VarUInt::read(&mut payload) else {
+            return false;
+        };
+        match packet.0 as i32 {
+            CAddPlayer::PACKET_ID => {
+                let Some(player) = self.entity.get_player() else {
+                    return false;
+                };
+                let (Ok(uuid), Ok(len)) = (Uuid::read(&mut payload), VarUInt::read(&mut payload))
+                else {
+                    return false;
+                };
+                let Some(rest) = payload.get(len.0 as usize..) else {
+                    return false;
+                };
+                if uuid != player.gameprofile.id {
+                    return false;
+                }
+                payload = rest;
+            }
+            CAddActor::PACKET_ID if self.entity.get_player().is_none() => {
+                if !VarLong::read(&mut payload).is_ok_and(|id| id.0 == i64::from(self.entity_id)) {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+        VarULong::read(&mut payload).is_ok_and(|id| id.0 == self.entity_id as u64)
     }
 
     fn is_bedrock_pairing_actor(&self, mut payload: &[u8]) -> bool {
