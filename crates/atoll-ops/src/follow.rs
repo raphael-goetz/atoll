@@ -506,38 +506,7 @@ mod tests {
         cms.publish(draft.id, candidate.digest, author).unwrap()
     }
 
-    mod terrain {
-        include!("../../atoll-world/tests/support/arena.rs");
-    }
-
-    // Only a published world can become a map entry.
-    pub(super) fn reviewed_world(store: &Store, network: NetworkId) -> atoll_world::MapRelease {
-        use atoll_world::{Decision, MapStore};
-
-        let maps = MapStore::new(store.clone());
-        let scope = scope_of(network);
-        let (base, mut profile) = terrain::arena(store);
-        profile.game = Some(store.blobs().put(b"guest").unwrap());
-        store
-            .write(|tx| {
-                let map = maps.create(tx, &scope, "arena", None, &base)?.id;
-                maps.configure(tx, &scope, "admin", map, None, &profile)?
-                    .commit(tx)?;
-                let key = maps
-                    .submit(tx, &scope, "builder", map, "main", base.id())?
-                    .commit(tx)?
-                    .key();
-                let evidence = maps
-                    .validate_candidate(tx, &scope, "builder", key)?
-                    .commit(tx)?;
-                maps.review(tx, &scope, "reviewer", key, Decision::Approve)?
-                    .commit(tx)?;
-                Ok(maps
-                    .publish(tx, &scope, "publisher", key, evidence.digest)?
-                    .commit(tx)?)
-            })
-            .unwrap()
-    }
+    include!("../tests/support/reviewed_world.rs");
 
     // One entry of every schema an editor offers, connected where the
     // schemas allow it.

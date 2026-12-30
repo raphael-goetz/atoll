@@ -18,6 +18,7 @@ use crate::{
     uploads::{FileUploadId, parts::Fetched},
 };
 
+pub(crate) use active::damaged;
 pub use active::{active, authorize};
 pub use atoll_part::encode_folder;
 

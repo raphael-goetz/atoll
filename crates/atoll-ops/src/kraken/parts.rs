@@ -3,7 +3,7 @@
 
 use atoll_kraken::{Draft, Kraken, history::Attribution, part_texts::PartTexts, parts::PartTypes};
 use atoll_pack::parts::PartAssets;
-use atoll_part::{Documents, Lock, Manifest};
+use atoll_part::ActiveSet;
 use atoll_store::{BlobStore, WriteTx};
 use atoll_types::{ApiError, NetworkId};
 
@@ -15,19 +15,23 @@ pub struct PartContent {
 }
 
 impl PartContent {
-    /// Supply the complete resolved set and its checked file reader. Each
-    /// file is requested by part ID and path relative to that part.
-    pub fn prepare<'a>(
+    /// Stage only enabled providers, using the exact bytes selected by
+    /// the resolver. The caller retains the file pins through commit.
+    pub fn prepare(
         network: NetworkId,
         blobs: &BlobStore,
-        providers: impl IntoIterator<Item = (&'a Manifest, &'a Documents, &'a Lock)>,
-        mut read: impl FnMut(&str, &str) -> Result<Vec<u8>, ApiError>,
+        active: &ActiveSet,
     ) -> Result<Self, ApiError> {
-        let parts: Vec<_> = providers.into_iter().collect();
-        let types = PartTypes::prepare(parts.iter().map(|&(manifest, docs, _)| (manifest, docs)))?;
-        let files = parts.iter().map(|&(manifest, _, lock)| (manifest, lock));
-        let texts = PartTexts::prepare(network, files.clone(), &mut read)?;
-        let assets = PartAssets::stage(network, blobs, files, read)?;
+        let types = PartTypes::prepare(active.parts().map(|p| (&p.manifest, &p.documents)))?;
+        let files = || active.parts().map(|p| (&p.manifest, &p.lock));
+        let read = |id: &str, path: &str| {
+            active
+                .part(id)
+                .and_then(|part| part.file(path).ok())
+                .ok_or_else(crate::parts::damaged)
+        };
+        let texts = PartTexts::prepare(network, files(), read)?;
+        let assets = PartAssets::stage(network, blobs, files(), read)?;
         Ok(Self {
             types,
             texts,
@@ -37,17 +41,16 @@ impl PartContent {
 
     /// After rechecking the installer's generation and rights, apply all
     /// contributions in its transaction. Propagate any error to abort the
-    /// whole change. Pass the previous set's checked texts on upgrades.
+    /// whole change.
     /// New translations await the usual draft review and publication.
     pub fn install(
         &self,
         tx: &mut WriteTx,
         cms: &Kraken,
         who: Attribution,
-        previous: Option<&PartTexts>,
     ) -> Result<Option<Draft>, ApiError> {
         self.types.install(tx, cms, who.clone())?;
-        let draft = self.texts.stage(tx, cms, who, previous)?;
+        let draft = self.texts.stage(tx, cms, who)?;
         self.assets.install(tx)?;
         Ok(draft)
     }

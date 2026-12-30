@@ -1289,17 +1289,11 @@ mod tests {
         f.cms.install_missing_builtins(&BindingCatalog::default())?;
         let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../examples/parts/beacon-quests");
-        let part = atoll_part::check(&folder).unwrap();
-        let read = |_: &str, file: &str| Ok(std::fs::read(folder.join(file)).unwrap());
-        let content = PartContent::prepare(
-            f.network,
-            f.store.blobs(),
-            [(&part.manifest, &part.documents, &part.lock)],
-            read,
-        )?;
+        let set = atoll_part::ActiveSet::from_folders(1, &[folder]).unwrap();
+        let content = PartContent::prepare(f.network, f.store.blobs(), &set)?;
         let author = AccountId::generate();
         let aborted: atoll_store::Result<()> = f.store.write(|tx| {
-            content.install(tx, &f.cms, Attribution::account(author), None)?;
+            content.install(tx, &f.cms, Attribution::account(author))?;
             Err(ApiError::new(ErrorCode::Conflict, "The installation changed").into())
         });
         assert!(aborted.is_err());
@@ -1311,7 +1305,7 @@ mod tests {
         );
         let draft = f.store.write(|tx| {
             Ok(content
-                .install(tx, &f.cms, Attribution::account(author), None)?
+                .install(tx, &f.cms, Attribution::account(author))?
                 .unwrap())
         })?;
         assert!(f.cms.schema("trail.quest", 1)?.is_some());
@@ -1328,10 +1322,14 @@ mod tests {
         assert!(f.cms.retained_blobs()?.contains(&original));
 
         // The first actual build happens *after* the installer removed this part.
-        let empty = PartContent::prepare(f.network, f.store.blobs(), [], read)?;
-        f.store
-            .write(|tx| Ok(empty.install(tx, &f.cms, Attribution::account(author), None)?))?;
-        let second = f.publish(f.cms.create_draft("dev", "Remove pack files", author)?);
+        let set = atoll_part::ActiveSet::from_folders(2, &[]).unwrap();
+        let empty = PartContent::prepare(f.network, f.store.blobs(), &set)?;
+        let removal = f
+            .store
+            .write(|tx| Ok(empty.install(tx, &f.cms, Attribution::account(author))?))?
+            .unwrap();
+        let second = f.publish(removal);
+        assert!(f.cms.release(second)?.content.is_empty());
         assert!(!crate::follow::needs_pack(&f.store, f.network, second)?);
         let built = manifest(&f.store, f.follow(first).manifest)?;
         assert!(built.files.contains_key("assets/trail/lang/en_us.json"));
