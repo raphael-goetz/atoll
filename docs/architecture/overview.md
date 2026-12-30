@@ -6,6 +6,30 @@ This is the **target architecture**. [docs/ROADMAP.md](../ROADMAP.md) tracks del
 
 [Runtime](#runtime-topology) · [Data ownership](#data-ownership) · [Protocols](#protocols) · [Content release](#content-release-flow) · [Player join](#a-player-joins-through-the-proxy) · [MCP operation](#an-mcp-operation-reaches-the-control-plane) · [Failures](#failure-handling) · [Scaling](#from-one-machine-to-many)
 
+## Parts and recipes
+
+The [parts contract](../adr/0015-parts-and-recipes.md) connects a content
+type, its behavior, durable state and a Studio page in one folder. Today
+`atoll part check examples/parts/beacon-quests` checks that folder offline.
+It reports which host features are still missing. A successful check grants
+no rights and starts no code.
+
+In the planned installation, the host locks the exact files and versions,
+compiles connections off the tick thread and indexes subscriptions. A game
+runs for one match. A network service starts only when called. It sees an
+authenticated event, pinned definitions and its own permitted state. It
+proposes conditional writes and effects. The host checks them and commits
+receipts, audit and outbox with the changes. Content restores leave those
+records alone. Authorized clients can resume redacted events from a cursor.
+
+Studio loads permitted navigation first and a page description on demand.
+The host registers each contributed operation under its own name with the
+same checks as built-in operations. Reserve three places for future recipes.
+Release placement follows verification and precedes deployment. Matchmaking
+facts and ranking feed the seat allocator. Staff stages and escalation
+surround protected case decisions. The host retains authority over
+deployments, seats and enforcement.
+
 ## Runtime topology
 
 ```mermaid
