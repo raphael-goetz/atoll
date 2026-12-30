@@ -125,7 +125,7 @@ fn split(text: &str) -> (Vec<String>, Vec<String>) {
         .partition(|name| atoll_types::access::is_player_name(name))
 }
 
-async fn apply(client: Client, op: &str, input: &Value) -> Result<Value, ApiError> {
+pub(super) async fn apply(client: Client, op: &str, input: &Value) -> Result<Value, ApiError> {
     let plan = client.plan(op, input).await?;
     let receipt = client
         .clone()
