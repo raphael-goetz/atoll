@@ -152,10 +152,12 @@ impl Consumer {
             self.process(event).await?;
         }
         let network = serde_json::to_value(self.host.network)?;
-        let mut stream = self.host.store.subscribe_from(after);
         loop {
             let through = *notices.borrow_and_update();
             let mut advanced = after;
+            // A subscription prefetches up to 64 events. Release any unread
+            // payloads before sleeping, especially on quiet subscriptions.
+            let mut stream = self.host.store.subscribe_from(after);
             while after < through {
                 let event = stream.recv().await?.ok_or_else(unavailable)?;
                 after = event.seq;
@@ -166,6 +168,7 @@ impl Consumer {
                     advanced = after;
                 }
             }
+            drop(stream);
             if advanced < after {
                 let this = self.clone();
                 spawn_blocking(move || this.finish(after, None)).await??;
