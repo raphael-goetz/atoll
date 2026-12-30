@@ -59350,6 +59350,11 @@
             "description": "Required for Mojang downloads. Only an interactive staff session may agree.",
             "type": "boolean"
           },
+          "check_again": {
+            "default": false,
+            "description": "Verify the selected source and retry missing pictures without changing consent.",
+            "type": "boolean"
+          },
           "expected_generation": {
             "description": "Reject changes made since map.pictures.get, even before planning.",
             "format": "uint64",
@@ -95992,6 +95997,10 @@
               "null"
             ]
           },
+          "can_render": {
+            "description": "Whether this caller may request a new picture of this revision.",
+            "type": "boolean"
+          },
           "changed_chunks": {
             "description": "Changes compared with the first parent, or all saved chunks on import.",
             "items": {
@@ -96008,6 +96017,13 @@
           },
           "isometric": {
             "description": "Isometric PNG. Old reports have only the overhead preview.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "refresh": {
+            "description": "While enabling real blocks, the palette stays available until publication.",
             "type": [
               "string",
               "null"
@@ -96040,6 +96056,7 @@
         },
         "required": [
           "report",
+          "can_render",
           "revision",
           "renderer",
           "tiles",
@@ -121948,7 +121965,7 @@
     },
     "/v1/operations/map.render": {
       "post": {
-        "description": "Pin the current branch revision. Poll job.get for progress and tiles.status for the published preview.",
+        "description": "Pin a branch head or a retained revision of this map. Poll job.get for progress and tiles.status for the published preview.",
         "operationId": "map.render",
         "parameters": [
           {
