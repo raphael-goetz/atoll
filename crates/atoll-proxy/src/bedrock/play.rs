@@ -24,6 +24,58 @@ use crate::{
 
 const WRITE_TIMEOUT: Duration = Duration::from_secs(15);
 
+// The compressed size says little about the cost of inflation. Keep even
+// small compressed batches off the shared async workers.
+static CODECS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+const INLINE_BYTES: usize = 4096;
+
+type Decoded = Result<Vec<Vec<u8>>, login::LoginError>;
+
+enum Decoding {
+    Waiting(axum::body::Bytes),
+    Running(tokio::task::JoinHandle<Decoded>),
+}
+
+impl Decoding {
+    // receive() races backend packets and control messages. Keep both the
+    // consumed batch and any live job in the client across a lost select.
+    async fn finish(
+        &mut self,
+        slots: &'static tokio::sync::Semaphore,
+    ) -> Result<Vec<Vec<u8>>, ProxyError> {
+        if let Self::Waiting(batch) = self {
+            if batch.first() == Some(&0xff) && batch.len() <= INLINE_BYTES {
+                return login::decode(batch).map_err(refusal);
+            }
+            let permit = slots.acquire().await.map_err(|_| ProxyError::Limit)?;
+            let batch = std::mem::take(batch);
+            *self = Self::Running(tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                login::decode(&batch)
+            }));
+        }
+        let Self::Running(job) = self else {
+            return Err(ProxyError::Denied);
+        };
+        job.await.map_err(|_| ProxyError::Limit)?.map_err(refusal)
+    }
+}
+
+async fn encode(packet: &[u8]) -> Result<Vec<u8>, ProxyError> {
+    if packet.len() <= INLINE_BYTES {
+        return login::encode(packet).map_err(refusal);
+    }
+    let permit = CODECS.acquire().await.map_err(|_| ProxyError::Limit)?;
+    let packet = packet.to_vec();
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        login::encode(&packet)
+    })
+    .await
+    .map_err(|_| ProxyError::Limit)?
+    .map_err(refusal)
+}
+
 /// A reservation is still provisional here. Do not disturb the old world
 /// until the new server has authenticated and supplied a matching StartGame.
 pub(crate) struct Game {
@@ -134,6 +186,7 @@ pub(crate) struct Client {
     socket: Arc<atoll_nethernet::Session>,
     passport: Arc<Passport>,
     pending: VecDeque<Vec<u8>>,
+    decoding: Option<Decoding>,
     world: world::World,
     radius: i32,
     resumed: bool,
@@ -150,6 +203,7 @@ impl Client {
             socket,
             passport,
             pending: VecDeque::new(),
+            decoding: None,
             world: world::World::default(),
             radius: 8,
             resumed: false,
@@ -220,13 +274,19 @@ impl Client {
 
     pub(crate) async fn receive(&mut self) -> Result<Vec<u8>, ProxyError> {
         if self.pending.is_empty() {
-            let batch = self
-                .socket
-                .recv()
-                .await
-                .ok_or(io::ErrorKind::UnexpectedEof)
-                .map_err(io::Error::from)?;
-            self.pending = login::decode(&batch).map_err(refusal)?.into();
+            if self.decoding.is_none() {
+                let batch = self
+                    .socket
+                    .recv()
+                    .await
+                    .ok_or(io::ErrorKind::UnexpectedEof)
+                    .map_err(io::Error::from)?;
+                self.decoding = Some(Decoding::Waiting(batch));
+            }
+            let decoding = self.decoding.as_mut().ok_or(ProxyError::Denied)?;
+            let result = decoding.finish(&CODECS).await;
+            self.decoding = None;
+            self.pending = result?.into();
             if self.interval.elapsed() >= Duration::from_secs(1) {
                 self.interval = Instant::now();
                 self.bytes = 0;
@@ -249,7 +309,7 @@ impl Client {
     }
 
     pub(crate) async fn send(&self, packet: &[u8]) -> Result<(), ProxyError> {
-        let batch = login::encode(packet).map_err(refusal)?;
+        let batch = encode(packet).await?;
         timeout(WRITE_TIMEOUT, self.socket.send(batch.into()))
             .await
             .map_err(|_| ProxyError::Timeout)??;
@@ -429,6 +489,24 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
+
+    #[tokio::test]
+    async fn compressed_input_survives_interrupted_worker_admission() -> anyhow::Result<()> {
+        static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+        let busy = SLOTS.acquire().await?;
+        let packet = vec![1; 64 * 1024];
+        let batch = encode(&packet).await?;
+        assert!(batch.len() < INLINE_BYTES);
+        let mut decoding = Decoding::Waiting(batch.into());
+        tokio::select! {
+            biased;
+            _ = decoding.finish(&SLOTS) => anyhow::bail!("inflated on a busy runtime"),
+            () = std::future::ready(()) => {}
+        }
+        drop(busy);
+        assert_eq!(decoding.finish(&SLOTS).await?, vec![packet]);
+        Ok(())
+    }
 
     async fn destination(
         offset: Option<u64>,
