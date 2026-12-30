@@ -59,10 +59,11 @@ The [chat operations](chat.md#configure-and-inspect) describe which reads
 require a live case grant and how to publish a filter revision.
 Keep the dotted name stable and bump `VERSION` for incompatible changes. The
 registry filters discovery and checks the capability again before execution.
-`example.version` above is only an example and not part of Atoll. Every
-registered operation is reachable in the same three ways. These are the calls
-for `system.info`, which exists on every host. Compare them with the same
-principal after a rebuild.
+`example.version` above is illustrative. The [registry](../../crates/atoll-ops/src/lib.rs)
+excludes some operations from MCP, including `plan.approve`, mutations with
+sensitive inputs or one-time outputs and selected reads. The
+[MCP server](../../crates/atoll-mcp/src/lib.rs) applies that filter. Compare
+the three calls below for `system.info` with the same principal after a rebuild.
 
 | Surface | Call after registration |
 | --- | --- |
