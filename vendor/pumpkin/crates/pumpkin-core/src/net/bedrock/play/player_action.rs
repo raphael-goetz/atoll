@@ -225,15 +225,9 @@ impl BedrockClient {
                     player.stop_sleep_in_bed(false, true);
                 }
             }
-            PlayerAction::Respawn
-                if player.living_entity.dead.load(Ordering::Relaxed)
-                    || player.living_entity.health.load() <= 0.0 =>
-            {
-                let player_c = player.clone();
-                player.spawn_task(async move {
-                    player_c.world().respawn_player(&player_c, false).await;
-                });
-            }
+            // Share the in-flight guard, arena retry and hardcore rules with
+            // Java and host-initiated respawns.
+            PlayerAction::Respawn => player.request_respawn(),
             // TODO
             _ => {}
         }
