@@ -10,8 +10,8 @@ use std::{
 };
 
 use anyhow::Context;
-use atoll_part::{Checked, Kind};
-use clap::{ArgMatches, Command, arg};
+use atoll_part::{Checked, Kind, recipe::Execution};
+use clap::{ArgAction, ArgMatches, Command, arg};
 use serde_json::{Value, json};
 
 pub(super) fn command() -> Command {
@@ -25,6 +25,11 @@ pub(super) fn command() -> Command {
                 .arg(
                     arg!(<folder> "Folder with part.toml")
                         .value_parser(clap::value_parser!(PathBuf)),
+                )
+                .arg(
+                    arg!(--with <FOLDER> "Check a dependency folder too. Repeat in any order")
+                        .value_parser(clap::value_parser!(PathBuf))
+                        .action(ArgAction::Append),
                 )
                 .arg(arg!(--lock "Print only the computed part.lock as JSON")),
         )
@@ -47,11 +52,13 @@ pub(super) fn run(
     let folder = args
         .get_one::<PathBuf>("folder")
         .context("Name a part folder")?;
-    let checked = match atoll_part::check_with(folder, &[], |name| {
-        registry
-            .descriptor(name)
-            .map(|d| (d.risk, d.capability.to_owned()))
-    }) {
+    let other: Vec<_> = args
+        .get_many::<PathBuf>("with")
+        .into_iter()
+        .flatten()
+        .cloned()
+        .collect();
+    let checked = match atoll_part::check_set(folder, &other) {
         Ok(part) => part,
         Err(errors) => {
             let mut err = io::stderr().lock();
@@ -83,10 +90,15 @@ pub(super) fn run(
                 checked.lock.version,
                 checked.lock.files.len()
             )?;
+            if checked.resolution.order.len() > 1 {
+                writeln!(out, "Parts in dependency order")?;
+                for id in &checked.resolution.order {
+                    writeln!(out, "  {id}")?;
+                }
+            }
             for (field, title) in [
                 ("available", "Available now"),
                 ("pending", "Not yet available"),
-                ("skipped", "Skipped"),
             ] {
                 if let Some(lines) = report[field].as_array()
                     && !lines.is_empty()
@@ -104,15 +116,42 @@ pub(super) fn run(
 
 // Keep the gap visible until the corresponding host path actually works.
 fn support(checked: &Checked) -> Value {
+    const FACTS: &str = "Evaluate facts from permitted records";
+    const ALARMS: &str = "Schedule and cancel named alarms";
+    const MATCH_STEPS: &str = "Run reusable steps in a match";
     let mut available = BTreeSet::from(["Check the folder and verify file digests"]);
     let mut pending = BTreeSet::from(["Install, update and remove parts"]);
+    let mut records = None;
     for (_, item) in &checked.manifest.provide {
-        pending.insert(match item.kind {
+        if let Kind::Service { functions, .. } | Kind::Game { functions, .. } = &item.kind {
+            for f in functions.values() {
+                if f.reads.values().any(|read| read.limit.is_some()) {
+                    pending.insert("Read records in bounded pages");
+                }
+                if !f.facts.is_empty() {
+                    pending.insert(FACTS);
+                }
+                if f.effects.contains("atoll.wake") {
+                    pending.insert(ALARMS);
+                }
+                if f.effects.contains("atoll.transfer") || f.effects.contains("atoll.reverse") {
+                    pending.insert("Move money between accounts and reverse transfers by receipt");
+                }
+                if f.effects.contains("atoll.pay") {
+                    records = Some("Store progress and settle rewards once per enrolment");
+                }
+            }
+        }
+        let gap = match &item.kind {
             Kind::Type {} => {
                 available.insert("Check content schemas and reference paths");
                 "Deliver custom types and nested references to servers and games"
             }
-            Kind::State { .. } => "Store progress and settle rewards once per enrolment",
+            Kind::State { .. } => {
+                records.get_or_insert("Store and update records by key");
+                continue;
+            }
+            Kind::Fact {} => FACTS,
             Kind::Service { .. } => {
                 available.insert("Check service component exports");
                 "Run services on network events"
@@ -127,16 +166,41 @@ fn support(checked: &Checked) -> Value {
                 available.insert("Check recipe connections");
                 "Run recipes"
             }
-            Kind::Game { .. } => "Launch games from parts",
+            Kind::Game { .. } => {
+                pending.insert(MATCH_STEPS);
+                "Launch games from parts"
+            }
             Kind::Texts {} | Kind::Pack { .. } => "Load texts and pack files from parts",
-            Kind::Test {} => "Run part fixtures on the host",
-        });
+        };
+        pending.insert(gap);
     }
-    let skipped: Vec<_> = checked
-        .resolution
-        .skipped
-        .iter()
-        .map(|(_, dep)| format!("Optional part {dep} is absent"))
-        .collect();
-    json!({"id": checked.lock.id, "version": checked.lock.version, "files": checked.lock.files.len(), "available":available, "pending":pending,"skipped":skipped})
+    pending.extend(records);
+    for recipe in checked.documents.recipes.values() {
+        if recipe.scope == Execution::Match {
+            pending.insert(MATCH_STEPS);
+        }
+        if recipe
+            .on
+            .as_ref()
+            .is_some_and(|on| on.event == "atoll.clock.wake")
+        {
+            pending.insert(ALARMS);
+        }
+    }
+    if checked
+        .documents
+        .operations
+        .values()
+        .any(|op| op.requires.is_some())
+    {
+        pending.insert(FACTS);
+    }
+    json!({
+        "id": checked.lock.id,
+        "version": checked.lock.version,
+        "files": checked.lock.files.len(),
+        "order": checked.resolution.order,
+        "available": available,
+        "pending": pending
+    })
 }

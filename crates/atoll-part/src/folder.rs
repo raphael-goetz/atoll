@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs::File,
     io::{self, Read},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use rustix::fs::{Dir, Mode, OFlags, open, openat};
@@ -49,41 +49,123 @@ pub struct Pin {
     pub digest: String,
 }
 
+/// Checked descriptions without an executable or a lock. A draft can
+/// never satisfy a dependency in an installation.
+#[derive(Debug)]
+pub struct Draft {
+    /// Declared contributions and inputs.
+    pub manifest: Manifest,
+    /// Descriptions with checked bindings.
+    pub documents: crate::Documents,
+}
+
 /// An offline check, with no grant or activation implied.
 #[derive(Debug)]
 pub struct Checked {
-    /// Validated declarations.
-    pub manifest: Manifest,
+    /// Validated declarations and descriptions.
+    pub draft: Draft,
     /// Exact bytes the caller must pin or recheck before use.
     pub lock: Lock,
     /// Startup order and provider selection.
     pub resolution: Resolution,
-    /// Validated descriptions for callers compiling a proposed set. Keep
-    /// only the activation index resident after compilation.
-    pub documents: crate::Documents,
+}
+
+impl std::ops::Deref for Checked {
+    type Target = Draft;
+    fn deref(&self) -> &Draft {
+        &self.draft
+    }
 }
 
 /// Check a standalone folder. A supplied part.lock must match the complete
 /// file set. No code runs and no lock is written.
 pub fn check(folder: &Path) -> Result<Checked, Vec<Problem>> {
-    inspect(folder, &[], None)
+    check_with(folder, &[])
 }
 
-/// Check host operation names, risks and rights against a local registry as
-/// well as the folder. Pass previously checked parts in dependency order.
-/// Only direct dependencies contribute names to the folder being checked.
-pub fn check_with(
-    folder: &Path,
-    dependencies: &[Checked],
-    lookup: impl Fn(&str) -> Option<(crate::Risk, String)>,
-) -> Result<Checked, Vec<Problem>> {
-    inspect(folder, dependencies, Some(&lookup))
+/// Check a folder against a proposed set of previously checked parts.
+/// Only direct dependencies supply names. No network lookup is performed.
+pub fn check_with(folder: &Path, dependencies: &[Checked]) -> Result<Checked, Vec<Problem>> {
+    let drafts: Vec<_> = dependencies.iter().map(|d| &d.draft).collect();
+    inspect(folder, &drafts, Some(dependencies))
+}
+
+/// Validate descriptions before building a component. Only absent service
+/// and game binaries may be omitted. This result is unsuitable for installation.
+pub fn check_draft(folder: &Path, dependencies: &[Draft]) -> Result<Draft, Vec<Problem>> {
+    let drafts: Vec<_> = dependencies.iter().collect();
+    inspect(folder, &drafts, None).map(|p| p.draft)
+}
+
+/// Check local prerequisites in dependency order. A caller can supply
+/// folders in any order. The root is always checked against the entire set.
+pub fn check_set(root: &Path, other: &[PathBuf]) -> Result<Checked, Vec<Problem>> {
+    if other.is_empty() {
+        return check(root);
+    }
+    if other.len() >= 256 {
+        return Err(vec![Problem::manifest(
+            1,
+            "Use at most 256 parts in one installation",
+        )]);
+    }
+    let mut manifests = Vec::new();
+    let mut paths = BTreeMap::new();
+    let mut errors = Vec::new();
+    for dir in other {
+        match read_header(dir) {
+            Ok(manifest) => {
+                paths.insert(manifest.id.clone(), dir);
+                manifests.push(manifest);
+            }
+            Err(problems) => errors.extend(problems),
+        }
+    }
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    let mut checked = Vec::new();
+    for id in crate::resolve(&manifests)?.order {
+        let path = paths
+            .get(&id)
+            .ok_or_else(|| vec![Problem::manifest(1, format!("Supply the folder for {id}"))])?;
+        let dep = check_with(path, &checked)?;
+        if dep.manifest.id != id {
+            return Err(vec![Problem::manifest(
+                1,
+                format!("The folder for {id} changed during the check"),
+            )]);
+        }
+        checked.push(dep);
+    }
+    check_with(root, &checked)
+}
+
+fn read_header(dir: &Path) -> Result<Manifest, Vec<Problem>> {
+    let read = || -> io::Result<String> {
+        let folder = open_folder(dir)?;
+        let file = File::from(openat(&folder, "part.toml", FLAGS, Mode::empty())?);
+        if !file.metadata()?.is_file() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let mut text = String::new();
+        file.take(manifest::MAX_MANIFEST as u64 + 1)
+            .read_to_string(&mut text)?;
+        Ok(text)
+    };
+    let text = read().map_err(|_| {
+        vec![Problem::manifest(
+            1,
+            "Use a readable part.toml in each dependency folder",
+        )]
+    })?;
+    crate::parse(&text)
 }
 
 fn inspect(
     folder: &Path,
-    dependencies: &[Checked],
-    lookup: Option<&validate::Lookup<'_>>,
+    dependencies: &[&Draft],
+    verified: Option<&[Checked]>,
 ) -> Result<Checked, Vec<Problem>> {
     // Apply the installation bound before traversing dependency documents.
     if dependencies.len() >= 256 {
@@ -129,8 +211,11 @@ fn inspect(
     let Some(part) = manifest else {
         return Err(errors);
     };
-    let documents = validate::documents(&part, &files, dependencies, lookup, &mut errors);
-    let pins = verify_pins(&part, dependencies, &mut errors);
+    let documents =
+        validate::documents(&part, &files, dependencies, verified.is_none(), &mut errors);
+    let pins = verified
+        .map(|set| verify_pins(&part, set, &mut errors))
+        .unwrap_or_default();
     let lock = Lock {
         format: FORMAT,
         id: part.id.clone(),
@@ -142,7 +227,8 @@ fn inspect(
             .map(|(p, b)| (p.clone(), blake3::hash(b).to_hex().to_string()))
             .collect(),
     };
-    if let Some(data) = files.get("part.lock")
+    if verified.is_some()
+        && let Some(data) = files.get("part.lock")
         && let Some(previous) = validate::json::<Lock>("part.lock", data, &mut errors)
     {
         if previous.format != lock.format
@@ -188,10 +274,12 @@ fn inspect(
     match for_parts(&manifests) {
         Ok(resolution) if errors.is_empty() => {
             return Ok(Checked {
-                manifest: part,
+                draft: Draft {
+                    manifest: part,
+                    documents,
+                },
                 lock,
                 resolution,
-                documents,
             });
         }
         Err(problems) => errors.extend(problems),
