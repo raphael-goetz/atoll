@@ -125,6 +125,11 @@ impl Session {
 }
 
 impl Query {
+    pub(crate) fn forget(&self) {
+        let mut memory = self.memory;
+        memory.0.write().forget(Some(&self.key));
+    }
+
     pub(crate) fn last<T: Clone + 'static>(&self) -> Kept<T> {
         let mut memory = self.memory;
         memory.0.write().get(&self.key, Timestamp::now())
@@ -134,13 +139,25 @@ impl Query {
         &self,
         load: impl Future<Output = Result<T, ApiError>>,
     ) -> Result<T, ApiError> {
+        self.run_projected(load, |value| value).await
+    }
+
+    /// The caller receives the complete fresh answer. Only the display
+    /// projection is allowed to outlive the mounted page.
+    pub(crate) async fn run_projected<T: Clone + 'static>(
+        &self,
+        load: impl Future<Output = Result<T, ApiError>>,
+        project: impl FnOnce(T) -> T,
+    ) -> Result<T, ApiError> {
         let mut memory = self.memory;
         let generation = memory.0.read().generation;
         let result = load.await;
-        memory
-            .0
-            .write()
-            .record(&self.key, generation, &result, Timestamp::now());
+        memory.0.write().record(
+            &self.key,
+            generation,
+            &result.clone().map(project),
+            Timestamp::now(),
+        );
         if result
             .as_ref()
             .is_err_and(|e| e.code == ErrorCode::Unauthorized)

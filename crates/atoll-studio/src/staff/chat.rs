@@ -259,13 +259,30 @@ fn Stream(filter: Filter, hide_system: bool) -> Element {
     let roster = use_context::<Roster>();
     let client = workspace.client;
     let expired = workspace.expired;
-    let mut reader = use_signal(Reader::default);
+    let history = workspace.query(STREAM, filter.input(0));
+    let mut reader = use_signal(|| history.last::<Reader>().value.unwrap_or_default());
     let mut problem = use_signal(|| None::<String>);
     let evidence = offers(&workspace.catalog.read(), "chat.delivery.list");
     let filter_copy = filter.clone();
     let mut follow = use_future(move || {
         let filter = filter_copy.clone();
+        let history = workspace.query(STREAM, filter.input(0));
         async move {
+            let refresh = async || {
+                history
+                    .run(async {
+                        catch_up(&client(), &filter, evidence, reader).await?;
+                        let mut public = reader.peek().clone();
+                        public.paused = false;
+                        public.waiting = 0;
+                        for line in &mut public.lines {
+                            line.masked_by = None;
+                        }
+                        Ok(public)
+                    })
+                    .await
+            };
+            let read = history.clone();
             let fail = move |error: ApiError,
                              mut reader: Signal<Reader>,
                              mut problem: Signal<Option<String>>| {
@@ -274,7 +291,8 @@ fn Stream(filter: Filter, hide_system: bool) -> Element {
                         expired.call(());
                         true
                     }
-                    ErrorCode::Forbidden => {
+                    ErrorCode::Forbidden | ErrorCode::NotFound => {
+                        read.forget();
                         reader.write().revoke();
                         true
                     }
@@ -293,7 +311,7 @@ fn Stream(filter: Filter, hide_system: bool) -> Element {
                 }
             };
             loop {
-                if let Err(error) = catch_up(&client(), &filter, evidence, reader).await
+                if let Err(error) = refresh().await
                     && fail(error, reader, problem)
                 {
                     return;
@@ -307,8 +325,7 @@ fn Stream(filter: Filter, hide_system: bool) -> Element {
                                 Ok(event) if event.cursor <= reader.peek().cursor => continue,
                                 Ok(_) if reader.peek().paused => reader.write().waiting += 1,
                                 Ok(_) => {
-                                    if let Err(error) =
-                                        catch_up(&client(), &filter, evidence, reader).await
+                                    if let Err(error) = refresh().await
                                         && fail(error, reader, problem)
                                     {
                                         return;
@@ -356,6 +373,7 @@ fn Stream(filter: Filter, hide_system: bool) -> Element {
                 } }
             Button { id: "chat-clear", label: "Clear view", variant: ButtonVariant::Ghost,
                 on_press: move |_| {
+                    history.forget();
                     let cursor = reader.peek().cursor;
                     reader.write().reset();
                     reader.write().cursor = cursor;

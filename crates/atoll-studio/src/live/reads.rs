@@ -98,7 +98,7 @@ pub(crate) fn use_display<T: Clone + 'static, F: Future<Output = Result<T, ApiEr
     })
 }
 
-fn use_read<
+pub(crate) fn use_read<
     K: PartialEq + 'static,
     T: Clone + 'static,
     F: Future<Output = Result<T, ApiError>> + 'static,

@@ -276,13 +276,31 @@ fn Rows(prefix: String, server: String, sort: usize) -> Element {
     let snapshot = use_snapshot(roster.entries);
     let allowed = crate::staff::use_allowed("player.list");
     let search = (prefix.clone(), server.clone());
-    let (mut page, delay) = crate::live::reads::use_kept_by(
-        move || cursors.read().last().cloned(),
+    let unfiltered = prefix.is_empty() && server.is_empty();
+    let (mut page, delay) = crate::live::reads::use_read(
         move || {
+            let cursor = cursors.read().last().cloned();
+            let query = (unfiltered && cursor.is_none() && allowed())
+                .then(|| {
+                    let live = roster.entries.peek();
+                    let players = &live.as_ref()?.as_ref().ok()?.players;
+                    let known: BTreeSet<_> = players.iter().map(|row| row.reference).collect();
+                    let (limit, _) = page_request(known.len(), None);
+                    Some(session.query(
+                        "player.list",
+                        json!({"prefix":"","limit":limit,"online":known}),
+                    ))
+                })
+                .flatten();
+            (cursor, query)
+        },
+        |(_, query)| query.as_ref().map(|q| q.last()).unwrap_or_default(),
+        move |(cursor, query)| {
+            let cursor = cursor.clone();
+            let query = query.clone();
             let (prefix, server) = search.clone();
             let live = snapshot();
             async move {
-                let cursor = cursors.read().last().cloned();
                 let Some(live) = live else {
                     cache.write().clear();
                     return Ok(Retained::default());
@@ -292,15 +310,19 @@ fn Rows(prefix: String, server: String, sort: usize) -> Element {
                     crate::live::wait(225).await;
                 }
                 let can_list = allowed();
-                let result = retained(
-                    &(session.client)(),
-                    &live,
-                    &prefix,
-                    &server,
-                    cursor,
-                    can_list,
-                )
-                .await;
+                let client = (session.client)();
+                let request = retained(&client, &live, &prefix, &server, cursor, can_list);
+                let result = match query {
+                    Some(query) => {
+                        query
+                            .run_projected(request, |mut data| {
+                                data.next = None;
+                                data
+                            })
+                            .await
+                    }
+                    None => request.await,
+                };
                 if result
                     .as_ref()
                     .is_err_and(|e| refused_cursor(&cursors.peek(), e.code))
@@ -395,7 +417,7 @@ fn Rows(prefix: String, server: String, sort: usize) -> Element {
                 if capped(live) && pages == 0 {
                     p { class: "ui-caption", "Showing up to 500 live locations. Search by name to narrow the list." }
                 }
-            } else if busy {
+            } else if busy && data.is_none() {
                 Waiting { what: "players" }
             } else if matches!(&*result, Some(Ok(_))) {
                 if pages > 0 {

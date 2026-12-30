@@ -34,7 +34,7 @@ use crate::{
     instances::{Proposal, read},
     live::{
         self,
-        reads::{use_kept, use_kept_by, warning},
+        reads::{use_display, use_kept, warning},
     },
     player::PlayerName,
     staff::{Roster, Tab, offers, problem as failure},
@@ -177,6 +177,10 @@ async fn coherent_list<F: Future<Output = Result<Vec<Ticket>, ApiError>>>(
         Err(error) if error.code == ErrorCode::Conflict => read_all().await,
         result => result,
     }
+}
+
+pub(super) fn ticket_read(session: Session, filter: &str) -> live::memory::Query {
+    session.query(LIST, json!({"show":filter,"limit":200}))
 }
 
 pub(crate) async fn tickets(client: &Client, filter: &str) -> Result<Vec<Ticket>, ApiError> {
@@ -354,8 +358,11 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
     let mut revoked = use_signal(|| false);
     let tickets_allowed = crate::staff::use_allowed(LIST);
     let cases_allowed = crate::staff::use_allowed(timeline::LIST);
-    let (mut filtered, filter_delay) = use_kept_by(
-        move || show.cloned(),
+    let (mut filtered, filter_delay) = use_display(
+        move || {
+            let filter = show();
+            ticket_read(session, if filter == "open" { "" } else { &filter })
+        },
         move || async move {
             changes();
             let filter = show();
@@ -365,8 +372,8 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
             tickets(&client(), &filter).await
         },
     );
-    let (mut reports, reports_delay) = use_kept_by(
-        move || show.cloned(),
+    let (mut reports, reports_delay) = use_display(
+        move || session.query(timeline::LIST, json!({"show":show()})),
         move || async move {
             let filter = show();
             // Finding the closed reports makes the server read all of them.
@@ -396,6 +403,9 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
                             dirty.set(true);
                         }
                         Err(error) if error.code == ErrorCode::Forbidden => {
+                            for (name, _) in FILTERS {
+                                ticket_read(session, name).forget();
+                            }
                             workload.tickets.cancel();
                             workload.tickets.set(Some(Ok(vec![])));
                             revoked.set(true);
@@ -409,6 +419,9 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
                     }
                 },
                 Err(error) if error.code == ErrorCode::Forbidden => {
+                    for (name, _) in FILTERS {
+                        ticket_read(session, name).forget();
+                    }
                     workload.tickets.cancel();
                     workload.tickets.set(Some(Ok(vec![])));
                     revoked.set(true);

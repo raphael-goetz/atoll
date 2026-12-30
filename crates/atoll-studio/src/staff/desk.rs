@@ -261,6 +261,18 @@ fn server_names(
     servers
 }
 
+fn directory_read(workspace: Workspace) -> live::memory::Query {
+    workspace.query(DIRECTORY, json!({"limit":500}))
+}
+
+pub(super) fn display_only(mut listing: Listing) -> Listing {
+    for entry in &mut listing.players {
+        entry.actions.clear();
+        entry.session = None;
+    }
+    listing
+}
+
 fn use_roster(network: NetworkId, workspace: Workspace) -> Roster {
     let client = workspace.client;
     let query = use_signal(String::new);
@@ -275,25 +287,39 @@ fn use_roster(network: NetworkId, workspace: Workspace) -> Roster {
             offers(&catalog, "game.get"),
         )
     });
-    let (mut entries, entries_delay) = crate::live::reads::use_kept(move || async move {
-        if !directory() {
-            return Ok(Listing::default());
-        }
-        live::wait_until_visible().await;
-        listing(&client(), "", "").await
-    });
+    let (mut entries, entries_delay) = live::reads::use_read(
+        move || directory_read(workspace),
+        live::memory::Query::last,
+        move |_| async move {
+            if !directory() {
+                return Ok(Listing::default());
+            }
+            live::wait_until_visible().await;
+            directory_read(workspace)
+                .run_projected(listing(&client(), "", ""), display_only)
+                .await
+        },
+    );
     let mut titles = use_signal(GroupNames::new);
-    let (mut servers, servers_delay) = crate::live::reads::use_kept(move || async move {
-        if !server_access().0 {
-            return Ok(Vec::new());
-        }
-        live::wait_until_visible().await;
-        let (servers, groups) = servers(workspace, network).await?;
-        if *titles.peek() != groups {
-            titles.set(groups);
-        }
-        Ok(servers)
-    });
+    let (mut servers, servers_delay) = live::reads::use_display(
+        move || {
+            workspace.query(
+                "instance.list",
+                json!({"network_id":network,"games":server_access().1}),
+            )
+        },
+        move || async move {
+            if !server_access().0 {
+                return Ok(Vec::new());
+            }
+            live::wait_until_visible().await;
+            let (servers, groups) = servers(workspace, network).await?;
+            if *titles.peek() != groups {
+                titles.set(groups);
+            }
+            Ok(servers)
+        },
+    );
     // One small read when the number of waiting players changes. Which game
     // is optional: a failure leaves "In the waiting area".
     let waiting = use_memo(move || {
@@ -354,6 +380,7 @@ fn use_roster(network: NetworkId, workspace: Workspace) -> Roster {
                     return;
                 }
                 atoll_types::ErrorCode::Forbidden => {
+                    directory_read(workspace).forget();
                     dirty.set(false);
                     entries.cancel();
                     entries.set(Some(Err(error)));
