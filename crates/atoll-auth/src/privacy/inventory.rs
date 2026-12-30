@@ -75,6 +75,7 @@ const WRITERS: &[(&str, usize, &str)] = &[
         "offline font metrics",
     ),
     ("atoll-control/src/server_privacy.rs", 3, "world"),
+    ("atoll-nethernet/src/identity.rs", 1, "Bedrock server identity"),
     ("atoll-node/src/access.rs", 2, "console"),
     ("atoll-node/src/artifacts.rs", 2, "instance configuration"),
     ("atoll-node/src/content.rs", 3, "published content"),
@@ -142,8 +143,11 @@ const WRITERS: &[(&str, usize, &str)] = &[
 // The two recovery keys are downloads which the browser of an owner makes. The
 // host never receives them. {name}-{n} is a free folder that the setup of
 // backups suggests; the encrypted copies in it follow the rules of `backup`.
+// The proxy and the loopback test listener each store a server signing key.
+// Neither key contains player records.
 const KINDS: &str = "
     atoll.redb backup.key atoll-backup.json assistant.key identity.key
+    bedrock.key test-nethernet.der
     atoll-recovery.key atoll-recovery-{mark}.key {name}-{n}
     .backup-erasures.key erasures.json erasures.pending
     secrets.key webhook-urls.key webhooks.key forwarding.secret sessions.json
