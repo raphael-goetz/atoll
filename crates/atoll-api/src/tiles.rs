@@ -16,9 +16,23 @@ use crate::{Api, Failure, internal};
 
 pub(super) const TILE: &str = "/v1/maps/{map}/{revision}/tiles/{report}/{key}";
 pub(super) const THUMBNAIL: &str = "/v1/maps/{map}/{revision}/thumbnail";
+pub(super) const ATLAS: &str = "/v1/maps/{map}/{revision}/atlas/{report}";
 
 #[derive(Clone)]
 pub(super) struct Immutable;
+
+pub(super) async fn atlas(
+    State(api): State<Arc<Api>>,
+    Extension(ctx): Extension<Context>,
+    Path((map, revision, report)): Path<(String, String, String)>,
+) -> Result<Response, Failure> {
+    let input = json!({"map":map,"revision":revision,"report":report});
+    let value = read(&api, &ctx, "tiles.atlas", input).await?;
+    tokio::task::spawn_blocking(move || artifact(&value, "application/octet-stream", None))
+        .await
+        .map_err(|_| Failure::new(ctx.request_id, internal()))?
+        .ok_or_else(|| Failure::new(ctx.request_id, internal()))
+}
 
 pub(super) async fn get(
     State(api): State<Arc<Api>>,

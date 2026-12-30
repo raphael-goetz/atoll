@@ -24,8 +24,11 @@ pub fn document<'a>(descriptors: impl IntoIterator<Item = &'a Descriptor>) -> Va
     for op in descriptors {
         let path = format!("/v1/operations/{}", op.name);
         match op.name {
-            "tiles.get" => paths[crate::tiles::TILE] = map_artifact(true),
-            "tiles.thumbnail" => paths[crate::tiles::THUMBNAIL] = map_artifact(false),
+            "tiles.get" => paths[crate::tiles::TILE] = map_artifact(MapArtifact::Tile),
+            "tiles.thumbnail" => {
+                paths[crate::tiles::THUMBNAIL] = map_artifact(MapArtifact::Thumbnail)
+            }
+            "tiles.atlas" => paths[crate::tiles::ATLAS] = map_artifact(MapArtifact::Atlas),
             "upload.begin" => {
                 paths[crate::uploads::UPLOADS] = upload_route(false);
                 paths[crate::uploads::PARTS] = upload_route(true);
@@ -53,20 +56,41 @@ pub fn document<'a>(descriptors: impl IntoIterator<Item = &'a Descriptor>) -> Va
 }
 
 // Binary representations have exactly the visibility of their registry reads.
-fn map_artifact(tile: bool) -> Value {
+enum MapArtifact {
+    Tile,
+    Thumbnail,
+    Atlas,
+}
+
+fn map_artifact(kind: MapArtifact) -> Value {
+    let tile = matches!(kind, MapArtifact::Tile);
+    let (operation, summary) = match kind {
+        MapArtifact::Tile => (
+            "downloadMapTile",
+            "Read an immutable tile from a pinned report",
+        ),
+        MapArtifact::Thumbnail => ("downloadMapThumbnail", "Read the latest revision thumbnail"),
+        MapArtifact::Atlas => (
+            "downloadMapAtlas",
+            "Read the private Minecraft sprites for a pinned preview",
+        ),
+    };
     let mut params = vec![json!({"$ref":"#/components/parameters/Scope"})];
     let mut path = vec!["map", "revision"];
     if tile {
         path.extend(["report", "key"]);
         params.push(json!({"name":"If-None-Match","in":"header","schema":{"type":"string"}}));
     }
-    if !tile {
+    if matches!(kind, MapArtifact::Atlas) {
+        path.push("report");
+    }
+    if matches!(kind, MapArtifact::Thumbnail) {
         params.push(json!({"name":"preset","in":"query","schema":{"type":"string","enum":["overhead","isometric"],"default":"overhead"}}));
     }
     for name in path {
         params.push(json!({"name":name,"in":"path","required":true,"schema":{"type":"string"}}));
     }
-    let mime = if tile {
+    let mime = if !matches!(kind, MapArtifact::Thumbnail) {
         "application/octet-stream"
     } else {
         "image/png"
@@ -82,8 +106,8 @@ fn map_artifact(tile: bool) -> Value {
         responses["304"] = json!({"description":"Cached tile is current", "headers":headers});
     }
     json!({"get":{
-        "operationId":if tile { "downloadMapTile" } else { "downloadMapThumbnail" },
-        "summary":if tile { "Read an immutable tile from a pinned report" } else { "Read the latest revision thumbnail" },
+        "operationId":operation,
+        "summary":summary,
         "x-capability":"maps.read", "parameters":params, "responses":responses
     }})
 }
