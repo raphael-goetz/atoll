@@ -294,7 +294,7 @@ fn Rows(prefix: String, server: String, sort: usize) -> Element {
         (cursor, query)
     });
     let (mut page, delay) = crate::live::reads::use_read(
-        move || selection(),
+        move || selection.read().clone(),
         |(_, query)| query.as_ref().map(|q| q.last()).unwrap_or_default(),
         move |(cursor, query)| {
             let cursor = cursor.clone();
