@@ -211,8 +211,8 @@ fn a_later_edit_to_an_older_draft_sorts_first() {
 #[test]
 fn identical_items_name_the_game_and_the_kit_that_uses_each_one() {
     let mut data = Catalog::default();
-    for (id, team) in [("haunt", "ghost"), ("manor", "escape")] {
-        let item = entry(id, &format!("games:{id}/item/arrow"), "");
+    for (id, team) in [("haunt", "ghost"), ("manor", "haunted")] {
+        let item = entry(id, &format!("games:{id}/item/iron_sword"), "");
         let mut kit = entry(&format!("kit-{id}"), &format!("games:{id}/kit/{team}"), "");
         kit.pin.schema = "atoll.kit".into();
         kit.pin.dependencies.push(Edge {
@@ -235,7 +235,7 @@ fn identical_items_name_the_game_and_the_kit_that_uses_each_one() {
         data.entries[0].detail(&data),
         "Ghost kit of Ghost House with bots"
     );
-    assert_eq!(data.entries[3].detail(&data), "Escape kit of Ghost House");
+    assert_eq!(data.entries[3].detail(&data), "Haunted kit of Ghost House");
     let filters = Filters {
         search: "WITH BOTS".into(),
         ..Filters::default()
@@ -266,7 +266,7 @@ fn only_unmodified_scaffold_stacks_disappear_into_their_kit() {
     kit.pin.schema = "atoll.kit".into();
     for (id, key) in [
         ("vanilla", "games:manor/item/amethyst_shard"),
-        ("edited", "games:manor/item/arrow"),
+        ("edited", "games:manor/item/iron_hoe"),
         ("authored", "workshop:amethyst_shard"),
     ] {
         let mut item = entry(id, key, "");
@@ -363,7 +363,7 @@ fn the_game_filter_follows_shared_content_and_keeps_the_kit_without_repeating_th
         id: id.into(),
         schema: schema.into(),
     };
-    for (id, kit_id) in [("manor", "escape"), ("haunt", "ghost")] {
+    for (id, kit_id) in [("manor", "haunted"), ("haunt", "ghost")] {
         let mut game = entry(id, &format!("games:{id}/game"), "");
         game.pin.schema = "atoll.game".into();
         game.pin.dependencies.push(edge(kit_id, "atoll.kit"));
@@ -378,7 +378,7 @@ fn the_game_filter_follows_shared_content_and_keeps_the_kit_without_repeating_th
             entry(&unique, &format!("items:{kit_id}_blade"), ""),
         ]);
     }
-    data.entries.push(entry("key", "items:yellow_key", ""));
+    data.entries.push(entry("key", "items:brass_key", ""));
     data.entries.push(entry("staff", "items:staff", ""));
     data.locate(&[
         json!({"key":"manor","name":"Ghost House"}),
@@ -392,14 +392,14 @@ fn the_game_filter_follows_shared_content_and_keeps_the_kit_without_repeating_th
     gone.playable.clear();
     assert!(gone.entries.iter().all(|row| row.rules_of(&gone).is_none()));
     let faces = Faces::new();
-    for (game, kit) in [("manor", "Escape kit"), ("haunt", "Ghost kit")] {
+    for (game, kit) in [("manor", "Haunted kit"), ("haunt", "Ghost kit")] {
         let filters = Filters {
             game: game.into(),
             ..Default::default()
         };
         let rows = data.visible("atoll.item", &filters, &faces);
         assert_eq!(rows.len(), 2);
-        let shared = rows.iter().find(|row| row.1 == "Yellow key").unwrap().0;
+        let shared = rows.iter().find(|row| row.1 == "Brass key").unwrap().0;
         assert_eq!(shared.detail(&data), "Ghost House and 1 more");
         assert_eq!(shared.detail_in(&data, game), None);
         let unique = rows.iter().find(|row| row.1.ends_with("blade")).unwrap().0;
