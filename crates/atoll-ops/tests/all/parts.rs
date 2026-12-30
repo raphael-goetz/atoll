@@ -506,8 +506,8 @@ async fn beacon_quests_reaches_a_server_from_an_empty_network_and_retires_safely
     use atoll_kraken::{
         DraftEdit, Kraken,
         builtin::{BindingCatalog, MapImport, REWARD},
-        client::{Boundary, Cache, Client, Compiler},
-        distribution::{ConsumerKind, Grant, ServerMessage},
+        client::{Boundary, Cache, Client},
+        distribution::ServerMessage,
         operations::{ListDrafts, Query},
     };
     use atoll_pack::parts::PartAssets;
@@ -525,9 +525,18 @@ async fn beacon_quests_reaches_a_server_from_an_empty_network_and_retires_safely
     assert!(cms.schema("trail.quest", 1)?.is_some());
     assert_eq!(assets()?.len(), 1);
     let list: ListDrafts = serde_json::from_value(json!({"environment":"dev"}))?;
-    let drafts = n.store.read(|tx| Ok(list.query(tx, &cms, None)?))?;
-    let draft = serde_json::to_value(&drafts.items[0])?;
-    let imported = cms.draft(serde_json::from_value(draft["draft_id"].clone())?)?;
+    let import = || -> Result<_, Box<dyn std::error::Error>> {
+        let drafts = n.store.read(|tx| Ok(list.query(tx, &cms, None)?))?;
+        let drafts = serde_json::to_value(drafts.items)?;
+        let draft = drafts
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == "Content import" && row["status"] == "editing")
+            .unwrap();
+        Ok(cms.draft(serde_json::from_value(draft["draft_id"].clone())?)?)
+    };
+    let imported = import()?;
     assert_eq!(imported.changes.len(), 4);
     let reviewer = AccountId::generate();
     let candidate = cms.submit_draft(imported.id, imported.edit_version)?;
@@ -566,11 +575,15 @@ async fn beacon_quests_reaches_a_server_from_an_empty_network_and_retires_safely
         cms.publish(draft.id, candidate.digest, reviewer)
     };
     let live = publish(&[DraftEdit::Pin(quest.reference())])?;
-    let grant = Grant::new("one", ConsumerKind::Server, "dev").allow_graph("trail.quest");
+    let config = n
+        .store
+        .blobs()
+        .put(b"[server]\n[content]\ntypes = ['trail.quest']")?;
+    let requests = atoll_control::ContentRequests::load(&n.store, config)?;
+    let compiler = requests.compiler()?;
+    let grant = requests.grant(&compiler, "one", &live);
     let hello = grant.hello();
     let snapshot = grant.pinned(&cms, &hello, live.release)?;
-    let mut compiler = Compiler::server(&catalog)?;
-    compiler.require_type("trail.quest")?;
     let mut server = Client::open(
         Cache::open(n.dir.path().join("server"))?,
         hello,
@@ -586,16 +599,34 @@ async fn beacon_quests_reaches_a_server_from_an_empty_network_and_retires_safely
     assert_eq!(pins.target(place.id, "/map"), Some(&map));
 
     version(&mut files, "1.1.0");
+    let mut definition: Value = serde_json::from_slice(&files["types/quest.json"])?;
+    definition["version"] = json!(2);
+    definition["migrations"] = json!({"1":"trail.add_region"});
+    definition["json_schema"]["properties"]["region"] = json!({"type":"string"});
+    definition["json_schema"]["required"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("region"));
+    files.insert("types/quest.json".into(), serde_json::to_vec(&definition)?);
     let update = json!({"id":id,"upload":n.upload(&files)["upload"]});
     n.change("part.update", update).await?;
+    assert!(cms.schema("trail.quest", 2)?.is_some());
+    let error = publish(&[DraftEdit::Pin(quest.reference())]).unwrap_err();
+    assert_eq!(error.details["migration"], "trail.add_region");
+    assert_eq!(cms.active_release("dev")?, Some(live));
     let target = json!({"id":id});
     n.change("part.disable", target.clone()).await?;
+    let retirement = import()?;
     assert!(assets()?.is_empty());
     assert_eq!(cms.get(quest.id, None)?.as_ref(), Some(&quest));
     let remove = json!({"id":id,"data":"keep"});
     assert!(n.change("part.remove", remove.clone()).await.is_err());
     n.change("part.enable", target).await?;
     assert_eq!(assets()?.len(), 1);
+    assert_eq!(
+        cms.draft(retirement.id)?.status,
+        atoll_kraken::DraftStatus::Discarded
+    );
     // Only an explicit editorial decision can retire the author's work.
     publish(&[DraftEdit::Remove(quest.id), DraftEdit::Remove(place.id)])?;
     cms.delete(quest.id, quest.revision)?;
@@ -603,6 +634,10 @@ async fn beacon_quests_reaches_a_server_from_an_empty_network_and_retires_safely
     n.change("part.remove", remove).await?;
     assert!(active(&n.store, n.network)?.part(id).is_none());
     assert!(assets()?.is_empty());
+    let retirement = import()?;
+    let proposal = cms.submit_draft(retirement.id, retirement.edit_version)?;
+    cms.publish(retirement.id, proposal.digest, reviewer)?;
+    assert!(cms.get_by_key(&key, None)?.is_none());
     assert_eq!(cms.get(quest.id, Some(quest.revision))?, Some(quest));
     assert_eq!(cms.get(reward.id, None)?, Some(reward));
     Ok(())
