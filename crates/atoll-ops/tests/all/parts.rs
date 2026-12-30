@@ -191,6 +191,43 @@ async fn git_staging_checks_the_hosts_pending_upload_limit_before_fetching() {
 }
 
 #[tokio::test]
+async fn both_the_requester_and_the_confirmer_are_excluded_from_independent_review()
+-> Result<(), Box<dyn std::error::Error>> {
+    use atoll_kraken::{Kraken, ReviewDecision};
+    let password = OperationId::generate().to_string();
+    let mut n = Network::provision(tempfile::tempdir()?, &password);
+    let other = n.second_operator(&password).await?;
+    let cms = Kraken::new(n.store.clone(), n.network);
+    let mut env = cms.environment("dev")?;
+    env.settings.review.exclude_author = true;
+    env.settings.review.required_approvals = 1;
+    cms.configure_environment("dev", env.settings_version, env.settings)?;
+    let input = n.upload(&words("base", ""));
+    let plan = n.plan("part.install", &input).await;
+    let (ctx, call) = n.approve(&plan, input);
+    n.registry
+        .dispatch(
+            &ctx.with_approval(&plan, &other.principal),
+            "part.install",
+            call,
+        )
+        .await?;
+    let draft = editing_import(&n.store, n.network)?;
+    assert_eq!(draft.author.to_string(), other.principal.id);
+    assert_eq!(draft.content_author.to_string(), n.ctx.principal.id);
+    let candidate = cms.submit_draft(draft.id, draft.edit_version)?;
+    for account in [draft.author, draft.content_author] {
+        assert_eq!(
+            cms.review(draft.id, candidate.digest, account, ReviewDecision::Approve)
+                .unwrap_err()
+                .code,
+            ErrorCode::Forbidden
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn each_part_keeps_its_own_translation_review_and_a_new_vote_invalidates_confirmation()
 -> Result<(), Box<dyn std::error::Error>> {
     use atoll_kraken::{
@@ -814,8 +851,25 @@ async fn replacing_a_scheduled_import_requires_cancelling_its_guard_first()
     let discard = "kraken.draft.discard";
     let close = json!({"draft_id":draft.id,"expected":draft.edit_version});
     let earlier = n.plan(discard, &close).await;
+    let edit = "kraken.draft.patch";
+    let patch = json!({"draft_id":draft.id,"expected":draft.edit_version,
+        "id":draft.changes.keys().next().unwrap(),
+        "edits":[{"path":"/text/translations/en","value":"Welcome"}]});
+    let edit_plan = n.plan(edit, &patch).await;
     let hub = Hub::new(cms.clone(), "dev", 8)?;
     hub.schedule_guarded(trial(), candidate.digest, author)?;
+    let (ctx, call) = n.approve(&edit_plan, patch.clone());
+    assert!(n.registry.dispatch(&ctx, edit, call).await.is_err());
+    let refused = n.refused_plan(edit, patch).await;
+    assert!(
+        refused.message.contains("Cancel the scheduled rollout"),
+        "{refused}"
+    );
+    let refused = cms.submit_draft(draft.id, draft.edit_version).unwrap_err();
+    assert!(
+        refused.message.contains("Cancel the scheduled rollout"),
+        "{refused}"
+    );
     let (ctx, call) = n.approve(&earlier, close.clone());
     assert!(n.registry.dispatch(&ctx, discard, call).await.is_err());
     let error = n.refused_plan(discard, close).await;
@@ -840,6 +894,52 @@ async fn replacing_a_scheduled_import_requires_cancelling_its_guard_first()
     let candidate = cms.submit_draft(draft.id, draft.edit_version)?;
     let published = cms.publish(draft.id, candidate.digest, author)?;
     assert_eq!(published.generation, 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_scheduled_candidate_keeps_types_its_baseline_does_not_use()
+-> Result<(), Box<dyn std::error::Error>> {
+    use atoll_kraken::{DraftEdit, Kraken, distribution::Hub};
+    let n = Network::new();
+    let cms = Kraken::new(n.store.clone(), n.network);
+    n.change("part.install", n.upload(&words("base", "")))
+        .await?;
+    let first = editing_import(&n.store, n.network)?;
+    let baseline = cms.submit_draft(first.id, first.edit_version)?;
+    cms.publish(first.id, baseline.digest, first.author)?;
+    let mut files = rules();
+    n.change("part.install", n.upload(&files)).await?;
+    let entry = cms.create("test:new".parse()?, "demo.rule", 1, json!({}))?;
+    let draft = cms.create_draft("dev", "New rule", first.author)?;
+    let draft = cms.save_draft(draft.id, 0, &[DraftEdit::Pin(entry.reference())])?;
+    let candidate = cms.submit_draft(draft.id, draft.edit_version)?;
+    version(&mut files, "1.1.0");
+    files.insert(
+        "rule.json".into(),
+        br#"{"version":2,"migrations":{"1":"demo.expand"},"json_schema":{"type":"object"}}"#
+            .to_vec(),
+    );
+    let input = json!({"id":"demo.rules","upload":n.upload(&files)["upload"]});
+    let stale = n.plan("part.update", &input).await;
+    let hub = Hub::new(cms.clone(), "dev", 8)?;
+    hub.schedule_guarded(trial(), candidate.digest, first.author)?;
+    let (ctx, call) = n.approve(&stale, input.clone());
+    assert!(
+        n.registry
+            .dispatch(&ctx, "part.update", call)
+            .await
+            .is_err()
+    );
+    let error = n.refused_plan("part.update", input).await;
+    assert!(
+        error
+            .message
+            .contains("scheduled release needs demo.rule version 1"),
+        "{error}"
+    );
+    let live = cms.publish(draft.id, candidate.digest, first.author)?;
+    assert_eq!(live.content[&entry.id].reference(), entry.reference());
     Ok(())
 }
 
@@ -1560,6 +1660,16 @@ async fn beacon_quests_reaches_a_server_from_an_empty_network_and_retires_safely
     let imported = import()?;
     assert_eq!(imported.changes.len(), 4);
     let reviewer = AccountId::generate();
+    let refused = cms
+        .submit_draft(imported.id, imported.edit_version)
+        .unwrap_err();
+    assert!(
+        refused
+            .message
+            .contains("Part files require a release check")
+    );
+    assert!(cms.draft(imported.id)?.candidate.is_none());
+    let cms = with_part_check(cms, n.store.clone());
     let candidate = cms.submit_draft(imported.id, imported.edit_version)?;
     cms.publish(imported.id, candidate.digest, reviewer)?;
     let key = "trail.beacon_quests:trail.accepted".parse()?;
@@ -1757,6 +1867,31 @@ async fn editorial_restore_keeps_absent_providers_read_only_and_named()
     Ok(())
 }
 
+// Exercise the embedded Kraken API with a host that checks the part
+// layer and carries the preceding release's bindings through ordinary edits.
+fn with_part_check(cms: atoll_kraken::Kraken, store: Store) -> atoll_kraken::Kraken {
+    let source = cms.clone();
+    cms.with_release_check(move |proposal| {
+        let mut files = BTreeMap::new();
+        if let Some(parent) = proposal.parent {
+            for (artifact, pin) in source.release(parent)?.artifacts {
+                if let Some(path) = artifact.strip_prefix("file:part/") {
+                    files.insert(format!("part/{path}"), pin);
+                }
+            }
+        }
+        if let Some(change) = proposal.part_files {
+            change.overlay(&mut files)?;
+        }
+        atoll_pack::parts::overlay(
+            store.blobs(),
+            atoll_pack::compiler::Target::Java26_4_1,
+            &files,
+        )?;
+        Ok(Some(files))
+    })
+}
+
 fn labels() -> Files {
     BTreeMap::from([
         (
@@ -1806,6 +1941,56 @@ fn open_imports(
     editing
         .map(|row| Ok(cms.draft(serde_json::from_value(row["draft_id"].clone())?)?))
         .collect()
+}
+
+#[tokio::test]
+async fn a_joint_switch_cannot_swap_pack_paths_without_a_first_publishable_draft()
+-> Result<(), Box<dyn std::error::Error>> {
+    let n = Network::new();
+    let cms = with_part_check(
+        atoll_kraken::Kraken::new(n.store.clone(), n.network),
+        n.store.clone(),
+    );
+    let folder = |consumer: bool, locale: &str, release: &str| {
+        let mut files = labels();
+        let mut header = std::str::from_utf8(&files["part.toml"])
+            .unwrap()
+            .replace("en_us", locale);
+        if consumer {
+            header = header
+                .replace("test.labels", "test.signs")
+                .replace("test.caption", "test.sign");
+            header.push_str(r#"require = [{id="test.labels",version="^1"}]"#);
+        }
+        files.insert("part.toml".into(), header.into_bytes());
+        version(&mut files, release);
+        files
+    };
+    for files in [
+        folder(false, "en_us", "1.0.0"),
+        folder(true, "fr_fr", "1.0.0"),
+    ] {
+        n.change("part.install", n.upload(&files)).await?;
+        let draft = editing_import(&n.store, n.network)?;
+        let candidate = cms.submit_draft(draft.id, draft.edit_version)?;
+        cms.publish(draft.id, candidate.digest, draft.author)?;
+    }
+    let update = |locale: &str| {
+        json!({"id":"test.labels",
+        "upload":n.upload(&folder(false, "fr_fr", "1.1.0"))["upload"],
+        "together":[n.upload(&folder(true, locale, "1.1.0"))["upload"]]})
+    };
+    let error = n.refused_plan("part.update", update("en_us")).await;
+    assert!(
+        error.message.contains("test.labels") && error.message.contains("test.signs"),
+        "{error}"
+    );
+    assert_eq!(n.generation(), 2);
+    assert!(open_imports(&n.store, n.network)?.is_empty());
+    // Moving the consumer to a free path first is possible.
+    n.change("part.update", update("de_de")).await?;
+    assert_eq!(n.generation(), 3);
+    Ok(())
 }
 
 #[tokio::test]
@@ -1915,6 +2100,160 @@ async fn a_pack_review_never_publishes_another_operators_pending_or_discarded_fi
         )
         .await;
     assert!(plan.impact.changes["proposal"]["pack_files"].is_null());
+    Ok(())
+}
+
+#[tokio::test]
+async fn restoring_the_only_changed_text_does_not_restore_the_old_part_pack()
+-> Result<(), Box<dyn std::error::Error>> {
+    let n = Network::new();
+    let cms = with_part_check(
+        atoll_kraken::Kraken::new(n.store.clone(), n.network),
+        n.store.clone(),
+    );
+    let publish = |draft: atoll_kraken::Draft| {
+        let candidate = cms.submit_draft(draft.id, draft.edit_version)?;
+        cms.publish(draft.id, candidate.digest, draft.author)
+    };
+    let mut files = book();
+    n.change("part.install", n.upload(&files)).await?;
+    let first = publish(editing_import(&n.store, n.network)?)?;
+    let hello = cms.get_by_key(&"test.book:hello".parse()?, None)?.unwrap();
+    version(&mut files, "1.1.0");
+    files.insert(
+        "en.json".into(),
+        br#"{"hello":"Welcome","bye":"Bye"}"#.to_vec(),
+    );
+    files.insert(
+        "label.json".into(),
+        br#"{"test.caption":"Updated"}"#.to_vec(),
+    );
+    n.change(
+        "part.update",
+        json!({"id":"test.book","upload":n.upload(&files)["upload"]}),
+    )
+    .await?;
+    let second = publish(editing_import(&n.store, n.network)?)?;
+    assert_ne!(first.artifacts, second.artifacts);
+    let restored = publish(cms.restore_entries(
+        first.release,
+        &[hello.id].into(),
+        atoll_types::AccountId::generate(),
+    )?)?;
+    assert_eq!(restored.content, first.content);
+    assert_eq!(restored.artifacts, second.artifacts);
+    Ok(())
+}
+
+#[tokio::test]
+async fn reenable_after_rollback_replaces_only_the_retired_message_pin()
+-> Result<(), Box<dyn std::error::Error>> {
+    let n = Network::new();
+    let cms = atoll_kraken::Kraken::new(n.store.clone(), n.network);
+    let publish = |draft: atoll_kraken::Draft| {
+        let candidate = cms.submit_draft(draft.id, draft.edit_version)?;
+        cms.publish(draft.id, candidate.digest, draft.author)
+    };
+    n.change("part.install", n.upload(&words("base", "")))
+        .await?;
+    let first = publish(editing_import(&n.store, n.network)?)?;
+    let key = "test.base:hello".parse()?;
+    let old = cms.get_by_key(&key, None)?.unwrap();
+    let target = json!({"id":"test.base"});
+    n.change("part.disable", target.clone()).await?;
+    assert!(
+        publish(editing_import(&n.store, n.network)?)?
+            .content
+            .is_empty()
+    );
+    let restored = publish(cms.rollback(first.release, atoll_types::AccountId::generate())?)?;
+    assert_eq!(restored.content, first.content);
+    n.change("part.enable", target).await?;
+    let pending = editing_import(&n.store, n.network)?;
+    assert_eq!(pending.changes.get(&old.id), Some(&None));
+    let live = publish(pending)?;
+    let new = cms.get_by_key(&key, None)?.unwrap();
+    assert_ne!(old.id, new.id);
+    assert_eq!(old.payload, new.payload);
+    assert_eq!(live.content.len(), 1);
+    assert!(live.content.contains_key(&new.id));
+    assert!(cms.get(old.id, None)?.unwrap().tombstone);
+    Ok(())
+}
+
+#[tokio::test]
+async fn uninstall_reproposes_a_discarded_pack_removal() -> Result<(), Box<dyn std::error::Error>> {
+    let n = Network::new();
+    let cms = with_part_check(
+        atoll_kraken::Kraken::new(n.store.clone(), n.network),
+        n.store.clone(),
+    );
+    let publish = |draft: atoll_kraken::Draft| {
+        let candidate = cms.submit_draft(draft.id, draft.edit_version)?;
+        cms.publish(draft.id, candidate.digest, draft.author)
+    };
+    n.change("part.install", n.upload(&labels())).await?;
+    let live = publish(editing_import(&n.store, n.network)?)?;
+    assert!(!live.artifacts.is_empty());
+    n.change("part.disable", json!({"id":"test.labels"}))
+        .await?;
+    let pending = editing_import(&n.store, n.network)?;
+    n.change(
+        "kraken.draft.discard",
+        json!({"draft_id":pending.id,"expected":pending.edit_version}),
+    )
+    .await?;
+    let removed = n
+        .change("part.remove", json!({"id":"test.labels","data":"keep"}))
+        .await?;
+    let retry = editing_import(&n.store, n.network)?;
+    assert_eq!(removed["draft_id"], json!(retry.id));
+    assert_ne!(retry.id, pending.id);
+    assert_eq!(cms.active_release("dev")?, Some(live));
+    assert!(publish(retry)?.artifacts.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_new_submission_inherits_the_released_pack_until_removal_is_published()
+-> Result<(), Box<dyn std::error::Error>> {
+    let n = Network::new();
+    let cms = atoll_kraken::Kraken::new(n.store.clone(), n.network);
+    n.change("part.install", n.upload(&labels())).await?;
+    let first = editing_import(&n.store, n.network)?;
+    let publish = async |draft: &atoll_kraken::Draft| -> Result<(), ApiError> {
+        let review = n
+            .change(
+                "kraken.review.request",
+                json!({"draft_id":draft.id,"expected":draft.edit_version}),
+            )
+            .await?;
+        n.change(
+            "kraken.release.publish",
+            json!({"draft_id":draft.id,"candidate":review["candidate"]}),
+        )
+        .await?;
+        Ok(())
+    };
+    publish(&first).await?;
+    let original = cms.active_release("dev")?.unwrap();
+    assert!(!original.artifacts.is_empty());
+    n.change("part.disable", json!({"id":"test.labels"}))
+        .await?;
+    let removal = editing_import(&n.store, n.network)?;
+    let note = n
+        .change("part.install", n.upload(&words("note", "")))
+        .await?;
+    let draft = cms.draft(serde_json::from_value(note["draft_id"].clone())?)?;
+    publish(&draft).await?;
+    assert_eq!(
+        cms.active_release("dev")?.unwrap().artifacts,
+        original.artifacts
+    );
+    publish(&removal).await?;
+    let final_release = cms.active_release("dev")?.unwrap();
+    assert!(final_release.artifacts.is_empty());
+    assert_eq!(final_release.content.len(), 1);
     Ok(())
 }
 

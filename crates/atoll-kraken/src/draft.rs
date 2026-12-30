@@ -385,6 +385,7 @@ pub(crate) fn save(
     if draft(tx, network, before.id)? != *before {
         return Err(conflict("draft changed before save"));
     }
+    crate::parts::ownership::check_import_change(tx, network, before)?;
     let previous = EditSnapshot {
         base: before.base,
         changes: before.changes.clone(),

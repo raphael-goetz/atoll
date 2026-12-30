@@ -310,7 +310,12 @@ impl DraftBatch {
         }
         let n = self.network;
         let mut rows = self.pending.clone();
-        let crate::parts::Import { retire, files } = import;
+        let crate::parts::Import {
+            withdraw,
+            retire,
+            files,
+            content_author,
+        } = import;
         let retiring = !retire.is_empty();
         for row in retire {
             rows.insert(row.id, row);
@@ -362,6 +367,9 @@ impl DraftBatch {
                         storage::retain(tx, n, digest)?;
                     }
                 }
+                if let Some(requester) = content_author {
+                    item.content_author = requester;
+                }
                 item.part_files = files;
                 draft::insert(tx, n, &item)?;
                 if rows.is_empty() {
@@ -381,6 +389,11 @@ impl DraftBatch {
         };
         let mut after = before.clone();
         draft::advance(&mut after, before.edit_version)?;
+        // Rollback can put a retired message back in the release. Its
+        // authored identity stays retired. Remove only the deployment pin.
+        for id in withdraw {
+            after.changes.insert(id, None);
+        }
         for row in rows.values() {
             after
                 .changes

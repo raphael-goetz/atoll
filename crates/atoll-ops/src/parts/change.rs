@@ -584,8 +584,9 @@ impl Proposal {
         }
         let mut text_review = BTreeMap::new();
         if let Some(content) = &self.content {
+            let changed_files = content.file_changes(tx)?;
             for (origin, texts) in &content.texts {
-                let files_changed = content.files_changed(tx, origin)?;
+                let files_changed = changed_files.contains(origin);
                 texts.check_install(tx, &cms, files_changed)?;
                 let Some(row) = texts.superseded(tx, files_changed)? else {
                     continue;
@@ -696,7 +697,10 @@ impl Proposal {
         who.approvals.insert(reviewer);
         let cms = Kraken::new(ctx.service::<WriteServices>()?.store.clone(), self.network);
         let content = self.content.as_ref().ok_or_else(changed)?;
-        let mut drafts = content.install_many(tx, &cms, who)?;
+        // The confirming staff member manages the draft. The requester
+        // supplied the content and cannot give it an independent approval.
+        let requester = ctx.principal.id.parse().map_err(|_| changed())?;
+        let mut drafts = content.install_many(tx, &cms, who, Some(requester))?;
         if self.can_read {
             for (origin, texts) in &content.texts {
                 if !drafts.contains_key(origin)
