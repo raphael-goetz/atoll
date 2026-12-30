@@ -164,6 +164,9 @@ impl DraftBatch {
         payload: &Value,
         allows: &dyn Fn(&str) -> bool,
     ) -> Result<(RevisionMetadata, Vec<u8>)> {
+        if schema.id == crate::builtin::GAME && schema.version == 1 {
+            return Err(invalid("save games with schema version 2"));
+        }
         if key.as_str().len() > 256 {
             return Err(invalid("limit the content key to 256 bytes"));
         }

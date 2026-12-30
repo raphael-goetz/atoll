@@ -17,7 +17,7 @@ fn example(n: usize) -> Json {
 fn target(schema: &str, revision: u64, payload: Json) -> Target {
     Target {
         schema: schema.into(),
-        schema_version: 1,
+        schema_version: if schema == GAME { GAME_VERSION } else { 1 },
         revision,
         payload,
     }
@@ -415,7 +415,7 @@ fn reviewers_see_when_new_game_and_block_entries_take_effect() -> TestResult {
         MapImport::New("arena:map".parse()?),
     )?;
     let base = publish(&cms, map.reference())?;
-    let game = cms.create("arena:course".parse()?, GAME, 1, parkour(&map))?;
+    let game = cms.create("arena:course".parse()?, GAME, GAME_VERSION, parkour(&map))?;
     let block = cms.create(
         "arena:tile".parse()?,
         BLOCK,
@@ -530,7 +530,7 @@ fn removing_any_linked_game_resource_reports_the_referring_field() -> TestResult
     payload["dependencies"] = json!([
         {"kind":MESSAGE,"id":message.id}, {"kind":REWARD,"id":reward.id}
     ]);
-    let game = cms.create("arena:course".parse()?, GAME, 1, payload)?;
+    let game = cms.create("arena:course".parse()?, GAME, GAME_VERSION, payload)?;
     let live = publish(&cms, game.reference())?;
     assert_eq!(live.content.len(), 7);
     for (removed, referring, path) in [
@@ -570,7 +570,7 @@ fn both_validators_reject_a_missing_spawn_even_if_the_authoring_head_has_it() ->
         world.id,
         MapImport::New("arena:map".parse()?),
     )?;
-    let game = cms.create("arena:course".parse()?, GAME, 1, parkour(&map))?;
+    let game = cms.create("arena:course".parse()?, GAME, GAME_VERSION, parkour(&map))?;
     let world = reviewed_world(&cms, "start");
     let fixed = cms.import_map(
         "reviewer",
@@ -590,7 +590,7 @@ fn both_validators_reject_a_missing_spawn_even_if_the_authoring_head_has_it() ->
     let check = cms
         .store
         .read(|tx| Ok(query.query(tx, &cms, None).err().unwrap()))?;
-    let schema = cms.schema(GAME, 1)?.unwrap();
+    let schema = cms.schema(GAME, GAME_VERSION)?.unwrap();
     let targets = Targets::from([(map.id, Target::from(&map))]);
     let studio = validation::check(&schema, &game.payload, &targets, &|_| false).unwrap_err();
     let failed = cms.submit_draft(draft.id, draft.edit_version).unwrap_err();
@@ -603,9 +603,87 @@ fn both_validators_reject_a_missing_spawn_even_if_the_authoring_head_has_it() ->
     assert!(cms.active_release("dev")?.is_none());
     let mismatch = publish(&cms, game.reference()).unwrap_err();
     assert_eq!(mismatch.details["path"], "/map/revision");
-    let updated = cms.update(game.id, 1, 1, parkour(&fixed))?;
+    let updated = cms.update(game.id, 1, GAME_VERSION, parkour(&fixed))?;
     let active = publish(&cms, updated.reference())?;
     assert_eq!(active.content[&map.id].reference(), fixed.reference());
+    Ok(())
+}
+
+#[test]
+fn legacy_game_recovery_and_rollback_preserve_the_snapshot() -> TestResult {
+    use crate::{RevisionMetadata, builtin::REWARD, storage};
+    use atoll_store::Storage;
+
+    let dir = tempfile::tempdir()?;
+    let cms = crate::Kraken::new(
+        atoll_store::Store::open(dir.path())?,
+        atoll_types::NetworkId::generate(),
+    );
+    cms.register_schema(crate::Schema::new(GAME, 1, json!({"type":"object"})))?;
+    cms.register_builtins(&BindingCatalog::default())?;
+    let world = reviewed_world(&cms, "start");
+    let map = cms.import_map(
+        "reviewer",
+        world.candidate.map,
+        world.id,
+        MapImport::New("arena:map".parse()?),
+    )?;
+    let reward = cms.create(
+        "arena:prize".parse()?,
+        REWARD,
+        1,
+        json!({"grants":[{"kind":"currency","currency":"arena:tokens","amount":10}]}),
+    )?;
+
+    // Reproduce the old writer independently of the versioned decoder. Short
+    // names in the blob, fully qualified families in the stored edges.
+    let mut payload = parkour(&map);
+    payload["settings_schema"]["prize"] = json!({"kind":"reference","target":"reward"});
+    payload["settings"]["prize"] = json!(reward.id);
+    payload["dependencies"] = json!([{"kind":"reward","id":reward.id}]);
+    let bytes = crate::canonical_json(&payload)?;
+    let mut expanded = payload.clone();
+    expanded["settings_schema"]["prize"]["target"] = json!(REWARD);
+    expanded["dependencies"][0]["kind"] = json!(REWARD);
+    let game = RevisionMetadata {
+        id: ContentId::generate(),
+        key: "arena:course".parse()?,
+        revision: 1,
+        parent: None,
+        schema: GAME.into(),
+        schema_version: 1,
+        tombstone: false,
+        payload: (),
+        dependencies: decode::<Game>(&expanded).unwrap().validate().unwrap(),
+        digest: cms.store.blobs().put(&bytes)?,
+    };
+    cms.store
+        .write(|tx| storage::append(tx, cms.network, &game, storage::Change::Created))?;
+    let original = publish(&cms, game.reference())?;
+    cms.verify(&original)?;
+    assert_eq!(original.content[&game.id], game);
+    assert_eq!(*game_payload(GAME_VERSION, &payload), payload);
+    assert!(
+        cms.create("arena:old".parse()?, GAME, 1, payload.clone())
+            .is_err()
+    );
+
+    let changed = cms.update(
+        reward.id,
+        1,
+        1,
+        json!({"grants":[{"kind":"currency","currency":"arena:tokens","amount":20}]}),
+    )?;
+    publish(&cms, changed.reference())?;
+    let draft = cms.rollback(original.release, atoll_types::AccountId::generate())?;
+    let candidate = cms.submit_draft(draft.id, draft.edit_version)?;
+    let rollback = cms.publish(draft.id, candidate.digest, draft.author)?;
+    assert_eq!(rollback.digest, original.digest);
+    assert_eq!(rollback.content, original.content);
+    assert_eq!(cms.get(game.id, Some(1))?.unwrap().payload, payload);
+    let next = cms.update(game.id, 1, GAME_VERSION, expanded)?;
+    assert_eq!(next.dependencies, game.dependencies);
+    cms.verify(&original)?;
     Ok(())
 }
 
@@ -625,16 +703,16 @@ fn compatible_settings_publish_with_the_same_guest_and_breaking_edits_need_a_mig
         world.id,
         MapImport::New("arena:map".parse()?),
     )?;
-    let first = cms.create("arena:course".parse()?, GAME, 1, parkour(&map))?;
+    let first = cms.create("arena:course".parse()?, GAME, GAME_VERSION, parkour(&map))?;
     let original = publish(&cms, first.reference())?;
     let mut payload = first.payload.clone();
     payload["settings_schema"]["time_limit"]["max"] = json!(600);
     payload["settings_schema"]["checkpoint"] = json!({"kind":"boolean","default":false});
     payload["settings"]["time_limit"] = json!(450);
     payload["players"]["max"] = json!(2);
-    let changed = cms.update(first.id, 1, 1, payload.clone())?;
+    let changed = cms.update(first.id, 1, GAME_VERSION, payload.clone())?;
     let second = publish(&cms, changed.reference())?;
-    assert_eq!(second.content[&first.id].schema_version, 1);
+    assert_eq!(second.content[&first.id].schema_version, GAME_VERSION);
     assert_eq!(first.payload["component"], changed.payload["component"]);
     assert_eq!(
         publish(&cms, first.reference()).unwrap_err().details["path"],
@@ -643,25 +721,29 @@ fn compatible_settings_publish_with_the_same_guest_and_breaking_edits_need_a_mig
 
     payload["settings_schema"]["checkpoint"] =
         json!({"kind":"integer","min":1,"max":10,"default":1});
-    let error = cms.update(first.id, 2, 1, payload.clone()).unwrap_err();
+    let error = cms
+        .update(first.id, 2, GAME_VERSION, payload.clone())
+        .unwrap_err();
     assert_eq!(error.details["path"], "/settings_schema/checkpoint");
-    let mut schema = cms.schema(GAME, 1)?.unwrap();
-    schema.version = 2;
-    cms.register_schema(schema.clone())?;
-    let error = cms.update(first.id, 2, 2, payload.clone()).unwrap_err();
-    assert_eq!(error.details["path"], "/schema_version");
+    let mut schema = cms.schema(GAME, GAME_VERSION)?.unwrap();
     schema.version = 3;
-    schema.migrations.insert(1, "checkpoint-count".into());
+    cms.register_schema(schema.clone())?;
+    let error = cms.update(first.id, 2, 3, payload.clone()).unwrap_err();
+    assert_eq!(error.details["path"], "/schema_version");
+    schema.version = 4;
+    schema
+        .migrations
+        .insert(GAME_VERSION, "checkpoint-count".into());
     cms.register_schema(schema)?;
     let mut broken = payload.clone();
     broken["phases"]["run"] = json!(["absent"]);
     assert_eq!(
-        cms.update(first.id, 2, 3, broken).unwrap_err().details["path"],
+        cms.update(first.id, 2, 4, broken).unwrap_err().details["path"],
         "/phases/run/0"
     );
-    let migrated = cms.update(first.id, 2, 3, payload)?;
+    let migrated = cms.update(first.id, 2, 4, payload)?;
     let live = publish(&cms, migrated.reference())?;
-    assert_eq!(live.content[&first.id].schema_version, 3);
+    assert_eq!(live.content[&first.id].schema_version, 4);
     assert_eq!(cms.release(original.release)?, original);
     assert_eq!(cms.get(first.id, Some(1))?, Some(first.clone()));
     assert_eq!(
@@ -682,7 +764,10 @@ fn compatible_settings_publish_with_the_same_guest_and_breaking_edits_need_a_mig
         deploy(original.release).unwrap_err().details["path"],
         "/schema_version"
     );
-    assert!(cms.update(first.id, 3, 1, first.payload).is_err());
+    assert!(
+        cms.update(first.id, 3, GAME_VERSION, first.payload)
+            .is_err()
+    );
     Ok(())
 }
 
@@ -709,7 +794,7 @@ async fn distributed_game_and_map_activate_together_and_recover_offline() -> Tes
         world.id,
         MapImport::New("arena:map".parse()?),
     )?;
-    let game = cms.create("arena:course".parse()?, GAME, 1, parkour(&map))?;
+    let game = cms.create("arena:course".parse()?, GAME, GAME_VERSION, parkour(&map))?;
     let first = publish(&cms, game.reference())?;
     let grant = Grant::new("arena", ConsumerKind::Server, "dev")
         .allow_schema(GAME)
@@ -746,7 +831,7 @@ async fn distributed_game_and_map_activate_together_and_recover_offline() -> Tes
 
     let mut next = game.payload;
     next["settings"]["time_limit"] = json!(60);
-    let next = cms.update(game.id, 1, 1, next)?;
+    let next = cms.update(game.id, 1, GAME_VERSION, next)?;
     let second = publish(&cms, next.reference())?;
     for frame in client.receive(sub.next().await?).await? {
         sub.receive(frame).await?;

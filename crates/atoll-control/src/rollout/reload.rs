@@ -6,8 +6,8 @@ use super::*;
 use atoll_kraken::{
     Kraken, ReleaseManifest, RevisionMetadata,
     builtin::{
-        BLOCK, FONT, FURNITURE, FURNITURE_VERSION, GAME, HOLOGRAM, HOLOGRAM_VERSION, HUD, ITEM,
-        KIT, MAP, MENU, MESSAGE, MOB, NPC, REWARD, RIG, SOUND, SOUND_EMITTER, VERSION,
+        BLOCK, FONT, FURNITURE, FURNITURE_VERSION, GAME, GAME_VERSION, HOLOGRAM, HOLOGRAM_VERSION,
+        HUD, ITEM, KIT, MAP, MENU, MESSAGE, MOB, NPC, REWARD, RIG, SOUND, SOUND_EMITTER, VERSION,
     },
     library_file,
 };
@@ -192,6 +192,7 @@ fn incompatible(
             // Any other server reads a game's name, kits and settings for its
             // menus and figures, which the switch compiles as a start does.
             // Nobody but the match host reads a game's program, map or rewards.
+            GAME if row.schema_version == GAME_VERSION => continue,
             GAME | MAP | KIT | REWARD if row.schema_version == VERSION => continue,
             ITEM => {
                 if let (Some(a), Some(b)) = (a, b)
@@ -820,6 +821,7 @@ mod tests {
                 incompatible(&cms, &old, &next, &requests).unwrap()
             })
         };
+        assert_eq!(reasons(GAME, GAME_VERSION), [None, None, None]);
         for schema in [GAME, MAP, KIT, REWARD] {
             assert_eq!(reasons(schema, VERSION), [None, None, None], "{schema}");
         }
@@ -853,7 +855,7 @@ mod tests {
         // Nobody has checked what a server does with a later version.
         for (schema, version) in [
             ("test.unknown", 4),
-            (GAME, VERSION + 1),
+            (GAME, GAME_VERSION + 1),
             (SCENE, 2),
             (NETWORK_SETTINGS, VERSION),
             (BLOCK, VERSION),

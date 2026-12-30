@@ -226,7 +226,7 @@ async fn reordered_steps_reach_two_servers_a_match_and_only_the_authorized_servi
     assert_eq!(read(&allowed).unwrap_err().code, ErrorCode::Forbidden);
 
     // Independent game references request the same closure without a template request.
-    let game = cms.create("test:game".parse()?, GAME, 1, json!({
+    let game = cms.create("test:game".parse()?, GAME, atoll_kraken::builtin::GAME_VERSION, json!({
         "component": first.payload["component"], "players":{"min":1,"max":1},
         "map":{"id":first.id, "revision":1, "regions":[], "spawns":{"s1":{"purpose":"start","team":null}}},
         "initial_phase":"ready","phases":{"ready":[]},

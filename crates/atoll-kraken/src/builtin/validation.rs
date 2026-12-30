@@ -109,7 +109,7 @@ pub(crate) fn local(
     allows: &dyn Fn(&str) -> bool,
 ) -> Result<Vec<Dependency>, Problem> {
     match schema.id.as_str() {
-        GAME => decode::<Game>(payload)?.validate(),
+        GAME => decode::<Game>(&super::game_payload(schema.version, payload))?.validate(),
         MAP => decode::<Map>(payload)?.validate().map(|()| Vec::new()),
         NETWORK_SETTINGS => {
             let groups: Option<_> = catalog(schema, GROUPS)?;
@@ -219,13 +219,22 @@ mod native {
             if current.schema != GAME {
                 return Ok(());
             }
-            if current.schema_version == schema.version {
+            schema.check_migration(current.id, current.schema_version)?;
+            if current.schema_version == schema.version
+                || schema.version == crate::builtin::GAME_VERSION
+            {
                 let previous = self.payload(current.digest)?;
-                decode::<Game>(&previous)
-                    .and_then(|game| game.compatible(&decode(next)?))
-                    .map_err(|problem| problem.api(current.id))?;
-            } else {
-                schema.check_migration(current.id, current.schema_version)?;
+                decode::<Game>(&crate::builtin::game_payload(
+                    current.schema_version,
+                    &previous,
+                ))
+                .and_then(|game| {
+                    game.compatible(&decode(&crate::builtin::game_payload(
+                        schema.version,
+                        next,
+                    ))?)
+                })
+                .map_err(|problem| problem.api(current.id))?;
             }
             Ok(())
         }
