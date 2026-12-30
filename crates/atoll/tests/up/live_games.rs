@@ -25,9 +25,11 @@ async fn ghost_house_tests_and_opens_the_saved_map_even_after_another_save() -> 
         .await?
         .with_scope(Scope::Network(ready.network_id));
 
-    // Start from playable terrain, then edit an independent map in Maps.
-    let mut game = json!({"template":"ghost-house", "key":"house", "name":"House"});
+    // The builder's seed changes doorways and furniture. The game below
+    // uses a different seed for the draw, so its template terrain differs.
+    let mut game = json!({"template":"ghost-house", "key":"house", "name":"House", "seed":2});
     let built = change(&staff, "game.scaffold", game.clone()).await?;
+    game["seed"] = json!(1);
     let maps = staff
         .read::<Vec<Value>>("map.list", &json!({}))
         .await?
@@ -68,6 +70,8 @@ async fn ghost_house_tests_and_opens_the_saved_map_even_after_another_save() -> 
     .await?["revision"]
         .clone();
     ensure!(pin.is_string() && pin != built["manifest"]["world"]);
+    let template = change(&staff, "game.scaffold", game.clone()).await?;
+    ensure!(template["manifest"]["world"] != built["manifest"]["world"]);
     game["map"] = branch.clone();
     let written = change(&staff, "game.scaffold", game).await?;
     ensure!(written["manifest"]["world"] == pin);
