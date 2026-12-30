@@ -151,6 +151,28 @@ fn split(token: &str) -> Result<(&str, &str, Signature)> {
     Ok((h, p, sig))
 }
 
+// Direct engine listeners use base64 DER. The proxy uses the EC JWK form
+// of the same P-384 key. Pin the canonical DER in both cases.
+fn server_key(cpk: &Value) -> Result<PublicKey> {
+    let invalid = || Error::Invalid("invalid server key");
+    if let Some(encoded) = cpk.as_str() {
+        return PublicKey::from_public_key_der(&STANDARD.decode(encoded)?).map_err(|_| invalid());
+    }
+    if field(cpk, "kty")? != "EC" || field(cpk, "crv")? != "P-384" {
+        return Err(invalid());
+    }
+    let mut point = [0; 97];
+    point[0] = 4;
+    for (name, coordinate) in ["x", "y"].into_iter().zip(point[1..].chunks_exact_mut(48)) {
+        let value = URL.decode(field(cpk, name)?)?;
+        if value.len() != coordinate.len() {
+            return Err(invalid());
+        }
+        coordinate.copy_from_slice(&value);
+    }
+    PublicKey::from_sec1_bytes(&point).map_err(|_| invalid())
+}
+
 /// Check both signatures before installing the remote DTLS description.
 /// Without a supplied pin this is a self-signed first contact.
 pub(super) fn answer(sdp: &str, pin: Option<[u8; 32]>) -> Result<(String, [u8; 32])> {
@@ -172,13 +194,14 @@ pub(super) fn answer(sdp: &str, pin: Option<[u8; 32]>) -> Result<(String, [u8; 3
     let assertion: Value = serde_json::from_str(field(&outer, "assertion")?)?;
     let (h, p, sig) = split(field(&assertion, "token")?)?;
     let claims: Value = serde_json::from_slice(&URL.decode(p)?)?;
-    let der = STANDARD.decode(field(&claims, "cpk")?)?;
-    let fingerprint: [u8; 32] = Sha256::digest(&der).into();
+    let public = server_key(&claims["cpk"])?;
+    let der = public
+        .to_public_key_der()
+        .map_err(|_| Error::Invalid("invalid server key"))?;
+    let fingerprint: [u8; 32] = Sha256::digest(der.as_bytes()).into();
     if pin.is_some_and(|p| p != fingerprint) {
         return Err(Error::Invalid("server identity changed"));
     }
-    let public =
-        PublicKey::from_public_key_der(&der).map_err(|_| Error::Invalid("invalid server key"))?;
     let key = VerifyingKey::from(&public);
     key.verify(format!("{h}.{p}").as_bytes(), &sig)
         .map_err(|_| Error::Invalid("invalid server identity signature"))?;
@@ -198,6 +221,31 @@ pub(super) fn answer(sdp: &str, pin: Option<[u8; 32]>) -> Result<(String, [u8; 3
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_proxy_key_keeps_the_same_pin_as_an_engine_key() -> Result<()> {
+        let mut identity = Identity::new(&BotOptions::default())?;
+        let sdp = "v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=fingerprint:sha-256 AA:BB\r\n";
+        let (_, pin) = answer(&identity.offer(sdp)?, None)?;
+        let public = identity.key.verifying_key().to_sec1_point(false);
+        let mut jwk = json!({
+            "kty":"EC", "crv":"P-384",
+            "x":URL.encode(public.x().ok_or(Error::Invalid("missing x"))?),
+            "y":URL.encode(public.y().ok_or(Error::Invalid("missing y"))?),
+        });
+        identity.token = sign(
+            &identity.key,
+            json!({"alg":"ES384"}),
+            json!({"cpk":jwk,"exp":now()?+60}),
+            false,
+        )?;
+        let (clean, verified) = answer(&identity.offer(sdp)?, Some(pin))?;
+        assert_eq!((clean.as_str(), verified), (sdp, pin));
+        jwk["x"] = json!("AA");
+        assert!(server_key(&jwk).is_err());
+        Ok(())
+    }
+
     #[test]
     fn only_accept_the_signed_fingerprint_and_pinned_key() -> Result<()> {
         let identity = Identity::new(&BotOptions::default())?;
