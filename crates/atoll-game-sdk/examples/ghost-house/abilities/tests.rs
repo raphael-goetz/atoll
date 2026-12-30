@@ -285,3 +285,47 @@ fn the_sickle_cannot_cut_a_sprint_short() {
             .contains(&Action::Effect(runner, Status::Speed, 20, 2))
     );
 }
+
+#[test]
+fn shriek_reaches_another_ghost_only_in_the_light() {
+    for light in [false, true] {
+        let mut g = with_options(3, &[("keys", "1"), ("ghosts", "2")]);
+        click(&mut g, 0, Kind::Shriek.item(), 3);
+        begin_hunt(&mut g);
+        if light {
+            crate::tests::turn(&mut g, 2, 0);
+            g.tick(state(&g).since + 60);
+        }
+        let caster = state(&g).seats[0].id;
+        let other = state(&g).seats[1].id;
+        move_to(&mut g, 0, HALL);
+        move_to(
+            &mut g,
+            1,
+            Vec3 {
+                x: HALL.x + 8.,
+                ..HALL
+            },
+        );
+        g.mock().take();
+        click(&mut g, 0, Kind::Shriek.item(), 1);
+        let actions = g.mock().take();
+        assert_eq!(
+            actions.contains(&Action::Effect(other, Status::Blindness, 40, 1)),
+            light
+        );
+        assert_eq!(
+            actions.contains(&Action::Effect(other, Status::Slowness, 40, 3)),
+            light
+        );
+        assert_eq!(
+            actions.contains(&Action::Push(other, Vec3 { y: 0.35, ..EAST })),
+            light
+        );
+        assert!(
+            !actions.iter().any(
+                |a| matches!(a, Action::Push(id, _) | Action::Effect(id, ..) if *id == caster)
+            )
+        );
+    }
+}

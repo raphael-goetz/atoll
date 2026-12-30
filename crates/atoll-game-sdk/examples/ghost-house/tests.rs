@@ -133,7 +133,7 @@ pub(super) fn use_item(g: &mut Game, i: usize, item: &str, slot: u8) {
     }));
 }
 
-fn turn(g: &mut Game, i: usize, v: usize) {
+pub(super) fn turn(g: &mut Game, i: usize, v: usize) {
     let r = state(g);
     let at = r.vaults[v].at;
     let pos = r.vaults[v].block();

@@ -190,7 +190,9 @@ pub(super) fn restore(ctx: &Ctx, seat: &Seat) {
     }
 }
 
-fn cloud(ctx: &Ctx, r: &mut Round, origin: Vec3, shriek: bool) {
+fn cloud(ctx: &Ctx, r: &mut Round, caster: usize, shriek: bool) {
+    let origin = r.seats[caster].pos;
+    let id = r.seats[caster].id;
     let (radius, ticks) = if shriek { (8., 40) } else { (6., 60) };
     let eye = |p: Vec3| Vec3 { y: p.y + 1.5, ..p };
     let reached = |p| {
@@ -204,11 +206,15 @@ fn cloud(ctx: &Ctx, r: &mut Round, origin: Vec3, shriek: bool) {
     {
         hunter.smoke_until = until;
     }
-    for target in r
-        .seats
-        .iter_mut()
-        .filter(|s| s.active() && s.ghost != shriek)
-    {
+    for target in r.seats.iter_mut().filter(|s| {
+        s.active()
+            && s.id != id
+            && if shriek {
+                !s.ghost || (r.lights && !immune(s, ctx.tick()))
+            } else {
+                s.ghost
+            }
+    }) {
         if !target.sample_position(ctx) || !reached(target.pos) {
             continue;
         }
@@ -302,7 +308,7 @@ fn cast(
         }
         Kind::Smoke | Kind::Shriek => {
             let at = seat.pos;
-            cloud(ctx, r, at, kind == Kind::Shriek);
+            cloud(ctx, r, i, kind == Kind::Shriek);
             if kind == Kind::Shriek {
                 check(
                     ctx,
