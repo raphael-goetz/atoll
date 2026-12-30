@@ -57,6 +57,12 @@ how the client draws them.
   the turn and the attack, hurt and death clips on that guard. A sentry
   without an attack clip gets a native swing.
 
+- **See figures and read signs** — [`figures_turn_and_take_the_same_dialogue_choice`
+  and `signs_bind_each_viewers_language_name_and_count`](../../crates/atoll-testkit/tests/all/bedrock/things.rs)
+  compare a guide facing each viewer, the same dialogue choice on both
+  clients and a clickable sign with each viewer's name, language and two
+  successive counts.
+
 ## Connection plan
 
 The optional listener belongs to the proxy. The usual Bedrock port is 19132
