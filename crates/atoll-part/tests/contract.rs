@@ -28,7 +28,7 @@ fn parser_property_only_portable_qualified_ids_survive_toml_round_trip() {
             let text =
                 header("test.part").replace("\"test.part\"", &serde_json::to_string(&id).unwrap());
             let valid = ch.is_ascii_lowercase()
-                || (!start && (ch.is_ascii_digit() || matches!(ch, '-' | '_' | '.')));
+                || (!start && (ch.is_ascii_digit() || matches!(ch, '_' | '.')));
             match parse(&text) {
                 Ok(manifest) => {
                     assert!(valid, "unexpectedly accepted {id}");
@@ -141,30 +141,38 @@ fn omitted_and_mistyped_headers_do_not_hide_issues_in_other_files() {
 }
 
 #[test]
-fn optional_is_visible_but_wrong_versions_and_multiple_writers_are_not_silent() {
+fn dependencies_are_required_and_multiple_writers_are_not_silent() {
     let needs = part(
         "trail.quest",
         r#"
 [[require]]
 id = "maps.catalogue"
 version = "^2"
-optional = true
 [[provide]]
 kind = "state"
-scope = "network"
+key = []
 id = "trail.totals"
 retention_days = 7
 file = "stats.json"
 "#,
     );
-    let plan = resolve(std::slice::from_ref(&needs)).unwrap();
-    assert_eq!(plan.skipped[0].1, "maps.catalogue");
+    assert!(resolve(std::slice::from_ref(&needs)).is_err());
+    assert!(
+        parse(&(header("demo.test") + "[[require]]\nid='demo.extra'\nversion='*'\noptional=true"))
+            .is_err()
+    );
+    assert!(
+        parse(
+            &(header("demo.test") + "[[provide]]\nid='demo.extra'\nkind='test'\nfile='test.json'")
+        )
+        .is_err()
+    );
     let other = part(
         "maps.catalogue",
         r#"
 [[provide]]
 kind = "state"
-scope = "player"
+key = [{name="owner", kind="player"}]
 id = "trail.totals"
 retention_days = 30
 file = "other.json"
@@ -189,7 +197,7 @@ kind = "service"
 id = "demo.door"
 file = "door.wasm"
 definitions = []
-state = ["demo.missing"]
+functions = { open = { reads = { key = { state="demo.missing", key={} } } } }
 [[replace]]
 recipe = "demo.key"
 step = "turn"
@@ -211,7 +219,7 @@ fn two_games_can_share_a_recipe_and_supply_their_own_typed_settings() {
         "demo.rules",
         r#"[[provide]]
 kind = "recipe"
-id = "demo.key-block"
+id = "demo.key_block"
 file = "key-block.json"
 "#,
     );
@@ -225,14 +233,17 @@ id = "demo.rules"
 version = "^1"
 [[provide]]
 kind = "type"
-id = "demo.{id}-settings"
+id = "demo.{id}_settings"
 file = "settings.json"
 [[provide]]
 kind = "game"
-id = "demo.{id}-game"
+id = "demo.{id}_game"
 file = "game.wasm"
-settings = "demo.{settings}-settings"
-recipe = "demo.key-block"
+settings = "demo.{settings}_settings"
+capabilities = []
+start="open"
+end="finish"
+functions={{open={{}},finish={{}}}}
 "#
             ),
         )
@@ -246,7 +257,7 @@ recipe = "demo.key-block"
     assert!(
         errors
             .iter()
-            .any(|e| e.message.contains("demo.room-settings"))
+            .any(|e| e.message.contains("demo.room_settings"))
     );
 }
 
@@ -302,7 +313,7 @@ fn multiple_bad_files_do_not_mask_missing_files_or_a_bad_component() {
             "[[provide]]\nkind = \"{kind}\"\nid = \"demo.{kind}\"\nfile = \"{kind}\"\n"
         ));
     }
-    text.push_str("definitions = []\nstate = []\n");
+    text.push_str("definitions = []\nfunctions = { start={} }\n");
     fs::write(root.join("part.toml"), text).unwrap();
     fs::write(
         root.join("type"),
@@ -382,11 +393,11 @@ fn independently_checked_branches_must_agree_on_the_bytes_of_shared_dependencies
     )
     .unwrap();
     let mut set = vec![check(base.path()).unwrap()];
-    set.push(atoll_part::check_with(middle.path(), &set, |_| None).unwrap());
-    assert!(atoll_part::check_with(top.path(), &set, |_| None).is_ok());
+    set.push(atoll_part::check_with(middle.path(), &set).unwrap());
+    assert!(atoll_part::check_with(top.path(), &set).is_ok());
     fs::write(base.path().join("new.txt"), "Another build").unwrap();
     set[0] = check(base.path()).unwrap();
-    let errors = atoll_part::check_with(top.path(), &set, |_| None).unwrap_err();
+    let errors = atoll_part::check_with(top.path(), &set).unwrap_err();
     assert!(errors.iter().any(|e| e.file == "demo.middle/part.lock"));
 }
 
@@ -414,7 +425,7 @@ file = "finished.json"
     let checked = [check(source.path()).unwrap()];
     let parent = listener.path().join("part.toml");
     let text = header("demo.listener")
-        + r#"rights = ["game.events"]
+        + r#"rights = ["game.events","messages.send"]
 [[require]]
 id = "game.rounds"
 version = "^1"
@@ -426,12 +437,12 @@ file = "listen.json"
     let recipe = r#"{
         "version":1,"on":{"event":"game.finished","version":2},
         "inputs":{},"outputs":{},"connections":[],
-        "steps":[{"id":"notice","concept":"action","uses":"atoll.notify","inputs":{},"outputs":{}}]
+        "steps":[{"id":"notice","uses":"atoll.notify","constants":{"message":"Done"}}]
     }"#;
     let file = listener.path().join("listen.json");
     fs::write(&parent, &text).unwrap();
     fs::write(&file, recipe).unwrap();
-    let inspect = || atoll_part::check_with(listener.path(), &checked, |_| None);
+    let inspect = || atoll_part::check_with(listener.path(), &checked);
     assert_eq!(
         inspect().unwrap().resolution.order,
         ["game.rounds", "demo.listener"]
@@ -450,7 +461,7 @@ fn nested_references_and_reordering_follow_the_declared_array_and_stable_key() {
     let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/parts/beacon-quests");
     let root = tempfile::tempdir().unwrap();
     let text = header("trail.edit")
-        + r#"
+        + r#"rights=["content.read"]
 [[provide]]
 kind="type"
 id="trail.place"
@@ -527,7 +538,7 @@ fn a_form_can_edit_a_named_read_but_missing_sources_and_read_cycles_are_errors()
 fn a_read_cannot_hide_a_mutation_and_a_picker_must_match_its_reference() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    let text = header("trail.quest-page")
+    let text = header("trail.quest_page")
         + r#"rights = ["content.read"]
 [[provide]]
 kind = "type"
@@ -545,17 +556,14 @@ file = "form.json"
         r#"{
         "version":1,"address":"quest","title":"Quest",
         "states":{"loading":"Loading","empty":"No entries","error":"Retry","stale":"Out of date"},
-        "reads":{"list":{"operation":"example.change"}},
+        "reads":{"list":{"operation":"kraken.release.publish"}},
         "blocks":[{"id":"form","label":"Map","widget":{"kind":"form","definition":"trail.quest",
         "fields":[{"path":"/map","label":"Map","picker":"atoll.reward"}]}}]
     }"#,
     )
     .unwrap();
-    let errors = atoll_part::check_with(root, &[], |_| {
-        Some((atoll_part::Risk::Write, "content.write".into()))
-    })
-    .unwrap_err();
-    for message in ["read operation", "content.write", "picker"] {
+    let errors = check(root).unwrap_err();
+    for message in ["read operation", "content.publish", "picker"] {
         assert!(
             errors.iter().any(|e| e.message.contains(message)),
             "{errors:?}"
@@ -568,7 +576,7 @@ fn replacement_is_checked_by_step_id_and_signature_and_cannot_recurse() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let text = header("demo.game")
-        + r#"
+        + r#"rights=["messages.send"]
 [[provide]]
 kind="recipe"
 id="demo.lock"
@@ -583,9 +591,9 @@ step="turn"
 with="demo.other"
 "#;
     let recipe = r#"{
-      "version":1,"inputs":{"key":"demo.key"},"outputs":{"result":"demo.redemption"},
-      "steps":[{"id":"turn","concept":"action","uses":"atoll.redeem","inputs":{"key":"demo.key"},"outputs":{"result":"demo.redemption"}}],
-      "connections":[{"id":"start","from":"input.key","to":"turn.key"},{"id":"end","from":"turn.result","to":"output.result"}]
+      "version":1,"inputs":{"message":"atoll.text"},"outputs":{},
+      "steps":[{"id":"turn","uses":"atoll.notify"}],
+      "connections":[{"id":"start","from":"input.message","to":"turn.message"}]
     }"#;
     fs::write(root.join("part.toml"), text).unwrap();
     fs::write(root.join("lock.json"), recipe).unwrap();
@@ -595,14 +603,14 @@ with="demo.other"
         check(root).unwrap().resolution.bindings["demo.lock"]["turn"],
         "demo.other"
     );
-    fs::write(&path, recipe.replace("demo.key", "demo.other_key")).unwrap();
+    fs::write(&path, recipe.replace("atoll.text", "atoll.number")).unwrap();
     assert!(
         check(root)
             .unwrap_err()
             .iter()
             .any(|e| e.message.contains("inputs"))
     );
-    fs::write(&path, recipe.replace("atoll.redeem", "demo.lock")).unwrap();
+    fs::write(&path, recipe.replace("atoll.notify", "demo.lock")).unwrap();
     assert!(
         check(root)
             .unwrap_err()
@@ -621,8 +629,7 @@ id = "demo.rules"
 version = "^1"
 git = { url = "https://example.org/team/project", commit = "0123456789abcdef0123456789abcdef01234567" }
 "#).unwrap();
-    let inspect =
-        || atoll_part::check_with(user.path(), &[check(source.path()).unwrap()], |_| None);
+    let inspect = || atoll_part::check_with(user.path(), &[check(source.path()).unwrap()]);
     let lock = inspect().unwrap().lock;
     let dep = &lock.dependencies["demo.rules"];
     assert_eq!(dep.version.to_string(), "1.0.0");
@@ -646,11 +653,15 @@ git = { url = "https://example.org/team/project", commit = "0123456789abcdef0123
 fn a_bound_cycle_across_two_parts_is_refused() {
     let base = tempfile::tempdir().unwrap();
     let replacement = tempfile::tempdir().unwrap();
-    let recipe = r#"{"version":1,"inputs":{},"outputs":{},"connections":[],"steps":[
-        {"id":"lamp","concept":"action","uses":"atoll.light","inputs":{},"outputs":{}}
+    let recipe = r#"{"version":1,"inputs":{"message":"atoll.text"},"outputs":{},"connections":[{"id":"wire","from":"input.message","to":"lamp.message"}],"steps":[
+        {"id":"lamp","uses":"atoll.notify"}
     ]}"#;
     let export = "[[provide]]\nkind='recipe'\nid='demo.lights'\nfile='recipe.json'\n";
-    fs::write(base.path().join("part.toml"), header("demo.base") + export).unwrap();
+    fs::write(
+        base.path().join("part.toml"),
+        header("demo.base") + "rights=['messages.send']\n" + export,
+    )
+    .unwrap();
     fs::write(base.path().join("recipe.json"), recipe).unwrap();
     let text = header("demo.change")
         + &export.replace("demo.lights", "demo.cycle")
@@ -666,11 +677,10 @@ with = "demo.cycle"
     fs::write(replacement.path().join("part.toml"), text).unwrap();
     fs::write(
         replacement.path().join("recipe.json"),
-        recipe.replace("atoll.light", "demo.lights"),
+        recipe.replace("atoll.notify", "demo.lights"),
     )
     .unwrap();
     let errors =
-        atoll_part::check_with(replacement.path(), &[check(base.path()).unwrap()], |_| None)
-            .unwrap_err();
+        atoll_part::check_with(replacement.path(), &[check(base.path()).unwrap()]).unwrap_err();
     assert!(errors.iter().any(|e| e.message.contains("cycle")));
 }

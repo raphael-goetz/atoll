@@ -1,3 +1,4 @@
+mod bindings;
 mod events;
 mod records;
 mod references;
@@ -240,6 +241,7 @@ pub(crate) fn documents(
         host,
     };
     records::check(&scope, errors);
+    bindings::check(&scope, dependencies, files, errors);
     cycles(part, &local, dependencies, errors);
     local
 }

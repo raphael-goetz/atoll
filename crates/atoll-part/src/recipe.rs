@@ -201,7 +201,10 @@ impl Recipe {
             let Some(signature) = lookup(&step.uses) else {
                 issue(
                     &step.uses,
-                    "Choose a declared function, fact, recipe or host step",
+                    &format!(
+                        "Choose a declared function, fact, recipe or host step for {}",
+                        step.uses
+                    ),
                 );
                 continue;
             };

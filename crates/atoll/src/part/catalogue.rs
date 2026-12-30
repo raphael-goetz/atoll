@@ -171,6 +171,7 @@ fn service_types(
             None,
             json!({"type":"string"}),
         ),
+        ("atoll.list", HostKind::Value, None, json!({"type":"array"})),
         (
             "atoll.number",
             HostKind::Value,
