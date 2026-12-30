@@ -36,6 +36,16 @@ needs a test name and a path so another contributor can repeat it.
 | See the edition, address and counts in Studio | — | — |
 | Update and restart servers without losing players | — | — |
 
+## Mixed play checks
+
+These tests compare the packets and game results seen by two players.
+They cannot confirm how a device draws a frame or plays audio.
+
+- **Move items and use them with a click** —
+  [`moved_items_keep_their_identity_and_both_clients_use_the_same_item`](../../crates/atoll-testkit/tests/all/proxy/bedrock/resources.rs)
+  splits a stack, selects the moved token and checks the same use, interaction
+  and hit events for both players. A stale hand cannot trigger a use.
+
 ## Connection plan
 
 The optional listener belongs to the proxy. The usual Bedrock port is 19132
