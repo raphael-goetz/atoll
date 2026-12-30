@@ -84,8 +84,8 @@ fn imported_house_walks() {
         },
     )
     .unwrap();
-    maps.prepare_game_arena(&blocks.snapshot, BlobId::digest(b"test"))
-        .unwrap();
+    let runtime = store.blobs().put(b"runtime").unwrap();
+    maps.prepare_game_arena(&blocks.snapshot, runtime).unwrap();
     let read = |at| blocks.get(&at);
     let mut grid = Grid::new(read).within(map.dimensions["minecraft:overworld"].bounds);
     let start = tile(map.spawns["haunted_1"].position.xyz);
