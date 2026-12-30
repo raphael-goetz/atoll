@@ -96,7 +96,9 @@ impl Grant {
         self
     }
 
-    fn reachable(&self, manifest: &ReleaseManifest) -> HashSet<ContentId> {
+    /// IDs reached from this grant's whole-graph rules, before projection.
+    /// Use for compatibility comparisons of already authorized manifests.
+    pub fn graph_entries(&self, manifest: &ReleaseManifest) -> HashSet<ContentId> {
         if self.graphs.is_empty() {
             return HashSet::new();
         }
@@ -247,7 +249,7 @@ impl Grant {
             snapshot.compatibility.allocation = None;
         }
         let mut partial = Vec::new();
-        let graph = self.reachable(manifest);
+        let graph = self.graph_entries(manifest);
         for row in manifest.content.values() {
             let mut matching = self.matching(row, hello).peekable();
             let whole = graph.contains(&row.id);

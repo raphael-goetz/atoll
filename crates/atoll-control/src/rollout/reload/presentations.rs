@@ -70,12 +70,12 @@ mod tests {
         }
         let next = publish(&edits);
         assert!(
-            super::super::incompatible(&cms, &old, &next)
+            super::super::incompatible(&cms, &old, &next, &Default::default())
                 .unwrap()
                 .is_none()
         );
         assert!(
-            super::super::incompatible(&cms, &next, &old)
+            super::super::incompatible(&cms, &next, &old, &Default::default())
                 .unwrap()
                 .is_none()
         );

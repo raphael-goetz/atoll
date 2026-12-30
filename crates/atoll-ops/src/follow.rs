@@ -9,14 +9,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use atoll_control::{self as domain, Boundary, ProvisionContent};
+use atoll_control::{self as domain, Boundary, ContentRequests as Requests, ProvisionContent};
 use atoll_kraken::{
-    Kraken, ReleaseManifest,
-    builtin::{BindingCatalog, in_pack},
-    client::Compiler,
-    distribution::{ConsumerKind, Grant, Snapshot},
-    library_file,
+    Kraken, ReleaseManifest, builtin::in_pack, distribution::Snapshot, library_file,
 };
+#[cfg(test)]
+use atoll_kraken::{builtin::BindingCatalog, client::Compiler};
 use atoll_pack::{
     compiler::Target,
     host::{HostError, PackHost},
@@ -73,75 +71,6 @@ pub struct ContentBundle {
     pub items: Option<ItemBuild>,
 }
 
-// The template owner selects additional families, never the node request.
-// Keep the rest of the configuration and parser details out of diagnostics.
-#[derive(Default, serde::Deserialize)]
-#[serde(default)]
-struct Requests {
-    types: BTreeSet<String>,
-    required_entry: Option<ContentId>,
-    schema: Option<String>,
-}
-
-impl Requests {
-    fn load(store: &Store, configuration: BlobId) -> Result<Self, ApiError> {
-        #[derive(serde::Deserialize)]
-        struct Template {
-            #[serde(default)]
-            content: Requests,
-        }
-        let bytes = store
-            .blobs()
-            .clone()
-            .with_max_bytes(1024 * 1024)
-            .get(configuration)
-            .map_err(atoll_store::Error::from)?;
-        let invalid = || {
-            ApiError::new(
-                ErrorCode::InvalidInput,
-                "Check the content settings in the server template",
-            )
-        };
-        let text = std::str::from_utf8(&bytes).map_err(|_| invalid())?;
-        let mut request = toml::from_str::<Template>(text)
-            .map_err(|_| invalid())?
-            .content;
-        if request.required_entry.is_some() != request.schema.is_some() {
-            return Err(invalid());
-        }
-        request.types.extend(request.schema.iter().cloned());
-        Ok(request)
-    }
-}
-
-fn grant(
-    compiler: &Compiler,
-    consumer: &str,
-    release: &ReleaseManifest,
-    request: &Requests,
-) -> Grant {
-    let mut grant = Grant::new(consumer, ConsumerKind::Server, &release.environment);
-    for schema in compiler
-        .schemas()
-        .chain(request.types.iter().map(String::as_str))
-    {
-        grant = grant.allow_graph(schema);
-    }
-    // The files of the asset library reach servers and players in the pack.
-    for name in release.artifacts.keys() {
-        if library_file(name).is_none() {
-            grant = grant.allow_artifact(name);
-        }
-    }
-    if release.compatibility.allocation.is_some() {
-        grant = grant.allow_allocation();
-    }
-    for capability in &release.compatibility.required_capabilities {
-        grant = grant.capability(capability);
-    }
-    grant
-}
-
 /// Project the release for one server consumer and compile it like the
 /// server will. An entry that the server reads but whose references it
 /// cannot is an error that names the entry: the projection would otherwise
@@ -152,20 +81,14 @@ fn project(
     release: &ReleaseManifest,
     request: &Requests,
 ) -> Result<(BTreeSet<String>, Snapshot), ApiError> {
-    let mut compiler = Compiler::server(&BindingCatalog::default())?;
-    for schema in &request.types {
-        compiler.require_type(schema)?;
-    }
-    if let Some((id, schema)) = request.required_entry.zip(request.schema.as_deref()) {
-        compiler.require_entry(id, schema)?;
-    }
-    let grant = grant(&compiler, consumer, release, request);
+    let compiler = request.compiler()?;
+    let grant = request.grant(&compiler, consumer, release);
     let hello = grant.hello();
     let snapshot = grant.pinned(cms, &hello, release.release)?;
     // Reject an incomplete graph before the controller advances the group.
     if let Some(row) = release.content.values().find(|row| {
         !snapshot.entries.contains_key(&row.id)
-            && (request.types.contains(&row.schema) || compiler.schemas().any(|s| s == row.schema))
+            && (request.includes(&row.schema) || compiler.schemas().any(|s| s == row.schema))
     }) {
         let mut error = ApiError::new(
             ErrorCode::InvalidInput,
@@ -697,7 +620,9 @@ mod tests {
         }
         // Stage and restore it as the node and the server do.
         let compiler = Compiler::server(&catalog).unwrap();
-        let hello = grant(&compiler, "server", &release, &Requests::default()).hello();
+        let hello = Requests::default()
+            .grant(&compiler, "server", &release)
+            .hello();
         let compiler = Arc::new(compiler);
         let open = || {
             let cache = Cache::open(dir.path().join("server")).unwrap();

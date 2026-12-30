@@ -8,7 +8,7 @@ use atoll_kraken::{
     DraftEdit, Schema,
     builtin::{GAME, MAP, MapImport, REWARD},
     client::{Boundary as Gate, Cache, Client},
-    distribution::{ClientMessage, EntryRule, Phase, ServerMessage},
+    distribution::{ClientMessage, ConsumerKind, EntryRule, Grant, Phase, ServerMessage},
     history::Attribution,
     parts::PartTypes,
 };
@@ -134,7 +134,7 @@ async fn reordered_steps_reach_two_servers_a_match_and_only_the_authorized_servi
         assert!(!snapshot.entries.contains_key(&unused_place.id));
         let mut compiler = Compiler::server(&catalog)?;
         compiler.require_type("trail.quest")?;
-        let hello = grant(&compiler, consumer, &initial, &requests).hello();
+        let hello = requests.grant(&compiler, consumer, &initial).hello();
         let mut client = Client::open(
             Cache::open(dir.path().join(consumer))?,
             hello,
@@ -253,7 +253,7 @@ async fn reordered_steps_reach_two_servers_a_match_and_only_the_authorized_servi
                 .message
                 .contains("trail.quest")
         );
-        let grant = grant(&Compiler::server(&catalog)?, consumer, &missing, &requests);
+        let grant = requests.grant(&Compiler::server(&catalog)?, consumer, &missing);
         let snapshot = grant.pinned(&cms, &grant.hello(), missing.release)?;
         let replies = client.receive(ServerMessage::Snapshot(snapshot)).await?;
         assert!(replies.iter().any(|msg| matches!(msg,ClientMessage::Ack(ack) if matches!(&ack.phase,Phase::Rejected(e) if e.message.contains("trail.quest")))));
