@@ -188,6 +188,9 @@ pub(super) fn Explorer(
             PageHead { title: "Content" }
             if let Some(at)=stale { RefreshNotice {last_success:at,on_retry:refresh} }
             div { class: "k-stack",
+                if let Some(label) = data.review_label() {
+                    Link { to: View::Review { draft: String::new() }.route(Some(cms.network),cms.env), "{label}" }
+                }
                 p { "Add types to start making items, blocks, sounds and more." }
                 div { class: "ui-row",
                     options::Install { on_done: move |message| {
@@ -226,7 +229,7 @@ pub(super) fn Explorer(
 
 pub(super) fn publish_label(count: usize) -> String {
     match count {
-        0 => "Publish".into(),
+        0 => "Review drafts".into(),
         1 => "Publish 1 change".into(),
         n => format!("Publish {n} changes"),
     }
@@ -490,9 +493,9 @@ fn Library(
     }
     .route(Some(cms.network), cms.env);
     let mut shortcuts = Vec::new();
-    if data.pending > 0 {
+    if let Some(label) = data.review_label() {
         shortcuts.push(crate::actions::Action::link(
-            publish_label(data.pending),
+            label,
             "publish content",
             Glyph::Box,
             &publish,
@@ -515,9 +518,9 @@ fn Library(
         }
     };
     let actions = rsx! {
-        if data.pending>0 && !creating() && !importing() {
+        if data.has_open_drafts && !creating() && !importing() {
             Button { label:publish_label(data.pending),variant:ButtonVariant::Game,href:publish.to_string(),shell_link:true }
-        } else if data.pending==0 {
+        } else if !data.has_open_drafts {
             {new(ButtonVariant::Game)}
         }
         Tools {on_refresh, on_import: move |_| importing.set(true)}
@@ -545,7 +548,7 @@ fn Library(
                     if games.len()>2 {
                         Select { id:"kr-game",label:"Game",value:f.game,options:games,on_select:select_game }
                     }
-                    if data.pending>0 { {new(ButtonVariant::Neutral)} }
+                    if data.has_open_drafts { {new(ButtonVariant::Neutral)} }
                     Button { id:"kr-filter",label:if has_filters { "Filter (on)" } else { "Filter" },
                         variant:ButtonVariant::Quiet,expanded:filtering(),on_press:move |_|filtering.toggle() }
                     if filtering() {

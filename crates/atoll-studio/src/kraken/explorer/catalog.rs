@@ -254,6 +254,7 @@ pub(super) struct Catalog {
     pub drafts: Vec<Choice>,
     pub generation: u64,
     pub pending: usize,
+    pub has_open_drafts: bool,
     pub(super) used_by: BTreeMap<String, String>,
     pub(super) games: BTreeMap<String, String>,
     /// Games that exist. Content can outlive the game it was made for.
@@ -453,6 +454,7 @@ impl Catalog {
                 }
                 _ => continue,
             };
+            catalog.has_open_drafts = true;
             if proposal.agent.is_none()
                 && proposal.source_release.is_none()
                 && proposal.status == "editing"
@@ -654,6 +656,12 @@ impl Catalog {
             };
             self.used_by.insert(row.selection(), place);
         }
+    }
+
+    // The list counts entry pins. A draft can also carry only pack files,
+    // which the host checks when opening its review.
+    pub(super) fn review_label(&self) -> Option<String> {
+        (self.has_open_drafts || self.pending > 0).then(|| super::publish_label(self.pending))
     }
 
     pub(super) fn kinds(&self) -> Vec<Kind> {

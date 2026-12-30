@@ -214,7 +214,7 @@ pub(crate) fn Save(
                                     && let Some(publication) = receipt.output["publication"].as_str()
                                 {
                                     let follow = receipt.output["draft_id"].as_str()
-                                        .map(|id| crate::kraken::import_review(session.network, id))
+                                        .map(|id| crate::Route::content_review(session.network, "dev", id))
                                         .unwrap_or(destination);
                                     feedback.saved(format!("{summary} {publication}"), follow);
                                 } else {

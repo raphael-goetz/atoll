@@ -436,3 +436,14 @@ fn restored_entries_are_visible_even_when_their_provider_is_missing() {
         2
     );
 }
+
+#[test]
+fn a_file_only_draft_stays_reachable_without_any_entry_or_type() {
+    let mut data = Catalog::default();
+    assert!(data.review_label().is_none());
+    data.has_open_drafts = true;
+    assert!(data.kinds().is_empty());
+    assert_eq!(data.review_label().as_deref(), Some("Review drafts"));
+    data.pending = 2;
+    assert_eq!(data.review_label().as_deref(), Some("Publish 2 changes"));
+}
