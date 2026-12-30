@@ -462,6 +462,83 @@ async fn a_supplied_lock_is_binding_even_in_a_group_and_an_off_part_stays_off()
 }
 
 #[tokio::test]
+async fn a_provider_update_cannot_grant_or_revive_rights_for_a_consumer()
+-> Result<(), Box<dyn std::error::Error>> {
+    use atoll_ops::auth::PartAuthority;
+    use std::{collections::BTreeSet, sync::Arc};
+
+    struct Revoked;
+    impl PartAuthority for Revoked {
+        fn grants(&self, _: &WriteTx, _: &str, _: NetworkId) -> Result<BTreeSet<String>, ApiError> {
+            Ok(BTreeSet::new())
+        }
+    }
+
+    let n = Network::new();
+    let mut base = words("base", "");
+    let client = words(
+        "client",
+        r#"
+require = [{id="test.base",version="^1"}]
+rights = ["content.read"]
+"#,
+    );
+    n.change("part.install", n.upload(&base)).await?;
+    n.change("part.install", n.upload(&client)).await?;
+    version(&mut base, "1.1.0");
+    let op = "part.update";
+    let input = json!({"id":"test.base","upload":n.upload(&base)["upload"]});
+    let plan = n.plan(op, &input).await;
+    assert_eq!(plan.impact.changes["rights"], json!(["content.read"]));
+    assert!(
+        plan.impact.changes["coordinated"]
+            .to_string()
+            .contains("content.read")
+    );
+    let (ctx, call) = n.approve(&plan, input.clone());
+    let revoked = ctx
+        .clone()
+        .with_service(Arc::new(Revoked) as Arc<dyn PartAuthority>);
+    assert_eq!(
+        n.registry
+            .dispatch(&revoked, op, call.clone())
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Forbidden
+    );
+    assert_eq!(n.generation(), 2);
+
+    let mut forbidden = words(
+        "client",
+        r#"
+require = [{id="test.base",version="^1"}]
+rights = ["auth.admin"]
+"#,
+    );
+    version(&mut forbidden, "1.1.0");
+    let mut expanded = input;
+    expanded["together"] = json!([n.upload(&forbidden)["upload"]]);
+    let denied = n.plan(op, &expanded).await;
+    assert_eq!(denied.impact.changes["denied"], json!(["auth.admin"]));
+    assert_eq!(
+        n.change(op, expanded).await.unwrap_err().code,
+        ErrorCode::Forbidden
+    );
+    assert_eq!(n.generation(), 2);
+    n.registry.dispatch(&ctx, op, call).await?;
+    let new = active(&n.store, n.network)?;
+    assert_eq!(new.generation(), 3);
+    let consumer = new.part("test.client").unwrap();
+    assert_eq!(
+        consumer.lock.dependencies["test.base"].version.to_string(),
+        "1.1.0"
+    );
+    assert_eq!(consumer.grants, BTreeSet::from(["content.read".to_owned()]));
+    Ok(())
+}
+
+#[tokio::test]
 async fn missing_dependencies_and_dependents_are_named_even_when_off() {
     let n = Network::new();
     let consumer = words("consumer", r#"require = [{id="test.base",version="^1"}]"#);
