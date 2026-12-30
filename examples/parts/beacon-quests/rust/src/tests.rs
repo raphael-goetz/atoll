@@ -1,5 +1,5 @@
 use super::*;
-use atoll_game_sdk::service::{Caller, CallerKind, Definition, Evidence};
+use atoll_game_sdk::service::{Caller, Definition, Evidence};
 
 fn fixture() -> Value {
     read(include_str!("../../tests/lighthouse.json")).unwrap()
@@ -128,6 +128,16 @@ fn an_interaction_only_affects_the_named_entry() {
     assert_eq!(Quests::handle(input.clone()).unwrap().changes.len(), 1);
     input.trigger.body = json!({"action":"accept","entry":"other"}).to_string();
     assert!(Quests::handle(input).unwrap().changes.is_empty());
+}
+
+#[test]
+fn another_caller_or_record_cannot_claim_this_reward() {
+    let mut input = at_beacon();
+    input.caller.id = "another-player".into();
+    assert!(Quests::handle(input).unwrap().effects.is_empty());
+    let mut input = at_beacon();
+    input.state[0].key = json!({"quest":"beacon","player":"another-player"}).to_string();
+    assert!(Quests::handle(input).is_err());
 }
 
 #[test]

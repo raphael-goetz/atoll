@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use atoll_game_sdk::service::{
-    Change, Delivery, Effect, Event, Guest, Payment, Proposal, Publication, Snapshot,
+    CallerKind, Change, Delivery, Effect, Event, Guest, Payment, Proposal, Publication, Snapshot,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -112,7 +112,7 @@ fn participation(input: &Delivery) -> Result<Proposal, String> {
 impl Guest for Quests {
     fn handle(input: Delivery) -> Result<Proposal, String> {
         for s in &input.state {
-            if s.kind != "trail.progress" || s.schema != 1 {
+            if s.read != "progress" || s.kind != "trail.progress" || s.schema != 1 {
                 return Err("Supply quest progress version 1".into());
             }
         }
@@ -129,7 +129,12 @@ impl Guest for Quests {
             .ok_or("Supply the enrolment handle")?;
         let entry = state.entry.as_deref().ok_or("Select the enrolled quest")?;
         let event = &input.trigger;
-        if event.version != 1 || event.subject.is_empty() {
+        let key: Value = read(&state.key)?;
+        if event.version != 1
+            || event.subject.is_empty()
+            || key["player"] != event.subject
+            || key["quest"] != entry
+        {
             return Err("Supply progress for this player and quest".into());
         }
 
@@ -159,6 +164,8 @@ impl Guest for Quests {
 
         let body: Value = read(&event.body)?;
         let interaction = event.kind == "atoll.interaction.accepted"
+            && matches!(input.caller.kind, CallerKind::Player)
+            && input.caller.id == event.subject
             && body["entry"] == entry
             && body["action"] == input.function;
         let progress = state.value.as_deref().map(read::<Progress>).transpose()?;
