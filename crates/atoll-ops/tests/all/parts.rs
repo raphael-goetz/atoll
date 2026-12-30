@@ -64,6 +64,21 @@ impl Network {
         json!({"upload":receipt.upload.unwrap()})
     }
 
+    async fn refused_plan(&self, name: &str, input: Value) -> ApiError {
+        self.registry
+            .dispatch(
+                &self.ctx.fresh(),
+                name,
+                Call {
+                    mode: Mode::Plan,
+                    input,
+                    plan_id: None,
+                },
+            )
+            .await
+            .unwrap_err()
+    }
+
     async fn plan(&self, name: &str, input: &Value) -> Plan {
         let call = Call {
             mode: Mode::Plan,
@@ -397,6 +412,72 @@ fn rules() -> Files {
             br#"{"version":1,"json_schema":{"type":"object"}}"#.to_vec(),
         ),
     ])
+}
+
+#[tokio::test]
+async fn upgrading_requires_a_direct_migration_for_saved_published_and_provisional_versions()
+-> Result<(), Box<dyn std::error::Error>> {
+    use atoll_kraken::{DraftEdit, Kraken};
+    use atoll_types::AccountId;
+    let n = Network::new();
+    let mut files = rules();
+    n.change("part.install", n.upload(&files)).await?;
+    version(&mut files, "2.0.0");
+    files.insert(
+        "rule.json".into(),
+        br#"{"version":2,"json_schema":{"type":"object"}}"#.to_vec(),
+    );
+    let update = |files: &Files| json!({"id":"demo.rules","upload":n.upload(files)["upload"]});
+    let input = update(&files);
+    let stale = n.plan("part.update", &input).await;
+    let cms = Kraken::new(n.store.clone(), n.network);
+    let live = cms.create("hub:live".parse()?, "demo.rule", 1, json!({}))?;
+    let author = AccountId::generate();
+    let draft = cms.create_draft("dev", "Rules", author)?;
+    let draft = cms.save_draft(draft.id, 0, &[DraftEdit::Pin(live.reference())])?;
+    let candidate = cms.submit_draft(draft.id, draft.edit_version)?;
+    cms.publish(draft.id, candidate.digest, author)?;
+    cms.delete(live.id, 1)?;
+    cms.create("hub:saved".parse()?, "demo.rule", 1, json!({}))?;
+    let draft = n
+        .change(
+            "kraken.draft.create",
+            json!({"environment":"dev","name":"Rules"}),
+        )
+        .await?;
+    let open = n
+        .change(
+            "kraken.draft.add",
+            json!({"draft_id":draft["draft_id"],"expected":0,
+        "key":"hub:open","schema":"demo.rule","version":1,"payload":{}}),
+        )
+        .await?;
+    let (ctx, call) = n.approve(&stale, input.clone());
+    assert!(
+        n.registry
+            .dispatch(&ctx, "part.update", call)
+            .await
+            .is_err()
+    );
+    let error = n.refused_plan("part.update", input).await;
+    for name in ["hub:live", "hub:saved", "hub:open", "migration"] {
+        assert!(error.message.contains(name), "{error}");
+    }
+    assert_eq!(n.generation(), 1);
+    files.insert(
+        "rule.json".into(),
+        br#"{"version":2,"migrations":{"1":"demo.expand"},"json_schema":{"type":"object"}}"#
+            .to_vec(),
+    );
+    n.change("part.update", update(&files)).await?;
+    n.change(
+        "kraken.draft.patch",
+        json!({"draft_id":draft["draft_id"],"expected":1,
+        "id":open["entry_id"],
+        "version":2,"edits":[]}),
+    )
+    .await?;
+    Ok(())
 }
 
 #[tokio::test]

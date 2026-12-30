@@ -143,6 +143,71 @@ impl PartTypes {
         Ok(types)
     }
 
+    /// Check every version the network still uses, including provisional
+    /// entries and frozen reviews. A named migration is a single direct step,
+    /// just like an explicit draft patch. Never infer one from a similar shape.
+    pub fn check_upgrades(
+        &self,
+        tx: &impl ReadTransaction,
+        network: NetworkId,
+        visible: bool,
+    ) -> Result<()> {
+        let before = versions(tx, network)?;
+        let updating = self
+            .schemas
+            .iter()
+            .filter(|s| before.get(&s.id).is_some_and(|v| *v != Some(s.version)))
+            .map(|s| (s.id.as_str(), s))
+            .collect::<BTreeMap<_, _>>();
+        if updating.is_empty() {
+            return Ok(());
+        }
+        let mut missing = std::collections::BTreeSet::new();
+        let mut inspect = |row: &RevisionMetadata| {
+            if let Some(schema) = updating.get(row.schema.as_str())
+                && !row.tombstone
+                && row.schema_version != schema.version
+                && !schema.migrations.contains_key(&row.schema_version)
+            {
+                let key = if visible {
+                    row.key.as_str()
+                } else {
+                    "An entry outside your view"
+                };
+                missing.insert(format!(
+                    "{key} needs a migration of {} from version {} to {}",
+                    schema.id, row.schema_version, schema.version
+                ));
+            }
+        };
+        for family in updating.keys() {
+            let filter = crate::ListFilter::Schema((*family).to_owned());
+            let mut cursor = None;
+            loop {
+                let page = crate::storage::list(tx, network, &filter, 100, cursor.as_ref())?;
+                page.items.iter().for_each(&mut inspect);
+                cursor = page.next_cursor;
+                if cursor.is_none() {
+                    break;
+                }
+            }
+        }
+        for env in crate::release::environments(tx, network)?.values() {
+            if let Some(active) = env.active {
+                let release = crate::release::release(tx, network, active)?;
+                release.content.values().for_each(&mut inspect);
+            }
+        }
+        visit_open_entries(tx, network, |_, row| inspect(row))?;
+        if !missing.is_empty() {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                missing.into_iter().collect::<Vec<_>>().join(". "),
+            ));
+        }
+        Ok(())
+    }
+
     /// Install this complete set under the installer's generation check and
     /// attribution. Abort the transaction on error. Keep historic schemas so
     /// an existing match or enrolment can still read its own release.
@@ -153,6 +218,7 @@ impl PartTypes {
         who: history::Attribution,
     ) -> Result<()> {
         let network = cms.network;
+        self.check_upgrades(tx, network, true)?;
         let before = versions(tx, network)?;
         let mut after = self.versions.clone();
         for id in before.keys() {

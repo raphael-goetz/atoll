@@ -221,6 +221,7 @@ struct Proposal {
     pins: BTreeMap<String, BlobId>,
     _hold: Option<BlobHold>,
     content: Option<PartContent>,
+    disabled_update: Option<atoll_kraken::parts::PartTypes>,
     changes: Changes,
     grant: bool,
     removed_types: Vec<String>,
@@ -468,6 +469,21 @@ impl Proposal {
                 }
             }
         }
+        // Updating a disabled folder must not bypass migration checks just
+        // because the resolver omits it from the enabled set.
+        let disabled_update = if upload.is_some() && !display.enabled && changes.blocked.is_empty()
+        {
+            let incoming = providers
+                .as_ref()
+                .and_then(|parts| parts.iter().find(|p| p.lock.id == id))
+                .ok_or_else(damaged)?;
+            Some(atoll_kraken::parts::PartTypes::prepare([(
+                &incoming.manifest,
+                &incoming.documents,
+            )])?)
+        } else {
+            None
+        };
         let content = if changes.blocked.is_empty() {
             // A plan reads the checked upload directly. The applying call has
             // already pinned these bytes in the blob store.
@@ -497,6 +513,7 @@ impl Proposal {
             pins,
             _hold: hold,
             content,
+            disabled_update,
             changes,
             grant,
             removed_types,
@@ -536,6 +553,14 @@ impl Proposal {
         }
         for family in &self.removed_types {
             changes.dependents(tx, &cms, family, self.can_read, turning_off)?;
+        }
+        if let Some(content) = &self.content {
+            content
+                .types
+                .check_upgrades(tx, self.network, self.can_read)?;
+        }
+        if let Some(types) = &self.disabled_update {
+            types.check_upgrades(tx, self.network, self.can_read)?;
         }
         let mut text_review = None;
         if let Some(content) = &self.content

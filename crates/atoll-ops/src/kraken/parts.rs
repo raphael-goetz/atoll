@@ -9,7 +9,7 @@ use atoll_types::{ApiError, NetworkId};
 
 /// Short-lived inputs for a single authorized change of the active set.
 pub struct PartContent {
-    types: PartTypes,
+    pub(crate) types: PartTypes,
     pub(crate) texts: PartTexts,
     assets: Option<PartAssets>,
 }

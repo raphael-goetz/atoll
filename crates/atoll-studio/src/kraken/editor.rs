@@ -112,6 +112,7 @@ struct Record {
     staged: bool,
     changes: usize,
     read_only: Option<String>,
+    migration: Option<String>,
     /// What the host flagged when planning the last successful draft write.
     warnings: Vec<String>,
 }
@@ -127,6 +128,9 @@ impl Record {
             ("draft.add", input)
         } else {
             input["id"] = json!(self.id);
+            if self.migration.is_some() {
+                input["version"] = schema["version"].clone();
+            }
             input["edits"] = json!([{"path":"","value":payload}]);
             ("draft.patch", input)
         }
@@ -192,6 +196,8 @@ async fn load(
     };
     // History never mounts field controls. Restoring needs only the type
     // identity to return to the editor, not every possible reference target.
+    let mut migration = None;
+    let mut locked = None;
     let schema = if history {
         json!({"id":entry["schema"], "version":entry["schema_version"]})
     } else {
@@ -200,7 +206,37 @@ async fn load(
         } else {
             json!({"schema":entry["schema"], "version":entry["schema_version"]})
         };
-        cms.read("schema.get", query).await?
+        let mut selected = cms.read("schema.get", query).await?;
+        if !id.is_empty() && !text(&entry["schema"]).starts_with("atoll.") {
+            let family = text(&entry["schema"]);
+            let old = entry["schema_version"].as_u64().unwrap_or_default() as u32;
+            let versions = super::explorer::versions(cms).await?;
+            match versions.get(&family) {
+                Some(active) if active.contains(&old) => {}
+                Some(active) if active.last().is_some_and(|v| *v > old) => {
+                    let next = cms
+                        .read(
+                            "schema.get",
+                            json!({"schema":family,"version":active.last()}),
+                        )
+                        .await?;
+                    if let Some(name) = next["migrations"][old.to_string()].as_str() {
+                        migration = Some(name.to_owned());
+                        selected = next;
+                    } else {
+                        locked = Some(format!(
+                            "Ask the part author for a migration from version {old}."
+                        ));
+                    }
+                }
+                _ => {
+                    locked = Some(format!(
+                        "Turn on the part that provides {family} to edit this entry."
+                    ))
+                }
+            }
+        }
+        selected
     };
     let mut families = schema["references"]
         .as_object()
@@ -252,7 +288,9 @@ async fn load(
     } else {
         entry["revision"].as_u64()
     };
-    let read_only = if !details["agent"].is_null() {
+    let read_only = if locked.is_some() {
+        locked
+    } else if !details["agent"].is_null() {
         Some("Open Publish to copy this proposal and its references before editing.".into())
     } else if details["status"] == "discarded"
         || details["status"].is_object()
@@ -280,6 +318,7 @@ async fn load(
             staged,
             changes: changes.len(),
             read_only,
+            migration,
             warnings: Vec::new(),
         },
         definition: Rc::new(Definition {
@@ -714,6 +753,7 @@ impl Editing {
             )
         })?;
         record.base = restore.map_or(payload, |(_, payload)| payload);
+        record.migration = None;
         record.candidate = None;
         record.changes += usize::from(!record.staged);
         record.staged = true;
@@ -1294,7 +1334,8 @@ fn Editor(doc: Document, history: bool) -> Element {
         errors
     };
     let available = writable && !working && cms.connected() && comparison.read().is_none();
-    let ready = available && key_issue.is_none() && errors.is_empty() && dirty;
+    let migrating = saved.migration.is_some();
+    let ready = available && key_issue.is_none() && errors.is_empty() && (dirty || migrating);
     let last_error = failure()
         .filter(|(version, _)| *version == tick)
         .map(|(_, e)| e);
@@ -1343,6 +1384,7 @@ fn Editor(doc: Document, history: bool) -> Element {
     // The first valid change opens its own draft. A reviewed candidate or a
     // merge needs a deliberate save. Never loop automatically on a failed write.
     let auto = ready
+        && !migrating
         && last_error.is_none()
         && saved.candidate.is_none()
         && !require_save()
@@ -1392,12 +1434,13 @@ fn Editor(doc: Document, history: bool) -> Element {
         }
     };
     let show_key = new && (edit_key() || key_issue.is_some());
-    let manual =
-        writable && dirty && (last_error.is_some() || require_save() || saved.candidate.is_some());
+    let manual = writable
+        && (migrating
+            || dirty && (last_error.is_some() || require_save() || saved.candidate.is_some()));
     let actions = rsx! {
         if !history && comparison.read().is_none() {
             if manual {
-                Button { id:"kr-save", label:if last_error.is_some() { "Save again" } else { "Save" },
+                Button { id:"kr-save", label:if migrating { "Save migration" } else if last_error.is_some() { "Save again" } else { "Save" },
                     variant:ButtonVariant::Game, disabled:!ready, on_press:move |_|save.call(None) }
             } else if saved.staged && saved.changes > 0 {
                 Button { id:"kr-publish", label:super::explorer::publish_label(saved.changes), variant:ButtonVariant::Game,
@@ -1471,7 +1514,10 @@ fn Editor(doc: Document, history: bool) -> Element {
                 } }
             }
         }
-        if saved.candidate.is_some() && writable && dirty {
+        if let Some(name) = &saved.migration {
+            p { role:"status", "Migration {name} to version {version}. Check the new fields and save the migration to your draft." }
+        }
+        if saved.candidate.is_some() && writable && (dirty || migrating) {
             p { class:"ui-field-help", "Saving opens this review again. Whoever approved it has to look once more." }
         }
         if !writable && !history && elsewhere.read().is_none() {
@@ -1637,6 +1683,7 @@ mod tests {
             staged: false,
             changes: 0,
             read_only: None,
+            migration: None,
             warnings: Vec::new(),
         };
         let payload = json!({"title":"Arrival","enabled":true, "cost":4});
@@ -1654,5 +1701,9 @@ mod tests {
             patch,
             json!({"draft_id":"test-draft","expected":5,"id":"test-entry","edits":[{"path":"","value":payload}]})
         );
+        record.migration = Some("game.upgrade".into());
+        let (_, migrated) = record.request(&schema, &payload);
+        assert_eq!(migrated["version"], 2);
+        assert_eq!(migrated["edits"][0]["value"], payload);
     }
 }
