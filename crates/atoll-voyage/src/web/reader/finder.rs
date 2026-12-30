@@ -5,7 +5,7 @@ use super::{
     reveal,
     search::{Hit, Index, Query, Section},
 };
-use crate::page::{Result, listen};
+use crate::page::{Result, listen, status};
 use js_sys::{Array, Promise, Reflect};
 use std::{
     cell::{Cell, RefCell},
@@ -309,16 +309,11 @@ pub(super) fn install(window: &Window, doc: &Document) -> Result<()> {
     input.set_attribute("aria-controls", &list.id())?;
     input.set_attribute("aria-autocomplete", "list")?;
     input.set_attribute("aria-keyshortcuts", "/")?;
-    let count = doc.create_element("span")?;
-    count.set_class_name("ui-sr-only");
-    count.set_attribute("role", "status")?;
-    count.set_attribute("aria-live", "polite")?;
-    doc.body().ok_or("body")?.append_child(&count)?;
     let finder = Rc::new(Finder {
         doc: doc.clone(),
         input: input.clone().dyn_into()?,
         list: list.clone(),
-        count,
+        count: status(doc)?,
         load: RefCell::new(Load::Idle),
         rendered: RefCell::new(None),
         selected: Cell::new(None),
@@ -356,6 +351,7 @@ pub(super) fn install(window: &Window, doc: &Document) -> Result<()> {
     let keyboard = finder.clone();
     let keys = Closure::<dyn FnMut(KeyboardEvent) -> Result<()>>::new(move |key| keyboard.key(key));
     doc.add_event_listener_with_callback("keydown", keys.into_js_value().unchecked_ref())?;
+    let field = input.clone();
     let outside = Closure::<dyn FnMut(Event) -> Result<()>>::new(move |e: Event| {
         if !finder.dismissed.get()
             && let Some(target) = e.target().and_then(|v| v.dyn_into::<Element>().ok())
@@ -369,6 +365,10 @@ pub(super) fn install(window: &Window, doc: &Document) -> Result<()> {
     .into_js_value();
     for event in ["pointerdown", "focusin"] {
         doc.add_event_listener_with_callback(event, outside.unchecked_ref())?;
+    }
+    // The field was there before this program. Take over what is typed.
+    if doc.active_element().is_some_and(|focus| focus == field) {
+        field.dispatch_event(&Event::new("focus")?)?;
     }
     Ok(())
 }
