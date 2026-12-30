@@ -54,8 +54,10 @@ impl Image {
         let pixels = match frame.color_type {
             png::ColorType::Rgba => pixels,
             png::ColorType::GrayscaleAlpha => pixels
-                .chunks_exact(2)
-                .flat_map(|p| [p[0], p[0], p[0], p[1]])
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .flat_map(|&[gray, alpha]| [gray, gray, gray, alpha])
                 .collect(),
             _ => return Err(bad_png("color")),
         };
