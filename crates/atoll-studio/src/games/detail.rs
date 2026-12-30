@@ -156,7 +156,7 @@ fn GamePage(
 ) -> Element {
     let session = use_context::<Session>();
     let actions = use_context::<Actions>();
-    let history = use_history(&game, actions.changed);
+    let (history, delay) = use_history(&game, actions.changed);
     let versions = history
         .read()
         .as_ref()
@@ -172,12 +172,19 @@ fn GamePage(
         .map_or_else(|| "overview".into(), |t| t.label.to_lowercase());
     let current = game_route(session.network, &game.key, &tab).to_string();
     let mut pressed = use_signal(|| Main::Nothing);
-    let known = counted && matches!(&*history.read(), Some(Ok(_)));
+    let listed = matches!(&*history.read(), Some(Ok(_)));
+    let known = counted && listed;
+    let fresh = version.is_some()
+        && listed
+        && !history.pending()
+        && delay().is_none()
+        && !(actions.stale)();
+    let checking = tab == "versions" && !fresh;
     rsx! {
         if let Some(version) = version {
             for generation in [version] {
                 Controls { key:"{generation}", game:game.clone(), template:template.clone(),
-                    tab:tab.clone(), counts, versions:versions.clone(), known, pressed }
+                    tab:tab.clone(), counts, versions:versions.clone(), known, pressed, checking }
             }
         } else {
             {
@@ -199,7 +206,7 @@ fn GamePage(
                         } },
                         actions:rsx! {
                             if template.is_some() && let Some((id,label)) = action {
-                                Button { id,label,variant:ButtonVariant::Game,on_press:move |_| pressed.set(next) }
+                                Button { id,label,variant:ButtonVariant::Game,disabled:checking,on_press:move |_| pressed.set(next) }
                             }
                         }
                     }
@@ -213,7 +220,7 @@ fn GamePage(
             }
         }
         if tab=="versions" {
-            Versions { game:game.clone(),history,ready_since:counts.ready_since }
+            Versions { game:game.clone(),history,ready_since:counts.ready_since, fresh }
         } else if tab=="overview" {
             Overview { game,focus_map,show_all,refresh }
         }
@@ -230,6 +237,7 @@ fn Controls(
     counts: Counts,
     versions: History,
     known: bool,
+    checking: bool,
     mut pressed: Signal<Main>,
 ) -> Element {
     let session = use_context::<Session>();
@@ -315,29 +323,32 @@ fn Controls(
     let next = main_button(&game, versions.in_review, dirty);
     // The head says how far the update is. Its button comes back afterwards.
     let main = if running { Main::Nothing } else { next };
-    use_effect(use_reactive((&known, &main), move |(known, main)| {
-        if !known || pressed() == Main::Nothing {
-            return;
-        }
-        let wanted = pressed();
-        pressed.set(Main::Nothing);
-        if main == wanted && !actions.busy() {
-            match main {
-                Main::Test => actions.start.call(Change::Test),
-                Main::Open => {
-                    if let Some(n) = room.selected() {
-                        dialog.open.call((Goal::Open, (n, room.maximum)));
-                    }
-                }
-                Main::Update => dialog
-                    .open
-                    .call((Goal::Update, (room.minimum, room.maximum))),
-                _ => {}
+    use_effect(use_reactive(
+        (&known, &main, &checking),
+        move |(known, main, checking)| {
+            if !known || checking || pressed() == Main::Nothing {
+                return;
             }
-        }
-    }));
+            let wanted = pressed();
+            pressed.set(Main::Nothing);
+            if main == wanted && !actions.busy() {
+                match main {
+                    Main::Test => actions.start.call(Change::Test),
+                    Main::Open => {
+                        if let Some(n) = room.selected() {
+                            dialog.open.call((Goal::Open, (n, room.maximum)));
+                        }
+                    }
+                    Main::Update => dialog
+                        .open
+                        .call((Goal::Update, (room.minimum, room.maximum))),
+                    _ => {}
+                }
+            }
+        },
+    ));
     let buttons = rsx! { GameActions { game:game.clone(), template:template.clone(),
-    history:versions.clone(), dirty, room, main, marks, dialog,
+    history:versions.clone(), dirty, room, main, marks, dialog, checking,
     outdated:dirty && edit.read().outdated(&game), on_look:look } };
     rsx! {
         PageHead { title:game.name.clone(),back:back(session.network),summary,actions:buttons }
@@ -494,6 +505,7 @@ impl Room {
 fn GameActions(
     game: Game,
     history: History,
+    checking: bool,
     template: Option<Template>,
     dirty: bool,
     /// Somebody else saved the game while its rules are being edited here.
@@ -508,7 +520,7 @@ fn GameActions(
     let actions = use_context::<Actions>();
     let nav = use_navigator();
     let shell = use_context::<atoll_ui::ShellNavigation>();
-    let disabled = actions.busy();
+    let disabled = checking || actions.busy();
     let editable = template.is_some();
     let can_test = editable && allowed(session, "game.test");
     let can_launch = allowed(session, "game.launch") && game.needs_opening() && !switching(&game);
@@ -543,7 +555,9 @@ fn GameActions(
         && allowed(session, "queue.settings.get")
         && allowed(session, "queue.settings.set")
     {
-        items.push(MenuItem::new("close", "Close for players").disabled(actions.occupied()));
+        items.push(
+            MenuItem::new("close", "Close for players").disabled(checking || actions.occupied()),
+        );
     }
     if template.is_some() && allowed(session, "game.scaffold") {
         // A name is saved with the rules, so unsaved ones come first.

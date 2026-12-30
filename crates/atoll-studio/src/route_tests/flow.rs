@@ -280,6 +280,31 @@ async fn refused_display_reads_drop_the_row_and_an_editor_always_starts_empty() 
 }
 
 #[tokio::test]
+async fn remembered_versions_wait_for_this_visits_game_and_history_before_deploying() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (client, host) = games::with_templates(&store).await;
+    let id = sample_network(&client, &store).await;
+    change(
+        &client.clone().with_scope(Scope::Network(id)),
+        "game.scaffold",
+        json!({"template":"capture","key":"hill","name":"Hill","values":{}}),
+    )
+    .await;
+    let versions = Route::game_tab(id, "hill", "versions");
+    let mut dom = mount(client, versions.clone());
+    let verified = |html: &str| ready(html, "game-deploy");
+    settle(&mut dom, "the current version", verified).await;
+    visit(&mut dom, &Route::groups(Some(id)));
+    dom.in_scope(workspace(&dom).0, || router().push(versions));
+    let first = frame(&mut dom);
+    assert!(first.contains("game-deploy") && first.contains("Checking…"));
+    assert!(!verified(&first));
+    settle(&mut dom, "the checked version", verified).await;
+    host.abort();
+}
+
+#[tokio::test]
 async fn a_smaller_catalog_rebuilds_the_game_and_cannot_reuse_its_server_details() {
     let tmp = tempfile::tempdir().unwrap();
     let store = Store::open(tmp.path()).unwrap();
