@@ -1,4 +1,6 @@
 //! Compare the actual packets delivered to two players in the same world.
+mod menus;
+
 use super::*;
 use atoll_types::{PlayerId, ReleaseId};
 use std::sync::Arc;

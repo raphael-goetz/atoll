@@ -61,6 +61,10 @@ pub(super) fn line(player: &pumpkin_core::entity::player::Player, text: &TextCom
     text.0.to_bedrock_legacy(locale)
 }
 
+pub(super) fn active(client: &BedrockClient) -> Option<&Registry> {
+    Some(&installed(client)?.registry)
+}
+
 pub(super) fn gate(client: &BedrockClient) -> Option<Arc<crate::PackGate>> {
     Some(installed(client)?.gate.clone())
 }
