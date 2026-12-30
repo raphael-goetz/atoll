@@ -374,7 +374,14 @@ async fn a_persistent_refusal_rebuilds_once_even_when_a_sibling_read_succeeds() 
     loaded(&mut dom, "harbor").await;
     let active = workspace(&dom).1;
     observe(active, sibling, Ok(()));
-    observe(active, denied, refused());
+    let current = active.query("group.get", json!({"network_id":id}));
+    let group = current
+        .run(async {
+            observe(active, denied, refused());
+            Ok("harbor")
+        })
+        .await;
+    assert_eq!(group.unwrap(), "harbor");
     assert!(frame(&mut dom).contains("harbor"));
     observe(active, denied, Ok(()));
     observe(active, denied, refused());

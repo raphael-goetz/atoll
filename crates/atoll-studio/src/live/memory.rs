@@ -132,9 +132,9 @@ impl Store {
                     data: Rc::new(data),
                 });
             }
-            Err(error) if matches!(error.code, ErrorCode::Unauthorized | ErrorCode::Forbidden) => {
-                self.forget(None)
-            }
+            Err(error) if error.code == ErrorCode::Unauthorized => self.forget(None),
+            // reject() invalidates older requests on the first denial.
+            Err(error) if error.code == ErrorCode::Forbidden => self.answers.clear(),
             Err(error) if error.code == ErrorCode::NotFound => self.forget(Some(key)),
             _ => {}
         }
@@ -186,8 +186,11 @@ impl Memory {
 
     fn reject(mut self, source: Source) {
         let mut store = self.0.write();
-        store.forget(None);
+        store.answers.clear();
         if !store.refused.contains(&source) {
+            // A repeated denial can arrive during the fresh reads of the
+            // rebuilt workspace. Those already run under the new access.
+            store.pending.clear();
             if store.refused.len() == LIMIT {
                 store.refused.remove(0);
             }
