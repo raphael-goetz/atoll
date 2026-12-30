@@ -2,6 +2,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs::File,
     io::{self, Read},
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
 
@@ -145,7 +146,8 @@ fn read_header(dir: &Path) -> Result<Manifest, Vec<Problem>> {
     let read = || -> io::Result<String> {
         let folder = open_folder(dir)?;
         let file = File::from(openat(&folder, "part.toml", FLAGS, Mode::empty())?);
-        if !file.metadata()?.is_file() {
+        let meta = file.metadata()?;
+        if !meta.is_file() || std::os::unix::fs::MetadataExt::nlink(&meta) != 1 {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let mut text = String::new();
@@ -452,6 +454,8 @@ impl Scan {
                 self.walk(&opened, &format!("{file}/"))?;
             } else if !meta.is_file() {
                 self.reject(file, "Use a regular file");
+            } else if meta.nlink() != 1 {
+                self.reject(file, "Use a file with no hard links");
             } else {
                 let folder_limit = "Keep the folder within 32 MiB";
                 let (max_size, reason) = match file.as_str() {

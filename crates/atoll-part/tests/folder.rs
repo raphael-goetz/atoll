@@ -9,6 +9,41 @@ use atoll_part::check;
 const HEADER: &str = "format = 1\nid = 'demo.folder'\nversion = '1.0.0'\nhost = '^1'\n";
 
 #[test]
+fn a_part_cannot_read_files_outside_its_directory_through_hard_links() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let root = base.join("part");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("part.toml"), HEADER).unwrap();
+    fs::write(base.join("outside"), "Do not include").unwrap();
+    fs::hard_link(base.join("outside"), root.join("notes.txt")).unwrap();
+    let problems = check(&root).unwrap_err();
+    assert!(
+        problems
+            .iter()
+            .any(|e| e.file == "notes.txt" && e.message.contains("hard link"))
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn reading_a_folder_with_a_pipe_needs_no_writer() {
+    use rustix::fs::{CWD, Mode, mkfifoat};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    fs::write(root.join("part.toml"), HEADER).unwrap();
+    // A blocking open would never reach the file-kind check.
+    mkfifoat(CWD, root.join("pipe"), Mode::RUSR | Mode::WUSR).unwrap();
+    let problems = check(&root).unwrap_err();
+    assert!(
+        problems
+            .iter()
+            .any(|e| e.file == "pipe" && e.message.contains("regular file"))
+    );
+}
+
+#[test]
 fn every_component_of_the_supplied_root_must_be_a_real_directory() {
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path().canonicalize().unwrap();
