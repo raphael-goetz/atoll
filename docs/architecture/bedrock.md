@@ -36,6 +36,17 @@ needs a test name and a path so another contributor can repeat it.
 | See the edition, address and counts in Studio | — | — |
 | Update and restart servers without losing players | — | — |
 
+## Mixed player checks for content
+
+These tests read packets and server events. A phone is still needed to check
+how the client draws them.
+
+- **Open and use menus** — [`open_and_use_a_chest_without_moving_icons_or_replaying_a_page`
+  and `open_and_use_a_list_and_dismiss_only_the_current_form`](../../crates/atoll-testkit/tests/all/bedrock/screens/menus.rs)
+  compare Java slot clicks with Bedrock chest and form choices. They check
+  refreshes, retired choices and closing. [`the_current_grant_controls_both_a_chest_and_a_form`](../../crates/atoll-server/src/menus/tests/permissions.rs)
+  changes permissions while clicks are queued.
+
 ## Connection plan
 
 The optional listener belongs to the proxy. The usual Bedrock port is 19132
