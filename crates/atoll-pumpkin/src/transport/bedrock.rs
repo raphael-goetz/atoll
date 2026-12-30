@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use atoll_types::PlayerId;
+use atoll_types::{PlayerId, Timestamp, players::SessionEpoch};
 use atoll_wire::bedrock::{
     link::{Header, Link, MARKER, TABLES},
     login::{PROTOCOL, xbox_id},
@@ -84,12 +84,28 @@ pub(super) struct Accepted {
     data: Arc<ClientData>,
 }
 
+// Only these claims cross the handshake awaits. The one-use confirmation
+// future remains exclusively owned by the managed connection.
+pub(super) struct Expected {
+    player: PlayerId,
+    epoch: SessionEpoch,
+    expires_at: Timestamp,
+    spectator: bool,
+}
+
+impl From<&ManagedArrival> for Expected {
+    fn from(seat: &ManagedArrival) -> Self {
+        Self {
+            player: seat.player,
+            epoch: seat.epoch,
+            expires_at: seat.expires_at,
+            spectator: seat.spectator,
+        }
+    }
+}
+
 impl Incoming {
-    pub(super) async fn read(
-        socket: TcpStream,
-        secret: &[u8],
-        seat: &ManagedArrival,
-    ) -> io::Result<Self> {
+    pub(super) async fn read(socket: TcpStream, secret: &[u8], seat: Expected) -> io::Result<Self> {
         let mut first = [0];
         if socket.peek(&mut first).await? == 0 {
             return Err(io::ErrorKind::UnexpectedEof.into());
@@ -264,7 +280,6 @@ async fn relay(
 mod tests {
     use std::net::Ipv4Addr;
 
-    use atoll_types::{PlayerId, Timestamp, players::SessionEpoch};
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
@@ -296,7 +311,9 @@ mod tests {
         let (mut client, socket) = pair().await?;
         let data = [4, 0, 1, 2, 3];
         client.write_all(&data).await?;
-        let Incoming::Java(mut stream) = Incoming::read(socket, &[0; 32], &seat()?).await? else {
+        let Incoming::Java(mut stream) =
+            Incoming::read(socket, &[0; 32], Expected::from(&seat()?)).await?
+        else {
             return Err(io::Error::other("expected Java"));
         };
         let mut bytes = [0; 5];
@@ -326,7 +343,7 @@ mod tests {
         };
         let (sender, receiver) = tokio::join!(
             Link::connect(client, &key, &data),
-            Incoming::read(socket, &key, &seat)
+            Incoming::read(socket, &key, Expected::from(&seat))
         );
         let _link = sender?;
         assert!(matches!(receiver, Err(error) if error.kind() == io::ErrorKind::PermissionDenied));
@@ -394,7 +411,7 @@ mod tests {
             };
             let (mut proxy, incoming) = tokio::try_join!(
                 Link::connect(client, &key, &header),
-                Incoming::read(socket, &key, &seat)
+                Incoming::read(socket, &key, Expected::from(&seat))
             )?;
             let Incoming::Bedrock(accepted) = incoming else {
                 return Err("expected Bedrock".into());
