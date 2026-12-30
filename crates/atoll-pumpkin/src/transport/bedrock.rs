@@ -137,6 +137,29 @@ impl Incoming {
     }
 }
 
+static PLAYER_LOADS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
+// add_player reads the world, player file and advancements synchronously. Once
+// registration starts, always collect its result and run the disconnect path
+// even if shutdown or the seat deadline wins during the read.
+async fn load_on_worker<T: Send + 'static>(
+    permit: tokio::sync::SemaphorePermit<'static>,
+    load: impl FnOnce() -> Option<T> + Send + 'static,
+) -> Option<T> {
+    match tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        load()
+    })
+    .await
+    {
+        Ok(player) => player,
+        Err(_) => {
+            tracing::error!("Bedrock player loading task failed");
+            None
+        }
+    }
+}
+
 impl Accepted {
     pub(super) async fn serve(
         self,
@@ -198,15 +221,31 @@ impl Accepted {
             {
                 return None;
             }
-            server.add_player(
-                Arc::new(ClientPlatform::Bedrock(client.clone())),
-                profile,
-                Some(config),
-            )
+            PLAYER_LOADS.acquire().await.ok()
         };
-        let admitted = tokio::select! {
+        let slot = tokio::select! {
             () = server.stop_token.cancelled() => None,
             result = timeout_at(deadline, admit) => result.ok().flatten(),
+        };
+        let admitted = if let Some(slot) = slot {
+            let engine = server.clone();
+            let connection = client.clone();
+            load_on_worker(slot, move || {
+                if engine.stop_token.is_cancelled()
+                    || Instant::now() >= deadline
+                    || connection.is_closed()
+                {
+                    return None;
+                }
+                engine.add_player(
+                    Arc::new(ClientPlatform::Bedrock(connection)),
+                    profile,
+                    Some(config),
+                )
+            })
+            .await
+        } else {
+            None
         };
         let Some((player, world)) = admitted else {
             client.close().await;
@@ -290,6 +329,21 @@ mod tests {
     };
 
     use super::*;
+
+    #[tokio::test]
+    async fn persistent_reads_do_not_run_on_the_connection_thread() -> io::Result<()> {
+        static SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+        let runtime = std::thread::current().id();
+        let slot = SLOT.acquire().await.map_err(io::Error::other)?;
+        let result = load_on_worker(slot, || {
+            assert_eq!(SLOT.available_permits(), 0);
+            Some(std::thread::current().id())
+        })
+        .await;
+        assert!(result.is_some_and(|thread| thread != runtime));
+        assert_eq!(SLOT.available_permits(), 1);
+        Ok(())
+    }
 
     fn seat() -> io::Result<ManagedArrival> {
         Ok(ManagedArrival {
