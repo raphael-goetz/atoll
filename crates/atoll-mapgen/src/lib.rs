@@ -5,6 +5,7 @@
 //! See `docs/architecture/map-tiles.md` for the streaming contract.
 
 mod mesh;
+mod picture;
 mod render;
 mod resources;
 mod surface;
@@ -15,11 +16,12 @@ use atoll_store::BlobId;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+pub use picture::{Picture, PictureCamera, PictureResult, picture};
 pub use render::{render, render_step};
 pub use vanilla::{VanillaError, VanillaSource};
 
 /// Bump whenever a resolver, downsampler or meshing rule changes.
-pub const RENDERER_VERSION: u32 = 3;
+pub const RENDERER_VERSION: u32 = 4;
 
 /// Server-side configuration. Never deserialize this from a remote render request.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -49,6 +51,9 @@ impl Default for RenderConfig {
 /// Rendering failures. Domain reports contain recoverable asset and coverage issues.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    /// Camera settings outside the supported range.
+    #[error("invalid camera: {0}")]
+    Camera(&'static str),
     /// Rendering would exceed an allocation or workload limit.
     #[error("render budget exceeded")]
     Budget,
