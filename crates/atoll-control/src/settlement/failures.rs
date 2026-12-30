@@ -1,0 +1,197 @@
+//! Keep failed deliveries visible across a restart. Store only host outbox
+//! positions and installation generations. Neither the payload nor any guest
+//! error belongs in this table or the operator's summary.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use atoll_store::{ReadTransaction, Result, Table, WriteTransaction, WriteTx};
+use atoll_types::{ApiError, ErrorCode, NetworkId};
+use serde::{Deserialize, Serialize};
+
+const FAILURES: Table<(NetworkId, String), Failures> = Table::new("parts.failures", 1);
+const MAX_PENDING: usize = 64;
+
+#[derive(Default, Serialize, Deserialize)]
+struct Failures {
+    // Each event can be retried under a later generation. A late success
+    // from an earlier generation must not hide a failure in the new one.
+    queued: BTreeMap<u64, u64>,
+    // Calls without an outbox position are retried by their own source.
+    direct: Option<u64>,
+}
+
+impl Failures {
+    fn generation(&self, sequence: Option<u64>) -> Option<u64> {
+        match sequence {
+            Some(id) => self.queued.get(&id).copied(),
+            None => self.direct,
+        }
+    }
+}
+
+/// Keep a retry position in the transaction that acknowledges the event.
+/// On overflow, refuse the acknowledgement without displacing earlier work.
+pub fn record(
+    tx: &mut WriteTx,
+    network: NetworkId,
+    part: &str,
+    generation: u64,
+    sequence: Option<u64>,
+) -> Result<()> {
+    let key = (network, part.to_owned());
+    let mut failures = tx
+        .get(FAILURES, &key)?
+        .map(|row| row.value)
+        .unwrap_or_default();
+    if failures
+        .generation(sequence)
+        .is_some_and(|last| last >= generation)
+    {
+        return Ok(());
+    }
+    if let Some(id) = sequence {
+        if failures.queued.len() >= MAX_PENDING && !failures.queued.contains_key(&id) {
+            return Err(ApiError::new(
+                ErrorCode::RateLimited,
+                "This part has too many waiting deliveries",
+            )
+            .into());
+        }
+        failures.queued.insert(id, generation);
+    } else {
+        failures.direct = Some(generation);
+    }
+    tx.put(FAILURES, &key, &failures, None)?;
+    Ok(())
+}
+
+/// Clear only the matching position. An event with several consumers in
+/// this part is successful once all of them have accepted the delivery.
+pub fn clear(
+    tx: &mut WriteTx,
+    network: NetworkId,
+    part: &str,
+    generation: u64,
+    sequence: Option<u64>,
+) -> Result<()> {
+    let key = (network, part.to_owned());
+    let Some(row) = tx.get(FAILURES, &key)? else {
+        return Ok(());
+    };
+    let mut failures = row.value;
+    if failures
+        .generation(sequence)
+        .is_none_or(|last| last > generation)
+    {
+        return Ok(());
+    }
+    if let Some(id) = sequence {
+        failures.queued.remove(&id);
+    } else {
+        failures.direct = None;
+    }
+    if failures.queued.is_empty() && failures.direct.is_none() {
+        tx.delete(FAILURES, &key, Some(row.version))?;
+    } else {
+        tx.put(FAILURES, &key, &failures, Some(row.version))?;
+    }
+    Ok(())
+}
+
+/// Read a part's status without exposing the event or the retry cursor.
+pub fn failed(tx: &impl ReadTransaction, network: NetworkId, part: &str) -> Result<bool> {
+    Ok(tx.get(FAILURES, &(network, part.to_owned()))?.is_some())
+}
+
+/// On replay only retry the parts that failed to consume this event.
+pub fn contains(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    part: &str,
+    sequence: Option<u64>,
+) -> Result<bool> {
+    Ok(tx
+        .get(FAILURES, &(network, part.to_owned()))?
+        .is_some_and(|row| row.value.generation(sequence).is_some()))
+}
+
+/// Read each failed event once, in outbox order, on startup or a parts change.
+/// A removed or disabled part keeps its retry positions with its other data.
+pub fn pending(tx: &impl ReadTransaction, network: NetworkId) -> Result<Vec<u64>> {
+    let mut positions = BTreeSet::new();
+    tx.visit_group(FAILURES, &network, |_, row| {
+        positions.extend(row.value.queued.into_keys());
+        Ok(())
+    })?;
+    Ok(positions.into_iter().collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use atoll_store::{Error, Storage, Store};
+
+    #[test]
+    fn retries_survive_restart_and_clear_only_the_completed_work() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let network = NetworkId::generate();
+        let other = NetworkId::generate();
+        {
+            let store = Store::open(dir.path())?;
+            store.write(|tx| {
+                record(tx, network, "demo.first", 2, Some(12))?;
+                record(tx, network, "demo.first", 2, Some(9))?;
+                record(tx, network, "demo.first", 2, None)?;
+                record(tx, network, "demo.second", 2, Some(9))?;
+                record(tx, other, "demo.first", 2, Some(7))
+            })?;
+        }
+        let store = Store::open(dir.path())?;
+        assert_eq!(store.read(|tx| pending(tx, network))?, [9, 12]);
+        store.write(|tx| {
+            record(tx, network, "demo.first", 3, Some(9))?;
+            clear(tx, network, "demo.first", 2, Some(9))?;
+            assert!(contains(tx, network, "demo.first", Some(9))?);
+            clear(tx, network, "demo.first", 4, Some(9))?;
+            assert!(!contains(tx, network, "demo.first", Some(9))?);
+            assert_eq!(pending(tx, network)?, [9, 12]);
+            clear(tx, network, "demo.second", 4, Some(9))?;
+            clear(tx, network, "demo.first", 4, Some(12))?;
+            assert!(pending(tx, network)?.is_empty());
+            assert!(failed(tx, network, "demo.first")?);
+            clear(tx, network, "demo.first", 4, None)?;
+            assert!(!failed(tx, network, "demo.first")?);
+            assert_eq!(pending(tx, other)?, [7]);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn one_full_part_does_not_displace_retries_or_block_another_part() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let network = NetworkId::generate();
+        store.write(|tx| {
+            for id in 1..=MAX_PENDING as u64 {
+                record(tx, network, "demo.full", 1, Some(id))?;
+            }
+            record(tx, network, "demo.full", 2, Some(1))
+        })?;
+        let next = MAX_PENDING as u64 + 1;
+        assert!(matches!(
+            store.write(|tx| record(tx, network, "demo.full", 2, Some(next))),
+            Err(Error::Rejected(e)) if e.code == ErrorCode::RateLimited
+        ));
+        store.write(|tx| record(tx, network, "demo.other", 2, Some(next)))?;
+        let rollback: Result<()> = store.write(|tx| {
+            clear(tx, network, "demo.full", 2, Some(1))?;
+            Err(Error::Io(std::io::ErrorKind::StorageFull.into()))
+        });
+        assert!(rollback.is_err());
+        assert_eq!(
+            store.read(|tx| pending(tx, network))?,
+            (1..=next).collect::<Vec<_>>()
+        );
+        Ok(())
+    }
+}
