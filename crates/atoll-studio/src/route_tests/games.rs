@@ -496,12 +496,17 @@ async fn new_game_checks_the_chosen_branch_in_a_narrow_keyboard_form() {
         .with_root_context(history)
         .with_root_context(client);
     dom.rebuild_in_place();
-    settle(&mut dom, "the template catalog", |html| {
+    settle(&mut dom, "the New game button", |html| {
         html.split('<')
             .any(|tag| tag.contains("id=\"game-new\"") && !tag.contains("disabled"))
     })
     .await;
     interact(&mut dom, "game-new", None);
+    // The gallery accepts the first press while the catalog is still loading.
+    settle(&mut dom, "the template choices", |html| {
+        html.contains("Step 1 of 3")
+    })
+    .await;
     press(&mut dom, "Next: name it");
     assert!(!dioxus::ssr::render(&dom).contains("Which map?"));
     press(&mut dom, "Back");
