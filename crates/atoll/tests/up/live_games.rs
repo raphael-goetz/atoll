@@ -94,11 +94,16 @@ async fn ghost_house_tests_and_opens_the_saved_map_even_after_another_save() -> 
         group_id: serde_json::from_value(launched["group_id"].clone())?,
         ..ready
     };
-    arena
+    let serving = arena
         .until(&staff, "the saved map to open", |row, _| {
             row["phase"] == "ready" && row["runtime"]["release"] == release
         })
         .await?;
+    ensure!(
+        serving["runtime"]["map"] == pin,
+        "the arena reported map {} instead of {pin}",
+        serving["runtime"]["map"]
+    );
     ensure!(
         staff.read::<Value>("map.metadata", &branch).await?.output["revision"] == next["revision"]
     );
