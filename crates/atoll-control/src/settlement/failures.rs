@@ -100,7 +100,8 @@ pub fn clear(
 
 /// Read a part's status without exposing the event or the retry cursor.
 pub fn failed(tx: &impl ReadTransaction, network: NetworkId, part: &str) -> Result<bool> {
-    Ok(tx.get(FAILURES, &(network, part.to_owned()))?.is_some())
+    Ok(tx.get(FAILURES, &(network, part.to_owned()))?.is_some()
+        || super::clock::failed(tx, network, part)?)
 }
 
 /// On replay only retry the parts that failed to consume this event.

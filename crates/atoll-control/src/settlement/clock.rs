@@ -25,6 +25,7 @@ const CHANGED: &str = "parts.clock.changed";
 
 // Bound storage per part and avoid letting one failing part occupy the clock.
 const MAX_ALARMS: u32 = 64;
+const MAX_NAME_BYTES: usize = 96;
 const MAX_BODY_BYTES: usize = 8 * 1024;
 const MAX_RUNNING: usize = 8;
 const DELIVERY_TIMEOUT: Duration = Duration::from_secs(30);
@@ -139,7 +140,7 @@ pub fn set_with_pins(
     body: &str,
     pins: Option<&Pins>,
 ) -> Result<()> {
-    if name.trim().is_empty() || name.len() > 96 || name.chars().any(char::is_control) {
+    if name.trim().is_empty() || name.len() > MAX_NAME_BYTES || name.chars().any(char::is_control) {
         return Err(crate::invalid("name", "Choose an alarm name of up to 96 bytes").into());
     }
     let key = (network, (part.to_owned(), name.to_owned()));
@@ -211,6 +212,27 @@ pub fn ack(tx: &mut WriteTx, alarm: &Alarm) -> Result<()> {
         .filter(|row| row.value.alarm == *alarm && now_ms() >= alarm.at)
         .ok_or_else(|| crate::conflict("This alarm changed or is not due yet"))?;
     remove(tx, &row.value)
+}
+
+// Alarm failures belong to the occurrence, not the most recent direct
+// click. Cancellation, replacement and acknowledgement remove the flag.
+pub(super) fn failed(tx: &impl ReadTransaction, network: NetworkId, part: &str) -> Result<bool> {
+    // Keys sort by encoded JSON. Space and '!' sort before the closing
+    // quote of an empty string. Start below every permitted alarm name.
+    let start = (part.to_owned(), " ".repeat(MAX_NAME_BYTES));
+    let mut found = false;
+    tx.visit_group_from(ALARMS, &network, Some(&start), |(owner, _), row| {
+        if owner != part {
+            return Ok(ControlFlow::Break(()));
+        }
+        found = row.value.failures > 0;
+        Ok(if found {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        })
+    })?;
+    Ok(found)
 }
 
 fn next(

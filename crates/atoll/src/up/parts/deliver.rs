@@ -277,32 +277,23 @@ impl Host {
             subject: None,
             pins: alarm.pins.as_ref(),
         };
-        let deliver = || {
-            let mut plans = Vec::new();
-            for id in recipe::listeners(&active, &event.kind, event.version) {
-                let (owner, _) = active.contribution(&id).ok_or_else(invalid)?;
-                if owner.manifest.id == alarm.part {
-                    plans.push(self.prepare_in(&active, &input.request(self, &active, &id))?);
-                }
+        let mut plans = Vec::new();
+        for id in recipe::listeners(&active, &event.kind, event.version) {
+            let (owner, _) = active.contribution(&id).ok_or_else(invalid)?;
+            if owner.manifest.id == alarm.part {
+                plans.push(self.prepare_in(&active, &input.request(self, &active, &id))?);
             }
-            if plans.is_empty() {
-                return Err(unavailable());
-            }
-            self.store.write(|tx| {
-                clock::ack(tx, alarm)?;
-                for plan in plans {
-                    plan.commit(tx)?;
-                }
-                failures::clear(tx, self.network, &alarm.part, active.generation(), None)
-            })
-        };
-        let result = deliver();
-        if result.is_err() {
-            self.store.write(|tx| {
-                failures::record(tx, self.network, &alarm.part, active.generation(), None)
-            })?;
         }
-        result
+        if plans.is_empty() {
+            return Err(unavailable());
+        }
+        self.store.write(|tx| {
+            clock::ack(tx, alarm)?;
+            for plan in plans {
+                plan.commit(tx)?;
+            }
+            Ok(())
+        })
     }
 
     fn participant(

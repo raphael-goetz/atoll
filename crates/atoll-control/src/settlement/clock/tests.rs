@@ -84,6 +84,16 @@ fn failed_delivery_preserves_the_deadline_and_receipt_and_does_not_block_the_nex
     let retry = first(&store, network)?.unwrap();
     assert_eq!(retry.alarm, original);
     assert!(retry.next > 10);
+    store.write(|tx| {
+        use crate::settlement::failures;
+        failures::record(tx, network, "team.one", 1, None)?;
+        failures::clear(tx, network, "team.one", 1, None)?;
+        assert!(failures::failed(tx, network, "team.one")?);
+        assert!(!failures::failed(tx, network, "team.two")?);
+        set(tx, network, "team.one", "stuck", None, "")?;
+        assert!(!failures::failed(tx, network, "team.one")?);
+        Ok(())
+    })?;
     Ok(())
 }
 
