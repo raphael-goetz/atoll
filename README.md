@@ -3,7 +3,8 @@
 Atoll is a free, open-source platform for making games and running a Minecraft Java Edition network.
 One Rust program starts a lobby, a proxy, game servers and Studio, the web app
 where you manage them. You can start with a parkour course, let bots try it,
-then open it to friends without writing code.
+then open it to friends without writing code. [Visit the website](https://raphael-goetz.github.io/atoll/)
+or [read the guide](https://raphael-goetz.github.io/atoll/docs/) there.
 
 <p align="center">
   <picture><source media="(prefers-reduced-motion: reduce)" srcset="design/banner.png"><img src="design/banner.gif" width="1280" alt="Atoll. Make Minecraft networks affordable again."></picture>
@@ -84,7 +85,7 @@ you can't bring those JARs across. For custom game logic, the
 | [Guide](docs/README.md) | [Quickstart](docs/guide/quickstart.md), [installation](docs/guide/installation.md) and everyday jobs |
 | [Crates](crates/) | [The executable](crates/atoll/), [Studio](crates/atoll-studio/) and the [crate map](docs/architecture/crate-map.md) |
 | [Architecture](docs/architecture/overview.md) | How the parts fit together and [why](docs/adr/README.md) |
-| [Project website](docs/development/site.md) | Build a local preview with `cargo xtask site` or [render a scene](crates/atoll-voyage/README.md) |
+| [Project website](https://raphael-goetz.github.io/atoll/) | The landing page and the guide. [Build a preview](docs/development/site.md) with `cargo xtask site` or [render a scene](crates/atoll-voyage/README.md) |
 | [xtask](xtask/) and [packaging](packaging/) | Build tools, archive contents and service files |
 | [Status](docs/STATUS.md) and [roadmap](docs/ROADMAP.md) | What's been tried, what broke and what's planned |
 
