@@ -1,5 +1,4 @@
-//! Ambience consumes only the effects left after gameplay. Silence and pulses
-//! come first. A crowded frame can defer a light or drop a breath or a whisper.
+//! The pulse follows a living pursuer. False alarms only use the map and listener.
 
 mod fixtures;
 
@@ -10,7 +9,8 @@ use atoll_game_sdk::{Category, Ctx, Dust, HostError, PlayerId, Rng, Sound, Vec3,
 
 use super::{
     assets,
-    manor::{Sounds, distance2},
+    manor::{Manor, Sounds, distance2},
+    rules::SECOND,
 };
 use fixtures::Fixtures;
 
@@ -19,8 +19,7 @@ pub(super) struct Presence {
     pub(super) id: PlayerId,
     pub(super) at: Vec3,
     pub(super) ghost: bool,
-    pub(super) medium: bool,
-    pub(super) frenzy: bool,
+    pub(super) rush: bool,
 }
 
 // Charge attempts too. In particular a refused host call must not generate a
@@ -29,7 +28,6 @@ struct Frame<'a> {
     ctx: &'a Ctx,
     left: u8,
     queries: u8,
-    quiet: bool,
     released: bool,
     #[cfg(not(target_arch = "wasm32"))]
     writes: Vec<(atoll_game_sdk::BlockPos, u32)>,
@@ -41,7 +39,6 @@ impl<'a> Frame<'a> {
             ctx,
             left: budget.min(16),
             queries: 16,
-            quiet: false,
             released: false,
             #[cfg(not(target_arch = "wasm32"))]
             writes: Vec::new(),
@@ -78,114 +75,48 @@ impl<'a> Frame<'a> {
     ) -> bool {
         let clip = assets::sound(name, self.released);
         let pitch = if clip == name { pitch } else { 1.0 };
-        !self.quiet
-            && self.emit(|ctx| {
-                ctx.sound(
-                    viewer,
-                    Sound {
-                        name: clip.into(),
-                        at,
-                        volume,
-                        pitch,
-                        channel: Category::Ambient,
-                    },
-                )
-            })
+        self.emit(|ctx| {
+            ctx.sound(
+                viewer,
+                Sound {
+                    name: clip.into(),
+                    at,
+                    volume,
+                    pitch,
+                    channel: Category::Ambient,
+                },
+            )
+        })
     }
-}
-
-struct Tuning {
-    heart: f64,
-    fast: f64,
-    slow: f64,
-    medium: f64,
-    breath: f64,
-    approach: f64,
-    unseen: u64,
-    silence: u64,
-    whisper_min: u64,
-    whisper_max: u64,
-}
-
-struct Pursuit {
-    ghost: PlayerId,
-    seen: u64,
-    distance: f64,
 }
 
 pub(super) struct Haunting {
     rng: Rng,
-    tuning: Tuning,
     fixtures: Fixtures,
     sounds: Sounds,
     pub(super) released: bool,
     pub(super) query_limit: u8,
-    music_box: Option<u64>,
-    first_whisper: Option<u64>,
     hunt_loop: u64,
     next_flash: u64,
     thunder: Option<u64>,
     next_whisper: u64,
-    quiet_until: u64,
-    pursuit: Vec<Pursuit>,
     pulses: Vec<(PlayerId, u64)>,
 }
 
 impl Haunting {
-    pub(super) fn new(
-        ctx: &Ctx,
-        candles: &[Vec3],
-        lamps: &[Vec3],
-        doors: &[Vec3],
-        sounds: &Sounds,
-    ) -> Self {
-        let mut ranges = ctx.setting("ranges").unwrap_or_default().split_whitespace();
-        let mut range = |default: u32, min, max| {
-            let value = ranges
-                .next()
-                .and_then(|v| v.parse::<u32>().ok())
-                .unwrap_or(default);
-            f64::from(value.clamp(min, max))
-        };
-        let heart = range(24, 8, 48);
-        let candle = range(7, 1, 14);
-        let breath = range(12, 1, 24);
-        let approach = range(10, 2, 20);
-        let seconds =
-            |key, default: u64, min, max| ctx.setting_or(key, default).clamp(min, max) * 20;
-        let whisper_min = seconds("whisper_min_seconds", 40, 10, 90);
-        let whisper_max = seconds("whisper_max_seconds", 90, 40, 180).max(whisper_min);
-        let tuning = Tuning {
-            heart,
-            fast: range(8, 4, 15),
-            slow: range(30, 16, 60),
-            medium: 1.0 + range(50, 0, 100) / 100.0,
-            breath,
-            approach,
-            unseen: seconds("unseen_seconds", 30, 5, 90),
-            silence: seconds("silence_seconds", 2, 1, 5),
-            whisper_min,
-            whisper_max,
-        };
-        let delay = seconds("candle_delay_seconds", 4, 1, 12);
+    pub(super) fn new(ctx: &Ctx, manor: &Manor) -> Self {
         // Keep cosmetic draws separate from the assignment and placement draws.
         let mut rng = Rng::new(ctx.rng().next_u64() ^ 0x6861_756e_7469_6e67);
-        let now = ctx.tick();
         Self {
             released: false,
-            music_box: Some(now + 100),
-            first_whisper: Some(now + 280),
             hunt_loop: 0,
-            next_flash: now + 320 + rng.below(480),
-            next_whisper: now + whisper_min + rng.below(whisper_max - whisper_min + 1),
-            quiet_until: 0,
+            next_flash: ctx.tick() + 320 + rng.below(480),
+            next_whisper: ctx.tick() + 14 * SECOND,
             thunder: None,
             rng,
-            tuning,
-            fixtures: Fixtures::new(candles, lamps, doors, candle, delay),
-            sounds: sounds.clone(),
+            fixtures: Fixtures::new(manor),
+            sounds: manor.sounds.clone(),
             query_limit: 16,
-            pursuit: Vec::with_capacity(3),
             pulses: Vec::with_capacity(16),
         }
     }
@@ -200,120 +131,33 @@ impl Haunting {
         let mut frame = Frame::new(ctx, budget);
         frame.queries = self.query_limit.min(frame.queries);
         frame.released = self.released;
-        if self.quiet_until != 0
-            && ctx.tick() >= self.quiet_until
-            && frame.emit(|ctx| ctx.sky(18000, Weather::Thunder))
-        {
-            self.quiet_until = 0;
-        }
-        if hunt.is_some() {
-            self.listen(&mut frame, players);
-        }
-        frame.quiet = ctx.tick() < self.quiet_until;
-        if !frame.quiet {
-            self.heartbeats(&mut frame, players);
-        }
+        self.heartbeats(&mut frame, players);
         self.fixtures.tick(&mut frame, players);
-        if !frame.quiet {
-            if hunt.is_some() {
-                if self.released
-                    && ctx.tick() >= self.hunt_loop
-                    && frame.sound(None, assets::HUNT, None, 0.6, 1.0)
-                {
-                    self.hunt_loop = ctx.tick() + 240;
-                }
-            } else {
-                self.opening(&mut frame, players);
-            }
-            self.storm(&mut frame);
-            self.behind(&mut frame, players, hunt);
-            self.breath(&mut frame, players);
-        }
-    }
-
-    // The opening is timed independently of the recurring random whispers.
-    // Never use a real ghost's position as the source of a false alarm.
-    fn opening(&mut self, frame: &mut Frame<'_>, players: &[Presence]) {
-        let now = frame.ctx.tick();
-        if self.music_box.is_some_and(|due| now >= due)
-            && frame.sound(None, assets::BEHIND[3], None, 0.45, 0.55)
+        if hunt.is_some()
+            && self.released
+            && ctx.tick() >= self.hunt_loop
+            && frame.sound(None, assets::HUNT, None, 0.6, 1.0)
         {
-            self.music_box = None;
+            self.hunt_loop = ctx.tick() + 240;
         }
-        if self.first_whisper.is_some_and(|due| now >= due)
-            && let Some(p) = players.iter().find(|p| !p.ghost)
-        {
-            let at = offset(frame, p, -0.8, 1.5);
-            if frame.sound(Some(p.id), assets::BEHIND[0], Some(at), 0.7, 0.7) {
-                self.first_whisper = None;
-            }
-        }
-    }
-
-    fn listen(&mut self, frame: &mut Frame<'_>, players: &[Presence]) {
-        let now = frame.ctx.tick();
-        self.pursuit
-            .retain(|p| players.iter().any(|q| q.id == p.ghost));
-        let ghosts = players.iter().filter(|p| p.ghost).count();
-        let living = players.len() - ghosts;
-        if ghosts == 0 || living == 0 {
-            return;
-        }
-
-        // One rotating sight sample per tick. The free-way check is conservative
-        // in a narrow doorway, but a player looking at a wall cannot see through it.
-        let witness = players
-            .iter()
-            .filter(|p| !p.ghost)
-            .nth(now as usize / ghosts % living);
-        for (i, ghost) in players.iter().filter(|p| p.ghost).enumerate() {
-            let distance = nearest(ghost.at, players, false);
-            let Some(p) = self.pursuit.iter_mut().find(|p| p.ghost == ghost.id) else {
-                self.pursuit.push(Pursuit {
-                    ghost: ghost.id,
-                    seen: now,
-                    distance,
-                });
-                continue;
-            };
-            if i == now as usize % ghosts && witness.is_some_and(|w| sees(frame, w, ghost)) {
-                p.seen = now;
-            }
-            // Forecast the crossing at the current closing speed. Sudden dashes
-            // and teleports can only be heard falling silent on the crossing tick.
-            let closing = (p.distance - distance).clamp(0.0, 0.4);
-            let threshold = self.tuning.approach;
-            if p.distance >= threshold
-                && closing > 0.0
-                && distance - closing * self.tuning.silence as f64 <= threshold
-                && now.saturating_sub(p.seen) >= self.tuning.unseen
-                && now >= self.quiet_until
-            {
-                self.quiet_until = now + self.tuning.silence;
-                self.hunt_loop = self.quiet_until;
-                p.seen = now;
-                frame.emit(|ctx| ctx.stop_sound(None, None, Some(Category::Ambient)));
-                // The client generates rain locally, outside our sound channel.
-                frame.emit(|ctx| ctx.sky(18000, Weather::Clear));
-            }
-            p.distance = distance;
-        }
+        self.storm(&mut frame);
+        self.behind(&mut frame, players, hunt);
+        self.breath(&mut frame, players);
     }
 
     fn heartbeats(&mut self, frame: &mut Frame<'_>, players: &[Presence]) {
         let now = frame.ctx.tick();
+        let rush = players.iter().any(|p| p.ghost && p.rush);
         self.pulses
             .retain(|(id, _)| players.iter().any(|p| p.id == *id));
         for p in players.iter().filter(|p| !p.ghost) {
-            let distance = nearest(p.at, players, true);
-            let range = self.tuning.heart * if p.medium { self.tuning.medium } else { 1.0 };
-            if distance > range {
+            let distance = nearest(p.at, players);
+            if distance > 24.0 && !rush {
                 continue;
             }
-            let edge = ((distance - 4.0) / (range - 4.0)).clamp(0.0, 1.0);
-            let period =
-                (self.tuning.fast + (self.tuning.slow - self.tuning.fast) * edge).round() as u64;
-            let volume = 1.0 - 0.82 * edge as f32;
+            let edge = ((distance - 4.0) / 20.0).clamp(0.0, 1.0);
+            let period = (8.0 + 22.0 * edge).round() as u64;
+            let volume = 1.0 - 0.82 * edge as f32 + if rush { 0.5 } else { 0.0 };
             let last = self.pulses.iter_mut().find(|(id, _)| *id == p.id);
             if last
                 .as_ref()
@@ -382,12 +226,12 @@ impl Haunting {
         let at = self.source(p.at, behind, variation);
         frame.sound(Some(p.id), assets::BEHIND[variation], Some(at), 0.65, 0.65);
 
-        let mut spread = self.tuning.whisper_max - self.tuning.whisper_min;
+        let mut spread = 50 * SECOND;
         if let Some((start, end)) = hunt {
             let duration = end.saturating_sub(start).max(1);
             spread = spread * end.saturating_sub(now).min(duration) / duration;
         }
-        self.next_whisper = now + self.tuning.whisper_min + self.rng.below(spread + 1);
+        self.next_whisper = now + 40 * SECOND + self.rng.below(spread + 1);
     }
 
     // Anchor footsteps to the gallery and the distant chime to the cellar
@@ -422,11 +266,11 @@ impl Haunting {
         for p in players.iter().filter(|p| !p.ghost) {
             if frame.left > 0
                 && (frame.ctx.tick() + u64::from(p.id)).is_multiple_of(18)
-                && nearest(p.at, players, true) <= self.tuning.breath
+                && nearest(p.at, players) <= 12.0
             {
                 let mut dust = Dust::point(offset(frame, p, 0.45, 1.5), 3, 0xe9f9ff);
                 dust.spread = 0.06;
-                // Private breath cannot give away a hidden Shade.
+                // Only the listener sees their breath.
                 frame.emit(|ctx| ctx.particles(Some(p.id), dust));
                 if self.released && (frame.ctx.tick() + u64::from(p.id)).is_multiple_of(144) {
                     frame.sound(Some(p.id), assets::BREATH, None, 0.48, 1.0);
@@ -435,19 +279,16 @@ impl Haunting {
         }
     }
 
-    pub(super) fn knock(&mut self, ctx: &Ctx, at: Vec3) {
-        let mut frame = Frame::new(ctx, 1);
-        frame.sound(None, assets::RAP, Some(at), 0.7, 0.7);
-        self.fixtures.knock(at, ctx.tick());
+    pub(super) fn lights_on(&mut self, ctx: &Ctx) {
+        self.stop_hunt(ctx);
+        let mut frame = Frame::new(ctx, 2);
+        frame.sound(None, assets::THUNDER, None, 1.0, 0.7);
+        frame.emit(|ctx| ctx.sky(18000, Weather::Clear));
+        self.fixtures.lights_on(ctx.tick());
     }
 
-    pub(super) fn lights_on(&mut self, ctx: &Ctx) {
-        let mut frame = Frame::new(ctx, 3);
-        frame.released = self.released;
-        self.stop_hunt(ctx);
-        frame.emit(|ctx| ctx.sky(18000, Weather::Clear));
-        frame.sound(None, assets::CLOCK, None, 1.0, 0.5);
-        self.fixtures.lights_on();
+    pub(super) fn shriek(&mut self, ctx: &Ctx, at: Vec3) {
+        self.fixtures.shriek(ctx, at);
     }
 
     pub(super) fn stop_hunt(&mut self, ctx: &Ctx) {
@@ -460,33 +301,17 @@ impl Haunting {
         }
     }
 
-    pub(super) fn reset(&mut self, ctx: &Ctx) {
-        self.fixtures.reset(&mut Frame::new(ctx, 16));
+    pub(super) fn reset(&mut self, ctx: &Ctx) -> bool {
+        self.fixtures.reset(&mut Frame::new(ctx, 16))
     }
 
-    pub(super) fn tick_lights(&mut self, ctx: &Ctx, budget: u8) {
-        self.fixtures.light(&mut Frame::new(ctx, budget));
+    pub(super) fn tick_lights(&mut self, ctx: &Ctx, players: &[Presence], budget: u8) {
+        let mut frame = Frame::new(ctx, budget);
+        frame.queries = self.query_limit.min(frame.queries);
+        frame.released = self.released;
+        self.fixtures.light(&mut frame);
+        self.heartbeats(&mut frame, players);
     }
-}
-
-fn sees(frame: &mut Frame<'_>, witness: &Presence, ghost: &Presence) -> bool {
-    let direction = Vec3 {
-        x: ghost.at.x - witness.at.x,
-        y: ghost.at.y - witness.at.y,
-        z: ghost.at.z - witness.at.z,
-    };
-    let distance = distance2(witness.at, ghost.at).sqrt();
-    if distance > 32.0 {
-        return false;
-    }
-    let Some(look) = frame.view(1, |ctx| ctx.look(witness.id)) else {
-        return false;
-    };
-    let dot = direction.x * look.x + direction.y * look.y + direction.z * look.z;
-    dot > distance * 0.65
-        && frame
-            .view(8, |ctx| ctx.free_way(witness.at, direction, distance))
-            .is_some_and(|at| distance2(at, ghost.at) < 0.25)
 }
 
 fn offset(frame: &mut Frame<'_>, p: &Presence, forward: f64, up: f64) -> Vec3 {
@@ -502,10 +327,10 @@ fn offset(frame: &mut Frame<'_>, p: &Presence, forward: f64, up: f64) -> Vec3 {
     }
 }
 
-fn nearest(at: Vec3, players: &[Presence], ghost: bool) -> f64 {
+fn nearest(at: Vec3, players: &[Presence]) -> f64 {
     players
         .iter()
-        .filter(|p| p.ghost == ghost)
+        .filter(|p| p.ghost)
         .map(|p| distance2(at, p.at))
         .fold(f64::INFINITY, f64::min)
         .sqrt()

@@ -20,6 +20,7 @@ mod refresh;
 mod rename;
 mod rounds;
 mod rules;
+mod source;
 mod story;
 mod update;
 mod versions;

@@ -90,12 +90,15 @@ fn fixtures(b: &Build) {
     let count = |prefix: &str| m.markers.keys().filter(|id| id.starts_with(prefix)).count();
     assert_eq!(m.players.min, 1);
     assert_eq!(count("ghost_"), 10);
-    assert!(m.spawns.contains_key("arrival_4"));
-    assert_eq!(count("haunted_"), 12);
+    assert_eq!(count("haunted_"), 16);
     assert_eq!(count("risk_"), 2);
     assert_eq!(count("hide_"), 16);
-    assert!(count("lock_") >= 16 && count("key_") >= 24);
-    assert_eq!(m.regions.len(), 2);
+    assert_eq!(count("key_") + count("exit_"), 0);
+    assert!(m.regions.is_empty());
+    assert_eq!(count("lock_"), 32);
+    assert_eq!(count("candle_"), 24);
+    assert!(count("door_") <= 24);
+    assert!(count("lamp_") <= 160);
     assert!(count("lobby_camera_") >= 4);
     for kind in [
         "candle_",
@@ -137,7 +140,7 @@ fn fixtures(b: &Build) {
             "lock" => {
                 assert_eq!(y, v + 1);
                 assert_eq!((x - u).abs() + (z - w).abs(), 1);
-                assert_eq!(block, "minecraft:waxed_chiseled_copper");
+                assert_ne!(block, AIR);
                 assert_ne!(b.get([x, y - 1, z]), AIR);
             }
             "lamp" => assert_eq!(block, "minecraft:redstone_lamp[lit=false]"),
@@ -243,7 +246,7 @@ fn the_same_seed_is_the_same_playable_revision() -> crate::Result<()> {
     let (starts, doc) = MapStore::restore_arena_metadata(id, objects, &arena)?;
     assert!(arena.join(crate::tree::GENERATOR_SETTINGS).is_file());
     assert_eq!(doc, map.metadata);
-    assert_eq!(starts.len(), 4 + 12 + 10);
+    assert_eq!(starts.len(), 16 + 10);
     for i in 4..=10 {
         let id = format!("ghost_{i}");
         let at = position(&doc.markers[&id].position);

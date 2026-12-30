@@ -87,8 +87,12 @@ fn now(
     let cms = kraken::service(ctx)?;
     let rows = current(ctx, tx, &cms, key, known)?;
     let store = &ctx.service::<WriteServices>()?.store;
-    resolve(tx, store, &cms, known, key, &rows, lab(ctx)?.runtime())?
-        .map_err(|issues| refuse(&issues))
+    let game = resolve(tx, store, &cms, known, key, &rows, lab(ctx)?.runtime())?
+        .map_err(|issues| refuse(&issues))?;
+    if let Some(pin) = &game.source_map {
+        pin.authorize(ctx, tx)?;
+    }
+    Ok(game)
 }
 
 fn source(definition: &Definition) -> Result<MapSource, ApiError> {
@@ -366,7 +370,7 @@ impl Mutation for Deploy {
     ) -> Result<Preview, ApiError> {
         authorize_secrets(ctx, &input.secrets)?;
         let network = super::network(ctx)?;
-        let known = record(tx, network, &input.key)?;
+        let known = record(ctx, tx, network, &input.key)?;
         let now = for_release(ctx, tx, &input.key, &known)?;
         let release = content(ctx, tx, &now)?;
         started(&known, &now)?;
@@ -458,7 +462,7 @@ impl Mutation for Deploy {
     ) -> Result<Build, ApiError> {
         crate::support::person_applies(ctx)?;
         let network = super::network(ctx)?;
-        let mut known = record(tx, network, &input.key)?;
+        let mut known = record(ctx, tx, network, &input.key)?;
         let now = for_release(ctx, tx, &input.key, &known)?;
         let release = content(ctx, tx, &now)?;
         started(&known, &now)?;
@@ -796,11 +800,17 @@ impl Mutation for Rollback {
         input: &RollbackInput,
         tx: &impl ReadTransaction,
     ) -> Result<crate::ReviewRules, ApiError> {
-        let known = record(tx, super::network(ctx)?, &input.key)?;
+        let known = record(ctx, tx, super::network(ctx)?, &input.key)?;
         let group =
             dev_group(ctx, tx, &known)?.ok_or_else(|| conflict("This game runs on no server"))?;
         let build = target(&known.builds, group.revision, input.revision)?;
         let mut related_grants = vec![READ.into()];
+        if known
+            .candidate_sources
+            .contains_key(&build.candidate.to_string())
+        {
+            related_grants.push("maps.read".into());
+        }
         if !build.secrets.is_empty() {
             related_grants.push("secrets.manage".into());
         }
@@ -816,10 +826,13 @@ impl Mutation for Rollback {
         input: &RollbackInput,
         tx: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
-        let known = record(tx, super::network(ctx)?, &input.key)?;
+        let known = record(ctx, tx, super::network(ctx)?, &input.key)?;
         let group =
             dev_group(ctx, tx, &known)?.ok_or_else(|| conflict("This game runs on no server"))?;
         let build = target(&known.builds, group.revision, input.revision)?;
+        if let Some(pin) = known.candidate_sources.get(&build.candidate.to_string()) {
+            pin.authorize(ctx, tx)?;
+        }
         if !build.secrets.is_empty() {
             ctx.principal.authorize("secrets.manage", None)?;
         }
@@ -854,7 +867,7 @@ impl Mutation for Rollback {
     ) -> Result<Build, ApiError> {
         crate::support::person_applies(ctx)?;
         let network = super::network(ctx)?;
-        let mut known = record(tx, network, &input.key)?;
+        let mut known = record(ctx, tx, network, &input.key)?;
         let group =
             dev_group(ctx, tx, &known)?.ok_or_else(|| conflict("This game runs on no server"))?;
         let mut build = target(&known.builds, group.revision, input.revision)?;
@@ -934,7 +947,7 @@ impl Mutation for Publish {
         tx: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
         kraken::ready(ctx)?;
-        let known = record(tx, super::network(ctx)?, &input.key)?;
+        let known = record(ctx, tx, super::network(ctx)?, &input.key)?;
         let now = now(ctx, tx, &input.key, &known)?;
         let draft = Self::draft(ctx, &known)?;
         let cms = kraken::service(ctx)?;
@@ -977,7 +990,7 @@ impl Mutation for Publish {
         tx: &mut WriteTx,
     ) -> Result<PublishOutput, ApiError> {
         let network = super::network(ctx)?;
-        let known = record(tx, network, &input.key)?;
+        let known = record(ctx, tx, network, &input.key)?;
         let cms = kraken::service(ctx)?;
         let actor = kraken::actor(ctx)?;
         let who = attribution(ctx)?;

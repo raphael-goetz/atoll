@@ -2,8 +2,8 @@
 //! [generate] returns a normal [Platform] for [crate::MapStore::stage_platform].
 //!
 //! Every marker is a place to stand. For fixtures, the objective with the
-//! same ID names the actual block. Exit regions and the ordered `lobby_camera`
-//! path are in the same gameplay document.
+//! same ID names the actual block. The ordered `lobby_camera` path is in the
+//! same gameplay document.
 
 mod floors;
 mod forecourt;

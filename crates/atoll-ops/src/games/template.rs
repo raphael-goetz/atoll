@@ -12,7 +12,10 @@ use std::{
 use atoll_content::EquipmentSlot;
 use atoll_control::DYNAMIC_LIGHT_CAPABILITY;
 use atoll_kraken::builtin::{Game, Kit, KitSlot, Setting, SettingInput};
-use atoll_types::{ApiError, ErrorCode};
+use atoll_types::{
+    ApiError, ErrorCode,
+    game::{PlaceKind, PlaceRequirement},
+};
 use atoll_world::{
     Cuboid, MapBounds, MapMetadata, Objective, Platform, PlayerLimits, Position, ProtectedRegion,
     RegionShape, Spawn, Team,
@@ -45,7 +48,7 @@ pub enum Template {
     Ring,
     /// Players run a course with checkpoints against the clock.
     Parkour,
-    /// Escape a haunted manor before the ghosts catch everyone.
+    /// Turn keys to light the manor and fight the ghosts.
     #[serde(rename = "ghost-house")]
     GhostHouse,
 }
@@ -154,6 +157,8 @@ pub struct TemplateInfo {
     pub summary: &'static str,
     /// Whether two teams play.
     pub teams: bool,
+    /// Places a saved map needs. Empty when only the generated map is supported.
+    pub places: Vec<PlaceRequirement>,
     /// Numbers with their bounds.
     pub numbers: Vec<Number>,
     /// Every value as the template sets it.
@@ -303,12 +308,107 @@ impl Template {
         matches!(self, Self::Capture | Self::Ring)
     }
 
+    /// The map editor, game form and registry use this same contract.
+    pub fn map_places(self) -> Vec<PlaceRequirement> {
+        use PlaceKind::{Marker, Objective, Spawn};
+        if self != Self::GhostHouse {
+            return Vec::new();
+        }
+        [
+            (
+                "haunted",
+                Spawn,
+                4,
+                16,
+                "haunted start",
+                "Put the haunted where they can run and hide.",
+            ),
+            (
+                "ghost",
+                Spawn,
+                3,
+                12,
+                "ghost start",
+                "Start ghosts and the house far from the haunted.",
+            ),
+            (
+                "lock",
+                Objective,
+                12,
+                32,
+                "key block",
+                "Hide a key block and mark where a player can stand beside it.",
+            ),
+            (
+                "lamp",
+                Objective,
+                1,
+                160,
+                "lamp",
+                "Choose a lamp that is off when you save the map.",
+            ),
+            (
+                "candle",
+                Objective,
+                0,
+                24,
+                "candle",
+                "Choose a candle that goes out near a ghost.",
+            ),
+            (
+                "door",
+                Objective,
+                0,
+                24,
+                "door",
+                "Choose a door that can slam shut.",
+            ),
+            (
+                "sound_outside",
+                Marker,
+                0,
+                8,
+                "outdoor sound",
+                "Choose where players hear noises outside.",
+            ),
+            (
+                "sound_upstairs",
+                Marker,
+                0,
+                8,
+                "upstairs sound",
+                "Choose where players hear noises upstairs.",
+            ),
+            (
+                "sound_cellar",
+                Marker,
+                0,
+                8,
+                "cellar sound",
+                "Choose where players hear noises in the cellar.",
+            ),
+        ]
+        .into_iter()
+        .map(
+            |(name, kind, min, max, label, description)| PlaceRequirement {
+                name: name.into(),
+                label: label.into(),
+                description: description.into(),
+                kind,
+                min,
+                max,
+                paired: name == "lock",
+            },
+        )
+        .collect()
+    }
+
     /// The template and its form.
     pub fn info(self) -> TemplateInfo {
         let (title, summary) = match self {
             Self::GhostHouse => (
                 "Ghost House",
-                "Turn the coloured keys and escape. Alone, the house hunts you. With friends, one of you can be the ghost.",
+                "Turn keys to light the manor and fight the ghosts. Play alone against the house or let friends hunt you.",
             ),
             Self::Capture => (
                 "Capture",
@@ -392,6 +492,7 @@ impl Template {
             title,
             summary,
             teams: self.has_teams(),
+            places: self.map_places(),
             numbers,
             values,
         }
@@ -457,6 +558,14 @@ impl Template {
 
     /// Fill in the template's own values and check every field.
     pub fn resolve(self, input: &Values) -> Result<Values, Vec<Issue>> {
+        // The first edition used the same field `keys` for a different rule.
+        // Never reinterpret a saved form as a new game.
+        if self == Self::GhostHouse && input.numbers.contains_key("hunt_minutes") {
+            return Err(vec![Issue::new(
+                "/values/numbers/hunt_minutes",
+                ghost::EARLIER,
+            )]);
+        }
         let info = self.info();
         let mut values = info.values;
         values.dynamic_light = input.dynamic_light.or(values.dynamic_light);
@@ -556,9 +665,9 @@ impl Template {
         let graph: &[(&str, &[&str])] = match self {
             Self::GhostHouse => &[
                 ("waiting", &["hiding"]),
-                ("hiding", &["hunt", "end"]),
-                ("hunt", &["escape", "end"]),
-                ("escape", &["end"]),
+                ("hiding", &["night", "end"]),
+                ("night", &["lights", "end"]),
+                ("lights", &["end"]),
                 ("end", &[]),
             ],
             Self::Capture => &[
@@ -1324,4 +1433,22 @@ pub(super) fn kit_spec(
         ));
     }
     Ok(spec)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn earlier_ghost_house_numbers_load_but_cannot_replace_the_rules() {
+        let saved: Values = serde_json::from_value(serde_json::json!({
+            "players": 16,
+            "numbers": {"hunt_minutes": 6, "arrows": 2, "keys": 1, "quota": 80}
+        }))
+        .unwrap();
+        let issues = Template::GhostHouse.resolve(&saved).unwrap_err();
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].message, ghost::EARLIER);
+        assert_eq!(saved.numbers["keys"], 1);
+    }
 }

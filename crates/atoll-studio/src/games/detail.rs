@@ -149,7 +149,8 @@ fn GamePage(
     let session = use_context::<Session>();
     let actions = use_context::<Actions>();
     let history = use_history(&game, actions.changed);
-    let minimum = form::minimum(&game.values);
+    let minimum =
+        form::minimum(&game.values).max(game.source_map.as_ref().map_or(1, |s| s.minimum));
     let room = Room {
         minimum,
         maximum: form::places(&game.values).clamp(u64::from(minimum), 16) as u32,
@@ -170,7 +171,11 @@ fn GamePage(
     // Older links land on the corresponding section of Overview.
     let focus_map = tab.eq_ignore_ascii_case("map");
     let show_all = tab.eq_ignore_ascii_case("rounds");
-    let available = tabs(session.network, &game.key, template.is_some());
+    let earlier = game.earlier_ghost_house();
+    let available = tabs(session.network, &game.key, template.is_some() || earlier);
+    // Keep the Rules tab, but never offer to save or test an earlier
+    // component with today's template.
+    let template = template.filter(|_| !earlier);
     let tab = available
         .iter()
         .find(|t| t.label.eq_ignore_ascii_case(&tab))
@@ -226,7 +231,7 @@ fn GamePage(
     } else {
         game.state(counts, allowed(session, "instance.list"), Some(&versions))
     };
-    let progress = running || show_stations(&game, &tab);
+    let progress = running || (!earlier && show_stations(&game, &tab));
     let arrived = !dirty && game.draft_id.is_none() && !game.needs_opening();
     // One dot in a line is enough.
     let note = (!progress && !text.contains(" · "))
@@ -246,7 +251,7 @@ fn GamePage(
     outdated:dirty && edit.read().outdated(&game), on_look:look } };
     rsx! {
         PageHead { title:game.name.clone(),back:back(session.network),summary,actions:buttons }
-        if template.is_none() {
+        if template.is_none() && !earlier {
             section { class:"games-error",role:"alert",
                 p { "The {template_name(&game.template)} template is no longer installed. Ask an administrator to restore it before editing this game." }
                 atoll_ui::page::PageLink { href:Route::games(session.network,None).to_string(),"Choose another game" }
@@ -264,13 +269,16 @@ fn GamePage(
             TestProgress { game_key:game.key.clone() }
         }
         Feedback { fields:tab=="rules" }
-        if !game.problems.is_empty() && tab=="overview" {
+        if game.has_problems() && tab=="overview" {
             Problems { game:game.clone() }
         }
         if dirty && tab!="rules" && !running {
             p { class:"games-note", "You have unsaved rules. " Link { to:game_route(session.network,&game.key,"rules"), "Return to them" } }
         }
         match tab.as_str() {
+            "rules" if earlier => rsx! {
+                p { class:"games-note", "This game was made with an earlier Ghost House, and you can make a new one." }
+            },
             "rules" => rsx! {
                 if let Some(template)=template { Rules { edit, template, latest:game.clone(), marks, open:next==Main::Update, checking:dialog.checking() } }
             },
@@ -289,7 +297,7 @@ fn Overview(game: Game, focus_map: bool, show_all: bool, refresh: Signal<u64>) -
     let body = rsx! {
         div { class:"games-overview",
             if allowed(session,"game.results.list") {
-                Rounds { game_key:game.key.clone(),ghost_house:game.template=="ghost-house",
+                Rounds { game_key:game.key.clone(),
                     has_private:game.development.is_some() || !game.builds.is_empty(),show_all,refresh }
             } else {
                 p { class:"games-note", "Ask an administrator for access to player results." }
@@ -420,7 +428,10 @@ fn GameActions(
     let disabled = actions.busy();
     let editable = template.is_some();
     let can_test = editable && allowed(session, "game.test");
-    let can_launch = allowed(session, "game.launch") && game.needs_opening() && !switching(&game);
+    let can_launch = !game.earlier_ghost_house()
+        && allowed(session, "game.launch")
+        && game.needs_opening()
+        && !switching(&game);
     let draft = game.draft_id.is_some();
     // Whoever can take the first step may start. The dialog says where the
     // rest needs somebody else.
@@ -669,6 +680,11 @@ fn GameMap(game: Game, focus_map: bool) -> Element {
     }));
     rsx! {
         div { id:"game-map",tabindex:-1,
+            if game.source_map.as_ref().is_some_and(|s| s.newer) && allowed(session,"game.scaffold") {
+                p { class:"games-note", "There’s a newer version of this map. "
+                    Link { to:game_route(session.network,&game.key,"rules"), "Choose it in Rules" }
+                }
+            }
             match &*pin_read {
                 Some(Ok(Some(pin))) => rsx! {
                     atoll_ui::page::PageLink { class:"games-map-link",href:pin.route(session.network).to_string(),title:"Open map",

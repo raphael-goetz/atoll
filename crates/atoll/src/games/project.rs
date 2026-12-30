@@ -29,11 +29,9 @@ macro_rules! ghost_sources {
 /// Keep the same module tree in a project so the native rule tests run too.
 const GHOST_SOURCES: &[(&str, &str)] = ghost_sources![
     "abilities.rs",
-    "abilities/cast.rs",
     "abilities/tests.rs",
     "assets.rs",
     "body.rs",
-    "camp.rs",
     "combat.rs",
     "gear.rs",
     "haunting.rs",
@@ -48,11 +46,7 @@ const GHOST_SOURCES: &[(&str, &str)] = ghost_sources![
     "rules.rs",
     "screen.rs",
     "tests.rs",
-    "tests/arrival.rs",
     "tests/balance.rs",
-    "tests/body.rs",
-    "tests/wishes.rs",
-    "tuning.rs",
 ];
 
 /// Sources that every project gets. The SDK is `MIT OR Apache-2.0`.

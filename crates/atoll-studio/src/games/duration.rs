@@ -62,7 +62,6 @@ pub(super) fn label(name: &str, original: &str) -> String {
     match name {
         "interval" => "Time between points for one player".into(),
         "progress" => "Time between clock updates".into(),
-        "wish_seconds" => "Choose a side (0 skips the question)".into(),
         _ => original
             .split_once(" (")
             .map_or(original, |(text, _)| text)
@@ -113,10 +112,9 @@ mod tests {
             ("countdown", 60, "3 s"),
             ("interval", 10, "0.5 s"),
             ("progress", 0, "0 s"),
-            ("hunt_minutes", 6, "6 min"),
-            ("hide_seconds", 75, "1 min 15 s"),
-            ("runner_cooldown", 10, "10 s"),
-            ("heartbeat_fast_ticks", 9, "0.45 s"),
+            ("night_minutes", 8, "8 min"),
+            ("lights_seconds", 75, "1 min 15 s"),
+            ("turn_seconds", 3, "3 s"),
         ] {
             let unit = Unit::at(&format!("/values/numbers/{name}")).unwrap();
             assert_eq!(unit.display(stored), shown);
