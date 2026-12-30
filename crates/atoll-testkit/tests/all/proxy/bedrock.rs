@@ -519,6 +519,20 @@ async fn mixed_visit(
         assert_eq!(entry.players, 0);
         let mut pair = Pair::join(&edge, address, &lobby).await?;
         seated(&edge, &seats, &lobby).await?;
+        // The loopback bot signs its own claims. Neither its chosen UUID
+        // nor the Java account with the same display name may own this visit.
+        assert_ne!(pair.player, pair.bed.uuid());
+        assert!(edge.switches.identity(pair.bed.uuid()).is_none());
+        let java = edge
+            .switches
+            .identity(pair.java.uuid())
+            .ok_or("missing Java login")?;
+        let bed = edge
+            .switches
+            .identity(pair.player)
+            .ok_or("missing Bedrock login")?;
+        assert_ne!(java.0, bed.0);
+        assert_ne!(java.1, bed.1);
         assert_eq!(bedrock::server_info(address).await?.players, 2);
         pair.together(&lobby).await?;
         publish.replace(Snapshot::new(

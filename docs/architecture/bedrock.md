@@ -36,6 +36,14 @@ needs a test name and a path so another contributor can repeat it.
 | See the edition, address and counts in Studio | — | — |
 | Update and restart servers without losing players | — | — |
 
+### Edge checks awaiting CI
+
+- Join by address and sign in: [`bedrock_walks_past_java_and_returns_on_the_same_connection`](../../crates/atoll-testkit/tests/all/proxy/bedrock.rs)
+  connects both editions by address and checks distinct live accounts and sessions.
+  The bot uses loopback sign-in. [`binds_the_issuer_transport_and_client_data_to_the_same_key`](../../crates/atoll-wire/src/bedrock/login/tests.rs)
+  checks a signed login against a local issuer, including an XUID-preserving rename.
+  A live Xbox sign-in through the public endpoint is still unverified.
+
 ## Connection plan
 
 The optional listener belongs to the proxy. The usual Bedrock port is 19132
