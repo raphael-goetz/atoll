@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use atoll_types::Timestamp;
 use atoll_ui::{Intent, ShellPrefetch};
-use dioxus::prelude::*;
+use dioxus::{dioxus_core::Task, prelude::*};
 
 use super::Session;
 use crate::{Route, insights, live, overview::Readings};
