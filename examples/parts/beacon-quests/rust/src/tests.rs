@@ -175,6 +175,43 @@ fn one_conditional_payment_proposal_survives_transfer_and_redelivery() {
 }
 
 #[test]
+fn a_winning_event_needs_the_expected_evidence_kind_version_and_body() {
+    let input = round();
+    let valid = input.trigger.proof.as_ref().unwrap();
+    for (kind, version, body) in [
+        ("other.result", 1, valid.body.as_str()),
+        ("atoll.round.result", 2, valid.body.as_str()),
+        (
+            "atoll.round.result",
+            1,
+            r#"{"instance":"arena","round":7,"generation":2,"release":"pinned"}"#,
+        ),
+        (
+            "atoll.round.result",
+            1,
+            r#"{"instance":"arena","release":"pinned"}"#,
+        ),
+        (
+            "atoll.round.result",
+            1,
+            r#"{"instance":"arena","round":7,"generation":0,"release":"pinned"}"#,
+        ),
+    ] {
+        let mut attempt = input.clone();
+        attempt.trigger.proof = Some(Evidence {
+            kind: kind.into(),
+            version,
+            body: body.into(),
+        });
+        let decision = Quests::handle(attempt.clone()).unwrap();
+        assert_eq!(read::<Value>(&decision.output).unwrap()["eligible"], false);
+        attempt.function = "advance".into();
+        attempt.arguments = r#"{"eligible":true}"#.into();
+        assert!(Quests::handle(attempt).unwrap().changes.is_empty());
+    }
+}
+
+#[test]
 fn no_credit_for_missing_proof_loss_wrong_map_or_unpinned_reward() {
     let mut input = round();
     for body in [

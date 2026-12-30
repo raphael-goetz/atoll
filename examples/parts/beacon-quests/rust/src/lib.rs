@@ -67,11 +67,25 @@ fn save(state: &Snapshot, step: &Step, status: Status, message: &str) -> Proposa
 }
 
 fn confirmed(event: &Event) -> bool {
-    event.kind == "atoll.round.confirmed"
-        && event
-            .proof
-            .as_ref()
-            .is_some_and(|proof| proof.kind == "atoll.round.result" && proof.version == 1)
+    let Some(proof) = &event.proof else {
+        return false;
+    };
+    if event.kind != "atoll.round.confirmed"
+        || proof.kind != "atoll.round.result"
+        || proof.version != 1
+    {
+        return false;
+    }
+    let Ok(data) = read::<Value>(&proof.body) else {
+        return false;
+    };
+    ["game", "instance", "release"]
+        .into_iter()
+        .all(|key| data[key].as_str().is_some_and(|s| !s.is_empty()))
+        && data["match"].as_u64().is_some()
+        && ["generation", "round"]
+            .into_iter()
+            .all(|key| data[key].as_u64().is_some_and(|n| n > 0))
 }
 
 fn participation(input: &Delivery) -> Result<Proposal, String> {
