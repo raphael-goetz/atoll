@@ -82823,6 +82823,10 @@
                 },
                 "type": "array"
               },
+              "edition": {
+                "$ref": "#/components/schemas/player.directory.Output/$defs/Edition",
+                "description": "Edition of this connection, discarded when the player leaves."
+              },
               "former_name": {
                 "description": "Somebody else has this name now. The person gets their new one when\nthey connect again.",
                 "type": "boolean"
@@ -82853,6 +82857,7 @@
               }
             },
             "required": [
+              "edition",
               "reference",
               "name",
               "server",
@@ -82861,6 +82866,21 @@
               "actions"
             ],
             "type": "object"
+          },
+          "Edition": {
+            "description": "Edition of a live connection. A later login can use another edition.",
+            "oneOf": [
+              {
+                "const": "java",
+                "description": "Also used by older proxies that only accepted Java connections.",
+                "type": "string"
+              },
+              {
+                "const": "bedrock",
+                "description": "Native Bedrock connection through the proxy.",
+                "type": "string"
+              }
+            ]
           },
           "InstanceId": {
             "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
@@ -82934,6 +82954,12 @@
           "as_of": {
             "$ref": "#/components/schemas/player.directory.Output/$defs/Timestamp"
           },
+          "bedrock": {
+            "description": "Matching Bedrock players, including those beyond the limit.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
           "players": {
             "items": {
               "$ref": "#/components/schemas/player.directory.Output/$defs/DirectoryEntry"
@@ -82950,6 +82976,7 @@
         "required": [
           "players",
           "total",
+          "bedrock",
           "as_of"
         ],
         "title": "Directory",
