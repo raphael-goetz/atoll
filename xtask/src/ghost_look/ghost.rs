@@ -35,35 +35,37 @@ fn glints(model: &mut Model, z: f64) {
 
 pub(super) fn eyes() -> Model {
     let mut model = Model::default();
-    glints(&mut model, 0.46);
+    glints(&mut model, 1.01);
     model
 }
 
 pub(super) fn figure() -> Model {
     let mut model = Model::default();
-    let head = model.add("Head", [1., 3., 1.], [14, 12, 12], VEIL.at(0, 2));
-    head.paint(North, HEAD.at(0, 2));
-    head.paint(South, HOOD.at(0, 2));
+    let head = model.add("Head", [1., -1., 1.], [14, 16, 12], VEIL.at(0, 0));
+    head.paint(North, HEAD.at(0, 0));
+    head.paint(South, HOOD.at(0, 0));
     model.add("Crown", [2., 15., 2.], [12, 1, 10], VEIL.at(0, 1));
     model.add("Crown", [3., 16., 3.], [10, 1, 8], VEIL.at(0, 0));
 
-    // The volumes intersect by one unit at each join, including the back.
-    let chest = model.add("Shoulders", [2., -5., 3.], [12, 9, 9], SHROUD.at(0, 0));
-    chest.paint(South, SHROUD.at(4, 7));
-    let skirt = model.add("Hem", [0., -16., 2.], [16, 12, 12], HEM.at(0, 0));
-    skirt.paint(South, TRAIN.at(0, 0));
-    skirt.paint(West, TRAIN.at(2, 0));
-    skirt.paint(East, HEM.at(2, 0));
-    skirt.paint(Up, SHROUD.at(0, 0));
-    // A solid underside would join the ends of the hanging threads.
-    skirt.omit(Down);
+    // Continue the hood over the shoulders, one unit into the body.
+    // The hem is wider than a tile. Join two ten-unit panels and leave
+    // both the seam and the underside open between the torn threads.
+    for (x, u, seam) in [(-2., 6, East), (8., 0, West)] {
+        let skirt = model.add("Hem", [x, -16., 1.5], [10, 16, 13], HEM.at(u, 0));
+        skirt.paint(South, TRAIN.at(6 - u, 0));
+        skirt.paint(West, SHROUD.at(1, 0));
+        skirt.paint(East, SHROUD.at(2, 0));
+        skirt.paint(Up, VEIL.at(0, 0));
+        skirt.omit(seam);
+        skirt.omit(Down);
+    }
 
-    for (x, y) in [(-3., -4.), (14., -3.)] {
-        let arm = model.add("Sleeve", [x, y, -4.], [5, 7, 9], SLEEVE.at(0, 0));
+    for (x, y) in [(-1.5, -4.), (13.5, -3.)] {
+        let arm = model.add("Sleeve", [x, y, -4.], [4, 7, 9], SLEEVE.at(0, 0));
         arm.paint(North, SLEEVE.at(9, 0));
         arm.paint(Up, SLEEVE.at(0, 7));
         arm.paint(Down, SLEEVE.at(5, 7));
-        let hand = model.add("Hand", [x + 1., y + 1., -7.], [3, 4, 3], SLEEVE.at(10, 7));
+        let hand = model.add("Hand", [x + 0.5, y + 1., -7.], [3, 4, 3], SLEEVE.at(10, 7));
         hand.paint(North, SLEEVE.at(13, 7));
     }
     // A low floor keeps the silhouette legible in unlit rooms while leaving
@@ -71,6 +73,6 @@ pub(super) fn figure() -> Model {
     for part in &mut model.cubes {
         part.light = 3;
     }
-    glints(&mut model, 0.5);
+    glints(&mut model, 1.05);
     model
 }

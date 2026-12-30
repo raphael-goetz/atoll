@@ -455,13 +455,21 @@ fn the_bright_overlay_sits_in_the_two_black_sockets() {
             if pixel[3] != 0 {
                 assert!(pixel[1] > 200);
                 assert_eq!(worn.at(x, y), pixel);
-                assert!(bare.at(x, y)[..3].iter().all(|c| *c < 25));
-                assert_eq!(bare.at(x, y)[3], 255);
+                assert_eq!(bare.at(x, y)[3], 0);
+                for (u, v) in [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)] {
+                    let socket = bare.at(u, v);
+                    assert!(socket[..3].iter().all(|c| *c < 25));
+                    assert_eq!(socket[3], 255);
+                }
                 count += 1;
             }
         }
     }
     assert_eq!(count, 2);
+    for yaw in [90., 270.] {
+        let profile = view::worn(&ghost::figure(), 240, yaw, 6., true);
+        assert!((0..240).all(|y| (0..240).all(|x| profile.at(x, y)[1] < 120)));
+    }
 }
 
 #[test]
