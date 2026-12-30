@@ -279,6 +279,8 @@ pub fn offer_or_drop_stack(player: &dyn InventoryPlayer, stack: ItemStack) {
 pub trait BedrockMenu {
     fn open(&mut self);
     fn click(&mut self, take: Option<(u8, i32, u8)>);
+    /// Return true only if the matching form was dismissed.
+    fn answer(&mut self, id: u32, answer: Option<&str>, busy: bool) -> bool;
 }
 
 /// The main trait for container screen handlers.
