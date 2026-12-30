@@ -3,7 +3,6 @@
 //! Everything here is pure, so equal input gives equal output on every surface.
 
 mod ghost;
-pub(super) use ghost::pinned as pinned_house;
 
 use std::{
     borrow::Cow,
@@ -1015,12 +1014,13 @@ impl Template {
         Ok(settings)
     }
 
-    /// The suite for a game with these guest settings and the default seed.
-    pub fn scenario(self, settings: &BTreeMap<String, String>) -> Scenario {
-        self.scenario_for(settings, 1)
-    }
-
-    pub(super) fn scenario_for(self, settings: &BTreeMap<String, String>, seed: u64) -> Scenario {
+    /// Plan the walk on the same saved blocks as the match.
+    pub(super) fn scenario_for(
+        self,
+        settings: &BTreeMap<String, String>,
+        seed: u64,
+        map: &super::definition::BotMap,
+    ) -> Result<Scenario, Issue> {
         let number = |name: &str, default: u32| {
             settings
                 .get(name)
@@ -1036,8 +1036,14 @@ impl Template {
             told: Some(format!("team {name}")),
             act,
         };
-        match self {
-            Self::GhostHouse => ghost::scenario(settings, seed),
+        Ok(match self {
+            Self::GhostHouse => {
+                let blocks = map
+                    .blocks
+                    .as_ref()
+                    .ok_or_else(|| Issue::new("/map", "The saved terrain is missing."))?;
+                return ghost::on_map(settings, seed, &map.metadata, |at| blocks.get(&at));
+            }
             Self::Capture => Scenario {
                 players: 2,
                 steps: vec![
@@ -1139,7 +1145,7 @@ impl Template {
                     ],
                 }
             }
-        }
+        })
     }
 }
 

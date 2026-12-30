@@ -3,19 +3,19 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::File,
+    fs::{self, File},
     path::PathBuf,
 };
 
-use atoll_store::Store;
+use atoll_store::{BlobId, Storage, Store, backup::checkpoint_digest};
 use atoll_world::{MapMetadata, MapStore};
 
 use super::{
     super::{Settings, numbers, places, sites},
-    pinned, pinned_blocks,
+    on_map,
     terrain::Grid,
 };
-use crate::games::Act;
+use crate::games::{Act, Template, definition::pinned_blocks};
 
 #[test]
 #[ignore = "Set ATOLL_TEST_MAP_DIR to a directory with world.zip and places.json"]
@@ -29,7 +29,31 @@ fn imported_house_walks() {
         .unwrap();
     let places_file = File::open(input.join("places.json")).unwrap();
     let metadata: MapMetadata = serde_json::from_reader(places_file).unwrap();
-    let revision = maps.stage_metadata(world.id(), &metadata).unwrap().id();
+    // A match reads a native save. Use the same writable checkpoint intake
+    // as Build, with the imported world unchanged by the editor.
+    let record = store
+        .write(|tx| Ok(maps.create(tx, "local", "House", None, &world)?))
+        .unwrap();
+    let workspace = maps.open_workspace("local", record.id, "main").unwrap();
+    let root = dir.path().join("build");
+    let draft = dir.path().join("import");
+    maps.export(world.id(), &draft).unwrap();
+    let digest = checkpoint_digest(&draft).unwrap();
+    let control = root.join(".atoll");
+    fs::create_dir_all(control.join("checkpoints")).unwrap();
+    fs::rename(draft, control.join("checkpoints").join(&digest)).unwrap();
+    let generation = workspace.generation();
+    fs::write(control.join("generation"), generation.to_string()).unwrap();
+    fs::write(
+        control.join("CURRENT"),
+        format!("generation = {generation}\ndigest = \"{digest}\"\n"),
+    )
+    .unwrap();
+    let native = maps
+        .checkpoint_writable(&workspace, world.id(), &root, digest.parse().unwrap(), None)
+        .unwrap();
+    maps.close_workspace(&workspace).unwrap();
+    let revision = maps.stage_metadata(native, &metadata).unwrap().id();
     let map = maps.metadata(revision).unwrap();
     assert!(map == metadata);
     let mut settings: Settings = numbers()
@@ -51,8 +75,17 @@ fn imported_house_walks() {
             )
         })
         .collect();
-    let mut failure = None;
-    let mut grid = Grid::new(pinned_blocks(&maps, revision, &mut failure));
+    let blocks = pinned_blocks(&store, revision).unwrap();
+    atoll_types::game::check_places_with(
+        &Template::GhostHouse.map_places(),
+        &serde_json::to_value(&map).unwrap(),
+        |at| blocks.can_stand(at),
+    )
+    .unwrap();
+    maps.prepare_game_arena(&blocks.snapshot, BlobId::digest(b"test"))
+        .unwrap();
+    let read = |at| blocks.get(&at);
+    let mut grid = Grid::new(read).within(map.dimensions["minecraft:overworld"].bounds);
     let start = tile(map.spawns["haunted_1"].position.xyz);
     let reachable = locks
         .values()
@@ -67,11 +100,10 @@ fn imported_house_walks() {
         settings.len()
     );
     drop(grid);
-    assert!(failure.is_none());
     assert!(reachable >= 3);
     for house in ["1", "0"] {
         settings.insert("house".into(), house.into());
-        let suite = pinned(&store, revision, &settings, 1).unwrap().unwrap();
+        let suite = on_map(&settings, 1, &map, read).unwrap();
         suite.check(&settings).unwrap();
         let mut stood = start;
         let mut clicked = BTreeSet::new();
@@ -131,11 +163,14 @@ fn the_walk_uses_the_saved_floor_and_the_saved_lock_positions() {
     house.blocks[0].max[0] = -6;
     let broken = maps.stage_platform(&house).unwrap();
     let settings = Settings::from([("origin".into(), "0 0 0".into())]);
-    let problem = pinned(&store, broken.id(), &settings, 1)
-        .unwrap()
-        .unwrap_err();
+    let plan = |world| {
+        let map = maps.metadata(world).unwrap();
+        let blocks = pinned_blocks(&store, world).unwrap();
+        on_map(&settings, 1, &map, |at| blocks.get(&at))
+    };
+    let problem = plan(broken.id()).unwrap_err();
     assert!(problem.message.contains("lock_3") && problem.message.contains("lock_4"));
-    let walk = pinned(&store, saved.id(), &settings, 1).unwrap().unwrap();
+    let walk = plan(saved.id()).unwrap();
     let clicked = walk
         .steps
         .iter()

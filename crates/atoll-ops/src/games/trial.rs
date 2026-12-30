@@ -175,28 +175,7 @@ fn definition(
         None => current(ctx, tx, &cms, key, &known)?,
     };
     let runtime = lab(ctx)?.runtime();
-    let mut state = resolve(tx, store(ctx)?, &cms, &known, key, &rows, runtime)?;
-    if let Ok(now) = &mut state {
-        if let Some(pin) = &now.source_map {
-            pin.authorize(ctx, tx)?;
-        }
-        if known.template == super::Template::GhostHouse && now.suite == SuiteBy::Template {
-            let route = super::template::pinned_house(
-                store(ctx)?,
-                now.candidate.world,
-                &now.guest.settings,
-                now.candidate.seed,
-            )?;
-            let scenario = match route {
-                Ok(scenario) => scenario,
-                Err(issue) => return Ok(Err(vec![issue])),
-            };
-            if let Err(issues) = scenario.check(&now.guest.settings) {
-                return Ok(Err(issues));
-            }
-            now.scenario = scenario;
-        }
-    }
+    let state = resolve(tx, ctx, &cms, &known, key, &rows, runtime)?;
     Ok(state.map(|now| {
         let pinned = match draft_id {
             // A restore may name an earlier build.

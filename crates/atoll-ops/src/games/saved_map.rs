@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     Record, Template, Values, conflict,
-    definition::{PinnedBlocks, pinned_blocks},
+    definition::{BotMap, PinnedBlocks, pinned_blocks},
     lab,
     template::{Issue, refuse},
 };
@@ -252,7 +252,7 @@ impl Selection {
         template: Template,
         values: &Values,
         explicit_players: bool,
-    ) -> Result<(MapMetadata, GameArena), ApiError> {
+    ) -> Result<(BotMap, GameArena), ApiError> {
         let revision = self.pin.revision;
         let maps = store(ctx)?;
         let metadata = maps.metadata(revision)?;
@@ -284,6 +284,12 @@ impl Selection {
                 }
                 other => crate::maps::diagnostic(other),
             })?;
-        Ok((metadata, arena))
+        Ok((
+            BotMap {
+                metadata,
+                blocks: Some(blocks),
+            },
+            arena,
+        ))
     }
 }

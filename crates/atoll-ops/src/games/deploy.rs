@@ -86,13 +86,8 @@ fn now(
 ) -> Result<Definition, ApiError> {
     let cms = kraken::service(ctx)?;
     let rows = current(ctx, tx, &cms, key, known)?;
-    let store = &ctx.service::<WriteServices>()?.store;
-    let game = resolve(tx, store, &cms, known, key, &rows, lab(ctx)?.runtime())?
-        .map_err(|issues| refuse(&issues))?;
-    if let Some(pin) = &game.source_map {
-        pin.authorize(ctx, tx)?;
-    }
-    Ok(game)
+    resolve(tx, ctx, &cms, known, key, &rows, lab(ctx)?.runtime())?
+        .map_err(|issues| refuse(&issues))
 }
 
 fn source(definition: &Definition) -> Result<MapSource, ApiError> {

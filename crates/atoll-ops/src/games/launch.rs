@@ -191,7 +191,7 @@ fn tested_release(
     frozen.seed = known.published_seed(published).unwrap_or(known.seed);
     let game = definition::resolve(
         tx,
-        store,
+        ctx,
         &cms,
         &frozen,
         &input.key,

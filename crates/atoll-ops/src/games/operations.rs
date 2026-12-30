@@ -24,8 +24,8 @@ use serde_json::{Value, json};
 use super::{
     Build, COMPONENT_BYTES, MAX_GAMES, Pushed, Record, Scenario, SuiteBy, conflict, consent,
     definition::{
-        self, BuildManifest, Candidate, Generated, Source, content_id, content_key, generate,
-        resolve,
+        self, BotMap, BuildManifest, Candidate, Generated, Source, content_id, content_key,
+        generate, resolve,
     },
     dev_name, hash, lab, record, records, save, saved_map,
     template::{Issue, Template, TemplateInfo, Values, refuse},
@@ -217,24 +217,25 @@ fn stage(
         }
     };
     let staging = Store::open(scratch.path())?;
-    let (world, revision, metadata) = if let Some(selected) = selected {
-        let (metadata, arena) =
+    let (world, revision, map) = if let Some(selected) = selected {
+        let (map, arena) =
             selected.metadata(ctx, input.template, &values, input.values.players.is_some())?;
         if input.values.players.is_none() {
-            values.players = values.players.map(|n| n.min(metadata.players.max));
+            values.players = values.players.map(|n| n.min(map.metadata.players.max));
             values = input
                 .template
                 .resolve(&values)
                 .map_err(|issues| refuse(&issues))?;
         }
         let revision = selected.pin.revision;
-        (World::Saved(selected, Box::new(arena)), revision, metadata)
+        (World::Saved(selected, Box::new(arena)), revision, map)
     } else {
         let platform = input.template.world(&values, input.seed);
         let maps = MapStore::new(staging.clone());
         let world = maps.portable(&maps.stage_platform(&platform)?)?;
         let revision = world.id();
-        (World::Built(world), revision, platform.metadata)
+        let map = BotMap::load(&staging, input.template, revision, platform.metadata)?;
+        (World::Built(world), revision, map)
     };
     let generated = generate(&Source {
         template: input.template,
@@ -244,7 +245,7 @@ fn stage(
         seed: input.seed,
         component,
         world: revision,
-        metadata: &metadata,
+        map: &map,
         pushed: pushed.as_ref(),
     })?;
     if let Err(issues) = generated
@@ -281,7 +282,7 @@ pub fn starter(store: &Store, template: Template) -> Result<BuildManifest, ApiEr
         seed: first_seed(),
         component: BlobId::digest(&[]),
         world: world.id(),
-        metadata: &platform.metadata,
+        map: &BotMap::load(store, template, world.id(), platform.metadata)?,
         pushed: None,
     })?;
     Ok(generated.manifest)
@@ -1197,17 +1198,21 @@ impl Push {
         let runtime = lab(ctx)?.runtime();
         let now = store.read(|tx| {
             let rows = current(ctx, tx, &cms, &input.key, &known)?;
-            Ok(
-                resolve(tx, store, &cms, &known, &input.key, &rows, runtime)?
-                    .map_err(|issues| refuse(&issues))?,
-            )
+            Ok(resolve(tx, ctx, &cms, &known, &input.key, &rows, runtime)?
+                .map_err(|issues| refuse(&issues))?)
         })?;
         let guest = now.guest;
-        if let Some(scenario) = &input.scenario {
-            scenario
-                .check(&guest.settings)
-                .map_err(|issues| refuse(&issues))?;
-        }
+        let scenario = match &input.scenario {
+            Some(script) => script.clone(),
+            None if now.suite == SuiteBy::Template => now.scenario.clone(),
+            None => known
+                .template
+                .scenario_for(&guest.settings, known.seed, &now.bot_map)
+                .map_err(|issue| refuse(&[issue]))?,
+        };
+        scenario
+            .check(&guest.settings)
+            .map_err(|issues| refuse(&issues))?;
         let manifest = super::GuestManifest {
             version: definition::version_label(input.digest),
             capabilities: input
@@ -1225,10 +1230,12 @@ impl Push {
             .as_ref()
             .map(|_| {
                 let maps = MapStore::new(store.clone());
-                let snapshot = maps
-                    .arena_snapshot(known.world)
-                    .map_err(crate::maps::diagnostic)?;
-                maps.prepare_game_arena(&snapshot, lab(ctx)?.runtime().pin)
+                let blocks = now
+                    .bot_map
+                    .blocks
+                    .as_ref()
+                    .ok_or_else(|| conflict("The map changed. Review the game again."))?;
+                maps.prepare_game_arena(&blocks.snapshot, lab(ctx)?.runtime().pin)
                     .map_err(crate::maps::diagnostic)
             })
             .transpose()?;
@@ -1246,10 +1253,7 @@ impl Push {
                 by: SuiteBy::of(input.scenario.as_ref()),
                 capabilities: manifest.capabilities.clone(),
                 secrets: manifest.secrets,
-                scenario: input
-                    .scenario
-                    .clone()
-                    .unwrap_or_else(|| known.template.scenario_for(&manifest.settings, known.seed)),
+                scenario,
             },
         })
     }
@@ -1620,10 +1624,9 @@ fn view(ctx: &Context, tx: &impl ReadTransaction, input: GameRef) -> Result<Game
     let network: NetworkId = super::network(ctx)?;
     let cms = kraken::service(ctx)?;
     let known = record(ctx, tx, network, &input.key)?;
-    let store = &ctx.service::<WriteServices>()?.store;
     let rows = current(ctx, tx, &cms, &input.key, &known)?;
     let runtime = lab(ctx)?.runtime();
-    let state = resolve(tx, store, &cms, &known, &input.key, &rows, runtime)?;
+    let state = resolve(tx, ctx, &cms, &known, &input.key, &rows, runtime)?;
     let blocked = match &state {
         Ok(now) => definition::evidence(&known, now)
             .err()
@@ -1724,7 +1727,6 @@ fn view(ctx: &Context, tx: &impl ReadTransaction, input: GameRef) -> Result<Game
     let (problems, candidate) = match state {
         Ok(now) => {
             if let Some(pin) = now.source_map {
-                pin.authorize(ctx, tx)?;
                 report_sources.push(pin);
             }
             values.dynamic_light = Some(now.dynamic_light);

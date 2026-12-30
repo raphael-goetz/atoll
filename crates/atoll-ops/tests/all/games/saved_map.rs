@@ -28,6 +28,156 @@ pub(super) fn saved(f: &Fixture) -> Value {
     json!({"map":map.id, "branch":"main", "revision":world.id()})
 }
 
+// A corridor well outside the generated manor. The only route to the
+// vaults bends round a wall. Closing the gap cuts off all twelve.
+fn corridor(f: &Fixture, closed: bool) -> Value {
+    use atoll_world::{Cuboid, MapBounds, Platform};
+
+    let maps = MapStore::new(f.store.clone());
+    let mut map = manor::generate(1).metadata;
+    map.dimensions
+        .get_mut("minecraft:overworld")
+        .unwrap()
+        .bounds = Some(MapBounds {
+        min: [200, 63, 0],
+        max: [223, 68, 6],
+    });
+    map.paths.clear();
+    map.regions.clear();
+    map.players.max = 7;
+    map.spawns.retain(|name, spawn| {
+        let Some((group, n)) = name.split_once('_') else {
+            return false;
+        };
+        let Ok(n) = n.parse::<u32>() else {
+            return false;
+        };
+        let x = match group {
+            "ghost" if n <= 3 => 220.5,
+            "haunted" if n <= 4 => 201.5,
+            _ => return false,
+        };
+        spawn.position.xyz = [x, 64., f64::from(n) + 0.5];
+        true
+    });
+    map.objectives.retain(|name, objective| {
+        if name == "lamp_1" {
+            objective.position.xyz = [202.5, 66., 0.5];
+            return true;
+        }
+        let Some(n) = name
+            .strip_prefix("lock_")
+            .and_then(|n| n.parse::<u32>().ok())
+        else {
+            return false;
+        };
+        objective.position.xyz = [206.5 + f64::from(n), 65., 0.5];
+        n <= 12
+    });
+    map.markers.retain(|name, marker| {
+        if let Some(lock) = map.objectives.get(name).filter(|o| o.kind == "lock") {
+            marker.position.xyz = [lock.position.xyz[0], 64., 1.5];
+            return true;
+        }
+        false
+    });
+    let house = Platform {
+        spawn: [201, 64, 1],
+        metadata: map,
+        blocks: vec![
+            Cuboid {
+                min: [200, 63, 0],
+                max: [223, 63, 6],
+                block: "minecraft:stone",
+            },
+            Cuboid {
+                min: [205, 64, 0],
+                max: [205, 68, if closed { 6 } else { 5 }],
+                block: "minecraft:stone",
+            },
+        ],
+    };
+    let world = maps.stage_platform(&house).unwrap();
+    let map = f
+        .store
+        .write(|tx| Ok(maps.create(tx, &f.ctx.principal.scope, "Gallery", None, &world)?))
+        .unwrap();
+    json!({"map":map.id, "branch":"main", "revision":world.id()})
+}
+
+#[tokio::test]
+async fn scaffold_trial_and_evidence_use_one_walk_on_the_saved_floor() {
+    use atoll_ops::games::{Act, BuildManifest};
+
+    let f = Fixture::new().await;
+    let mut setup = house("gallery");
+    setup["map"] = corridor(&f, true);
+    let error = f.refused("game.scaffold", setup.clone()).await;
+    assert!(error.message.contains("cannot reach lock_"), "{error:?}");
+    assert_eq!(f.read("game.list", json!({})).await, json!([]));
+
+    setup["map"] = corridor(&f, false);
+    let written = f.change("game.scaffold", setup).await;
+    let built: BuildManifest = serde_json::from_value(written["manifest"].clone()).unwrap();
+    assert!(built.scenario.steps.iter().any(|s| matches!(&s.act,
+        Act::Walk { to } if to.offset[2] >= 6.0
+    )));
+    let report = f.test("gallery").await;
+    assert_eq!(report["passed"], true, "{report}");
+    let trial = f.lab.trials.lock().unwrap().last().unwrap().clone();
+    assert_eq!(trial.world, built.world);
+    assert_eq!(trial.scenario, built.scenario);
+    let evidence = serde_json::to_vec(&(
+        SUITE_VERSION,
+        built.template,
+        trial.world,
+        &trial.manifest.settings,
+        trial.seed,
+        &trial.scenario,
+    ))
+    .unwrap();
+    assert_eq!(
+        report["report"]["candidate"]["scenario"],
+        json!(BlobId::digest(&evidence))
+    );
+
+    let bytes = b"component of an author";
+    let script =
+        json!({"players":1,"steps":[{"act":{"do":"wait","ticks":5}}],"expect":{"end":"winner"}});
+    f.change("game.build.push", json!({
+        "key":"gallery","upload":f.upload(bytes).await, "digest":BlobId::digest(bytes), "scenario":script,
+    })).await;
+    assert_eq!(f.test("gallery").await["report"]["suite"], "author");
+    assert_eq!(
+        f.lab
+            .trials
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .scenario
+            .steps
+            .len(),
+        1
+    );
+    let push =
+        json!({"key":"gallery","upload":f.upload(bytes).await, "digest":BlobId::digest(bytes)});
+    let preview = f
+        .call("game.build.push", Mode::DryRun, &push)
+        .await
+        .unwrap();
+    assert_eq!(
+        preview["changes"]["after"]["scenario"],
+        json!(trial.scenario)
+    );
+    f.change("game.build.push", push).await;
+    assert_eq!(f.test("gallery").await["report"]["suite"], "template");
+    assert_eq!(
+        f.lab.trials.lock().unwrap().last().unwrap().scenario,
+        trial.scenario
+    );
+}
+
 async fn rename_marker(f: &Fixture, mut branch: Value, label: &str) -> Value {
     let reference = json!({"map":branch["map"], "branch":branch["branch"]});
     let current = f.read("map.metadata", reference).await;

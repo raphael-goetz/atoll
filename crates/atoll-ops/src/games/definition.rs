@@ -86,7 +86,7 @@ pub struct Candidate {
     /// Digest of the settings and capabilities the component is started with.
     #[schemars(with = "String")]
     pub manifest: BlobId,
-    /// Digest of the bot script or the versioned inputs to a saved map's route.
+    /// Digest of the bot script, including the world, rules and seed for a Ghost House template walk.
     #[schemars(with = "String")]
     pub scenario: BlobId,
     /// Server executable.
@@ -154,6 +154,40 @@ pub(super) fn version_label(component: BlobId) -> String {
     component.to_string().chars().take(16).collect()
 }
 
+/// Keep the description and terrain of one revision together. Only Ghost
+/// House walks the blocks. Other templates follow their named waypoints.
+pub(super) struct BotMap {
+    pub(super) metadata: MapMetadata,
+    pub(super) blocks: Option<PinnedBlocks>,
+}
+
+impl BotMap {
+    pub(super) fn load(
+        store: &Store,
+        template: Template,
+        world: BlobId,
+        metadata: MapMetadata,
+    ) -> Result<Self, ApiError> {
+        let blocks = (template == Template::GhostHouse)
+            .then(|| pinned_blocks(store, world))
+            .transpose()?;
+        Ok(Self { metadata, blocks })
+    }
+
+    fn scenario(
+        &self,
+        template: Template,
+        guest: &GuestManifest,
+        seed: u64,
+        pushed: Option<&Pushed>,
+    ) -> Result<Scenario, Issue> {
+        match pushed.and_then(|p| p.scenario.as_ref()) {
+            Some(script) => Ok(script.clone()),
+            None => template.scenario_for(&guest.settings, seed, self),
+        }
+    }
+}
+
 pub(super) struct Source<'a> {
     pub(super) template: Template,
     pub(super) key: &'a str,
@@ -162,7 +196,7 @@ pub(super) struct Source<'a> {
     pub(super) seed: u64,
     pub(super) component: BlobId,
     pub(super) world: BlobId,
-    pub(super) metadata: &'a MapMetadata,
+    pub(super) map: &'a BotMap,
     /// Capabilities and suite of a pushed build.
     pub(super) pushed: Option<&'a Pushed>,
 }
@@ -175,6 +209,7 @@ pub(super) fn generate(source: &Source<'_>) -> Result<Generated, ApiError> {
         values,
         ..
     } = *source;
+    let metadata = &source.map.metadata;
     let mut entries: Vec<Entry> = Vec::new();
     let mut add = |path: String, schema, payload: Value| -> Result<ContentId, ApiError> {
         let key = content_key(key, &path)?;
@@ -267,8 +302,7 @@ pub(super) fn generate(source: &Source<'_>) -> Result<Generated, ApiError> {
         map: GameMap {
             id: content_id(&map_key),
             revision: 1,
-            spawns: source
-                .metadata
+            spawns: metadata
                 .spawns
                 .iter()
                 .map(|(id, spawn)| {
@@ -281,14 +315,14 @@ pub(super) fn generate(source: &Source<'_>) -> Result<Generated, ApiError> {
                     )
                 })
                 .collect(),
-            regions: source.metadata.regions.keys().cloned().collect(),
-            objectives: source.metadata.objectives.keys().cloned().collect(),
+            regions: metadata.regions.keys().cloned().collect(),
+            objectives: metadata.objectives.keys().cloned().collect(),
         },
         players: PlayerBounds {
             min: if template == Template::GhostHouse && values.numbers["house"] == 0 {
-                source.metadata.players.min.max(2)
+                metadata.players.min.max(2)
             } else {
-                source.metadata.players.min
+                metadata.players.min
             },
             max: seats(values),
         },
@@ -313,13 +347,13 @@ pub(super) fn generate(source: &Source<'_>) -> Result<Generated, ApiError> {
             .map_or_else(|| template.capabilities(), |p| p.capabilities.clone()),
         secrets: source.pushed.map(|p| p.secrets.clone()).unwrap_or_default(),
         settings: template
-            .guest_settings(&game, &specs, source.metadata)
+            .guest_settings(&game, &specs, metadata)
             .map_err(|issue| refuse(&[issue]))?,
     };
     let scenario = source
-        .pushed
-        .and_then(|p| p.scenario.clone())
-        .unwrap_or_else(|| template.scenario_for(&guest.settings, source.seed));
+        .map
+        .scenario(template, &guest, source.seed, source.pushed)
+        .map_err(|issue| refuse(&[issue]))?;
     let mut listed = entries
         .iter()
         .map(|entry| {
@@ -494,6 +528,8 @@ fn collect_from(
 
 /// A game that passed every check of its definition.
 pub(super) struct Definition {
+    /// A push can restore the stock walk and publish the checked snapshot.
+    pub(super) bot_map: Box<BotMap>,
     pub(super) source_map: Option<super::saved_map::Pin>,
     /// Optional resources of the game, including those brought by a template.
     pub(super) resources: BTreeMap<ContentId, BlobId>,
@@ -526,7 +562,7 @@ fn decode<T: DeserializeOwned>(row: &Row) -> Result<T, Issue> {
 /// entry and the field to repair.
 pub(super) fn resolve(
     tx: &impl ReadTransaction,
-    store: &Store,
+    ctx: &crate::Context,
     cms: &Kraken,
     record: &Record,
     key: &str,
@@ -572,11 +608,12 @@ pub(super) fn resolve(
     if !issues.is_empty() {
         return Ok(Err(issues));
     }
-    Ok(derive(store, record, key, game_row, rows, runtime)?.map_err(|issue| vec![issue]))
+    Ok(derive(ctx, tx, record, key, game_row, rows, runtime)?.map_err(|issue| vec![issue]))
 }
 
 fn derive(
-    store: &Store,
+    ctx: &crate::Context,
+    tx: &impl ReadTransaction,
     record: &Record,
     key: &str,
     game_row: &Row,
@@ -635,6 +672,13 @@ fn derive(
         Err(issue) => return Ok(Err(issue)),
     };
     let (component, world) = (blob(&game.component)?, blob(&map.manifest)?);
+    // A restore can refer to a different source than the current game.
+    // Check access before even a failed walk can name any of its places.
+    let source_map = record.source_for(world).cloned();
+    if let Some(pin) = &source_map {
+        pin.authorize(ctx, tx)?;
+    }
+    let store = &ctx.service::<crate::WriteServices>()?.store;
     let metadata = MapStore::new(store.clone()).metadata(world)?;
     let settings = match record.template.guest_settings(&game, &kits, &metadata) {
         Ok(settings) => settings,
@@ -651,26 +695,27 @@ fn derive(
         secrets: pushed.map(|p| p.secrets.clone()).unwrap_or_default(),
         settings,
     };
-    let scenario = pushed
-        .and_then(|pushed| pushed.scenario.clone())
-        .unwrap_or_else(|| record.template.scenario_for(&guest.settings, record.seed));
+    let bot_map = Box::new(BotMap::load(store, record.template, world, metadata)?);
+    let scenario = match bot_map.scenario(record.template, &guest, record.seed, pushed) {
+        Ok(scenario) => scenario,
+        Err(issue) => return Ok(Err(at_game(issue))),
+    };
     if let Err(issues) = scenario.check(&guest.settings) {
         return Ok(Err(issues.into_iter().next().unwrap_or_else(|| {
             Issue::new("/scenario", "repair the scenario")
         })));
     }
-    let source_map = record.source_for(world).cloned();
-    // A template route on a saved world is determined by that revision,
-    // the rules and the draw. Keep the generated manor out of its evidence.
-    // An author's script is a separate input, even on the same saved map.
+    // A changed walk invalidates evidence even on the same revision. A
+    // different world or rule can also change play without moving a waypoint.
     let suite = SuiteBy::of(pushed.and_then(|pushed| pushed.scenario.as_ref()));
-    let scenario_digest = if source_map.is_some() && suite == SuiteBy::Template {
+    let scenario_digest = if record.template == Template::GhostHouse && suite == SuiteBy::Template {
         hash(&(
             SUITE_VERSION,
             record.template,
             world,
             &guest.settings,
             record.seed,
+            &scenario,
         ))?
     } else {
         hash(&scenario)?
@@ -691,6 +736,7 @@ fn derive(
         Err(issue) => return Ok(Err(issue)),
     };
     Ok(Ok(Definition {
+        bot_map,
         source_map,
         trial_items,
         resources: game
@@ -790,11 +836,8 @@ pub(crate) fn gate(
             error.message = format!("{key}: {}", error.message);
             error
         };
-        let now = resolve(tx, store, cms, &record, &key, &rows, runtime)?
+        let now = resolve(tx, ctx, cms, &record, &key, &rows, runtime)?
             .map_err(|issues| named(refuse(&issues)))?;
-        if let Some(pin) = &now.source_map {
-            pin.authorize(ctx, tx)?;
-        }
         evidence(&record, &now).map_err(named)?;
     }
     Ok(())

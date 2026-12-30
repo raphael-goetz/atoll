@@ -6,16 +6,10 @@
 mod archive;
 mod terrain;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use terrain::{Grid, Move};
 
-use atoll_store::{BlobId, Store};
-use atoll_types::{ApiError, ErrorCode};
-use atoll_world::{
-    MapMetadata, MapStore, Platform,
-    chunk::{Chunk, ChunkKind},
-    manor,
-};
+use atoll_world::MapMetadata;
 
 use super::{Issue, Settings, sites};
 use crate::games::{Act, Expect, Place, Scenario, Step};
@@ -28,7 +22,6 @@ mod rng;
 use super::route;
 
 type Tile = [i32; 3];
-type Terrain = HashMap<Tile, &'static str>;
 
 const HAUNTED: &str = "You are haunted";
 const GHOST: &str = "You are a ghost";
@@ -65,20 +58,6 @@ fn centre([x, y, z]: Tile) -> [f64; 3] {
 
 fn tile(point: [f64; 3]) -> Tile {
     point.map(|axis| axis.floor() as i32)
-}
-
-fn terrain(platform: &Platform) -> Terrain {
-    let mut terrain = Terrain::new();
-    for row in &platform.blocks {
-        for y in row.min[1]..=row.max[1] {
-            for z in row.min[2]..=row.max[2] {
-                for x in row.min[0]..=row.max[0] {
-                    terrain.insert([x, y, z], row.block);
-                }
-            }
-        }
-    }
-    terrain
 }
 
 fn click(who: &str, at: Tile) -> Step {
@@ -139,76 +118,6 @@ fn fight(steps: &mut Vec<Step>, who: &str, hits: usize) {
             });
         }
     }
-}
-
-/// Load only the chunks visited by this walk. Keep the compact block
-/// palettes, dropping raw chunk bytes and any unrelated data as we go.
-fn pinned_blocks<'a>(
-    maps: &'a MapStore,
-    revision: BlobId,
-    failure: &'a mut Option<ApiError>,
-) -> impl FnMut(Tile) -> Option<String> + 'a {
-    let mut chunks = HashMap::new();
-    move |[x, y, z]| {
-        let key = [x.div_euclid(16), z.div_euclid(16)];
-        // Bound memory independently of the size of the saved map.
-        if failure.is_some() || (chunks.len() >= 256 && !chunks.contains_key(&key)) {
-            return None;
-        }
-        let sections = chunks.entry(key).or_insert_with(|| {
-            match maps.chunk(
-                revision,
-                "minecraft:overworld",
-                ChunkKind::Terrain,
-                key[0],
-                key[1],
-            ) {
-                Ok(Chunk::Present(data)) => data.sections,
-                Ok(Chunk::Empty(_) | Chunk::Absent) => Default::default(),
-                Ok(Chunk::Corrupt(_) | Chunk::Unsupported(_)) => {
-                    *failure = Some(ApiError::new(
-                        ErrorCode::InvalidInput,
-                        format!("Cannot read the terrain at {x}, {z}."),
-                    ));
-                    Default::default()
-                }
-                Err(error) => {
-                    *failure = Some(error.into());
-                    Default::default()
-                }
-            }
-        });
-        let palette = sections.get(&y.div_euclid(16))?.blocks.as_ref()?;
-        let [u, v, w] = [x, y, z].map(|n| n.rem_euclid(16) as u8);
-        let state = palette.get(u, v, w)?;
-        if state.properties.is_empty() {
-            return Some(state.name.clone());
-        }
-        let props = state
-            .properties
-            .iter()
-            .map(|(k, v)| format!("{k}={v}"))
-            .collect::<Vec<_>>();
-        Some(format!("{}[{}]", state.name, props.join(",")))
-    }
-}
-
-pub(in crate::games) fn pinned(
-    store: &Store,
-    revision: BlobId,
-    settings: &Settings,
-    seed: u64,
-) -> Result<Result<Scenario, Issue>, ApiError> {
-    let maps = MapStore::new(store.clone());
-    let map = maps.metadata(revision)?;
-    let mut failure = None;
-    let result = on_map(
-        settings,
-        seed,
-        &map,
-        pinned_blocks(&maps, revision, &mut failure),
-    );
-    failure.map_or(Ok(result), Err)
 }
 
 fn unreachable(ids: &[&str]) -> Issue {
@@ -359,23 +268,12 @@ pub(in crate::games::template) fn on_map<S: AsRef<str>>(
     })
 }
 
-pub(in crate::games::template) fn scenario(settings: &Settings, seed: u64) -> Scenario {
-    let platform = manor::generate(seed);
-    let blocks = terrain(&platform);
-    on_map(settings, seed, &platform.metadata, |p| {
-        blocks.get(&p).copied()
-    })
-    .unwrap_or_else(|_| Scenario {
-        players: 1,
-        steps: Vec::new(),
-        failure: Vec::new(),
-        expect: Expect::Winner { name: None },
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::games::definition::pinned_blocks;
+    use atoll_store::Store;
+    use atoll_world::{MapStore, manor};
 
     #[test]
     fn only_reachable_drawn_vaults_count_towards_the_quota() {
@@ -419,7 +317,13 @@ mod tests {
 
     #[test]
     fn seeded_walks_turn_distinct_vaults_then_defeat_the_hunter() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let maps = MapStore::new(store.clone());
         for seed in [0, 1, 2, 9, 17, 91, u64::MAX] {
+            let platform = manor::generate(seed);
+            let world = maps.stage_platform(&platform).unwrap();
+            let blocks = pinned_blocks(&store, world.id()).unwrap();
             for (house, keys, quota, required) in [
                 ("0", "1", "75", 1),
                 ("1", "0", "75", 3),
@@ -434,7 +338,8 @@ mod tests {
                     ("ghost_health".into(), "40".into()),
                     ("ghost_damage".into(), "2".into()),
                 ]);
-                let suite = scenario(&settings, seed);
+                let suite =
+                    on_map(&settings, seed, &platform.metadata, |at| blocks.get(&at)).unwrap();
                 suite.check(&settings).unwrap();
                 let steps = &suite.steps;
                 let lights = steps

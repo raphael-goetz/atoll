@@ -309,17 +309,13 @@ mod tests {
     #[test]
     fn every_generated_lock_has_a_walk_from_the_hall() {
         let house = atoll_world::manor::generate(9);
-        let mut blocks = HashMap::new();
-        for row in &house.blocks {
-            for y in row.min[1]..=row.max[1] {
-                for z in row.min[2]..=row.max[2] {
-                    for x in row.min[0]..=row.max[0] {
-                        blocks.insert([x, y, z], row.block);
-                    }
-                }
-            }
-        }
-        let mut grid = Grid::new(|p| blocks.get(&p).copied());
+        let dir = tempfile::tempdir().unwrap();
+        let store = atoll_store::Store::open(dir.path()).unwrap();
+        let world = atoll_world::MapStore::new(store.clone())
+            .stage_platform(&house)
+            .unwrap();
+        let blocks = crate::games::definition::pinned_blocks(&store, world.id()).unwrap();
+        let mut grid = Grid::new(|p| blocks.get(&p));
         let tile = |point: [f64; 3]| point.map(|axis| axis.floor() as i32);
         let hall = tile(house.metadata.spawns["haunted_1"].position.xyz);
         for i in 1..=32 {
