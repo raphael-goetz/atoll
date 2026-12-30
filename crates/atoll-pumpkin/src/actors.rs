@@ -1,4 +1,4 @@
-//! Rigged actors drawn as one client-side item display per visible bone.
+//! Rigged actors drawn as Java item displays or a single Bedrock model.
 //!
 //! An actor exists only on the server. Its displays are never engine entities
 //! and are never saved: each viewer is paired individually with spawn,
@@ -9,6 +9,7 @@
 //! drives Studio previews. This module only gathers viewers, steps each actor
 //! once per tick at the tick boundary and encodes the planned changes.
 
+mod bedrock;
 mod driver;
 mod hitboxes;
 mod wire;
@@ -33,7 +34,7 @@ use atoll_model::{
     },
 };
 use atoll_observe::{Counter, Gauge, MetricError, Registry};
-use atoll_types::{PlayerId, ReleaseId};
+use atoll_types::{ContentId, PlayerId, ReleaseId};
 use bytes::Bytes;
 use pumpkin_core::{
     entity::player::Player,
@@ -65,6 +66,9 @@ pub const MAX_ACTORS: usize = 4096;
 /// A released, rigged model to place in a world of the instance.
 #[derive(Clone)]
 pub struct ActorSpec {
+    /// Released model and the turn already baked into its display graph.
+    /// Furniture rotates its authored boxes but keeps solid cells world-aligned.
+    pub model: Option<(ContentId, f64)>,
     /// Display graph from the release's pack manifest.
     pub rig: Arc<Rig>,
     /// Clips imported from the same model revision.
@@ -103,6 +107,7 @@ impl ActorSpec {
     /// A public actor with the default ranges, a 200 ms blend and no markers.
     pub fn new(rig: Arc<Rig>, clips: Vec<AnimationClip>, position: [f64; 3]) -> Self {
         Self {
+            model: None,
             rig,
             clips,
             events: BTreeMap::new(),
@@ -331,6 +336,8 @@ impl SceneClock {
 }
 
 struct Actor {
+    model: Option<(ContentId, f64)>,
+    yaw: f64,
     instance: RigInstance,
     clock: Driver,
     scene: Option<SceneClock>,
@@ -457,7 +464,10 @@ impl Actors {
         scene: Option<SceneClock>,
     ) -> Result<ActorId, ActorError> {
         spec.tracking.validate()?;
-        if !spec.position.iter().all(|v| v.is_finite()) || !spec.yaw.is_finite() {
+        if !spec.position.iter().all(|v| v.is_finite())
+            || !spec.yaw.is_finite()
+            || spec.model.is_some_and(|(_, turn)| !turn.is_finite())
+        {
             return Err(ActorError::Invalid("non-finite position or facing"));
         }
         if matches!(spec.audience, Audience::Party(_)) {
@@ -530,6 +540,8 @@ impl Actors {
         state.actors.insert(
             id,
             Actor {
+                model: spec.model,
+                yaw: spec.yaw,
                 instance,
                 clock,
                 scene,
@@ -593,6 +605,7 @@ impl Actors {
             .filter(|a| !a.removing)
             .ok_or(ActorError::UnknownActor)?;
         actor.instance.transform = facing(position, yaw);
+        actor.yaw = yaw;
         actor.chunk = chunk_of(position);
         actor.travels = true;
         Ok(())
@@ -834,6 +847,7 @@ impl Queue {
 }
 
 struct Session {
+    native: Option<Arc<atoll_wire::bedrock::world::resources::Registry>>,
     player: Arc<Player>,
     world: WorldId,
     base: Option<ReleaseId>,
@@ -872,6 +886,7 @@ impl Inner {
                 tick,
                 index: &index,
                 sessions: &sessions,
+                native: sessions.values().any(|session| session.native.is_some()),
             };
             let mut finished = Vec::new();
             for (&id, actor) in &mut state.actors {
@@ -881,9 +896,8 @@ impl Inner {
                 } else {
                     step.run(actor)
                 };
-                let bones = match result {
+                let plan = match result {
                     Ok((plan, events)) => {
-                        self.deliver(actor, &plan, &mut queues);
                         fired.extend(events.into_iter().map(|event| ActorEvent {
                             actor: id,
                             tick,
@@ -893,24 +907,26 @@ impl Inner {
                             clip: event.clip,
                             payload: event.payload,
                         }));
-                        plan.hitboxes
+                        plan
                     }
                     Err(error) => {
                         tracing::warn!(actor = id.0, %error, "Actor step failed");
-                        let plan = actor.instance.clear();
-                        self.deliver(actor, &plan, &mut queues);
-                        None
+                        actor.instance.clear()
                     }
                 };
+                self.deliver(actor, &plan, &step, &mut queues);
                 if let Some(children) = &mut actor.children {
                     children.step(
                         &step,
                         &actor.instance,
-                        bones.as_deref().unwrap_or_default(),
+                        plan.hitboxes.as_deref().unwrap_or_default(),
                         &mut queues,
                         &mut touched,
                         &self.metrics,
                     );
+                }
+                if step.native {
+                    bedrock::project(actor, &plan, &sessions, &mut queues);
                 }
             }
             for id in finished {
@@ -954,8 +970,18 @@ impl Inner {
     }
 
     // Encode each change once per batch and share the bytes with its viewers.
-    fn deliver(&self, actor: &mut Actor, plan: &TickPlan, queues: &mut BTreeMap<ViewerId, Queue>) {
+    fn deliver(
+        &self,
+        actor: &mut Actor,
+        plan: &TickPlan,
+        step: &Step<'_>,
+        queues: &mut BTreeMap<ViewerId, Queue>,
+    ) {
         for batch in &plan.batches {
+            let mut java = batch.viewers.iter().filter(|id| step.java(id)).peekable();
+            if java.peek().is_none() {
+                continue;
+            }
             let mut packets = Vec::new();
             let mut removed = Vec::new();
             let (mut spawns, mut updates) = (0, 0);
@@ -992,10 +1018,8 @@ impl Inner {
                     }
                 }
             }
-            let viewers = batch.viewers.len() as u64;
-            let gone = removed.len() as u64;
-            actor.paired = (actor.paired + spawns * viewers).saturating_sub(gone * viewers);
-            for viewer in &batch.viewers {
+            for viewer in java {
+                actor.paired = (actor.paired + spawns).saturating_sub(removed.len() as u64);
                 let queue = queues.entry(*viewer).or_default();
                 queue.removed.extend(&removed);
                 queue.packets.extend(packets.iter().cloned());
@@ -1011,6 +1035,18 @@ impl Inner {
         };
         let (mut packets, mut bundles) = (0, 0);
         for (viewer, mut queue) in queues {
+            if let Some(client) = sessions
+                .get(&viewer)
+                .and_then(|s| s.player.client.bedrock())
+            {
+                for packet in queue.packets {
+                    if !client.try_enqueue_packet_data(packet) {
+                        break;
+                    }
+                    packets += 1;
+                }
+                continue;
+            }
             // A departed or reconfiguring connection has nothing left to remove.
             let Some(java) = sessions
                 .get(&viewer)
@@ -1044,13 +1080,19 @@ impl Inner {
 
 struct Step<'a> {
     tick: u64,
+    native: bool,
     index: &'a ViewerIndex,
     sessions: &'a BTreeMap<ViewerId, Session>,
 }
 
 impl Step<'_> {
+    fn java(&self, viewer: &ViewerId) -> bool {
+        !self.native || self.sessions.get(viewer).is_none_or(|s| s.native.is_none())
+    }
+
     fn run(&self, actor: &mut Actor) -> Result<(TickPlan, Vec<driver::Fired>), ActorError> {
         let (chunk, release) = (actor.chunk, actor.release);
+        let model = actor.model;
         let delta = actor.scene.as_mut().map_or(TICK, SceneClock::advance);
         let session = actor.scene.as_ref().map(|scene| scene.session);
         let ready = |viewer: &Viewer| {
@@ -1058,6 +1100,11 @@ impl Step<'_> {
                 return false;
             }
             self.sessions.get(&viewer.id).is_some_and(|session| {
+                if let Some(tables) = &session.native
+                    && model.and_then(|(id, _)| tables.actor(id)).is_none()
+                {
+                    return false;
+                }
                 release.is_none_or(|id| {
                     session
                         .base
@@ -1103,20 +1150,25 @@ impl Step<'_> {
     }
 }
 
-// Only Java sessions in the play state can pair. Simulated players never
-// receive packets, and a configuring client would misread play packets.
+// Only play connections with a usable rendering path can pair.
 fn viewers(server: &Server, state: &mut State) -> (ViewerIndex, BTreeMap<ViewerId, Session>) {
     let mut index = ViewerIndex::default();
     let mut sessions = BTreeMap::new();
     for world in server.worlds.load().iter() {
         let world_id = state.world(world.uuid);
         for player in world.players.load().iter() {
-            let Some(java) = player.client.java() else {
+            let native = if let Some(client) = player.client.bedrock() {
+                let Some(tables) =
+                    crate::bedrock_resources::tables(client).filter(|_| !client.is_closed())
+                else {
+                    continue;
+                };
+                Some(tables)
+            } else if crate::scenes::connected(player) {
+                None
+            } else {
                 continue;
             };
-            if java.is_closed() || java.connection_state.load() != ConnectionState::Play {
-                continue;
-            }
             let id = viewer_id(player);
             let position = player.position();
             let viewer = Viewer {
@@ -1127,15 +1179,13 @@ fn viewers(server: &Server, state: &mut State) -> (ViewerIndex, BTreeMap<ViewerI
                 position: [position.x, position.y, position.z],
             };
             if index.insert(viewer).is_ok() {
-                let gate = java.pack_state.load();
-                let base = gate
-                    .as_deref()
-                    .and_then(|state| state.downcast_ref::<crate::PackGate>())
+                let base = crate::packs::on_connection(server, player)
                     .filter(|gate| gate.base_usable(gate.release))
                     .map(|gate| gate.release);
                 sessions.insert(
                     id,
                     Session {
+                        native,
                         player: Arc::clone(player),
                         world: world_id,
                         base,

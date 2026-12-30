@@ -182,6 +182,9 @@ impl Children {
                     (0..self.entities.len()).map(|i| HitboxEvent::Removed(player, hitbox(i))),
                 );
             }
+            if !step.java(&viewer) {
+                continue;
+            }
             let gone = self.entities.iter().map(|&(entity, _)| entity);
             queues
                 .entry(viewer)
@@ -191,8 +194,12 @@ impl Children {
         }
 
         for batch in self.feed.step(&volumes, due, &close) {
+            let mut java = batch.viewers.iter().filter(|id| step.java(id)).peekable();
+            if java.peek().is_none() {
+                continue;
+            }
             let packets = self.moves(&batch.changes);
-            for viewer in &batch.viewers {
+            for viewer in java {
                 let queue = queues.entry(*viewer).or_default();
                 queue.packets.extend(packets.iter().cloned());
                 queue.hitbox_updates += packets.len() as u64;
@@ -203,14 +210,7 @@ impl Children {
             return;
         }
         let volumes = self.feed.current();
-        let mut packets = Vec::with_capacity(volumes.len() * 2);
-        for (&(entity, uuid), volume) in self.entities.iter().zip(volumes) {
-            packets.extend(
-                wire::interaction(entity, uuid, volume)
-                    .into_iter()
-                    .flatten(),
-            );
-        }
+        let packets = std::cell::OnceCell::new();
         for viewer in entered {
             let Some(session) = step.sessions.get(&viewer) else {
                 continue;
@@ -218,6 +218,20 @@ impl Children {
             let player = PlayerId(session.player.gameprofile.id);
             self.players.insert(viewer, player);
             events.extend((0..self.entities.len()).map(|i| HitboxEvent::Paired(player, hitbox(i))));
+            if session.native.is_some() {
+                continue;
+            }
+            let packets = packets.get_or_init(|| {
+                let mut packets = Vec::with_capacity(volumes.len() * 2);
+                for (&(entity, uuid), volume) in self.entities.iter().zip(volumes) {
+                    packets.extend(
+                        wire::interaction(entity, uuid, volume)
+                            .into_iter()
+                            .flatten(),
+                    );
+                }
+                packets
+            });
             let queue = queues.entry(viewer).or_default();
             queue.packets.extend(packets.iter().cloned());
             queue.hitbox_spawns += self.entities.len() as u64;

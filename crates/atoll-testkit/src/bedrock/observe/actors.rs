@@ -24,6 +24,8 @@ pub struct Entity {
     pub position: [f64; 3],
     /// Head facing, in degrees.
     pub head_yaw: f32,
+    /// Width and height of the advertised interaction box, in blocks.
+    pub size: [f32; 2],
     /// The skin in the list when this player spawned.
     pub skin: Option<SkinShape>,
     /// Latest motion in blocks per tick.
@@ -54,6 +56,7 @@ impl State {
                         unique_id: i64::from(id),
                         kind: "minecraft:player".into(),
                         head_yaw,
+                        size: [0.; 2],
                         skin: self.skins.get(&uuid).copied(),
                         name,
                         position,
@@ -82,13 +85,15 @@ impl State {
                         input.take(12)?;
                     }
                 }
-                let name = metadata_name(input)?.unwrap_or_default();
+                let mut size = [0.; 2];
+                let name = metadata(input, &mut size)?.unwrap_or_default();
                 self.entities.insert(
                     actor,
                     Entity {
                         unique_id,
                         kind,
                         head_yaw,
+                        size,
                         skin: None,
                         name,
                         position,
@@ -149,10 +154,10 @@ impl State {
             }
             39 => {
                 let id = runtime_id(input)?;
-                if let Some(entity) = self.entities.get_mut(&id)
-                    && let Some(name) = metadata_name(input)?
-                {
-                    entity.name = name;
+                if let Some(entity) = self.entities.get_mut(&id) {
+                    if let Some(name) = metadata(input, &mut entity.size)? {
+                        entity.name = name;
+                    }
                     Event::Entity(id)
                 } else {
                     return Ok(None);
@@ -307,7 +312,7 @@ impl State {
     }
 }
 
-fn metadata_name(input: &mut Reader<'_>) -> Result<Option<String>> {
+fn metadata(input: &mut Reader<'_>, size: &mut [f32; 2]) -> Result<Option<String>> {
     let mut name = None;
     for _ in 0..input.var()? {
         let key = input.var()?;
@@ -325,6 +330,8 @@ fn metadata_name(input: &mut Reader<'_>) -> Result<Option<String>> {
             2 => {
                 input.signed()?;
             }
+            3 if key == 53 => size[0] = input.f32()?,
+            3 if key == 54 => size[1] = input.f32()?,
             3 => {
                 input.f32()?;
             }

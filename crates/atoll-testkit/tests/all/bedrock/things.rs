@@ -1,21 +1,28 @@
 //! Two clients at one placement. Only the packet observation differs.
 
-use std::{io::Write, net::SocketAddr};
+use std::{io::Write, net::SocketAddr, sync::Arc};
 
 use anyhow::{Context, Result, ensure};
 use atoll_content::{
     SoundPlacement,
     rich_text::{Template, Value, Values},
 };
+use atoll_model::{
+    RigNode, RuntimeDisplay, RuntimeRig,
+    rig::{Audience, Rig},
+};
 use atoll_pumpkin::{
     Body, Dialogue, FigureContent, FigureEvent, FigureId, FigureSpec, Figures, RunningEngine,
+    actors::ActorSpec,
+    furniture::{FurnitureContent, FurnitureDefinition, FurnitureTarget},
 };
 use atoll_testkit::{BotEvent, InteractionChange};
-use atoll_types::{PlayerId, TemplateId};
+use atoll_types::{ContentId, PlayerId, TemplateId};
 use atoll_wire::figures::FigurePacket;
 use flate2::{Compression, Crc, write::ZlibEncoder};
 use serde_json::json;
 use tokio::{sync::mpsc::UnboundedReceiver, time::timeout};
+use uuid::Uuid;
 
 use super::{
     WAIT, scenario,
@@ -384,4 +391,167 @@ async fn signs(server: &RunningEngine, address: SocketAddr) -> Result<()> {
     }
     scene.click().await?;
     scene.pair.leave().await
+}
+
+fn graph() -> Result<RuntimeRig> {
+    Ok(RuntimeRig {
+        nodes: vec![RigNode {
+            id: "bone:body".into(),
+            parent: None,
+            pivot: [0., 8., 0.],
+            rotation: [0.; 3],
+            display: Some(RuntimeDisplay {
+                item_model: "test:rig/body".parse()?,
+                scale: 1.,
+                compensation: 1.,
+            }),
+        }],
+    })
+}
+
+fn index(
+    server: &RunningEngine,
+    pair: &Pair,
+    id: ContentId,
+    definition: serde_json::Value,
+) -> Result<()> {
+    let index = serde_json::to_vec(&json!({
+        "entries": {}, "blocks": {}, "items": {}, "entities": {(id.to_string()):definition}
+    }))?;
+    server.bedrock_test_index(PlayerId(pair.bed.uuid()), &index)?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn furniture_keeps_its_turn_cells_audience_and_clicks() -> Result<()> {
+    scenario(furniture).await
+}
+
+async fn furniture(server: &RunningEngine, address: SocketAddr) -> Result<()> {
+    let mut pair = Pair::join_with_locale(server, address, "en_US").await?;
+    let id = ContentId::generate();
+    let piece = Uuid::new_v4();
+    let at = [0.5, 70., 2.5];
+    let kind = FurnitureDefinition {
+        item: ContentId::generate(),
+        revision: 1,
+        permission: None,
+        shape: serde_json::from_value(json!({
+            "model":{"path":"test:post.json","hash":"b".repeat(64)}, "rotation":"cardinal",
+            "collision_boxes":[{"min":[-0.5,0,-0.5],"max":[0.5,1,0.5]}],
+            "interaction_boxes":[{"min":[-0.5,0,-0.5],"max":[0.5,2,0.5]}]
+        }))?,
+        rig: graph()?,
+        java: true,
+    };
+    let record = kind
+        .from_map(piece, id, at, kind.transform(90.))
+        .context("map post")?;
+    ensure!(record.cells.contains(&[0, 70, 2]));
+    // The terrain of a saved map already contains the solid cells.
+    server
+        .run_console_command("setblock 0 70 2 minecraft:barrier")
+        .await?;
+    pair.block([0, 70, 2], "barrier").await?;
+    let (tx, mut uses) = tokio::sync::mpsc::unbounded_channel();
+    server.install_furniture(
+        FurnitureContent {
+            kinds: [(id, kind)].into(),
+            map: vec![record],
+            ..Default::default()
+        },
+        Arc::new(move |event| {
+            let _ = tx.send((event.piece, event.player));
+        }),
+    )?;
+    let actors = server.actors();
+    let post = *actors.list().first().context("missing post")?;
+    let display = actors.display_entities(post)?[0];
+    let target = actors.hitbox_entities(post)?[0];
+    pair.java
+        .wait_for(
+            |event| {
+                matches!(event, BotEvent::DisplaySpawned { entity_id, position, .. }
+                    if *entity_id == display && near(*position, at))
+            },
+            WAIT,
+        )
+        .await
+        .context("Java post")?;
+    pair.java.wait_for(|event| {
+        matches!(event, BotEvent::Interaction(InteractionChange::Sized(entity, width, height))
+            if *entity == target && (*width - 1.).abs() < 0.01 && (*height - 2.).abs() < 0.01)
+    }, WAIT).await.context("Java post interaction")?;
+    // The second connection becomes eligible after the original spawn.
+    index(
+        server,
+        &pair,
+        id,
+        json!({"identifier":"atoll:post","runtime_id":10301}),
+    )?;
+    pair.bed
+        .wait_until(
+            |s| {
+                s.entities.get(&target).is_some_and(|e| {
+                    e.kind == "atoll:post"
+                        && near(e.position, at)
+                        && (e.head_yaw - 90.).abs() < 0.01
+                        && (1.0..1.1).contains(&e.size[0])
+                        && (e.size[1] - 2.).abs() < 0.01
+                }) && !s.entities.contains_key(&display)
+            },
+            WAIT,
+        )
+        .await
+        .context("late Bedrock post")?;
+    pair.java.look(-26.565, 0.).await?;
+    pair.bed.look(26.565, 0.).await?;
+    // Two changes to the same piece must not contend for its edit lock.
+    pair.java.interact(target).await?;
+    ensure!(timeout(WAIT, uses.recv()).await? == Some((piece, PlayerId(pair.java.uuid()))));
+    pair.bed.interact(target).await?;
+    ensure!(timeout(WAIT, uses.recv()).await? == Some((piece, PlayerId(pair.bed.uuid()))));
+
+    // Each viewer gets a private copy. A later public removal fences both streams.
+    let mut private = ActorSpec::new(Arc::new(Rig::new(graph()?)?), Vec::new(), [2.5, 70., 2.5]);
+    private.model = Some((id, 0.));
+    private.audience = Audience::Player(PlayerId(pair.bed.uuid()));
+    let east = actors.spawn(private.clone())?;
+    private.audience = Audience::Player(PlayerId(pair.java.uuid()));
+    let west = actors.spawn(private)?;
+    let east_id = actors.display_entities(east)?[0];
+    let west_id = actors.display_entities(west)?[0];
+    let mut leaked = false;
+    pair.java
+        .wait_for(
+            |e| {
+                if let BotEvent::DisplaySpawned { entity_id, .. } = e {
+                    leaked |= *entity_id == east_id;
+                    return *entity_id == west_id;
+                }
+                false
+            },
+            WAIT,
+        )
+        .await?;
+    pair.bed
+        .wait_until(|s| s.entities.contains_key(&east_id), WAIT)
+        .await?;
+    let removal = server
+        .remove_furniture(FurnitureTarget::Piece(piece))
+        .context("furniture")?
+        .await?;
+    ensure!(removal.removed == 1);
+    pair.java
+        .wait_for(
+            |e| matches!(e, BotEvent::EntitiesRemoved(ids) if ids.contains(&display)),
+            WAIT,
+        )
+        .await?;
+    pair.bed
+        .wait_until(|s| !s.entities.contains_key(&target), WAIT)
+        .await?;
+    ensure!(!leaked && !pair.bed.state().entities.contains_key(&west_id));
+    ensure!(actors.remove(east) && actors.remove(west));
+    pair.leave().await
 }
