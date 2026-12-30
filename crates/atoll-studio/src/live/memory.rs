@@ -1,6 +1,11 @@
 //! Display reads only. The keyed workspace owns both the answers and their
 //! lifetime. A form, permission check or plan always uses its ordinary loader.
-use std::{any::Any, collections::VecDeque, rc::Rc, time::Duration};
+use std::{
+    any::{Any, TypeId},
+    collections::VecDeque,
+    rc::Rc,
+    time::Duration,
+};
 
 use atoll_types::{ApiError, ErrorCode, NetworkId, OperationDescriptor, Timestamp};
 use dioxus::prelude::*;
@@ -26,6 +31,7 @@ struct Key {
 enum Source {
     Read(Key),
     Other(&'static str),
+    Loader(TypeId),
 }
 
 struct Answer {
@@ -181,7 +187,10 @@ impl Memory {
     fn reject(mut self, source: Source) {
         let mut store = self.0.write();
         store.forget(None);
-        if store.refused.len() < LIMIT && !store.refused.contains(&source) {
+        if !store.refused.contains(&source) {
+            if store.refused.len() == LIMIT {
+                store.refused.remove(0);
+            }
             store.refused.push(source);
             drop(store);
             self.1 += 1;
@@ -193,6 +202,20 @@ impl Memory {
             .write()
             .refused
             .retain(|name| *name != Source::Other(source));
+    }
+
+    // Some readers (including Home's independent batches) propagate
+    // session expiry themselves and only need to report access changes.
+    pub(crate) fn access<T>(self, label: &'static str, answer: &Result<T, ApiError>) {
+        self.observe(Source::Other(label), answer);
+    }
+
+    fn observe<T>(mut self, source: Source, answer: &Result<T, ApiError>) {
+        match answer {
+            Err(error) if error.code == ErrorCode::Forbidden => self.reject(source),
+            Ok(_) => self.0.write().refused.retain(|name| *name != source),
+            _ => {}
+        }
     }
 
     #[cfg(test)]
@@ -215,12 +238,20 @@ impl Session {
     /// Strict reads have no shared answer, but losing access there must
     /// invalidate the display reads of the rest of the workspace too.
     pub(crate) fn checked<T>(self, source: &'static str, answer: &Result<T, ApiError>) {
-        match answer {
-            Err(error) if error.code == ErrorCode::Unauthorized => self.expired.call(()),
-            Err(error) if error.code == ErrorCode::Forbidden => self.memory.refused(source),
-            Ok(_) => self.memory.restored(source),
-            _ => {}
+        if matches!(answer,Err(error) if error.code == ErrorCode::Unauthorized) {
+            self.expired.call(());
         }
+        self.memory.access(source, answer);
+    }
+
+    // Anonymous loaders in one component can share a diagnostic name.
+    // Success from a sibling must not reset a persistent refusal.
+    pub(crate) fn checked_hook<F: 'static, T>(self, answer: &Result<T, ApiError>) {
+        if matches!(answer,Err(error) if error.code == ErrorCode::Unauthorized) {
+            self.expired.call(());
+        }
+        self.memory
+            .observe(Source::Loader(TypeId::of::<F>()), answer);
     }
 
     /// For an aggregate, include every input that selects its rows or projection.

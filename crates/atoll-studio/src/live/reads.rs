@@ -81,7 +81,7 @@ pub(crate) fn use_kept<T: Clone + 'static, F: Future<Output = Result<T, ApiError
             async move {
                 let result = request.await;
                 if let Some(session) = session {
-                    session.checked(std::any::type_name::<F>(), &result);
+                    session.checked_hook::<F, _>(&result);
                 }
                 result
             }

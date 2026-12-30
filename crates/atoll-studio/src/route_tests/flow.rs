@@ -358,6 +358,34 @@ async fn a_smaller_catalog_rebuilds_the_game_and_cannot_reuse_its_server_details
 }
 
 #[tokio::test]
+async fn a_persistent_refusal_rebuilds_once_even_when_a_sibling_read_succeeds() {
+    fn observe<F: 'static>(session: Session, _loader: F, answer: Result<(), ApiError>) {
+        session.checked_hook::<F, _>(&answer);
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (client, host) = serve(&store, Limits::default()).await;
+    let id = sample_network(&client, &store).await;
+    let mut dom = mount(client, Route::groups(Some(id)));
+    loaded(&mut dom, "harbor").await;
+    let first = workspace(&dom).1;
+    let denied = || {};
+    let sibling = || {};
+    let refused = || Err(ApiError::new(ErrorCode::Forbidden, "Access removed"));
+    observe(first, denied, refused());
+    assert!(!frame(&mut dom).contains("harbor"));
+    loaded(&mut dom, "harbor").await;
+    let active = workspace(&dom).1;
+    observe(active, sibling, Ok(()));
+    observe(active, denied, refused());
+    assert!(frame(&mut dom).contains("harbor"));
+    observe(active, denied, Ok(()));
+    observe(active, denied, refused());
+    assert!(!frame(&mut dom).contains("harbor"));
+    host.abort();
+}
+
+#[tokio::test]
 async fn a_revoked_player_directory_does_not_return_after_an_offline_retry() {
     fn directory() -> Element {
         let ((mut rows, _), revoke) = live::reads::use_revocable(

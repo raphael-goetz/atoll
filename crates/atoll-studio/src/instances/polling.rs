@@ -19,7 +19,7 @@ pub(crate) fn use_poll<T: 'static, F: Future<Output = Result<T, ApiError>> + 'st
         interval_ms,
         async move |client, _: &mut ()| {
             let response = load(client).await;
-            session.checked(std::any::type_name::<F>(), &response);
+            session.checked_hook::<F, _>(&response);
             response
         },
     );

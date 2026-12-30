@@ -72,7 +72,7 @@ pub(crate) fn use_check<T: 'static, F: Future<Output = Result<T, ApiError>> + 's
         async move {
             let result = pending.await;
             if let Some(session) = session {
-                session.checked(std::any::type_name::<F>(), &result);
+                session.checked_hook::<F, _>(&result);
             }
             result
         }
