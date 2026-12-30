@@ -619,6 +619,13 @@ impl BedrockClient {
     }
 
     async fn tick_connection(&self) -> bool {
+        // A forwarded login has its own seat and pack deadlines. There may be
+        // no game packets at all while the client downloads the archive.
+        if matches!(self.session, BedrockLink::Forwarded { .. })
+            && !self.ever_loaded.load(Ordering::Acquire)
+        {
+            return !self.is_closed();
+        }
         if self.last_seen.load().elapsed() > std::time::Duration::from_secs(10) {
             debug!("Bedrock client {} timed out", self.address);
             self.close().await;
@@ -1988,7 +1995,8 @@ impl BedrockClient {
                     player,
                     &SSetLocalPlayerAsInitialized::read(reader)?,
                 );
-                self.ever_loaded.store(true, Ordering::Relaxed);
+                self.last_seen.store(Instant::now());
+                self.ever_loaded.store(true, Ordering::Release);
             }
             SShowCredits::PACKET_ID => {
                 self.handle_show_credits(player, &SShowCredits::read(reader)?);
@@ -2154,6 +2162,30 @@ impl BedrockClient {
 mod tests {
     use super::*;
     use pumpkin_protocol::bedrock::client::biome_definition_list::CBiomeDefinitionList;
+
+    #[tokio::test]
+    async fn forwarded_pack_wait_is_not_idle_play() {
+        let (packets, _receiver) = tokio::sync::mpsc::channel(1);
+        let client = BedrockClient::new(
+            1,
+            BedrockLink::Forwarded {
+                packets,
+                entity_id: 1,
+            },
+            ([127, 0, 0, 1], 0).into(),
+            Arc::default(),
+            PacketRateLimiter::new(false, 0.0, 0.0),
+            std::sync::Weak::new(),
+        );
+        client
+            .last_seen
+            .store(Instant::now() - std::time::Duration::from_secs(12));
+        assert!(client.tick_connection().await);
+        assert!(!client.is_closed());
+        client.ever_loaded.store(true, Ordering::Release);
+        assert!(!client.tick_connection().await);
+        assert!(client.is_closed());
+    }
 
     #[test]
     fn raw_packet_framing_roundtrips_high_and_0xfe_packet_ids() {
