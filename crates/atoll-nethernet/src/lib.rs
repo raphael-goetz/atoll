@@ -15,7 +15,7 @@ use std::{
     io,
     net::{IpAddr, SocketAddr, UdpSocket},
     path::PathBuf,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, PoisonError, Weak},
     time::Duration,
 };
 
@@ -90,12 +90,28 @@ pub struct Status {
 pub struct Listener {
     address: SocketAddr,
     state: Arc<State>,
+    retired: bool,
+    http: tokio::task::JoinHandle<()>,
 }
+
+// Peers hold the UDP port until their last WebRTC route has closed. A new
+// listener for the same address can share it without inheriting admission.
+struct Socket(Arc<UDPMuxDefault>);
+
+impl Drop for Socket {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
+/// One proxy's live UDP routes. Weak entries never keep a port open.
+#[derive(Default)]
+pub struct SocketPool(Vec<(SocketAddr, Weak<Socket>)>);
 
 struct State {
     config: Config,
     key: SigningKey,
-    mux: Arc<UDPMuxDefault>,
+    mux: Arc<Socket>,
     crypto: Arc<dyn RTCCryptoProvider>,
     incoming: Mutex<VecDeque<Pending>>,
     ready: Notify,
@@ -112,6 +128,11 @@ struct Pending {
 impl Listener {
     /// Reserve TCP and UDP together and load the persistent signing key.
     pub async fn bind(config: Config) -> io::Result<Self> {
+        Self::bind_in(config, &mut SocketPool::default()).await
+    }
+
+    /// Open a new signaling endpoint while older players can finish playing.
+    pub async fn bind_in(config: Config, pool: &mut SocketPool) -> io::Result<Self> {
         if !config.online && !config.address.ip().to_canonical().is_loopback() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -120,16 +141,29 @@ impl Listener {
         }
         let tcp = TcpListener::bind(config.address).await?;
         let address = tcp.local_addr()?;
-        let socket = UdpSocket::bind(address)?;
         let runtime = webrtc::runtime::default_runtime()
             .ok_or_else(|| io::Error::other("WebRTC runtime is unavailable"))?;
         let crypto = crypto::default_provider()
             .map_err(|_| io::Error::other("WebRTC crypto is unavailable"))?;
-        let mux = UDPMuxDefault::new(runtime, socket, crypto.clone())?;
         let path = config.identity_key.clone();
         let key = spawn_blocking(move || identity::load_key(&path))
             .await
             .map_err(io::Error::other)??;
+        pool.0.retain(|(_, socket)| socket.strong_count() > 0);
+        let mux = match pool
+            .0
+            .iter()
+            .find(|(bound, _)| *bound == address)
+            .and_then(|(_, socket)| socket.upgrade())
+        {
+            Some(socket) => socket,
+            None => {
+                let socket = UdpSocket::bind(address)?;
+                let mux = Arc::new(Socket(UDPMuxDefault::new(runtime, socket, crypto.clone())?));
+                pool.0.push((address, Arc::downgrade(&mux)));
+                mux
+            }
+        };
         let stop = CancellationToken::new();
         let state = Arc::new(State {
             config,
@@ -141,8 +175,13 @@ impl Listener {
             drain: stop.child_token(),
             stop,
         });
-        tokio::spawn(serve(tcp, state.clone()));
-        Ok(Self { address, state })
+        let http = tokio::spawn(serve(tcp, state.clone()));
+        Ok(Self {
+            address,
+            state,
+            retired: false,
+            http,
+        })
     }
 
     /// The shared TCP and UDP address.
@@ -185,13 +224,22 @@ impl Listener {
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
     }
+
+    /// Close signaling and abandon incomplete offers. Return once TCP can be
+    /// rebound. Existing players release the shared UDP port on disconnect.
+    pub async fn retire(mut self) {
+        self.retired = true;
+        self.drain();
+        let _ = (&mut self.http).await;
+    }
 }
 
 impl Drop for Listener {
     fn drop(&mut self) {
         self.drain();
-        self.state.stop.cancel();
-        self.state.mux.close();
+        if !self.retired {
+            self.state.stop.cancel();
+        }
     }
 }
 

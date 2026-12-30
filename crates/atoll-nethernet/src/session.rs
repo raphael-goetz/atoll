@@ -96,7 +96,7 @@ impl Session {
         let peer = Box::pin(
             PeerConnectionBuilder::<SocketAddr>::new()
                 .with_setting_engine(settings)
-                .with_udp_mux(state.mux.clone())
+                .with_udp_mux(state.mux.0.clone())
                 .with_handler(events.clone())
                 .with_data_channel_send_buffer_limit(QUEUE_BYTES)
                 .build(),
@@ -121,11 +121,13 @@ impl Session {
         // middle of creating the answer, or no data channels ever open.
         let peer = Arc::new(peer);
         let closing = peer.clone();
+        let socket = state.mux.clone();
         let closed = session.channels.closed.clone();
         let finished = session.finished.clone();
         tokio::spawn(async move {
             closed.cancelled().await;
             let _ = closing.close().await;
+            drop(socket);
             finished.cancel();
         });
 
