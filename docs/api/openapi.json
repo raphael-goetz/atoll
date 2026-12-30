@@ -15896,7 +15896,7 @@
                 "type": "string"
               },
               "scenario": {
-                "description": "Digest of the bots' steps.",
+                "description": "Digest of the bot script or the versioned inputs to a saved map's route.",
                 "type": "string"
               },
               "seed": {
@@ -17293,7 +17293,7 @@
                 "type": "string"
               },
               "scenario": {
-                "description": "Digest of the bots' steps.",
+                "description": "Digest of the bot script or the versioned inputs to a saved map's route.",
                 "type": "string"
               },
               "seed": {
@@ -57371,12 +57371,48 @@
           "MapId": {
             "pattern": "^map_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
+          },
+          "Template": {
+            "description": "A game that Atoll ships as a ready component with its source.",
+            "oneOf": [
+              {
+                "const": "capture",
+                "description": "Two teams hold a hill to score points.",
+                "type": "string"
+              },
+              {
+                "const": "ring",
+                "description": "Two teams push each other out of a ring, best of several rounds.",
+                "type": "string"
+              },
+              {
+                "const": "parkour",
+                "description": "Players run a course with checkpoints against the clock.",
+                "type": "string"
+              },
+              {
+                "const": "ghost-house",
+                "description": "Turn keys to light the manor and fight the ghosts.",
+                "type": "string"
+              }
+            ]
           }
         },
         "additionalProperties": false,
         "properties": {
           "branch": {
             "type": "string"
+          },
+          "game": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/map.metadata.Input/$defs/Template"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Check places and standing room on this saved version. Requires copy access."
           },
           "map": {
             "$ref": "#/components/schemas/map.metadata.Input/$defs/MapId"
@@ -58076,6 +58112,12 @@
           }
         },
         "properties": {
+          "game_problem": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "metadata": {
             "$ref": "#/components/schemas/map.metadata.Output/$defs/MapMetadata"
           },
