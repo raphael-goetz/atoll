@@ -60,6 +60,8 @@ r#"
 .players-filters > .ui-field { min-inline-size:min(13rem,100%) }
 .players-filters summary { padding-block:.5rem; color:var(--muted) }
 .players-chat-tools { margin-inline-start:auto; justify-content:flex-end }
+.players-chat > .ui-page-wait { min-block-size:10rem }
+.players-queue > .ui-page-wait { min-block-size:15rem }
 .players-chat-log { position:relative; max-inline-size:55rem; max-block-size:calc(100dvh - 20rem); min-block-size:10rem; overflow:auto }
 .players-chat-log li { display:flex; align-items:baseline; gap:var(--space-3); padding-block:.25rem; line-height:1.55 }
 .players-chat-log li > div { flex:1 1 0; min-inline-size:0 }

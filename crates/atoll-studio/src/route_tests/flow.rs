@@ -191,6 +191,48 @@ fn workspace(dom: &VirtualDom) -> (ScopeId, Session) {
 }
 
 #[tokio::test]
+async fn chat_and_inbox_wait_for_authorization_on_every_visit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (client, host) = serve(&store, Limits::default()).await;
+    let id = sample_network(&client, &store).await;
+    let network = Some(id);
+    let ticket = store
+        .write(|tx| {
+            use atoll_moderation::support;
+            Ok(support::send(
+                tx,
+                id,
+                atoll_types::players::PlayerRef::generate(),
+                OperationId::generate(),
+                "Private request",
+                support::Via::Game,
+                atoll_types::Timestamp::now(),
+            )?
+            .ticket)
+        })
+        .unwrap();
+    let chat = Route::chat(network);
+    let inbox = Route::Support {
+        network: Some(id.to_string()),
+        case: None,
+    };
+    let mut dom = mount(client, chat.clone());
+    let empty = "Public messages appear here when players write in the game.";
+    loaded(&mut dom, empty).await;
+    visit(&mut dom, &inbox);
+    loaded(&mut dom, "Private request").await;
+    let first = visit(&mut dom, &chat);
+    assert!(first.contains("ui-page-wait") && !first.contains(empty));
+    loaded(&mut dom, empty).await;
+    let first = visit(&mut dom, &inbox);
+    assert!(first.contains("ui-page-wait"));
+    assert!(!first.contains("Private request") && !first.contains(&format!("open-{ticket}")));
+    loaded(&mut dom, "Private request").await;
+    host.abort();
+}
+
+#[tokio::test]
 async fn refused_display_reads_drop_the_row_and_an_editor_always_starts_empty() {
     let tmp = tempfile::tempdir().unwrap();
     let store = Store::open(tmp.path()).unwrap();

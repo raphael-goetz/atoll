@@ -173,17 +173,14 @@ pub(crate) fn use_workload() -> Workload {
     let quiet = use_signal(move || start);
     let own = use_memo(move || changes().saturating_sub(quiet()));
     let allowed = use_memo(move || offers(&session.catalog.read(), inbox::LIST));
-    let (tickets, tickets_delay) = crate::live::reads::use_display(
-        move || inbox::ticket_read(session, "open"),
-        move || async move {
-            changes();
-            if !allowed() {
-                return Ok(vec![]);
-            }
-            crate::live::wait_until_visible().await;
-            inbox::tickets(&client(), "open").await
-        },
-    );
+    let (tickets, tickets_delay) = crate::live::reads::use_kept(move || async move {
+        changes();
+        if !allowed() {
+            return Ok(vec![]);
+        }
+        crate::live::wait_until_visible().await;
+        inbox::tickets(&client(), "open").await
+    });
     let workload = use_context_provider(|| Workload {
         changes,
         own,
