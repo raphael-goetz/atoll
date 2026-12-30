@@ -167,8 +167,14 @@ fn support(checked: &Checked) -> Value {
                 available.insert("Check service component exports");
                 "Run services on network events"
             }
-            Kind::Event { .. } => "Publish and replay events from parts",
-            Kind::Operation {} => "Register operations from parts",
+            Kind::Event { .. } => {
+                available.insert("Subscribe to declared public events by name");
+                "Publish events from running services"
+            }
+            Kind::Operation {} => {
+                available.insert("Register operations from parts");
+                "Run operations with part services"
+            }
             Kind::Page {} => {
                 available.insert("Check Studio page descriptions");
                 "Open contributed pages and forms in Studio"
