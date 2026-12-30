@@ -109,7 +109,7 @@ pub(crate) fn press(publish: Option<&Publish>) -> Element {
                 div { class: "artwork",
                     for picture in PICTURES {
                         a { href: picture.file(), download: picture.file(),
-                            img { src: picture.file(), alt: picture.alt(), loading: "lazy" }
+                            img { src: picture.file(), alt: picture.alt(), width: "{picture.size().0}", height: "{picture.size().1}", loading: "lazy" }
                             span { Icon { glyph: Glyph::Download } "{picture.file()}" }
                         }
                     }

@@ -40,7 +40,7 @@ web-sys = { workspace = true, features = [
     "AudioNode", "AudioParam", "AudioScheduledSourceNode", "BaseAudioContext",
     "CanvasRenderingContext2d", "Clipboard", "Navigator", "CssStyleDeclaration", "Document", "DomRect",
     "Element", "Event", "EventTarget", "FocusOptions", "GainNode", "History",
-    "HtmlAnchorElement", "HtmlCanvasElement",
+    "HtmlAnchorElement", "HtmlCanvasElement", "HtmlDialogElement",
     "HtmlElement", "HtmlImageElement", "HtmlInputElement", "ImageData",
     "IntersectionObserver", "IntersectionObserverInit", "IntersectionObserverEntry", "ResizeObserver", "KeyboardEvent",
     "Location", "MediaQueryList", "MouseEvent", "Node", "NodeList", "Performance",

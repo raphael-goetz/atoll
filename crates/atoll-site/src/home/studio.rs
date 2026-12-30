@@ -43,10 +43,23 @@ pub(super) fn StudioTour(single: bool) -> Element {
             figure { class: "studio-shot",
                     figcaption { "Studio Home with test players" }
                     MediaFrame { ratio: (1440, 476),
-                        if single { {shot} } else {
-                            a { href: file, aria_label: "Open the Studio Home screenshot at full size", {shot} }
+                        if single { {shot.clone()} } else {
+                            a { href: file, "data-opens": "studio-picture", aria_label: "Open the Studio Home screenshot at full size",
+                                {shot.clone()}
+                            }
                         }
                     }
+            }
+            if !single {
+                dialog { class: "shot", id: "studio-picture", aria_labelledby: "studio-picture-title",
+                    div {
+                        h3 { id: "studio-picture-title", "Studio Home with test players" }
+                        button { class: "ui-btn", "data-variant": "secondary", "data-size": "lg", r#type: "button",
+                            Icon { glyph: Glyph::Close, size: 20 } "Close"
+                        }
+                    }
+                    div { role: "region", aria_labelledby: "studio-picture-title", tabindex: "0", {shot} }
+                }
             }
         }
     }
