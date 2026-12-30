@@ -372,6 +372,30 @@ async fn enrolment_after_review_keeps_the_release_until_the_last_record_is_gone(
     })?;
     let unpinned = f.read(&staff, inspect, json!({"policy":policy})).await?;
     assert_eq!(unpinned["releases"], json!([old.release]));
+
+    // The opposite interleaving must fail too. A delivery prepared against
+    // the old graph may not resurrect its enrolment after collection.
+    let prepared = f.store.read(|tx| record.get(tx, &key))?;
+    let (plan, call) = f
+        .plan(
+            &staff,
+            apply,
+            json!({"policy":policy,"digest":unpinned["digest"]}),
+        )
+        .await?;
+    let request = staff.fresh().with_approval(&plan, &staff.principal);
+    f.registry.dispatch(&request, apply, call).await?;
+    let late = f.store.write(|tx| {
+        record.change(
+            tx,
+            &prepared,
+            Some(json!({})),
+            Some(&pins),
+            Timestamp::now(),
+        )
+    });
+    assert_eq!(ApiError::from(late.unwrap_err()).code, ErrorCode::Conflict);
+    f.store.read(|tx| prepared.recheck(tx))?;
     Ok(())
 }
 

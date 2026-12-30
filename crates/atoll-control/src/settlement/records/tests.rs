@@ -1,9 +1,26 @@
-use atoll_kraken::RevisionRef;
+use atoll_kraken::{DraftEdit, Kraken, Schema};
 use atoll_store::{Storage, Store};
-use atoll_types::{ContentId, ReleaseId};
+use atoll_types::AccountId;
 use serde_json::json;
 
 use super::*;
+
+fn publish(store: &Store, network: NetworkId) -> Result<Pins> {
+    let cms = Kraken::new(store.clone(), network);
+    let family = "garden.plot";
+    cms.register_schema(Schema::new(family, 1, json!({"type":"object"})))?;
+    let author = AccountId::generate();
+    let plot = cms.create("garden:test".parse().unwrap(), family, 1, json!({}))?;
+    let draft = cms.create_draft("dev", "Planting", author)?;
+    let draft = cms.save_draft(draft.id, 0, &[DraftEdit::Pin(plot.reference())])?;
+    let candidate = cms.submit_draft(draft.id, draft.edit_version)?;
+    let manifest = cms.publish(draft.id, candidate.digest, author)?;
+    Ok(Pins {
+        release: manifest.release,
+        root: plot.reference(),
+        family: family.into(),
+    })
+}
 
 fn state(network: NetworkId, name: &str, columns: &[(&str, KeyKind)], players: &[&str]) -> State {
     let item = Contribution {
@@ -192,14 +209,7 @@ fn several_records_share_one_enrolment_and_keep_its_first_release() -> Result<()
     let network = NetworkId::generate();
     let now = Timestamp::now();
     let player = PlayerRef::generate();
-    let pins = Pins {
-        release: ReleaseId::generate(),
-        root: RevisionRef {
-            id: ContentId::generate(),
-            revision: 1,
-        },
-        family: "garden.plot".into(),
-    };
+    let pins = publish(&store, network)?;
     let columns = [("plot", KeyKind::Entry), ("owner", KeyKind::Player)];
     let record = state(network, "garden.harvest", &columns, &[]);
     let other = state(network, "garden.planting", &columns, &[]);
@@ -213,7 +223,6 @@ fn several_records_share_one_enrolment_and_keep_its_first_release() -> Result<()
     };
     store.write(|tx| change(tx, &record, &a, &pins))?;
     let mut revised = pins.clone();
-    revised.release = ReleaseId::generate();
     revised.root.revision += 1;
     assert!(store.write(|tx| change(tx, &other, &b, &revised)).is_err());
     store.write(|tx| {
@@ -247,14 +256,7 @@ fn a_non_player_record_holds_its_graph_until_expiry() -> Result<()> {
     let network = NetworkId::generate();
     let record = state(network, "garden.stock", &[("plot", KeyKind::Entry)], &[]);
     let now = Timestamp::now();
-    let pins = Pins {
-        release: ReleaseId::generate(),
-        root: RevisionRef {
-            id: ContentId::generate(),
-            revision: 1,
-        },
-        family: "garden.plot".into(),
-    };
+    let pins = publish(&store, network)?;
     let key = json!({"plot":pins.root.id});
     store.write(|tx| {
         let initial = record.get(tx, &key)?;

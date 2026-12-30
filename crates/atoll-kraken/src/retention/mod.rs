@@ -74,6 +74,21 @@ const ITEMS: Table<(NetworkId, u64), Item> = Table::new("kraken.inventory", 1);
 pub(crate) const COLLECTED: Table<(NetworkId, ReleaseId), ()> =
     Table::new("kraken.collected_releases", 1);
 
+/// Recheck a previously resolved graph in the writer that acquires its pin.
+/// Publication writes the audit identity and collection marks it permanently.
+/// Neither lookup requires decoding the manifest under the writer lock.
+pub fn require_retained(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    id: ReleaseId,
+) -> atoll_store::Result<()> {
+    let key = (network, id);
+    if tx.get(COLLECTED, &key)?.is_some() || tx.get(release::AUDIT, &key)?.is_none() {
+        return Err(conflict("The selected release is no longer available").into());
+    }
+    Ok(())
+}
+
 fn legacy(tx: &impl ReadTransaction, n: NetworkId) -> atoll_store::Result<bool> {
     Ok(tx.get(storage::BLOBS, &(n, None))?.is_some()
         || tx.get(operations::CATALOG, &n)?.is_some()

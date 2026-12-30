@@ -79,6 +79,11 @@ fn enrol(tx: &mut WriteTx, network: NetworkId, row: &Saved, adding: bool) -> Res
     let key = (network, pins.release);
     let references = tx.get(RELEASES, &key)?.map_or(0, |row| row.value);
     let count = if adding {
+        if references == 0 {
+            // Collection may have committed between preparing this delivery
+            // and acquiring the first durable reference to its graph.
+            atoll_kraken::retention::require_retained(tx, network, pins.release)?;
+        }
         references.checked_add(1).ok_or(Error::Exhausted)?
     } else {
         references
