@@ -3,6 +3,7 @@
 
 use std::{error::Error, num::NonZero, time::Duration};
 
+mod collision;
 mod condition;
 mod items;
 mod view;

@@ -1,6 +1,7 @@
 //! Local decisions for one world incarnation. Engine hooks only consult this
 //! match's data. Input delivery and guest execution happen on later boundaries.
 
+mod collision;
 mod condition;
 mod items;
 mod view;
@@ -431,6 +432,7 @@ pub(crate) struct GamePlayers {
     // A hit, use or tracker callback must never wait for an engine operation.
     retired: Mutex<bool>,
     state: Mutex<State>,
+    collisions: Mutex<collision::Collisions>,
     world: OnceLock<Uuid>,
     presentation: OnceLock<Arc<GamePresentation>>,
 }
@@ -674,6 +676,7 @@ impl GamePlayers {
     fn release_one(&self, world: &World, viewer: &Arc<Player>) {
         let (actor, affected) = self.state().take(Session::of(viewer));
         if let Some(actor) = actor {
+            self.sync_collisions(world);
             actor.restore(world, viewer);
         }
         for subject in affected {
@@ -697,6 +700,7 @@ impl GamePlayers {
             let mut state = self.state();
             std::mem::take(&mut *state).actors
         };
+        self.sync_collisions(world);
         // Release ownership before restoring. Engine transitions may themselves
         // synchronously check this policy, and a repeated cleanup must do nothing.
         // A transfer can already have removed the body from World::players
@@ -753,6 +757,8 @@ impl GamePlayers {
                     return false;
                 };
                 *cell = !damage;
+                drop(state);
+                self.sync_collisions(world);
             }
             PlayerAction::Intercept { enabled } => self.state().intercept = enabled,
             PlayerAction::Side { player, team } => {
@@ -760,6 +766,7 @@ impl GamePlayers {
                     return false;
                 };
                 self.state().actor(&player).team = team;
+                self.sync_collisions(world);
             }
             PlayerAction::Effect {
                 player,
