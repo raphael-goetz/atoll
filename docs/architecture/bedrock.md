@@ -50,3 +50,52 @@ and server generation as a Java join. A refused move leaves the original
 server playable. If that server dies, the proxy tries eligible lobbies and
 then its own waiting room. The proxy must be able to keep a player there
 without starting a game server.
+
+## Listener
+
+The proxy leaves Bedrock off when `[proxy.bedrock]` is absent. Adding the
+section selects a loopback listener by default. To accept public players,
+keep online mode on, set `listen` to the public bind address and forward
+both TCP and UDP on the same port. Set `external_ip` when the address
+advertised to players differs from the local address. Retain the private
+file named by `identity_key` (default `data/bedrock.key`) in protected
+backups. It is separate from the forwarding secret.
+
+The listener limits pending requests and starts per address before
+processing offers. A pending offer expires even if the player never opens
+the game channels. Draining stops new offers and keeps existing players
+connected. The proxy checks the Xbox identity and binds the signed client
+data to the key in the offer. A verified XUID identifies the player even
+after a rename. Local offline players have a separate ID range. The default
+name mark is `.`. Changing `username_prefix` changes the displayed name only.
+
+## Private connection
+
+The destination must accept managed reservations. A Java-only Velocity
+backend cannot take a Bedrock player. The existing handoff authenticates
+the instance, generation and seat on the same private TCP stream. A zero
+byte after that offer selects the Bedrock link. A valid Java frame always
+has a positive length.
+
+Both ends contribute a fresh challenge. The server proves that it knows
+the forwarding key before the proxy sends the player's profile. The proxy
+authenticates the header and both sides authenticate each length-bounded
+packet with HMAC-SHA256, binding it to the header, direction and sequence
+number. This provides integrity on a trusted network. It does not encrypt
+the link. The header includes the account, marked name, verification
+status, client address, signed client data (including language, device and
+skin), seat epoch, expiry and spectator role. Login tokens stay at the edge.
+
+| State | Where it lives and why |
+| --- | --- |
+| Player entity number | The proxy assigns a positive number in the upper half of the signed 32-bit range. Each destination must use that same number for both the unique ID and the runtime ID. The proxy checks the number in the opening world packet before leaving the old world. |
+| Block and item numbers | The header carries separate fingerprints of the built-in tables. A destination must match both. The client receives the registries once, so packets can pass unchanged. Custom tables and automatic rejoin after an index change are still pending. |
+| Dimension | The header gives the last dimension sent to the client, or none on first join. The proxy compares it with the destination spawn. A move within one dimension goes through an empty, different dimension and needs two acknowledgements from the player's own entity. |
+| Windows, forms, boss bars, sidebar and effects | The proxy tracks the IDs the client actually saw. It closes the old UI and removes effects before changing dimensions. These IDs belong to the old world and never go to the new server. |
+| Other actors and player list | The proxy removes tracked actors and list entries, resets time and weather and drops old input up to the dimension acknowledgement. The next world supplies its own actors and terrain. |
+
+The waiting room uses the same entity number and registries as a game
+server. It supplies a small area of empty sky, exchanges live connection
+checks and uses the ordinary queue. The current pack offer is empty. The
+proxy handles its own commands and withholds ordinary chat until the
+Bedrock chat path can enforce the same rules as Java.
