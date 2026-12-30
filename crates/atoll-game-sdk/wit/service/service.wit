@@ -77,8 +77,11 @@ interface handler {
     /// steps. Each invocation sees the same versions. Only the records and
     /// private facts declared by this function may be supplied.
     record delivery {
-        /// Recipe function or registered operation. Arguments are named
-        /// outputs of earlier steps, separate from the authenticated event.
+        /// Local function selected by the step or operation's uses name.
+        /// Arguments are named inputs, separate from the authenticated event.
+        /// The host resolves event.entry from the addressed entry or the
+        /// enrolment being processed. A round can address several enrolments
+        /// of its subject, each with a separate delivery receipt.
         function: string,
         arguments: string,
         trigger: event,
@@ -101,7 +104,8 @@ interface handler {
     }
 
     /// The host accepts only an enrolment supplied in this delivery. It
-    /// derives the beneficiary and amount from the approved, pinned reward.
+    /// derives the beneficiary from the enrolment and the amount from its
+    /// approved, pinned reward. Reject any other reward for this slot.
     /// The unique receipt key is (network, enrolment, slot) across revisions.
     record payment {
         enrolment: string,
@@ -114,6 +118,9 @@ interface handler {
     variant account-owner { player(string), record-handle(string) }
 
     record account {
+        /// The declared account alias, valid only in this invocation. The host
+        /// maps it to the granted owner and currency. Transfer endpoints use
+        /// these handles, never player IDs or account numbers.
         handle: string,
         owner: account-owner,
         currency: string,
