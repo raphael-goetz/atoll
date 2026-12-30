@@ -224,11 +224,12 @@ async fn each_part_keeps_its_own_translation_review_and_a_new_vote_invalidates_c
         assert!(notice.contains(&who.to_string()), "{notice}");
     }
     let (ctx, call) = n.approve(&plan, input.clone());
-    let later = AccountId::generate();
+    // Keep the entire visible impact identical. Only the persisted draft
+    // revision can distinguish this comment from the approved snapshot.
     let changed = cms.review(
         id,
         candidate.digest,
-        later,
+        reviewer,
         ReviewDecision::Comment("Check the wording".into()),
     )?;
     assert_eq!(changed.edit_version, approved.edit_version);
@@ -240,11 +241,7 @@ async fn each_part_keeps_its_own_translation_review_and_a_new_vote_invalidates_c
     );
     assert_eq!(cms.draft(id)?, changed);
     let plan = n.plan("part.update", &input).await;
-    assert!(
-        plan.impact.changes["affected"]
-            .to_string()
-            .contains(&later.to_string())
-    );
+    assert_eq!(plan.impact.changes["affected"].to_string(), notice);
     let (ctx, call) = n.approve(&plan, input);
     n.registry.dispatch(&ctx, "part.update", call).await?;
     assert_eq!(cms.draft(id)?.status, atoll_kraken::DraftStatus::Discarded);
