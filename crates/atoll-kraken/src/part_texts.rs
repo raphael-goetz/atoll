@@ -20,7 +20,15 @@ use crate::{
 // matching payloads are insufficient evidence of ownership.
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct Imports {
+    // The enabled set can become empty. Keep the last published source
+    // alongside the exact identity, even after a local edit or a switch.
     requested: BTreeMap<ContentKey, BlobId>,
+    #[serde(default)]
+    provided: BTreeMap<ContentKey, (ContentId, BlobId)>,
+    // Only the import's own proposals can establish ownership. Somebody
+    // may add other, even byte-identical, entries before publication.
+    #[serde(default)]
+    proposed: BTreeMap<ContentKey, ContentId>,
     owned: BTreeMap<ContentKey, RevisionRef>,
     draft: Option<(DraftId, u64)>,
 }
@@ -57,6 +65,13 @@ impl From<SavedImports> for ByPart {
                 .owned
                 .insert(key, pin);
         }
+        for part in parts.values_mut() {
+            for (key, pin) in &part.owned {
+                if let Some(digest) = part.requested.get(key) {
+                    part.provided.insert(key.clone(), (pin.id, *digest));
+                }
+            }
+        }
         // Never allow one part to supersede a historical joint review.
         if parts.len() == 1
             && let Some(import) = parts.values_mut().next()
@@ -80,16 +95,28 @@ pub(crate) fn published(
     let Some(imports) = all
         .0
         .values_mut()
-        .find(|i| i.draft == Some((item.id, item.edit_version)))
+        .find(|i| i.draft.is_some_and(|(id, _)| id == item.id))
     else {
         return Ok(());
     };
     imports.owned.retain(|_, pin| !rows.contains_key(&pin.id));
     for row in rows.values() {
-        if !row.tombstone && imports.requested.get(&row.key) == Some(&row.digest) {
-            imports.owned.insert(row.key.clone(), row.reference());
+        let Some(&digest) = imports.requested.get(&row.key) else {
+            continue;
+        };
+        let original = imports.proposed.get(&row.key) == Some(&row.id);
+        // Older imports stored only the edit number. Trust those rows only
+        // if the entire proposal is still the untouched automatic import.
+        let legacy =
+            imports.proposed.is_empty() && imports.draft == Some((item.id, item.edit_version));
+        if !row.tombstone && (original || legacy) {
+            imports.provided.insert(row.key.clone(), (row.id, digest));
+            if row.digest == digest {
+                imports.owned.insert(row.key.clone(), row.reference());
+            }
         }
     }
+    imports.proposed.clear();
     imports.draft = None;
     tx.put(IMPORTS, &network, &all, None)?;
     Ok(())
@@ -240,13 +267,25 @@ impl PartTexts {
         let Some((id, edit)) = imports.draft else {
             return Ok(None);
         };
-        Ok(tx.get(draft::DRAFTS, &(self.network, id))?.filter(|row| {
-            row.value.edit_version == edit
-                && !matches!(
-                    row.value.status,
-                    DraftStatus::Published(_) | DraftStatus::Discarded
-                )
-        }))
+        let open = tx.get(draft::DRAFTS, &(self.network, id))?.filter(|row| {
+            !matches!(
+                row.value.status,
+                DraftStatus::Published(_) | DraftStatus::Discarded
+            )
+        });
+        if open
+            .as_ref()
+            .is_some_and(|row| row.value.edit_version != edit)
+        {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                format!(
+                    "Publish or discard the edited translation draft for {} first",
+                    self.origin
+                ),
+            ));
+        }
+        Ok(open)
     }
 
     /// Replace the previous automatic import in the installer's transaction.
@@ -322,10 +361,13 @@ impl PartTexts {
                             && row.schema_version == VERSION =>
                     {
                         if row.digest == *digest {
+                            // Equal authored data is still network-owned. Keep
+                            // the source for comparison without claiming its pin.
+                            imports.provided.insert(key.clone(), (row.id, *digest));
                             continue;
                         }
                         if imports.owned.get(key) != Some(&row.reference()) {
-                            if imports.requested.get(key) == Some(digest) {
+                            if imports.provided.get(key) == Some(&(row.id, *digest)) {
                                 continue;
                             }
                             return Err(ApiError::new(
@@ -346,6 +388,10 @@ impl PartTexts {
                 changes.insert(id, (row, payload.clone()));
             }
         }
+        imports.proposed = changes
+            .values()
+            .map(|(row, _)| (row.key.clone(), row.id))
+            .collect();
         let draft = if changes.is_empty() && retire.is_empty() {
             None
         } else {
@@ -421,6 +467,82 @@ mod tests {
     }
 
     #[test]
+    fn one_edited_proposal_keeps_its_override_and_the_other_messages_stay_managed()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        use crate::operations::{Actor, Change, PatchDraft};
+        use serde_json::json;
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/parts/beacon-quests");
+        let part = atoll_part::check(&root).unwrap();
+        let data = tempfile::tempdir()?;
+        let store = Store::open(data.path())?;
+        let network = NetworkId::generate();
+        let cms = Kraken::new(store.clone(), network);
+        let origin = &part.manifest.id;
+        let messages = PartTexts::prepare(
+            network,
+            origin,
+            [(&part.manifest, &part.lock)],
+            |_, path| Ok(fs::read(root.join(path)).unwrap()),
+        )?;
+        let empty = PartTexts::prepare(network, origin, [], |_, _| unreachable!())?;
+        let author = AccountId::generate();
+        let stage = |texts: &PartTexts| {
+            store.write(|tx| Ok(texts.stage(tx, &cms, Attribution::account(author))?))
+        };
+        let publish = |draft: Draft| -> Result<_> {
+            let candidate = cms.submit_draft(draft.id, draft.edit_version)?;
+            cms.publish(draft.id, candidate.digest, author)
+        };
+        let draft = stage(&messages)?.unwrap();
+        let key = "trail.beacon_quests:trail.accepted".parse::<ContentKey>()?;
+        let id = store.read(|tx| {
+            let rows = crate::operations::pending(tx, network, draft.id)?;
+            Ok(rows.values().find(|row| row.key == key).unwrap().id)
+        })?;
+        let patch: PatchDraft = serde_json::from_value(json!({
+            "draft_id":draft.id, "expected":draft.edit_version, "id":id,
+            "edits":[{"path":"/text/translations/en","value":"Welcome aboard!"}]
+        }))?;
+        store.write(|tx| {
+            let actor = Actor {
+                account: author,
+                agent: None,
+                staff: true,
+            };
+            patch.preview(tx, &cms, actor)?.commit_audited(
+                tx,
+                &cms,
+                "kraken.draft.patch",
+                Attribution::account(author),
+            )?;
+            Ok(())
+        })?;
+        assert!(stage(&empty).is_err());
+        let live = publish(cms.draft(draft.id)?)?;
+        let local = cms.get(id, None)?.unwrap();
+        assert_eq!(
+            local.payload["text"]["translations"]["en"],
+            "Welcome aboard!"
+        );
+        let retire = stage(&empty)?.unwrap();
+        assert_eq!(retire.changes.len(), 3);
+        assert!(!retire.changes.contains_key(&id));
+        assert!(stage(&messages)?.is_none());
+        assert_eq!(cms.draft(retire.id)?.status, DraftStatus::Discarded);
+        assert_eq!(cms.active_release("dev")?, Some(live));
+
+        let off = publish(stage(&empty)?.unwrap())?;
+        assert_eq!(off.content.len(), 1);
+        assert_eq!(off.content[&id].reference(), local.reference());
+        let on = publish(stage(&messages)?.unwrap())?;
+        assert_eq!(on.content.len(), 4);
+        assert_eq!(cms.get_by_key(&key, None)?, Some(local));
+        assert_eq!(stage(&empty)?.unwrap().changes.len(), 3);
+        Ok(())
+    }
+
+    #[test]
     fn translations_share_a_checked_signature_and_cannot_replace_authored_text()
     -> std::result::Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
@@ -475,6 +597,7 @@ provide = [
         assert!(stage(&newest).is_err());
         let empty = PartTexts::prepare(network, "test.greetings", [], |_, _| unreachable!())?;
         assert!(stage(&empty)?.is_none());
+        assert!(stage(&first)?.is_none());
         assert_eq!(
             cms.get_by_key(&key, None)?.unwrap().payload["text"]["translations"]["de-AT"],
             "Willkommen <name>"
