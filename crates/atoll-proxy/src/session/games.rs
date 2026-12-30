@@ -13,11 +13,7 @@ use atoll_routing::{
     seats::{Claim, Role},
 };
 use atoll_types::{GroupId, PlayerId};
-use atoll_wire::{
-    commands,
-    limbo::{self, Piece},
-    switch::ClientPacket,
-};
+use atoll_wire::{commands, limbo::Piece, switch::ClientPacket};
 use tokio::task::JoinHandle;
 
 use super::{Play, Relay, lobby};
@@ -456,7 +452,7 @@ impl Play<'_> {
             return Ok(false);
         };
         if !reply.is_empty() {
-            self.client.link.send(limbo::line(&reply)?).await?;
+            self.client.link.line(&reply).await?;
         }
         Ok(true)
     }
@@ -621,7 +617,7 @@ impl Play<'_> {
             &mut self.games,
             self.client.state.locale().starts_with("de_"),
         );
-        self.client.link.send(limbo::line(&line)?).await
+        self.client.link.line(&line).await
     }
 }
 

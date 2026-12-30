@@ -197,13 +197,19 @@ impl Proxy {
             ));
             route = route.fallback();
             action = Check::Fallback;
-            match self.prepare(assignment, profile, ip).await {
+            match self
+                .prepare(assignment, profile, ip, registration.bedrock.as_deref())
+                .await
+            {
                 Err(ProxyError::Backend) => continue,
                 result => return result,
             }
         }
         self.check_authority().await?;
         let target = self.waiting_room(profile, identity, action).await?;
+        if registration.bedrock.is_some() {
+            return Ok((target, Vec::new()));
+        }
         let properties: Vec<_> = profile
             .properties
             .iter()
@@ -223,6 +229,7 @@ impl Proxy {
         mut assignment: Assignment<'a>,
         profile: &Profile,
         ip: IpAddr,
+        passport: Option<&crate::bedrock::Passport>,
     ) -> Result<(Target<'a>, Vec<u8>), ProxyError> {
         // Leave time in the initial login budget for another lobby or limbo.
         let budget = self.patience();
@@ -231,14 +238,14 @@ impl Proxy {
             let (link, success, first, proof) = tokio::select! {
                 biased;
                 () = revoked(&mut admission) => return Err(ProxyError::Denied),
-                result = self.forward(&assignment, profile, ip) => result?,
+                result = self.forward(&assignment, profile, ip, passport) => result?,
             };
             let gate = std::mem::take(&mut assignment.gate);
             let server = Server {
                 link,
                 proof,
                 assignment,
-                first: Some(first),
+                first,
             };
             let target = Target {
                 gate,
@@ -257,7 +264,8 @@ impl Proxy {
         assignment: &Assignment<'_>,
         profile: &Profile,
         ip: IpAddr,
-    ) -> Result<(Peer, Vec<u8>, Vec<u8>, Option<Proof>), ProxyError> {
+        passport: Option<&crate::bedrock::Passport>,
+    ) -> Result<(Peer, Vec<u8>, Option<Vec<u8>>, Option<Proof>), ProxyError> {
         if !assignment.current() || assignment.seat.claim.member.player.0 != profile.id {
             return Err(ProxyError::Backend);
         }
@@ -265,7 +273,7 @@ impl Proxy {
         let mut socket = TcpStream::connect(endpoint)
             .await
             .map_err(|_| ProxyError::Backend)?;
-        let proof = if assignment.seat.managed() {
+        let proof = if assignment.seat.managed() || passport.is_some() {
             if !assignment.backend.includes_local {
                 return Err(ProxyError::Backend);
             }
@@ -278,12 +286,23 @@ impl Proxy {
             None
         };
         // A managed runtime has now authenticated this precise offer on
-        // the Java socket. Redeem before sending any player login packets.
+        // the backend socket. Redeem before sending any player login packets.
         if !assignment.current() {
             return Err(ProxyError::Backend);
         }
         assignment.gate.verify().await?;
         assignment.seat.redeem().await?;
+        if let Some(passport) = passport {
+            let game = crate::bedrock::Game::prepare(
+                socket,
+                self.secret.as_bytes(),
+                &assignment.seat.claim,
+                passport,
+            )
+            .await
+            .map_err(|_| ProxyError::Backend)?;
+            return Ok((Peer::Managed(Box::new(game)), Vec::new(), None, proof));
+        }
         let mut backend = Link::new(socket, Side::Backend, &self.metrics.backend)?;
         backend
             .send(serverbound::login_handshake(
@@ -352,7 +371,7 @@ impl Proxy {
             return Err(ProxyError::Backend);
         }
         switch::valid_start(&first).map_err(|_| ProxyError::Backend)?;
-        Ok((link, success, first, proof))
+        Ok((link, success, Some(first), proof))
     }
 }
 

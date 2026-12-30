@@ -1,10 +1,11 @@
-//! Tokio edge listener for the pinned Java protocol. Authentication terminates
-//! here. A backend must request signed Velocity forwarding before login succeeds.
+//! Java and optional Bedrock edge listeners. Authentication terminates here.
+//! Managed backends verify a signed seat before either edition enters play.
 //!
 //! Construct a [`Proxy`] with a [`BackendDirectory`] and a [`SessionVerifier`].
 //! The standalone binary uses [`StaticDirectory`] and [`MojangVerifier`].
 
 mod auth;
+mod bedrock;
 mod chat;
 mod commands;
 mod config;
@@ -54,6 +55,7 @@ use uuid::Uuid;
 
 use auth::RsaKeys;
 pub use auth::{AuthError, MojangVerifier, Profile, Property, SessionVerifier, Verification};
+pub use bedrock::{BedrockConfig, BedrockListener};
 pub use chat::{ChatHandle, GLOBAL, STAFF, with_network_channels};
 pub use config::ProxyConfig;
 pub use control::{MoveResolver, ResolvedPlayers, SwitchError, SwitchHandle};
@@ -276,6 +278,32 @@ impl Proxy {
 
     /// Serve an already-bound TCP listener until cancelled or an accept error occurs.
     pub async fn serve(self, listener: TcpListener) -> Result<(), ProxyError> {
+        let bedrock = match &self.config.bedrock {
+            Some(config) => Some(self.bind_bedrock(config.clone()).await?),
+            None => None,
+        };
+        self.serve_listeners(listener, bedrock).await
+    }
+
+    /// Serve both editions with one directory, ownership registry and connection limit.
+    pub async fn serve_with_bedrock(
+        self,
+        listener: TcpListener,
+        bedrock: BedrockListener,
+    ) -> Result<(), ProxyError> {
+        if !bedrock.belongs_to(&self) {
+            return Err(ProxyError::Config(
+                "Bedrock listener belongs to another proxy",
+            ));
+        }
+        self.serve_listeners(listener, Some(bedrock)).await
+    }
+
+    async fn serve_listeners(
+        self,
+        listener: TcpListener,
+        bedrock: Option<BedrockListener>,
+    ) -> Result<(), ProxyError> {
         self.config.validate(listener.local_addr()?)?;
         self.refresh_chat(false).await?;
         if !self.config.online_mode {
@@ -293,6 +321,11 @@ impl Proxy {
         let refresh = async {
             loop {
                 tokio::time::sleep(Duration::from_secs(1)).await;
+                if let Some(listener) = &bedrock {
+                    if proxy.switches.draining() {
+                        listener.drain();
+                    }
+                }
                 proxy.waiters.refresh(&proxy).await;
                 proxy.switches.evacuate(&proxy.directory.snapshot());
                 if let Err(reason) = proxy.seats.refresh(proxy.switches()).await {
@@ -304,6 +337,13 @@ impl Proxy {
             }
         };
         tokio::pin!(refresh);
+        let keys = async {
+            if let Some(listener) = &bedrock {
+                listener.refresh_keys().await;
+            }
+            std::future::pending::<()>().await
+        };
+        tokio::pin!(keys);
         let social = sanctions::social::serve(&proxy);
         tokio::pin!(social);
         let chat = proxy.watch_chat();
@@ -318,6 +358,7 @@ impl Proxy {
             tokio::select! {
                 biased;
                 () = &mut refresh => return Err(ProxyError::Backend),
+                () = &mut keys => return Err(ProxyError::Backend),
                 () = &mut social => return Err(ProxyError::Backend),
                 () = &mut chat => return Err(ProxyError::Backend),
                 () = &mut observe => return Err(ProxyError::Backend),
@@ -325,6 +366,26 @@ impl Proxy {
                 () = &mut support => return Err(ProxyError::Backend),
                 Some(result) = sessions.join_next(), if !sessions.is_empty() => {
                     if result.is_err() { tracing::error!("Proxy connection task failed"); }
+                }
+                Some((session, address)) = async {
+                    match &bedrock {
+                        Some(listener) => listener.accept().await,
+                        None => std::future::pending().await,
+                    }
+                }, if bedrock.is_some() => {
+                    proxy.metrics.connections.increment(1);
+                    if sessions.len() >= proxy.config.max_connections || proxy.switches.draining() {
+                        proxy.metrics.failure(&ProxyError::Limit);
+                        continue;
+                    }
+                    let Some(listener) = &bedrock else { continue };
+                    let owner = proxy.clone();
+                    let login = listener.login();
+                    sessions.spawn(async move {
+                        if let Err(error) = owner.bedrock_connection(session, address, login).await {
+                            owner.metrics.failure(&error);
+                        }
+                    });
                 }
                 accepted = listener.accept() => {
                     let (socket, peer) = match accepted {
@@ -394,10 +455,19 @@ impl Proxy {
             .as_ref()
             .map_or(Duration::ZERO, |packs| packs.timeout);
         let deadline = *deadline.borrow() + extra;
-        let mut session = timeout_at(deadline, configure).await.map_err(|_| {
+        let session = timeout_at(deadline, configure).await.map_err(|_| {
             late("session");
             ProxyError::Timeout
         })??;
+        self.run_session(session, started, deadline).await
+    }
+
+    async fn run_session(
+        &self,
+        mut session: Session<'_>,
+        started: Instant,
+        deadline: Instant,
+    ) -> Result<(), ProxyError> {
         session.begin(deadline).await?;
         self.online.fetch_add(1, Relaxed);
         let _online = Online(&self.online);
@@ -473,74 +543,24 @@ impl Proxy {
             }
         };
         named.store(true, Relaxed);
-        let prepared = async {
-            self.check_authority().await?;
-            let mut registration = self
-                .switches
-                .admit(&profile, self.patience(), deadline)
-                .await?;
-            if let Some(edge) = &self.sanctions {
-                let transfer = matches!(intent, Intent::Transfer(_));
-                // No cookie is requested or trusted before online proof.
-                let cookie = if transfer && self.config.online_mode && self.seats.network.is_some()
-                {
-                    client.send(atoll_wire::migration::request()?).await?;
-                    atoll_wire::migration::decode_response(&client.receive().await?)?
-                } else {
-                    None
-                };
-                let (identity, original) = edge
-                    .login(&profile, ip, transfer, cookie, &self.seats)
-                    .await?;
-                registration.identity = Some(identity);
-                if let Some(original) = original {
-                    // The player only changed proxies, which is no new visit.
-                    host = original;
-                } else {
-                    let member = registration.member()?;
-                    sanctions::support::remind(edge, self.switches(), member.player, member.epoch);
-                }
-            }
-            let member = registration.member()?;
-            self.seats.settled(member.player).await?;
-            self.hosted.settled(member.player).await?;
-            let grant = self
-                .seats
-                .request(
-                    || sanctions::Operation::Grant(member),
-                    move |authority| authority.grant(member.player),
-                )
-                .await
-                .map_err(|_| ProxyError::Backend)?;
-            // A grant can come from a different edge. All returning players
-            // still need ordinary routing, destination and sanction checks.
-            let purpose = if registration.reconnect || grant.is_some() {
-                Purpose::Reconnect
-            } else {
-                Purpose::Join
-            };
-            let route = self.route_request(profile.id, &host, purpose);
-            let target = self
-                .initial(&profile, ip, &registration, route, grant)
-                .await?;
-            Ok::<_, ProxyError>((registration, target))
-        }
-        .await;
+        let transfer = matches!(intent, Intent::Transfer(_));
+        let prepared = self
+            .admit_player(
+                &profile,
+                ip,
+                &mut host,
+                deadline,
+                Entry::Java {
+                    transfer,
+                    client: &mut client,
+                },
+            )
+            .await;
         let (registration, (mut target, success)) = match prepared {
             Ok(active) => active,
             Err(error) => {
-                let notice;
-                let reason = match &error {
-                    ProxyError::Denied => "Access denied",
-                    ProxyError::Refused(reason) => reason.as_str(),
-                    ProxyError::Restricted(reason) => {
-                        notice = reason.disconnect_text(self.web_appeals.as_ref()).await;
-                        &notice
-                    }
-                    ProxyError::Unverified => sanctions::UNVERIFIED,
-                    _ => "Backend unavailable",
-                };
-                client.send(edge::login_disconnect(reason)?).await?;
+                let reason = self.login_refusal(&error).await;
+                client.send(edge::login_disconnect(&reason)?).await?;
                 return Err(error);
             }
         };
@@ -564,6 +584,89 @@ impl Proxy {
             registration,
             target,
         )))
+    }
+
+    async fn admit_player<'a>(
+        &'a self,
+        profile: &Profile,
+        ip: IpAddr,
+        host: &mut String,
+        deadline: &watch::Sender<Instant>,
+        entry: Entry<'_>,
+    ) -> Result<(control::Registration, (placement::Target<'a>, Vec<u8>)), ProxyError> {
+        self.check_authority().await?;
+        let mut registration = self
+            .switches
+            .admit(profile, self.patience(), deadline)
+            .await?;
+        let (transfer, cookie) = match entry {
+            Entry::Java { transfer, client } => {
+                // No cookie is requested or trusted before online proof.
+                let cookie = if transfer
+                    && self.sanctions.is_some()
+                    && self.config.online_mode
+                    && self.seats.network.is_some()
+                {
+                    client.send(atoll_wire::migration::request()?).await?;
+                    atoll_wire::migration::decode_response(&client.receive().await?)?
+                } else {
+                    None
+                };
+                (transfer, cookie)
+            }
+            Entry::Bedrock(passport) => {
+                registration.bedrock = Some(passport);
+                (false, None)
+            }
+        };
+        if let Some(edge) = &self.sanctions {
+            let (identity, original) = edge
+                .login(profile, ip, transfer, cookie, &self.seats)
+                .await?;
+            registration.identity = Some(identity);
+            if let Some(original) = original {
+                // The player only changed proxies, which is no new visit.
+                *host = original;
+            } else {
+                let member = registration.member()?;
+                sanctions::support::remind(edge, self.switches(), member.player, member.epoch);
+            }
+        }
+        let member = registration.member()?;
+        self.seats.settled(member.player).await?;
+        self.hosted.settled(member.player).await?;
+        let grant = self
+            .seats
+            .request(
+                || sanctions::Operation::Grant(member),
+                move |authority| authority.grant(member.player),
+            )
+            .await
+            .map_err(|_| ProxyError::Backend)?;
+        // A grant can come from a different edge. All returning players
+        // still need ordinary routing, destination and sanction checks.
+        let purpose = if registration.reconnect || grant.is_some() {
+            Purpose::Reconnect
+        } else {
+            Purpose::Join
+        };
+        let route = self.route_request(profile.id, host, purpose);
+        let target = self
+            .initial(profile, ip, &registration, route, grant)
+            .await?;
+        Ok((registration, target))
+    }
+
+    async fn login_refusal(&self, error: &ProxyError) -> String {
+        match error {
+            ProxyError::Denied => "Access denied".into(),
+            ProxyError::Refused(reason) => reason.clone(),
+            ProxyError::Restricted(reason) => {
+                reason.disconnect_text(self.web_appeals.as_ref()).await
+            }
+            ProxyError::Unverified => sanctions::UNVERIFIED.into(),
+            _ => "Backend unavailable".into(),
+        }
     }
 
     async fn authenticate(&self, client: &mut Link) -> Result<Profile, ProxyError> {
@@ -602,6 +705,14 @@ impl Proxy {
         client.encrypt(&keys)?;
         Ok(profile)
     }
+}
+
+enum Entry<'a> {
+    Java {
+        transfer: bool,
+        client: &'a mut Link,
+    },
+    Bedrock(Arc<bedrock::Passport>),
 }
 
 /// Run `work` until a deadline that it may move itself.

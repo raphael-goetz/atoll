@@ -325,11 +325,51 @@ fn former_key(subject: Subject, name: &str) -> (NetworkId, String) {
     (subject.network, format!("{name} {}", subject.player))
 }
 
-/// Mojang issues random identifiers and says at each login who has a name now.
-/// An installation without that check derives the identifier from the name, so
-/// there a second person with the same name proves nothing.
+// The two UUIDv8 namespaces issued by atoll-wire's Bedrock login. A marked
+// name is never evidence of a verified account on its own.
+const XBOX: u64 = 0x6174_6f6c_6c00_8001;
+const LOCAL: u64 = 0x6174_6f6c_6c00_8002;
+
 fn verified(player: PlayerId) -> bool {
-    player.0.get_version_num() == 4
+    player.0.get_version_num() == 4 || player.0.as_u64_pair().0 == XBOX
+}
+
+fn valid_profile_name(player: PlayerId, name: &str) -> bool {
+    if matches!(player.0.as_u64_pair().0, XBOX | LOCAL) {
+        return marked_name(name, false);
+    }
+    atoll_types::access::is_player_name(name)
+}
+
+// Directory searches may start with the mark alone. Invitations and
+// profiles always require the actual name too.
+fn marked_name(name: &str, prefix: bool) -> bool {
+    name.strip_prefix(['.', '!', '~', '+', '-'])
+        .is_some_and(|tag| {
+            (prefix || !tag.is_empty())
+                && tag.chars().nth(15).is_none()
+                && tag
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | '#'))
+        })
+}
+
+#[test]
+fn marks_are_searchable_but_cannot_be_invited_alone() {
+    assert!(marked_name(".", true));
+    assert!(!marked_name(".", false));
+    assert!(marked_name("!Walker_2", false));
+    assert!(marked_name(&format!("~{}", "島".repeat(15)), false));
+    for bad in [
+        "..Walker",
+        "Name",
+        ".two words",
+        ".a\nb",
+        "+0123456789abcdef",
+    ] {
+        assert!(!marked_name(bad, true));
+        assert!(!marked_name(bad, false));
+    }
 }
 
 /// The name went to somebody else. Everything about this person hangs on their
@@ -355,12 +395,7 @@ fn upsert(
     profile: Profile,
     now: Timestamp,
 ) -> Result<(), ApiError> {
-    if profile.name.is_empty()
-        || profile.name.len() > 16
-        || !profile
-            .name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    if !valid_profile_name(subject.player, &profile.name)
         || profile
             .skin
             .as_ref()

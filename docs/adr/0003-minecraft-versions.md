@@ -2,6 +2,8 @@
 
 **Status** Accepted · **Date** 2026-12-20
 
+Point 3 is superseded by [ADR-0015](0015-native-bedrock.md).
+
 ## Context
 
 The pinned engine reports the same current and lowest supported Java version in [Pumpkin-MC/Pumpkin/crates/pumpkin-data/src/generated/packet.rs](../../vendor/pumpkin/crates/pumpkin-data/src/generated/packet.rs). A resource-pack build for another client does not establish that the proxy and game server can speak its protocol.

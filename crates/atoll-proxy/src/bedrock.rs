@@ -1,0 +1,379 @@
+//! Bedrock owns signaling, sign-in and the client view of the world. The
+//! session, admission checks and seat lifetime belong to the common proxy.
+
+mod play;
+
+use std::{
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+    path::PathBuf,
+    sync::{Arc, atomic::AtomicI32},
+    time::Duration,
+};
+
+use atoll_nethernet::{Listener, Status};
+use atoll_wire::bedrock::login::{self, LoginError, XboxKeys};
+use serde::Deserialize;
+use tokio::{
+    sync::{Semaphore, watch},
+    time::{Instant, sleep, timeout},
+};
+
+use crate::{
+    Entry, Profile, Proxy, ProxyError, SwitchHandle,
+    session::{Arrival, Session},
+    transport::Peer,
+    within,
+};
+
+pub(super) use play::{Client, Game};
+
+/// The optional Bedrock endpoint shares the Java listener's authentication policy.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BedrockConfig {
+    /// A single address and port for TCP and UDP.
+    #[serde(deserialize_with = "crate::config::address")]
+    pub listen: SocketAddr,
+    /// Persistent server identity. Include this private file in protected backups.
+    pub identity_key: PathBuf,
+    /// Public IP address to advertise through a port forward.
+    pub external_ip: Option<IpAddr>,
+    /// One of the account marks accepted by [login::valid_prefix].
+    pub username_prefix: String,
+}
+
+impl Default for BedrockConfig {
+    fn default() -> Self {
+        Self {
+            listen: (Ipv4Addr::LOCALHOST, 19132).into(),
+            identity_key: "data/bedrock.key".into(),
+            external_ip: None,
+            username_prefix: ".".into(),
+        }
+    }
+}
+
+/// A bound pair of sockets belonging to one proxy.
+pub struct BedrockListener {
+    transport: Listener,
+    owner: SwitchHandle,
+    keys: watch::Sender<Option<XboxKeys>>,
+    prefix: String,
+    sign_ins: Arc<Semaphore>,
+}
+
+impl BedrockListener {
+    /// The actual TCP and UDP endpoint, including an assigned ephemeral port.
+    pub fn local_addr(&self) -> SocketAddr {
+        self.transport.local_addr()
+    }
+
+    pub(super) fn belongs_to(&self, proxy: &Proxy) -> bool {
+        self.owner.same_as(&proxy.switches)
+    }
+
+    pub(super) fn drain(&self) {
+        self.transport.drain();
+    }
+
+    pub(super) async fn accept(&self) -> Option<(Arc<atoll_nethernet::Session>, SocketAddr)> {
+        self.transport.accept().await
+    }
+
+    pub(super) async fn refresh_keys(&self) {
+        if self.keys.borrow().is_none() {
+            return;
+        }
+        loop {
+            sleep(Duration::from_secs(3600)).await;
+            match XboxKeys::fetch().await {
+                Ok(keys) => {
+                    self.keys.send_replace(Some(keys));
+                }
+                Err(_) => tracing::warn!("Could not refresh Xbox sign-in keys"),
+            }
+        }
+    }
+
+    pub(super) fn login(&self) -> Login {
+        Login {
+            keys: self.keys.borrow().clone(),
+            prefix: self.prefix.clone(),
+            sign_ins: self.sign_ins.clone(),
+        }
+    }
+}
+
+pub(super) struct Login {
+    keys: Option<XboxKeys>,
+    prefix: String,
+    sign_ins: Arc<Semaphore>,
+}
+
+pub(super) struct Passport {
+    identity: login::Identity,
+    address: SocketAddr,
+    entity: i32,
+    dimension: AtomicI32,
+}
+
+impl Proxy {
+    /// Reserve the public sockets before starting [Self::serve_with_bedrock].
+    pub async fn bind_bedrock(&self, config: BedrockConfig) -> Result<BedrockListener, ProxyError> {
+        self.config.validate(config.listen)?;
+        if !login::valid_prefix(&config.username_prefix) {
+            return Err(ProxyError::Config("invalid Bedrock name mark"));
+        }
+        let online = self.config.online_mode;
+        let keys = watch::Sender::new(if online {
+            Some(XboxKeys::fetch().await.map_err(refusal)?)
+        } else {
+            None
+        });
+        let verifier = keys.subscribe();
+        let population = self.switches.clone();
+        let name = self.config.motd.clone();
+        let max_players = self.config.max_players;
+        let transport = Listener::bind(atoll_nethernet::Config {
+            address: config.listen,
+            external_ip: config.external_ip,
+            identity_key: config.identity_key,
+            online,
+            verify_token: Arc::new(move |token| {
+                let snapshot = verifier.borrow().clone();
+                match snapshot {
+                    Some(keys) => keys.verify_offer(token).ok(),
+                    None if !online => login::offline_offer_key(token).ok(),
+                    None => None,
+                }
+            }),
+            status: Arc::new(move || Status {
+                name: name.clone(),
+                level: "Atoll".into(),
+                players: population.confirmed_count(),
+                max_players,
+                version: login::VERSION.into(),
+                protocol: login::PROTOCOL as u32,
+            }),
+        })
+        .await?;
+        Ok(BedrockListener {
+            transport,
+            owner: self.switches.clone(),
+            keys,
+            prefix: config.username_prefix,
+            sign_ins: Arc::new(Semaphore::new(8)),
+        })
+    }
+
+    pub(super) async fn bedrock_connection(
+        &self,
+        socket: Arc<atoll_nethernet::Session>,
+        address: SocketAddr,
+        login: Login,
+    ) -> Result<(), ProxyError> {
+        let started = Instant::now();
+        let deadline = watch::Sender::new(started + self.deadline());
+        let mut negotiated = false;
+        let result = within(&deadline, async {
+            let request = socket.recv().await.ok_or(ProxyError::Denied)?;
+            let settings = login::settings(&request).map_err(refusal)?;
+            socket.send(settings.into()).await?;
+            negotiated = true;
+            let batch = socket.recv().await.ok_or(ProxyError::Denied)?;
+            let peer = socket.peer_key().map(<[u8]>::to_vec);
+            let permit = login
+                .sign_ins
+                .try_acquire_owned()
+                .map_err(|_| ProxyError::Limit)?;
+            let identity = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                login::authenticate(&batch, login.keys.as_ref(), peer.as_deref(), &login.prefix)
+            })
+            .await
+            .map_err(|_| ProxyError::Denied)?
+            .map_err(refusal)?;
+            let profile = Profile {
+                id: identity.player.0,
+                name: identity.name.clone(),
+                properties: Vec::new(),
+            };
+            let ip = address.ip().to_canonical();
+            let mut host = hostname(&identity.server_address).to_owned();
+            let passport = Arc::new(Passport {
+                identity,
+                address,
+                entity: (rand::random::<i32>() & i32::MAX) | (1 << 30),
+                dimension: AtomicI32::new(-1),
+            });
+            let mut client = Client::new(socket.clone(), passport.clone());
+            client.packs().await?;
+            let (registration, (target, _)) = self
+                .admit_player(&profile, ip, &mut host, &deadline, Entry::Bedrock(passport))
+                .await?;
+            Session::start(
+                self,
+                Peer::Bedrock(Box::new(client)),
+                profile,
+                Arrival {
+                    ip,
+                    host,
+                    packs: None,
+                },
+                registration,
+                target,
+            )
+            .await
+        })
+        .await
+        .and_then(std::convert::identity);
+        let session = match result {
+            Ok(session) => session,
+            Err(error) => {
+                let reason = self.login_refusal(&error).await;
+                let _ = timeout(
+                    Duration::from_secs(1),
+                    dismiss(&socket, &reason, negotiated),
+                )
+                .await;
+                return Err(error);
+            }
+        };
+        let at = *deadline.borrow();
+        self.run_session(session, started, at).await
+    }
+}
+
+fn hostname(address: &str) -> &str {
+    if address.parse::<IpAddr>().is_ok() {
+        return address;
+    }
+    let host = address
+        .rsplit_once(':')
+        .filter(|(_, port)| port.parse::<u16>().is_ok())
+        .map_or(address, |(host, _)| host);
+    host.strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+        .unwrap_or(host)
+}
+
+fn refusal(reason: LoginError) -> ProxyError {
+    ProxyError::Refused(reason.to_string())
+}
+
+async fn dismiss(
+    socket: &atoll_nethernet::Session,
+    reason: &str,
+    negotiated: bool,
+) -> Result<(), ProxyError> {
+    let packet = login::disconnect(reason, negotiated).map_err(refusal)?;
+    socket.send(packet.into()).await?;
+    socket.flush_reliable(Duration::from_millis(500)).await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{MojangVerifier, ProxyConfig, StaticDirectory};
+
+    #[test]
+    fn virtual_host_preserves_unbracketed_ipv6_and_strips_ports() {
+        for (offered, expected) in [
+            ("lobby.example:19132", "lobby.example"),
+            ("lobby.example", "lobby.example"),
+            ("127.0.0.1:19132", "127.0.0.1"),
+            ("[::1]:19132", "::1"),
+            ("::1", "::1"),
+        ] {
+            assert_eq!(hostname(offered), expected);
+        }
+    }
+
+    async fn proxy(online_mode: bool) -> anyhow::Result<Proxy> {
+        Ok(Proxy::new(
+            ProxyConfig {
+                online_mode,
+                ..Default::default()
+            },
+            format!("{:032x}", rand::random::<u128>()),
+            Arc::new(StaticDirectory::new(Vec::new())?),
+            Arc::new(MojangVerifier::new()?),
+        )
+        .await?)
+    }
+
+    #[tokio::test]
+    async fn bedrock_waits_without_dialing_a_java_only_lobby() -> anyhow::Result<()> {
+        let java = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let backend = crate::Backend::ready("java", 1, java.local_addr()?, 5);
+        let mut edge = proxy(false).await?;
+        edge.directory = Arc::new(StaticDirectory::new(vec![backend])?);
+        let profile = Profile {
+            id: uuid::Uuid::new_v4(),
+            name: ".Visitor".into(),
+            properties: Vec::new(),
+        };
+        let passport = Arc::new(Passport {
+            identity: login::Identity {
+                player: atoll_types::PlayerId(profile.id),
+                name: profile.name.clone(),
+                xuid: 0,
+                verified: false,
+                language: "en_US".into(),
+                device: 1,
+                client_data: "{}".into(),
+                server_address: "lobby.example".into(),
+            },
+            address: java.local_addr()?,
+            entity: 1 << 30,
+            dimension: AtomicI32::new(-1),
+        });
+        let deadline = watch::Sender::new(Instant::now() + edge.deadline());
+        let mut host = String::new();
+        let login = edge.admit_player(
+            &profile,
+            Ipv4Addr::LOCALHOST.into(),
+            &mut host,
+            &deadline,
+            Entry::Bedrock(passport),
+        );
+        tokio::select! {
+            biased;
+            _ = java.accept() => anyhow::bail!("reserved a Java-only backend"),
+            result = login => {
+                let (_registration, (target, success)) = result?;
+                assert!(target.server.is_none());
+                assert!(success.is_empty());
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn listener_keeps_the_authentication_policy_of_its_owner() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        let offline = proxy(false).await?;
+        assert!(offline.config.bedrock.is_none());
+        let mut settings = BedrockConfig {
+            listen: (Ipv4Addr::UNSPECIFIED, 0).into(),
+            identity_key: home.path().join("identity"),
+            ..Default::default()
+        };
+        assert!(matches!(
+            offline.bind_bedrock(settings.clone()).await,
+            Err(ProxyError::Config(_))
+        ));
+        assert!(!settings.identity_key.exists());
+        settings.listen.set_ip(Ipv4Addr::LOCALHOST.into());
+        let listener = offline.bind_bedrock(settings).await?;
+        assert!(listener.belongs_to(&offline));
+        let online = proxy(true).await?;
+        let java = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        assert!(matches!(
+            online.serve_with_bedrock(java, listener).await,
+            Err(ProxyError::Config(_))
+        ));
+        Ok(())
+    }
+}

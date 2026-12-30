@@ -1246,4 +1246,18 @@ fn a_name_that_nobody_verified_stays_with_its_first_holder() {
     // An offline proxy derives version 3 identifiers from the name as typed.
     let claimed = login("00000000-0000-3000-8000-0000000000c3", "holder");
     assert_eq!(claimed.err().map(|e| e.code), Some(ErrorCode::Conflict));
+
+    // Both editions can use the same base name. Only an authenticated
+    // account can take over a marked name, even on a local network.
+    let xbox = "61746f6c-6c00-8001-8000-0000000000b2";
+    let local = "61746f6c-6c00-8002-8000-0000000000b2";
+    assert!(login(TARGET, ".Holder").is_err());
+    assert!(login(xbox, "Holder").is_err());
+    assert!(login(xbox, ".two words").is_err());
+    login(xbox, ".Holder").unwrap();
+    assert_eq!(
+        login(local, ".holder").err().map(|e| e.code),
+        Some(ErrorCode::Conflict)
+    );
+    login(local, ".Visitor").unwrap();
 }
