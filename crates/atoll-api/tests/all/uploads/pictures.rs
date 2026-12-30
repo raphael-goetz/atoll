@@ -193,6 +193,18 @@ async fn real_picture_links_require_staff_map_access_and_a_live_opt_in() {
         let bytes = response.bytes().await.unwrap();
         assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
     }
+    // A check cannot approve a missing file. Restoring it and checking again
+    // must keep already published pictures and the exact links working.
+    let moved = path.with_extension("moved");
+    std::fs::rename(&path, &moved).unwrap();
+    let retry = json!({"source":"local","check_again":true,"expected_generation":1});
+    assert!(owner.plan("map.pictures.configure", &retry).await.is_err());
+    std::fs::rename(&moved, &path).unwrap();
+    change(&owner, "map.pictures.configure", retry).await;
+    assert_eq!(
+        session(&atlas).send().await.unwrap().status(),
+        StatusCode::OK
+    );
     let builder = host.member(network, "artist", "builder").await;
     assert!(
         builder

@@ -80,11 +80,44 @@ static PERMIT: Mutex<()> = Mutex::new(());
 const BUILDS: Table<(String, MapId, BlobId), Vec<BlobId>> = Table::new("ops.map_builds", 1);
 const ROOTS: Table<(), Vec<BlobId>> = Table::new("ops.map_render_roots", 1);
 type Target = (String, MapId, BlobId);
-// Old installations have only generation zero, with the switch off.
-const BUILT_WITH: Table<Target, u64> = Table::new("ops.map_build_generation", 1);
+// The first implementation stored only the setting number. Keep those rows
+// readable, but rebuild them once because their game version is unknown.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum Stamp {
+    Versioned { game: String, generation: u64 },
+    Legacy(u64),
+}
+
+impl Stamp {
+    fn new(generation: u64) -> Self {
+        Self::Versioned {
+            game: atoll_world::GAME_VERSION.into(),
+            generation,
+        }
+    }
+
+    fn generation(&self) -> Option<u64> {
+        match self {
+            Self::Versioned { game, generation } if game == atoll_world::GAME_VERSION => {
+                Some(*generation)
+            }
+            _ => None,
+        }
+    }
+}
+
+const BUILT_WITH: Table<Target, Stamp> = Table::new("ops.map_build_generation", 1);
+
+fn built_with(tx: &impl ReadTransaction, key: &Target) -> atoll_store::Result<Option<u64>> {
+    // Pre-settings palette reports have no stamp at all.
+    Ok(tx
+        .get(BUILT_WITH, key)?
+        .map_or(Some(0), |row| row.value.generation()))
+}
 
 fn current(tx: &impl ReadTransaction, key: &Target, generation: u64) -> atoll_store::Result<bool> {
-    Ok(tx.get(BUILT_WITH, key)?.map_or(0, |row| row.value) == generation)
+    Ok(built_with(tx, key)? == Some(generation))
 }
 
 /// Include this callback among the non-world roots of [MapStore::collect].
@@ -218,7 +251,11 @@ impl JobOperation for Render {
             _ => Vec::new(),
         };
         Ok(Preview {
-            observed: encode((input.revision, retained, digest((generation, &config))?))?,
+            observed: encode((
+                input.revision,
+                retained,
+                digest((atoll_world::GAME_VERSION, generation, &config))?,
+            ))?,
             impact: Impact {
                 resources: vec![input.map.to_string()],
                 changes: encode(input)?,
@@ -264,12 +301,14 @@ impl JobOperation for Render {
         let key = (ctx.principal.scope.clone(), input.map, input.revision);
         let (generation, options) = store.read(|tx| {
             let config = service.configured(tx)?;
-            if !automatic::attempted(tx, &key, config.0)? {
+            // Check again advances the attempt number without retiring the
+            // source generation. A job already running can still finish.
+            if automatic::attempt(tx, &key)?.is_none_or(|round| round < config.0) {
                 return Err(conflict().into());
             }
             Ok(config)
         })?;
-        let config = digest((generation, &options))?;
+        let config = digest((atoll_world::GAME_VERSION, generation, &options))?;
         if previous.as_ref().is_some_and(|p| p.config != config) {
             return Err(conflict());
         }
@@ -326,7 +365,7 @@ impl JobOperation for Render {
         builds.retain(|id| *id != report);
         builds.push(report);
         tx.put(BUILDS, &key, &builds, None)?;
-        tx.put(BUILT_WITH, &key, &generation, None)?;
+        tx.put(BUILT_WITH, &key, &Stamp::new(generation), None)?;
         let mut roots = tx.get(ROOTS, &())?.map(|r| r.value).unwrap_or_default();
         if !retired.is_empty() {
             // Two maps can share the same report. Only drop the last root.
@@ -482,13 +521,14 @@ async fn read<T: Send + 'static>(
                         | VanillaSource::Mojang { .. }
                 )
             );
-            let current = current(tx, &key, policy.generation)?;
+            let built = built_with(tx, &key)?;
+            let current = built == Some(policy.generation);
             let refresh = if !current || builds.is_none() {
-                if selection.report.is_some() && (!real || !staff) {
+                if selection.report.is_some() && (built.is_none() || !real || !staff) {
                     return Err(missing().into());
                 }
                 let state = automatic::state(tx, &key, &maps)?;
-                if builds.is_none() || !real || !staff {
+                if builds.is_none() || built.is_none() || !real || !staff {
                     return Err(pending(state, can_render).into());
                 }
                 Some(state)

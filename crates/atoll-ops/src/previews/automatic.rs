@@ -21,14 +21,12 @@ const MAX_CHUNKS: usize = 1_024;
 // manual retry may replace a terminal job.
 const ATTEMPTS: Table<Target, jobs::JobId> = Table::new("ops.map_preview_attempts", 1);
 
-const ATTEMPTED_WITH: Table<Target, u64> = Table::new("ops.map_attempt_generation", 1);
+const ATTEMPTED_WITH: Table<Target, Stamp> = Table::new("ops.map_attempt_generation", 1);
 
-pub(super) fn attempted(
-    tx: &impl ReadTransaction,
-    key: &Target,
-    generation: u64,
-) -> atoll_store::Result<bool> {
-    Ok(tx.get(ATTEMPTED_WITH, key)?.map_or(0, |row| row.value) == generation)
+pub(super) fn attempt(tx: &impl ReadTransaction, key: &Target) -> atoll_store::Result<Option<u64>> {
+    Ok(tx
+        .get(ATTEMPTED_WITH, key)?
+        .and_then(|row| row.value.generation()))
 }
 
 struct Automatic;
@@ -60,7 +58,7 @@ pub(super) fn admit(
 ) -> Result<(), ApiError> {
     let key = (ctx.principal.scope.clone(), input.map, input.revision);
     let automatic = requested(ctx);
-    let generation = settings::policy(tx)?.generation;
+    let policy = settings::policy(tx)?;
     if jobs::has_staged_input(tx, Render::NAME, &key.0, |value| {
         serde_json::from_value::<RenderInput>(value.clone())
             .is_ok_and(|prior| prior.map == input.map && prior.revision == input.revision)
@@ -68,7 +66,7 @@ pub(super) fn admit(
         return Err(conflict());
     }
     if let Some(previous) = tx.get(ATTEMPTS, &key)?
-        && ((automatic && attempted(tx, &key, generation)?) || active(tx, previous.value)?)
+        && ((automatic && attempt(tx, &key)? == Some(policy.round)) || active(tx, previous.value)?)
     {
         return Err(conflict());
     }
@@ -76,14 +74,14 @@ pub(super) fn admit(
         && (RenderService::from_context(ctx)
             .pressure
             .load(Ordering::Acquire)
-            || (tx.get(BUILDS, &key)?.is_some() && current(tx, &key, generation)?)
+            || (tx.get(BUILDS, &key)?.is_some() && current(tx, &key, policy.generation)?)
             || jobs::unfinished(tx, SYSTEM, Render::NAME, Timestamp::now())? > 0
             || busy(tx)?)
     {
         return Err(conflict());
     }
     tx.put(ATTEMPTS, &key, &id, None)?;
-    tx.put(ATTEMPTED_WITH, &key, &generation, None)?;
+    tx.put(ATTEMPTED_WITH, &key, &Stamp::new(policy.round), None)?;
     Ok(())
 }
 
@@ -93,17 +91,20 @@ pub(super) fn state(
     key: &Target,
     maps: &MapStore,
 ) -> Result<&'static str, ApiError> {
-    let attempt = if attempted(tx, key, settings::policy(tx)?.generation)? {
-        tx.get(ATTEMPTS, key)?
-    } else {
-        None
-    };
-    let state = match attempt {
-        Some(job) if !active(tx, job.value)? => "failed",
-        Some(_) => "working",
-        None if !small(maps, key.2)? => "large",
-        None if maps.is_archived(tx, &key.0, key.1)? => "manual",
-        None => "working",
+    let policy = settings::policy(tx)?;
+    let round = attempt(tx, key)?;
+    let state = match tx.get(ATTEMPTS, key)? {
+        Some(job) if round.is_some_and(|n| n >= policy.generation) && active(tx, job.value)? => {
+            "working"
+        }
+        Some(_) if round == Some(policy.round) => "failed",
+        _ if !small(maps, key.2)? => "large",
+        _ if maps.is_archived(tx, &key.0, key.1)?
+            || (policy.generation == 0 && MapStore::main_head(tx, &key.0, key.1)? != key.2) =>
+        {
+            "manual"
+        }
+        _ => "working",
     };
     Ok(state)
 }
@@ -154,7 +155,8 @@ fn candidate(store: &Store, skipped: &mut HashSet<BlobId>) -> Result<Option<Targ
     let targets = store.read(|tx| {
         let mut targets = Vec::new();
         if jobs::unfinished(tx, SYSTEM, Render::NAME, Timestamp::now())? == 0 {
-            let generation = settings::policy(tx)?.generation;
+            let policy = settings::policy(tx)?;
+            let generation = policy.generation;
             let mut heads = HashMap::new();
             let ready = |key: &Target| -> atoll_store::Result<bool> {
                 if skipped.contains(&key.2) {
@@ -165,7 +167,7 @@ fn candidate(store: &Store, skipped: &mut HashSet<BlobId>) -> Result<Option<Targ
                 };
                 // A manual render may still hold this target under the old
                 // setting. Give the next map a turn until that job releases it.
-                Ok(!attempted(tx, key, generation)? && !active(tx, previous.value)?)
+                Ok(attempt(tx, key)? != Some(policy.round) && !active(tx, previous.value)?)
             };
             MapStore::visit_main_heads(tx, |scope, map, revision| {
                 if generation > 0 {

@@ -49,6 +49,16 @@ struct Settings {
 }
 
 impl Settings {
+    fn retry(&self) -> Change {
+        Change {
+            op: CONFIGURE,
+            action: "Check again".into(),
+            summary: "Check the selected source and try missing pictures again. Atoll will use the required game version.".into(),
+            input: json!({"source":self.source.id(),"expected_generation":self.generation,"check_again":true}),
+            destructive: false,
+        }
+    }
+
     fn summary(&self) -> &'static str {
         match self.source {
             Source::Disabled => "Off. Atoll uses its own block colors.",
@@ -127,6 +137,8 @@ pub(super) fn Pictures(client: Signal<Client>) -> Element {
     let (mut data, since) =
         use_kept(move || async move { read::<Settings>(&client(), GET, &json!({})).await });
     let mut editing = use_signal(|| false);
+    let mut retry = use_signal(|| None::<Change>);
+    let session = use_context::<Session>();
     let status = data.read();
     rsx! {
         section { class: "settings-block ui-stack",
@@ -155,8 +167,22 @@ pub(super) fn Pictures(client: Signal<Client>) -> Element {
                             }
                         }
                     } else {
-                        Button { id: "map-pictures-edit", label: "Change block textures", disabled: since().is_some(),
-                            on_press: move |_| editing.set(true) }
+                        div { class:"ui-row",
+                            Button { id: "map-pictures-edit", label: "Change block textures", disabled: since().is_some() || retry.read().is_some(),
+                                on_press: move |_| editing.set(true) }
+                            if settings.source != Source::Disabled {
+                                Button { id: "map-pictures-retry", label: "Check again",
+                                    disabled: since().is_some() || retry.read().is_some() || !session.connected(),
+                                    on_press: {
+                                        let change = settings.retry();
+                                        move |_| retry.set(Some(change.clone()))
+                                    }
+                                }
+                            }
+                        }
+                        if retry.read().is_some() {
+                            Save { client, request:retry, on_saved:move |_| { retry.set(None); data.restart(); } }
+                        }
                     }
                 }
             }
@@ -235,6 +261,19 @@ fn Editor(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn check_again_keeps_the_saved_source_without_ticking_the_eula() {
+        for source in [Source::Local, Source::Mojang] {
+            let settings = saved(source);
+            assert_eq!(
+                settings.retry().input,
+                json!({
+                    "source":source.id(),"expected_generation":settings.generation,"check_again":true
+                })
+            );
+        }
+    }
 
     fn saved(source: Source) -> Settings {
         Settings {

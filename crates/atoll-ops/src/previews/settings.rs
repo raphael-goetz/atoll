@@ -25,6 +25,17 @@ const SETTINGS: Table<(), Stored> = Table::new("ops.map_picture_settings", 1);
 struct Stored {
     source: VanillaSource,
     automatic: bool,
+    // Checking a restored source gives failed attempts a fresh round while
+    // preserving the generation of published and in-flight pictures.
+    #[serde(default)]
+    picture_generation: Option<u64>,
+}
+
+impl Stored {
+    fn same_source(&self, other: &Self) -> Result<bool, ApiError> {
+        Ok(self.automatic == other.automatic
+            && crate::mutation::digest(&self.source)? == crate::mutation::digest(&other.source)?)
+    }
 }
 
 /// An unset row leaves the host's default renderer configuration in force.
@@ -32,6 +43,7 @@ struct Stored {
 #[derive(Default)]
 pub(super) struct Policy {
     pub generation: u64,
+    pub round: u64,
     pub source: Option<VanillaSource>,
 }
 
@@ -39,7 +51,8 @@ pub(super) fn policy(tx: &impl ReadTransaction) -> Result<Policy, ApiError> {
     Ok(tx
         .get(SETTINGS, &())?
         .map(|row| Policy {
-            generation: row.version,
+            generation: row.value.picture_generation.unwrap_or(row.version),
+            round: row.version,
             source: Some(row.value.source),
         })
         .unwrap_or_default())
@@ -57,6 +70,7 @@ pub(super) fn set_policy(
         &Stored {
             source,
             automatic: false,
+            picture_generation: None,
         },
         None,
     )?;
@@ -89,6 +103,9 @@ struct Choice {
     accept_minecraft_eula: bool,
     /// Reject changes made since map.pictures.get, even before planning.
     expected_generation: Option<u64>,
+    /// Verify the selected source and retry missing pictures without changing consent.
+    #[serde(default)]
+    check_again: bool,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -150,6 +167,13 @@ fn check(path: &Path) -> Result<BlobId, ApiError> {
     VanillaSource::check_local(path).map_err(|error| invalid("path", error.to_string()))
 }
 
+fn stale() -> ApiError {
+    ApiError::new(
+        ErrorCode::Conflict,
+        "The map picture settings changed. Reload Settings and review the new choice.",
+    )
+}
+
 impl Choice {
     fn validate(&self, ctx: &Context) -> Result<(), ApiError> {
         if ctx.principal.kind() != PrincipalKind::Staff || ctx.agent_surface().is_some() {
@@ -157,6 +181,19 @@ impl Choice {
                 ErrorCode::Forbidden,
                 "Sign in to Studio to change Real blocks in map pictures under Settings.",
             ));
+        }
+        if self.check_again {
+            if self.expected_generation.is_none()
+                || self.path.is_some()
+                || self.accept_minecraft_eula
+                || self.source == Source::Disabled
+            {
+                return Err(invalid(
+                    "check_again",
+                    "Check the current source without changing the file or Minecraft EULA agreement.",
+                ));
+            }
+            return Ok(());
         }
         if self.accept_minecraft_eula != (self.source == Source::Mojang) {
             return Err(invalid(
@@ -177,7 +214,46 @@ impl Choice {
         Ok(())
     }
 
-    fn resolve(&self) -> Result<Stored, ApiError> {
+    fn resolve(&self, ctx: &Context) -> Result<Stored, ApiError> {
+        if !self.check_again {
+            return self.choose();
+        }
+        let store = &ctx.service::<WriteServices>()?.store;
+        let row = store.read(|tx| tx.get(SETTINGS, &()))?.ok_or_else(stale)?;
+        let saved = row.value;
+        if Some(row.version) != self.expected_generation
+            || self.source != State::new(row.version, Some(&saved)).source
+        {
+            return Err(stale());
+        }
+        // Launcher discovery follows the required game version. Explicit
+        // paths stay pinned until the operator reviews a new file.
+        let mut next = if saved.automatic {
+            self.choose()?
+        } else {
+            match &saved.source {
+                VanillaSource::Pinned { path, digest } => {
+                    if check(path)? != *digest {
+                        return Err(invalid(
+                            "path",
+                            atoll_mapgen::VanillaError::Replaced.to_string(),
+                        ));
+                    }
+                }
+                VanillaSource::Mojang {
+                    accept_minecraft_eula: true,
+                } => {}
+                _ => return Err(stale()),
+            }
+            saved.clone()
+        };
+        if saved.same_source(&next)? {
+            next.picture_generation = Some(saved.picture_generation.unwrap_or(row.version));
+        }
+        Ok(next)
+    }
+
+    fn choose(&self) -> Result<Stored, ApiError> {
         let source = match self.source {
             Source::Disabled => VanillaSource::Disabled,
             Source::Mojang => VanillaSource::Mojang {
@@ -214,6 +290,7 @@ impl Choice {
         Ok(Stored {
             source,
             automatic: self.source == Source::Local && self.path.is_none(),
+            picture_generation: None,
         })
     }
 }
@@ -281,6 +358,7 @@ fn change(
     ctx: &Context,
     tx: &impl ReadTransaction,
     next: &Stored,
+    check_again: bool,
 ) -> Result<(State, State), ApiError> {
     let current = tx.get(SETTINGS, &())?;
     let generation = current.as_ref().map_or(0, |row| row.version);
@@ -288,7 +366,7 @@ fn change(
     let before = State::new(generation, setting);
     // Saving the same choice must not put every existing map back on the queue.
     let changed = match setting {
-        Some(current) => crate::mutation::digest(current)? != crate::mutation::digest(next)?,
+        Some(current) => check_again || !current.same_source(next)?,
         None => !matches!(
             (
                 &super::RenderService::from_context(ctx).config.vanilla,
@@ -314,7 +392,7 @@ impl Mutation for Configure {
 
     fn prepare(&self, ctx: &Context, input: &Choice) -> Result<Context, ApiError> {
         input.validate(ctx)?;
-        Ok(ctx.clone().with_service(Staged(input.resolve())))
+        Ok(ctx.clone().with_service(Staged(input.resolve(ctx))))
     }
 
     fn preview(
@@ -327,32 +405,35 @@ impl Mutation for Configure {
         let next = match ctx.service::<Staged>() {
             Ok(staged) => staged.0.clone()?,
             // Plan and dry-run run on a read snapshot.
-            Err(_) => input.resolve()?,
+            Err(_) => input.resolve(ctx)?,
         };
-        let (before, after) = change(ctx, tx, &next)?;
+        let (before, after) = change(ctx, tx, &next, input.check_again)?;
         if input
             .expected_generation
             .is_some_and(|generation| generation != before.generation)
         {
-            return Err(ApiError::new(
-                ErrorCode::Conflict,
-                "The map picture settings changed. Reload Settings and review the new choice.",
-            ));
+            return Err(stale());
         }
-        let mut warnings = if before.generation == after.generation {
+        let mut warnings = if next.picture_generation.is_some() {
+            vec!["Atoll will try missing map pictures again and keep completed pictures.".into()]
+        } else if before.generation == after.generation {
             Vec::new()
         } else if after.source == Source::Disabled {
             vec!["Atoll will redraw map pictures with palette colors.".into()]
         } else {
             vec!["Atoll will redraw map pictures in the background. Only signed-in staff with map access can see the Minecraft textures.".into()]
         };
-        if after.source == Source::Mojang {
+        if after.source == Source::Mojang && !input.check_again {
             warnings.push("You are accepting the Minecraft EULA so Atoll can download the client from Mojang.".into());
         }
         Ok(Preview {
             // Pin the exact bytes selected by launcher discovery or an explicit
             // path. The registry includes this private observation in the plan.
-            observed: encode((before.generation, crate::mutation::digest(&next)?))?,
+            observed: encode((
+                GAME_VERSION,
+                before.generation,
+                crate::mutation::digest(&next)?,
+            ))?,
             impact: Impact {
                 resources: vec!["map:pictures".into()],
                 changes: json!({"before":before, "after":after}),
@@ -362,13 +443,13 @@ impl Mutation for Configure {
         })
     }
 
-    fn apply(&self, ctx: &Context, _: Choice, tx: &mut WriteTx) -> Result<State, ApiError> {
+    fn apply(&self, ctx: &Context, input: Choice, tx: &mut WriteTx) -> Result<State, ApiError> {
         let next = ctx
             .service::<Staged>()?
             .0
             .as_ref()
             .map_err(ApiError::clone)?;
-        let (before, mut after) = change(ctx, tx, next)?;
+        let (before, mut after) = change(ctx, tx, next, input.check_again)?;
         if before.generation != after.generation {
             after.generation = tx.put(SETTINGS, &(), next, Some(before.generation))?;
         }
@@ -377,7 +458,7 @@ impl Mutation for Configure {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::{AuditEvent, AuditSink, Authority, Call, Mode, Principal, audit};
     use atoll_store::Store;
@@ -428,6 +509,37 @@ mod tests {
         call.mode = Mode::Apply;
         call.plan_id = Some(serde_json::from_value(plan["plan_id"].clone()).unwrap());
         Ok(call)
+    }
+
+    pub(in crate::previews) async fn check_again(registry: &Registry, store: &Store) -> Value {
+        let staff = actor(store, PrincipalKind::Staff);
+        let retry = json!({"source":"mojang","expected_generation":1,"check_again":true});
+        let apply = proposal(registry, &staff, retry).await.unwrap();
+        registry
+            .dispatch(&staff.fresh(), Configure::NAME, apply)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn picture_retry_uses_the_current_consent_and_requires_the_reviewed_generation() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let registry = Registry::standard().unwrap();
+        let staff = actor(&store, PrincipalKind::Staff);
+        let accepted = json!({"source":"mojang","accept_minecraft_eula":true});
+        let enable = proposal(&registry, &staff, accepted).await.unwrap();
+        registry
+            .dispatch(&staff.fresh(), Configure::NAME, enable)
+            .await
+            .unwrap();
+        let retry = json!({"source":"mojang","expected_generation":1,"check_again":true});
+        let result = check_again(&registry, &store).await;
+        assert_eq!(result["generation"], 2);
+        assert_eq!(result["source"], "mojang");
+        let current = store.read(|tx| Ok(policy(tx)?)).unwrap();
+        assert_eq!((current.generation, current.round), (1, 2));
+        assert!(proposal(&registry, &staff, retry).await.is_err());
     }
 
     #[tokio::test]

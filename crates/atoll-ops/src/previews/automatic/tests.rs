@@ -402,6 +402,59 @@ async fn picture_for_a_retained_large_revision_can_be_rebuilt_after_the_head_mov
 }
 
 #[tokio::test]
+async fn picture_retry_requeues_only_missing_pictures_and_versions_stamp_both_products_and_attempts()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let registry = host();
+    let failed = world(&store, "failed", 1);
+    let ready = world(&store, "ready", 1);
+    let next = || candidate(&store, &mut HashSet::new()).unwrap();
+    store
+        .write(|tx| {
+            settings::set_policy(
+                tx,
+                VanillaSource::Mojang {
+                    accept_minecraft_eula: true,
+                },
+                1,
+            )?;
+            // A terminal attempt whose job history has been pruned.
+            tx.put(ATTEMPTS, &failed, &jobs::JobId::generate(), None)?;
+            tx.put(ATTEMPTED_WITH, &failed, &Stamp::new(1), None)?;
+            tx.put(BUILDS, &ready, &vec![BlobId::digest(b"ready")], None)?;
+            tx.put(BUILT_WITH, &ready, &Stamp::new(1), None)?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(next(), None);
+    settings::tests::check_again(&registry, &store).await;
+    assert_eq!(next(), Some(failed.clone()));
+    let old = Stamp::Versioned {
+        game: "previous".into(),
+        generation: 1,
+    };
+    store
+        .write(|tx| {
+            tx.put(ATTEMPTED_WITH, &failed, &Stamp::new(2), None)?;
+            tx.put(BUILT_WITH, &ready, &old, None)?;
+            tx.put(ATTEMPTS, &ready, &jobs::JobId::generate(), None)?;
+            tx.put(
+                ATTEMPTED_WITH,
+                &ready,
+                &Stamp::Versioned {
+                    game: "previous".into(),
+                    generation: 2,
+                },
+                None,
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(next(), Some(ready));
+}
+
+#[tokio::test]
 async fn refreshing_skips_a_map_still_held_by_a_manual_job() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();

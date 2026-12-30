@@ -39,6 +39,7 @@ static RESOURCES: Mutex<Option<(BlobId, Resources)>> = Mutex::new(None);
 pub(super) fn digest(value: &impl Serialize) -> Result<BlobId> {
     Ok(BlobId::digest(&serde_json::to_vec(&(
         RENDERER_VERSION,
+        atoll_world::GAME_VERSION,
         value,
     ))?))
 }
