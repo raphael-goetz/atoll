@@ -12,10 +12,14 @@
 
 mod bedrock;
 mod player_list;
+mod sidebar;
 
 use std::{
     collections::{BTreeMap, HashMap},
-    sync::{Arc, Mutex, PoisonError, RwLock, Weak},
+    sync::{
+        Arc, Mutex, PoisonError, RwLock, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -28,8 +32,8 @@ use pumpkin_core::{
     plugin::{
         BoxFuture, EventPriority, EventRwHandler,
         player::{
-            player_changed_world::PlayerChangedWorldEvent, player_leave::PlayerLeaveEvent,
-            player_respawn::PlayerRespawnEvent,
+            player_changed_world::PlayerChangedWorldEvent, player_join::PlayerJoinEvent,
+            player_leave::PlayerLeaveEvent, player_respawn::PlayerRespawnEvent,
         },
     },
     server::Server,
@@ -129,6 +133,7 @@ impl std::fmt::Debug for Huds {
 }
 
 struct Inner {
+    arrivals: AtomicU64,
     server: Weak<Server>,
     content: RwLock<HudContent>,
     viewers: Mutex<HashMap<Uuid, Viewer>>,
@@ -162,6 +167,7 @@ struct Sent {
     title: Option<TextComponent>,
     subtitle: Option<TextComponent>,
     sidebar: bool,
+    template: Option<sidebar::Template>,
     list: Option<[TextComponent; 2]>,
 }
 
@@ -226,6 +232,10 @@ fn clear_sidebar(player: &Player) {
     } else {
         send(player, &remove_sidebar());
     }
+}
+
+fn component(json: Json) -> Result<TextComponent, HudError> {
+    serde_json::from_value(json).map_err(|_| HudError::Values)
 }
 
 fn empty() -> TextComponent {
@@ -354,47 +364,6 @@ impl Viewer {
         }
     }
 
-    fn sidebar_row(&mut self, player: &Player, shown: &Shown) {
-        // Higher scores sort first: older rows stay on top.
-        let value = i32::try_from(shown.order).map_or(i32::MIN, |order| -order);
-        if let Some(client) = player.client.bedrock() {
-            if !self.sent.sidebar {
-                bedrock::sidebar(client);
-                self.sent.sidebar = true;
-            }
-            let label = crate::bedrock_resources::line(player, &shown.component);
-            bedrock::score(client, shown, Some((value, label)));
-            return;
-        }
-        if !self.sent.sidebar {
-            send(
-                player,
-                &CUpdateObjectives::new(
-                    SIDEBAR.into(),
-                    Mode::Add,
-                    empty(),
-                    RenderType::Integer,
-                    Some(NumberFormat::Blank),
-                ),
-            );
-            send(
-                player,
-                &CDisplayObjective::new(ScoreboardDisplaySlot::Sidebar, SIDEBAR.into()),
-            );
-            self.sent.sidebar = true;
-        }
-        send(
-            player,
-            &CUpdateScore::new(
-                row(&shown.handle),
-                SIDEBAR.into(),
-                VarInt(value),
-                Some(shown.component.clone()),
-                Some(NumberFormat::Blank),
-            ),
-        );
-    }
-
     /// Show a multi-line presentation (boss bar or sidebar row) or refresh it.
     fn show(&mut self, player: &Player, id: HudHandleId, fresh: bool) {
         let Some(shown) = self.shown.remove(&id) else {
@@ -425,15 +394,9 @@ impl Viewer {
         match shown.surface {
             HudSurface::BossBar => boss(player, bar_uuid(&shown.handle), BosseventAction::Remove),
             HudSurface::Sidebar => {
-                if let Some(client) = player.client.bedrock() {
-                    bedrock::score(client, shown, None);
-                } else {
-                    send(
-                        player,
-                        &CResetScore::new(row(&shown.handle), Some(SIDEBAR.into())),
-                    );
-                }
+                sidebar::Row::Handle(&shown.handle).send(player, None);
                 if self.sent.sidebar
+                    && self.sent.template.is_none()
                     && !self
                         .shown
                         .values()
@@ -452,6 +415,9 @@ impl Viewer {
         if self.sent.sidebar {
             clear_sidebar(player);
             self.sent.sidebar = false;
+        }
+        if let Some(board) = self.sent.template.take() {
+            self.template(player, Some(board));
         }
         if let Some(lines) = self.sent.list.take() {
             self.list(player, Some(lines));
@@ -512,7 +478,11 @@ pub(crate) fn game_action(huds: Option<&Huds>, player: &Player, owner: Uuid, tex
                 .map(|s| s.component.clone());
         }
         viewer.sent.action_bar = line.clone().map(|text| (text, Instant::now()));
-        if viewer.scopes.is_empty() && viewer.shown.is_empty() && viewer.sent.list.is_none() {
+        if viewer.scopes.is_empty()
+            && viewer.shown.is_empty()
+            && viewer.sent.list.is_none()
+            && viewer.sent.template.is_none()
+        {
             viewers.remove(&id);
         }
     }
@@ -594,6 +564,43 @@ fn remove_sidebar() -> CUpdateObjectives {
 }
 
 impl Huds {
+    /// Changes after each join, including a reconnect with the same UUID.
+    /// A template scheduler can draw for new viewers before its next deadline.
+    pub fn arrivals(&self) -> u64 {
+        self.inner.arrivals.load(Ordering::Acquire)
+    }
+
+    // Render outside the HUD lock. A missing value withdraws only the surface
+    // owned by this callback, including on a release or audience change.
+    fn update_visible<T>(
+        &self,
+        mut render: impl FnMut(PlayerId) -> Option<Result<T, HudError>>,
+        apply: fn(&mut Viewer, &Player, Option<T>),
+    ) -> Result<(), HudDeliveryError> {
+        let server = self.server()?;
+        let mut result = Ok(());
+        server.for_each_player(|player| {
+            if !crate::scenes::connected(player) {
+                return;
+            }
+            let id = player.gameprofile.id;
+            let value = match render(PlayerId(id)).transpose() {
+                Ok(value) => value,
+                Err(error) => {
+                    result = Err(HudDeliveryError::Layout(error));
+                    None
+                }
+            };
+            let mut viewers = self.viewers();
+            if !crate::scenes::connected(player) || (value.is_none() && !viewers.contains_key(&id))
+            {
+                return;
+            }
+            apply(viewers.entry(id).or_default(), player, value);
+        });
+        result
+    }
+
     /// Render a released title directly under the match's temporary title
     /// claim. No persistent HUD handle can outlive that claim.
     pub(crate) fn picture(&self, player: &Player, key: &str) -> Option<TextComponent> {
@@ -919,6 +926,15 @@ impl Hooks {
     }
 }
 
+impl EventRwHandler<PlayerJoinEvent> for Hooks {
+    fn handle<'a>(&'a self, _: &'a Arc<Server>, _: &'a mut PlayerJoinEvent) -> BoxFuture<'a, ()> {
+        if let Some(inner) = self.0.upgrade() {
+            inner.arrivals.fetch_add(1, Ordering::Release);
+        }
+        Box::pin(std::future::ready(()))
+    }
+}
+
 impl EventRwHandler<PlayerLeaveEvent> for Hooks {
     fn handle<'a>(
         &'a self,
@@ -974,6 +990,7 @@ impl RunningEngine {
     /// clone ends delivery. Install once per run.
     pub fn install_huds(&self, content: HudContent) -> Result<Huds, EngineError> {
         let inner = Arc::new(Inner {
+            arrivals: AtomicU64::default(),
             server: Arc::downgrade(&self.server),
             content: RwLock::new(content),
             viewers: Mutex::new(HashMap::new()),
@@ -986,6 +1003,7 @@ impl RunningEngine {
         if let Some(arena) = &self.arena {
             arena.presentation.set_huds(Arc::clone(&hooks));
         }
+        manager.register_blocking::<PlayerJoinEvent, _>(hooks.clone(), EventPriority::Lowest, None);
         manager.register_blocking::<PlayerLeaveEvent, _>(
             hooks.clone(),
             EventPriority::Lowest,
@@ -1033,6 +1051,7 @@ mod tests {
         };
         let huds = Huds {
             inner: Arc::new(Inner {
+                arrivals: AtomicU64::default(),
                 server: Weak::new(),
                 content: RwLock::new(content(old, false)),
                 viewers: Mutex::default(),

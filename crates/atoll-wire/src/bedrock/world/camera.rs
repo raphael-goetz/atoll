@@ -15,9 +15,11 @@ pub fn presets() -> io::Result<Vec<u8>> {
     Ok(packet)
 }
 
+pub(super) const INSTRUCTION: i32 = 300;
+
 fn instruction() -> io::Result<Vec<u8>> {
     let mut packet = Vec::new();
-    VarUInt(300).write(&mut packet)?;
+    VarUInt(INSTRUCTION as u32).write(&mut packet)?;
     Ok(packet)
 }
 

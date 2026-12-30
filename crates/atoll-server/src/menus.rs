@@ -200,7 +200,7 @@ struct State {
     given: HashMap<(PlayerId, ContentId), Instant>,
     open: BTreeMap<PlayerId, Open>,
     cast: Cast,
-    list: player_list::Captions,
+    captions: player_list::Captions,
 }
 
 /// Menu runtime of one managed generation.
@@ -433,7 +433,7 @@ impl State {
             given: HashMap::new(),
             open: BTreeMap::new(),
             cast: Cast::default(),
-            list: player_list::Captions::default(),
+            captions: player_list::Captions::default(),
         }
     }
 
@@ -893,7 +893,7 @@ fn definitions(
             .collect(),
     };
     let mut state = State::new(content, items, huds, Some(release), network);
-    state.list.load(view);
+    state.captions.load(view);
     Ok(state)
 }
 
@@ -975,7 +975,7 @@ impl Commands {
             &mut *next.bindings.lock().unwrap_or_else(PoisonError::into_inner),
         );
         state.cast.replace(&mut next.cast, release);
-        state.list.replace(&mut next.list);
+        state.captions.replace(&mut next.captions);
         activate();
         Ok(true)
     }
@@ -1172,6 +1172,7 @@ mod tests {
     use crate::content::{self, support};
 
     mod cast;
+    mod permissions;
 
     const WAIT: Duration = Duration::from_secs(20);
 
@@ -1373,8 +1374,8 @@ mod tests {
         Ok(())
     }
 
-    /// Publish an item, two menus that show it and a kit that holds it, then
-    /// provision them as a node does: the server's own schemas, no pack.
+    /// Publish the shop, its kit and the viewer's captions. Provision them
+    /// with the server's own schemas as a node does before it receives a pack.
     async fn provision_menus(
         store: &Store,
         data: &std::path::Path,
@@ -1433,7 +1434,24 @@ mod tests {
         )?;
         let author = atoll_types::AccountId::generate();
         let draft = cms.create_draft("dev", "Shop", author)?;
-        let pins = [&item, &inner, &outer, &kit].map(|row| DraftEdit::Pin(row.reference()));
+        let board = cms.create(
+            "demo:sidebar".parse()?,
+            atoll_kraken::builtin::SIDEBAR,
+            1,
+            json!({"locales":{"network_default":"en","required":[]}, "refresh_ticks":1200,
+                "title":text("Shop"), "visible_if":{"binding":"spectator", "equals":false},
+                "lines":[{"text":text("Shopper <player>")}]}),
+        )?;
+        let roster = cms.create(
+            "demo:list".parse()?,
+            atoll_kraken::builtin::TAB_LIST,
+            1,
+            json!({"locales":{"network_default":"en","required":[]}, "refresh_ticks":1200,
+                "header":text("Welcome <player>"), "footer":text("Online <server_online:int>"),
+                "name_format":text("<player>"), "sorting_groups":[]}),
+        )?;
+        let pins = [&item, &inner, &outer, &kit, &board, &roster]
+            .map(|row| DraftEdit::Pin(row.reference()));
         let draft = cms.save_draft(draft.id, draft.edit_version, &pins)?;
         let candidate = cms.submit_draft(draft.id, draft.edit_version)?;
         let release = cms.publish(draft.id, candidate.digest, author)?;
@@ -1444,7 +1462,7 @@ mod tests {
             Grant::allow_schema,
         );
         let snapshot = grant.pinned(&cms, &grant.hello(), release.release)?;
-        assert_eq!(snapshot.entries.len(), 4);
+        assert_eq!(snapshot.entries.len(), pins.len());
         let projection = snapshot.cursor.projection;
         let cache = Cache::open(data)?;
         let mut client = Client::open(cache, grant.hello(), projection, Arc::new(compiler)).await?;
@@ -1477,11 +1495,12 @@ mod tests {
         let active = content::load(Some(settings), &data, &Default::default(), required)
             .await?
             .context("no verified release")?;
-        let engine = Engine::start(EngineConfig {
+        let (engine, address) = Engine::start_bedrock_test(EngineConfig {
             data_dir: root.path().join("engine"),
             port: 0,
             online_mode: false,
-            view_distance: 2,
+            april_fools: false,
+            view_distance: 4,
             simulation_distance: 2,
             world: WorldKind::Flat,
             ..Default::default()
@@ -1499,8 +1518,62 @@ mod tests {
             Network::default(),
             Site::default(),
         )?;
+        let huds = crate::hud::install(&engine, Some(&pinned), Some(&pack.registry))?;
+        commands.bind_captions(huds.huds().context("missing HUD runtime")?);
         let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Viewer")).await?;
         online(&engine, 1).await;
+
+        use atoll_wire::hud::HudPacket;
+        let (mut list, mut board) = (false, false);
+        bot.wait_for(
+            |event| {
+                match event {
+                    BotEvent::Hud(HudPacket::PlayerList { header, footer }) => {
+                        list |= header == "Welcome Viewer" && footer == "Online 1";
+                    }
+                    BotEvent::Hud(HudPacket::Score {
+                        display: Some(line),
+                        ..
+                    }) => {
+                        board |= line == "Shopper Viewer";
+                    }
+                    _ => {}
+                }
+                list && board
+            },
+            WAIT,
+        )
+        .await?;
+
+        // Both refresh periods exceed WAIT. A second viewer still gets their
+        // own first frame, and the original viewer sees the new count.
+        use atoll_testkit::bedrock;
+        let bed = bedrock::Bot::connect(address, bedrock::BotOptions::named("Visitor")).await?;
+        bed.wait_until(
+            |s| {
+                s.bars
+                    .values()
+                    .any(|b| b.title.contains("Welcome Visitor") && b.title.contains("Online 2"))
+                    && s.scores.get("atoll_hud").is_some_and(|rows| {
+                        rows.values().any(|r| {
+                            r.label
+                                .as_deref()
+                                .is_some_and(|t| t.contains("Shopper Visitor"))
+                        })
+                    })
+            },
+            WAIT,
+        )
+        .await?;
+        bot.wait_for(
+            |event| {
+                matches!(event, BotEvent::Hud(HudPacket::PlayerList { header, footer })
+            if header == "Welcome Viewer" && footer == "Online 2")
+            },
+            WAIT,
+        )
+        .await?;
+        bed.disconnect().await?;
 
         let command = Command::Open {
             player: PlayerId(bot.uuid()),

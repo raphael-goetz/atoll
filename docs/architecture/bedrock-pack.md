@@ -62,8 +62,8 @@ available. Corrupt input or inconsistent artifacts still fail verification.
   for missing translations. The client can select only languages it supports.
   Dynamic messages and bound values still come from the server.
 - Sound events expand to weighted recordings with volume, pitch and streaming
-  settings. An event has one mixer category and one maximum distance. Shared
-  events with conflicting settings produce a warning. Music can stream.
+  settings. Each event has one maximum distance. The compiler warns about
+  conflicting distances. Music can stream.
 
 ## Delivery and integrity
 
@@ -71,6 +71,9 @@ The [host](../../crates/atoll-pack/src/host/bedrock.rs) stages the verified ZIP
 and index alongside the Java build. Publication exposes both editions' ZIPs
 together. The index stays private. Use the trusted network scope and release
 with `PackHost::bedrock_index` and `PackHost::bedrock_transfer` after publication.
+`PackHost::bedrock_document` adds the current item model selectors, font
+characters and sound keys from the same release. The digest on the private
+link covers this complete document.
 
 The [proxy](../../crates/atoll-proxy/src/packs/bedrock.rs) selects the same
 published release as Java, including a configured lobby override. The
@@ -123,13 +126,61 @@ Paths are lowercase ASCII and at most 80 bytes. Limits are 65,534 members and
 members and [resolves references](../../crates/atoll-pack/src/compiler/bedrock/validate.rs)
 against the finished files and private registrations.
 
-## HUD today and proposed extensions
+## Menus
 
-`index.hud(&registry)?.line(id, locale, values)` uses the common text formatter,
-bindings and segmented bars. It returns a title, subtitle, action bar, timed
-notice, sidebar row or boss bar label for the connection adapter. Stock text
-flows in order. Exact positions, overlapping layers and menu backgrounds are
-lost. The pack ships no interface overrides.
+The [menu adapter](../../crates/atoll-pumpkin/src/menus/bedrock.rs) uses a form
+for a nonempty list of consecutive buttons starting at slot zero. Each must
+have an action, a count of one and an icon other than a paging arrow.
+Everything else opens as a chest. Empty slots, decorations, counters and
+paging controls keep their positions. Bedrock pads the grid to three or six
+rows. The temporary chest blocks are visible only to the viewer. Closing
+the menu restores the current terrain.
+
+Both screens feed the same server actions, visit checks, permissions and
+rate limit as Java. Buttons never move items. A click racing a value refresh
+can still run if the actions stayed the same. A successful click, a page turn
+or a change of actions retires the previous form or stack IDs. A late reply
+cannot select a button on a replacement page.
+
+## Text and HUD
+
+The [HUD adapter](../../crates/atoll-pumpkin/src/hud.rs) uses the common
+locale, bindings and bar layout. It updates stock title and subtitle text,
+the action bar, timed notices, boss bars and sidebar scores. Changed values
+keep the same bar or score ID. The server evaluates released sidebar and
+player-list templates at their own intervals. When several templates name
+one surface, the lowest content ID wins. Visible template rows precede
+individual HUD rows. The client limits how many fit.
+
+Bedrock keeps its own roster. Header and footer share one bar above the
+player, separated by a dot. Names, order and visibility stay with the
+native roster. Custom name formats and rank sorting are unavailable.
+`index.hud(&registry)?.line(id, locale, values)` previews a stock line.
+In messages, labels and HUDs the recipient's pack maps each styled font run
+to its picture page, including raised and lowered icons. Unstyled player
+text is left alone. Stock text flows in order. Exact positions, overlapping
+layers and menu backgrounds are lost.
+
+## Sound and scenes
+
+[Playback](../../crates/atoll-pumpkin/src/sounds.rs) uses the same recipients,
+position or moving listener, volume and pitch as Java. Bedrock stops sounds
+by name. Each released event therefore has a name per mixer channel, all
+pointing at the same recordings. Stopping music leaves a simultaneous block
+effect alone. Master, ambient and voice use the neutral slider. Built-in
+game cues use [Bedrock event names](https://playsoundlist.xyz/) and the
+client's own slider assignments. An unmapped vanilla event can be silent.
+
+The [scene camera](../../crates/atoll-pumpkin/src/scenes/camera.rs) follows
+the shared timeline using the stock free camera and black fades. If a shot
+leaves the terrain around the viewer, the phone returns to the player's
+view and later cues continue. Java-only display decorations and particle
+options are omitted. Sneak skips a skippable scene. Leaving releases the
+viewer's scene, and changing servers clears the camera and stops audio.
+
+## Proposal for custom interface files
+
+The pack ships no interface overrides.
 
 A future opt-in interface pack could reserve screen regions for layered
 pictures and custom backgrounds. Keep a stock text equivalent for each region.
@@ -148,22 +199,24 @@ examples set up. Have a friend join to compare what you both see.
    pack should load without another download. Have the host change a picture
    and offer the update through the game alone. Rejoin and check that the new
    picture replaces the old one.
-2. **Try the Ghost House items.** Find **Fire poker** in your inventory, hold
-   it and have your friend do the same. In both views the handle should sit in
-   the hand and the tip should point away. Equip **The mourner** on your head.
-   Your friend should see the mask while your own view stays clear.
+2. **Try the Ghost House items.** Start a round on opposite teams. The ghost
+   should hold a sickle and the other player a candlestick. Compare the
+   inventory icons and the models in each other's hands. The handles should
+   sit in the palms. Check that the ghost's headgear leaves their view clear.
 3. **Place a glowing half block.** Face two different directions as you place
    two copies beside each other. The front should turn with you. Walk onto
    them and check that your feet rest halfway up. In the dark they should
    light the floor. Hold to break each one with the same tool. Both should
    take the same amount of time.
 4. **Walk around the models.** Circle a chair and a moving creature, then look
-   at your friend's mourner mask in a dark spot. The chair should stay on the
+   at the ghost in a dark spot. The chair should stay on the
    floor, the creature's limbs should bend at the joints and its markings
    should stay on the same side. The eyes should glow while the cloth darkens.
 5. **Check words, pictures and sound.** Switch to another language the host
    has prepared and reopen the menu. The labels should change. Look for the
-   same icon in chat and the sidebar, with no empty squares. Start the test
-   round. The title should be readable and the progress bar should fill.
+   same icon in chat and the sidebar, with no empty squares. Turn a page
+   and tap a button once. Its action should run once. Start the test scene.
+   The camera should move, then return to you when you sneak. The round
+   title should be readable and the progress bar should fill.
    Walk away from the music box until it fades. Lower the music volume during
    a music track. The track should get quieter while nearby effects stay audible.

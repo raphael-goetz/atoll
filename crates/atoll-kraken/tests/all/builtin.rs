@@ -216,6 +216,15 @@ fn preview_player_and_status_surfaces_in_two_locales() -> TestResult {
         let Preview::Sidebar(Some(board)) = render(SIDEBAR, sidebar())? else {
             panic!("sidebar")
         };
+        let atoll_kraken::builtin::Presentation::Sidebar(template) =
+            catalog.compile(SIDEBAR, &sidebar())?
+        else {
+            panic!("sidebar template")
+        };
+        assert_eq!(template.refresh_ticks(), board.refresh_ticks);
+        let mut hidden = values.clone();
+        hidden.insert("spectator".into(), Value::Bool(true));
+        assert!(template.render(locale, &hidden)?.is_none());
         assert_eq!(board.title.component, json!({"bold":true,"text":title}));
         assert_eq!(
             board

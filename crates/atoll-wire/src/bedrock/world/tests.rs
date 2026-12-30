@@ -69,6 +69,16 @@ fn refused_destination_preserves_play_then_same_dimension_move_clears_the_world(
     let lobby = limbo_spawn(375);
     world.observe(&encode(&limbo::start_game(lobby)?)?)?;
     assert_eq!(world.spawn(), Some(lobby));
+    world.observe(&camera::presets()?)?;
+    world.observe(&camera::point([5., 70., 4.], 0., 90., 20)?)?;
+    world.observe(&camera::fade([5, 80, 5])?)?;
+    world.observe(&audio::play(
+        "atoll:music",
+        [5., 70., 4.],
+        1.,
+        1.,
+        Some(lobby.entity),
+    )?)?;
     world.observe(&add_actor(17)?)?;
     world.observe(&add_actor(18)?)?;
     world.observe(&encode(&CRemoveActor::new(VarLong(18)))?)?;
@@ -121,6 +131,9 @@ fn refused_destination_preserves_play_then_same_dimension_move_clears_the_world(
     let clear = world.leave(arena)?;
     assert!(world.switching());
     assert_ne!(world.spawn().unwrap().dimension, lobby.dimension);
+    assert!(clear.contains(&camera::fade([0; 3])?));
+    assert!(clear.contains(&camera::clear()?));
+    assert!(clear.contains(&audio::stop(None)?));
     assert!(clear.contains(&encode(&CRemoveActor::new(VarLong(17)))?));
     assert!(!clear.contains(&encode(&CRemoveActor::new(VarLong(18)))?));
     assert!(clear.contains(&encode(&CPlayerList {
