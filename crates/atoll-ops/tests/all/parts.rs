@@ -149,6 +149,47 @@ impl AuditSink for Unavailable {
 }
 
 #[tokio::test]
+async fn a_failed_delivery_is_visible_until_retry_without_exposing_the_outbox()
+-> Result<(), Box<dyn std::error::Error>> {
+    use atoll_control::settlement::failures;
+
+    let n = Network::new();
+    n.change("part.install", n.upload(&words("first", "")))
+        .await?;
+    let generation = n.generation();
+    let id = "test.first";
+    let sequence = Some(12345);
+    n.store
+        .write(|tx| failures::record(tx, n.network, id, generation, sequence))?;
+    for expected in [
+        "This part could not finish a delivery. 1 text file",
+        "1 text file",
+    ] {
+        let list = n
+            .registry
+            .dispatch(&n.ctx.fresh(), "part.list", Call::default())
+            .await?;
+        let inspect = n
+            .registry
+            .dispatch(
+                &n.ctx.fresh(),
+                "part.inspect",
+                Call {
+                    input: json!({"id": id}),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        assert_eq!(list["items"][0]["summary"], expected);
+        assert_eq!(inspect["summary"], expected);
+        assert_eq!(inspect["contributions"][0]["id"], "test.first_text");
+        n.store
+            .write(|tx| failures::clear(tx, n.network, id, generation, sequence))?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn git_staging_checks_the_hosts_pending_upload_limit_before_fetching() {
     let n = Network::new();
     let uploads = n.registry.uploads();

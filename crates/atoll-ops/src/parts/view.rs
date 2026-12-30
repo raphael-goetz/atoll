@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 
+use atoll_control::settlement::failures;
 use atoll_part::Kind;
-use atoll_store::{Storage, parts::InstalledPart};
-use atoll_types::{ApiError, ErrorCode};
+use atoll_store::{ReadTransaction, Storage, parts::InstalledPart};
+use atoll_types::{ApiError, ErrorCode, NetworkId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -115,6 +116,22 @@ fn summary(id: &str, part: &InstalledPart) -> Summary {
     }
 }
 
+impl Summary {
+    // Keep changing service health out of the installation plan and its
+    // digest. Only the live list and inspection read this status.
+    fn show_failure(
+        &mut self,
+        tx: &impl ReadTransaction,
+        network: NetworkId,
+    ) -> atoll_store::Result<()> {
+        if failures::failed(tx, network, &self.id)? {
+            self.summary
+                .insert_str(0, "This part could not finish a delivery. ");
+        }
+        Ok(())
+    }
+}
+
 #[test]
 fn list_summarizes_the_main_contributions_without_losing_the_total() {
     assert_eq!(
@@ -180,10 +197,14 @@ impl ReadOperation for List {
         Ok(tokio::task::spawn_blocking(move || {
             store.read(|tx| {
                 let (_, set) = load(tx, n)?;
-                Ok(ListOutput {
+                let mut output = ListOutput {
                     generation: set.generation,
                     items: set.parts.iter().map(|(id, p)| summary(id, p)).collect(),
-                })
+                };
+                for part in &mut output.items {
+                    part.show_failure(tx, n)?;
+                }
+                Ok(output)
             })
         })
         .await
@@ -210,7 +231,9 @@ impl ReadOperation for Inspect {
             store.read(|tx| {
                 let (_, set) = load(tx, n)?;
                 let part = set.parts.get(&input.id).ok_or_else(missing)?;
-                Ok(detail(&input.id, part))
+                let mut output = detail(&input.id, part);
+                output.part.show_failure(tx, n)?;
+                Ok(output)
             })
         })
         .await
