@@ -1,5 +1,16 @@
 use super::{EYE_HEIGHT, Error, Event, Item, Reader, Result, State, block_pos, feet, runtime_id};
 
+/// Non-identifying properties of a player skin.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SkinShape {
+    /// Texture width and height in pixels.
+    pub size: [u32; 2],
+    /// Whether the skin uses narrow arms.
+    pub slim: bool,
+    /// Whether any pixel has colour. The engine's blank fallback is white.
+    pub colored: bool,
+}
+
 /// A player, dropped stack or other visible actor.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Entity {
@@ -11,6 +22,10 @@ pub struct Entity {
     pub name: String,
     /// Feet for players, network origin for other actors.
     pub position: [f64; 3],
+    /// Head facing, in degrees.
+    pub head_yaw: f32,
+    /// The skin in the list when this player spawned.
+    pub skin: Option<SkinShape>,
     /// Latest motion in blocks per tick.
     pub velocity: [f32; 3],
     /// Dropped item or main hand, where applicable.
@@ -25,19 +40,21 @@ impl State {
     ) -> Result<Option<Event>> {
         let event = match id {
             12 => {
-                input.uuid()?;
+                let uuid = input.uuid()?;
                 let name = input.string()?;
                 let id = runtime_id(input)?;
                 input.bytes()?; // platform chat ID
                 let position = feet(input.vec3()?);
                 let velocity = input.vec3()?;
-                input.take(12)?; // rotation and head yaw
+                let [_, _, head_yaw] = input.vec3()?;
                 let item = Item::read(input)?;
                 self.entities.insert(
                     id,
                     Entity {
                         unique_id: i64::from(id),
                         kind: "minecraft:player".into(),
+                        head_yaw,
+                        skin: self.skins.get(&uuid).copied(),
                         name,
                         position,
                         velocity,
@@ -56,8 +73,10 @@ impl State {
                 };
                 let position = input.vec3()?.map(f64::from);
                 let velocity = input.vec3()?;
+                let mut head_yaw = 0.;
                 if id == 13 {
-                    input.take(16)?; // rotation, head and body yaw
+                    head_yaw = input.vec3()?[2];
+                    input.f32()?; // body yaw
                     for _ in 0..input.var()? {
                         input.bytes()?;
                         input.take(12)?;
@@ -69,6 +88,8 @@ impl State {
                     Entity {
                         unique_id,
                         kind,
+                        head_yaw,
+                        skin: None,
                         name,
                         position,
                         velocity,
@@ -155,6 +176,7 @@ impl State {
                     match (kind, action) {
                         (0, 1) => {
                             self.players.remove(&uuid);
+                            self.skins.remove(&uuid);
                         }
                         (1, 0) => {
                             input.signed_long()?;
@@ -163,8 +185,9 @@ impl State {
                                 input.bytes()?; // account, skin account and platform IDs
                             }
                             input.i32()?; // platform
-                            skip_skin(input)?;
+                            let skin = skin_shape(input)?;
                             input.take(7)?; // three flags and ARGB
+                            self.skins.insert(uuid, skin);
                             self.players.insert(uuid, name);
                         }
                         _ => return Err(Error::Invalid("unknown player list action")),
@@ -188,14 +211,19 @@ impl State {
     fn movement(&mut self, packet: u32, input: &mut Reader<'_>) -> Result<Option<Event>> {
         let id = runtime_id(input)?;
         let local = self.entity_id == id;
-        let (position, player) = if local {
-            (&mut self.position, true)
+        let (position, player, head) = if local {
+            (&mut self.position, true, None)
         } else if let Some(e) = self.entities.get_mut(&id) {
-            (&mut e.position, e.kind == "minecraft:player")
+            (
+                &mut e.position,
+                e.kind == "minecraft:player",
+                Some(&mut e.head_yaw),
+            )
         } else {
             return Ok(None);
         };
         // MoveActorDelta carries optional *absolute* coordinates, not offsets.
+        let angle = |byte: u8| f32::from(byte as i8) * (360. / 256.);
         if packet == 111 {
             for (axis, coordinate) in position.iter_mut().enumerate() {
                 if input.bool()? {
@@ -204,6 +232,16 @@ impl State {
                         *coordinate -= EYE_HEIGHT;
                     }
                 }
+            }
+            for _ in 0..2 {
+                if input.bool()? {
+                    input.byte()?; // pitch, body yaw
+                }
+            }
+            if input.bool()?
+                && let Some(head) = head
+            {
+                *head = angle(input.byte()?);
             }
         } else {
             if packet == 18 {
@@ -214,7 +252,10 @@ impl State {
             if packet == 19 {
                 let pitch = input.f32()?;
                 let yaw = input.f32()?;
-                input.f32()?; // head yaw
+                let head_yaw = input.f32()?;
+                if let Some(head) = head {
+                    *head = head_yaw;
+                }
                 let mode = input.byte()?;
                 rotation_only = mode == 3;
                 if local {
@@ -222,6 +263,9 @@ impl State {
                     self.pitch = pitch;
                     self.yaw = yaw;
                 }
+            } else if let Some(head) = head {
+                input.take(2)?;
+                *head = angle(input.byte()?);
             }
             if !rotation_only {
                 *position = if player {
@@ -305,11 +349,14 @@ fn metadata_name(input: &mut Reader<'_>) -> Result<Option<String>> {
 }
 
 // Walk nested skin records without retaining textures, device IDs or profile hashes.
-fn skip_skin(input: &mut Reader<'_>) -> Result<()> {
+fn skin_shape(input: &mut Reader<'_>) -> Result<SkinShape> {
     input.bytes()?;
     input.bytes()?;
-    input.take(8)?;
-    input.bytes()?;
+    let size = [input.u32()?, input.u32()?];
+    let colored = input
+        .bytes()?
+        .chunks_exact(4)
+        .any(|p| p[0] != p[1] || p[1] != p[2]);
     for _ in 0..input.var()? {
         input.take(8)?;
         input.bytes()?;
@@ -321,7 +368,8 @@ fn skip_skin(input: &mut Reader<'_>) -> Result<()> {
     for _ in 0..6 {
         input.bytes()?;
     }
-    input.take(5)?; // arm size and color
+    let slim = input.byte()? == 0;
+    input.take(4)?; // color
     for _ in 0..input.var()? {
         input.bytes()?;
         input.take(21)?;
@@ -334,5 +382,9 @@ fn skip_skin(input: &mut Reader<'_>) -> Result<()> {
     input.take(5)?;
     input.bytes()?;
     input.bytes()?;
-    Ok(())
+    Ok(SkinShape {
+        size,
+        slim,
+        colored,
+    })
 }

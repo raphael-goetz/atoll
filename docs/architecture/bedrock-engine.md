@@ -27,6 +27,13 @@ differences found in the code. Their effect on those failures still needs
 a mixed run. The weather test now runs by default and checks rain, thunder
 and clearing skies.
 
+The [figure scenes](../../crates/atoll-testkit/tests/all/bedrock/things.rs)
+place two viewers on opposite sides of a guide. They check the skin, the
+two head angles, clicks, dialogue choices, a late reply and withdrawal.
+A second scene changes a bound number on a clickable sign in two languages.
+These checks observe packets and host events. They cannot establish how a
+phone draws the text, positions the nameplate or applies its skin settings.
+
 ## Differences
 
 Paths start in `vendor/pumpkin/crates/pumpkin-core/src` unless noted.
@@ -35,6 +42,9 @@ Patch numbers refer to the [engine patch log](../../vendor/PATCHES.md).
 
 | What happens | Where | Status |
 | --- | --- | --- |
+| Bedrock use on an actor absent from the world used to stop before the host's reach and visibility checks. Both editions now reach the same figure handler. | `net/bedrock/play/inventory_action.rs`, [figures](../../crates/atoll-pumpkin/src/figures.rs) | Changed in P278 |
+| Java resolves a mannequin texture from the pack. Bedrock needs pixels in a temporary player profile. Older builds and visitors without the pack get a default look. | `entity/player.rs`, [figure packets](../../crates/atoll-pumpkin/src/figures/wire/bedrock.rs) | Changed in P279 and the release compiler |
+| Bedrock signs use a stationary nameplate. It faces the viewer even for a fixed Java display. Line wrapping and text height can differ. | [Figure packets](../../crates/atoll-pumpkin/src/figures/wire/bedrock.rs) | Open visual difference |
 | The standalone chat pipeline used to skip Bedrock recipients. Both editions now receive the same approved text. | [Atoll chat delivery](../../crates/atoll-pumpkin/src/chat.rs) | Changed, mixed test pending |
 | A whole-block landing could round above the floor when converting eye height to feet. Restore a sixteenth-block surface only if it encodes to the same eye coordinate. | `net/bedrock/play/player_auth_input.rs` | Changed in P271 |
 | Bedrock attacks had separate target and permission checks and always used full charge. Both editions now share target resolution, cooldowns and sweep eligibility. | `entity/combat.rs`, `entity/player.rs`, `net/bedrock/play/inventory_action.rs` | Changed in P268 and P269 |

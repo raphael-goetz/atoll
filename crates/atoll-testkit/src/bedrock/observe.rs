@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use super::{Error, Result, Terrain, actions::EYE_HEIGHT, codec::Reader};
 
-pub use actors::Entity;
+pub use actors::{Entity, SkinShape};
 pub use hud::{Bar, Score, Sidebar, Sound, Titles};
 pub use inventory::{Item, Recipe};
 
@@ -76,6 +76,8 @@ pub struct State {
     pub armor: BTreeMap<i32, Vec<Item>>,
     /// Pause-screen player list. Players can be listed without being in view.
     pub players: BTreeMap<Uuid, String>,
+    /// Dimensions and arm shape advertised with each active list entry.
+    pub skins: BTreeMap<Uuid, SkinShape>,
     /// Current hotbar slot, starting at zero.
     pub selected: u8,
     /// Slots by window ID. Main inventory, offhand and armor use 0, 119 and 120.
@@ -181,6 +183,8 @@ pub enum Event {
     Window(Option<Window>),
     /// A form was presented.
     Form(Form),
+    /// The server closed the form stack.
+    FormsClosed,
     /// The active hotbar slot changed.
     Selected(u8),
     /// Day time update.
@@ -293,6 +297,10 @@ impl State {
                 };
                 self.form = Some(form.clone());
                 Event::Form(form)
+            }
+            310 => {
+                self.form = None;
+                Event::FormsClosed
             }
             _ => return Ok(None),
         };

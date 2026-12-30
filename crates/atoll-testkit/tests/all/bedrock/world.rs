@@ -5,9 +5,9 @@ use atoll_wire::{
     player::PlayerPacket,
 };
 
-struct Pair {
-    java: Bot,
-    bed: bedrock::Bot,
+pub(super) struct Pair {
+    pub(super) java: Bot,
+    pub(super) bed: bedrock::Bot,
     terrain: Terrain,
 }
 
@@ -17,6 +17,14 @@ pub(super) fn near(a: [f64; 3], b: [f64; 3]) -> bool {
 
 impl Pair {
     async fn join(server: &RunningEngine, address: SocketAddr) -> Result<Self> {
+        Self::join_with_locale(server, address, "en_US").await
+    }
+
+    pub(super) async fn join_with_locale(
+        server: &RunningEngine,
+        address: SocketAddr,
+        locale: &str,
+    ) -> Result<Self> {
         let java = Bot::connect(
             server.local_addr(),
             BotOptions {
@@ -28,9 +36,15 @@ impl Pair {
         )
         .await
         .context("Java login")?;
-        let bed = bedrock::Bot::connect(address, bedrock::BotOptions::named("East"))
-            .await
-            .context("Bedrock login")?;
+        let bed = bedrock::Bot::connect(
+            address,
+            bedrock::BotOptions {
+                locale: locale.into(),
+                ..bedrock::BotOptions::named("East")
+            },
+        )
+        .await
+        .context("Bedrock login")?;
         let mut pair = Self {
             java,
             bed,
@@ -132,7 +146,7 @@ impl Pair {
         self.compare(pos)
     }
 
-    async fn leave(self) -> Result<()> {
+    pub(super) async fn leave(self) -> Result<()> {
         self.bed.disconnect().await?;
         self.java.disconnect().await?;
         Ok(())
