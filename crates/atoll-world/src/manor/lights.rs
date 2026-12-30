@@ -75,17 +75,6 @@ pub(super) fn build(b: &mut Build) {
     }
 
     for [x, y, z] in [
-        [-7, 60, -1],
-        [19, 60, 5],
-        [19, 70, -12],
-        [-10, 70, 13],
-        [-9, 74, -9],
-    ] {
-        b.set([x, y, z], "minecraft:chiseled_tuff");
-        b.set([x, y + 1, z], PAIR);
-        b.fixture("candle", [x, y, z + 1], [x, y + 1, z]);
-    }
-    for [x, y, z] in [
         [0, 60, -19],
         [0, 60, 3],
         [-13, 60, -8],
