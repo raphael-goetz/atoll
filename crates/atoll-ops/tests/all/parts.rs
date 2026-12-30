@@ -1,4 +1,5 @@
 //! Exercise the registry, including its writer, retry receipts and audit.
+#![cfg(test)]
 use std::{collections::BTreeMap, path::Path};
 
 use atoll_auth::{Authenticator, Scope};

@@ -1,3 +1,6 @@
+//! A checked snapshot no longer depends on the original folders.
+#![cfg(test)]
+
 use atoll_part::ActiveSet;
 
 #[test]
