@@ -2090,10 +2090,20 @@ impl World {
     }
 
     pub fn broadcast_system_message(&self, message: &TextComponent, overlay: bool) {
-        let je_packet = CSystemChatMessage::new(message, overlay);
-        let be_packet =
-            Self::component_to_bedrock_text(message, pumpkin_util::translation::Locale::EnUs);
-        self.broadcast_editioned(&je_packet, &be_packet);
+        Self::broadcast_system_to(message, overlay, self.players.load().iter());
+    }
+
+    fn broadcast_system_to<'a>(
+        message: &TextComponent,
+        overlay: bool,
+        players: impl Iterator<Item = &'a Arc<Player>> + Clone,
+    ) {
+        Self::broadcast_java_players(&CSystemChatMessage::new(message, overlay), players.clone());
+        for player in players {
+            if player.client.bedrock().is_some() {
+                player.send_system_message_raw(message, overlay);
+            }
+        }
     }
 
     pub(crate) fn component_to_bedrock_text(
@@ -2128,13 +2138,28 @@ impl World {
         chat_type: u8,
         target_name: Option<&TextComponent>,
     ) {
-        let be_packet = SText::new(message.clone().get_text(), sender_name.clone().get_text());
         let je_packet =
             CDisguisedChatMessage::new(message, (chat_type + 1).into(), sender_name, target_name);
-
         let players = self.players.load();
         let credits = self.players_in_credits.load();
-        Self::broadcast_editioned_to(&je_packet, &be_packet, players.iter().chain(credits.iter()));
+        let audience = players.iter().chain(credits.iter());
+        Self::broadcast_java_players(&je_packet, audience.clone());
+        for player in audience {
+            let Some(client) = player.client.bedrock() else {
+                continue;
+            };
+            let locale = player
+                .config
+                .load()
+                .locale
+                .parse()
+                .unwrap_or(pumpkin_util::translation::Locale::EnUs);
+            let line = |text: &TextComponent| {
+                let mapped = client.resources.get().and_then(|r| r.component(text));
+                mapped.as_ref().unwrap_or(text).0.to_bedrock_legacy(locale)
+            };
+            client.try_enqueue_client_packet(&SText::new(line(message), line(sender_name)));
+        }
     }
 
     // This should replace broadcast_packet_all at some point
@@ -5333,12 +5358,9 @@ impl World {
 
         // Nobody is told about a staff observer (P075).
         if !event.cancelled && !player.is_observing() {
-            Self::broadcast_editioned_to(
-                &CSystemChatMessage::new(&event.join_message, false),
-                &Self::component_to_bedrock_text(
-                    &event.join_message,
-                    pumpkin_util::translation::Locale::EnUs,
-                ),
+            Self::broadcast_system_to(
+                &event.join_message,
+                false,
                 server.audience_for(player).iter(),
             );
             info!("{}", event.join_message.to_pretty_console());
