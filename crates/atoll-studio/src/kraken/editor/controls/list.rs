@@ -120,7 +120,8 @@ pub(in crate::kraken::editor) fn Rows(
         })
     };
     rsx! {
-        div { id:"{id}", class:"k-stack ce-rows",
+        // A compact text field can own the path ID beside its formatting rows.
+        div { id:"{id}-rows", class:"k-stack ce-rows",
             for index in 0..count {
                 div { key:"{keys[index]}", class:"ce-row", role:"group", aria_label:names.get(index).cloned().unwrap_or_default(),
                     "data-lifted":(lifted()==Some(index)).to_string(),
