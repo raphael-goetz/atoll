@@ -22,12 +22,11 @@
       {"id": "released", "label": "Published revision", "widget": {"kind": "figure", "read": "published", "field": "revision"}},
       {"id": "proposed", "label": "Draft revision", "widget": {"kind": "figure", "read": "proposed", "field": "revision"}}
     ]}},
-    {"id": "published", "label": "Live and retired quests", "widget": {
+    {"id": "published", "label": "Current published quests", "widget": {
       "kind": "table", "read": "entries", "rows": "items",
       "columns": [
         {"id": "title", "field": "key", "label": "Quest"},
-        {"id": "live", "field": "revision", "label": "Published revision"},
-        {"id": "retired", "field": "tombstone", "label": "Retired"}
+        {"id": "live", "field": "revision", "label": "Published revision"}
       ]
     }},
     {"id": "proposals", "label": "Drafts and quests awaiting review", "widget": {

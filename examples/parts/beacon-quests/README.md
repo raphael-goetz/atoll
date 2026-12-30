@@ -18,11 +18,10 @@ It lists what your host supports. A successful check alone cannot start a quest.
    a win. The surrounding [advance recipe](recipes/advance.json) accepts
    the same named decision from a different implementation.
 3. The [form](studio/quest-form.json) describes the map and place pickers,
-   ordering and preview. The [overview](studio/quests-page.json) puts live
-   and draft revisions, participation and actual server acknowledgements
-   together. It counts players who explicitly left each step separately
-   from those still playing. A published version can still be waiting for
-   a server.
+   ordering and preview. The [overview](studio/quests-page.json) lists
+   current published quests. Retired quests leave that list. Compare a
+   published revision with its draft and check which servers have accepted
+   the release. A published version can still be waiting for a server.
 4. The service proposes a conditional progress change and names a reward
    slot. The host must pin the quest and reward at enrolment, check the
    evidence and issue a single receipt for that slot. Stop new enrolments
