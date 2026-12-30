@@ -33,7 +33,7 @@ pub(super) fn command() -> Command {
         )
         .subcommand(helper("supervise"))
         .subcommand(helper("exec-server"))
-        .subcommand(Command::new("local").hide(true))
+        .subcommand(Command::new("local").hide(true).arg(arg!(--calm)))
 }
 
 pub(super) fn handles(args: &ArgMatches) -> bool {
@@ -60,9 +60,14 @@ pub(super) async fn run(args: &ArgMatches) -> Result<Value, ApiError> {
             .map(|()| Value::Null)
             .map_err(|_| ApiError::new(ErrorCode::Unavailable, "Instance monitor failed"));
     }
-    let _guard = atoll_observe::try_init(ObserveConfig {
-        format: LogFormat::Json,
-        ..ObserveConfig::default()
+    let calm = name == "local" && args.get_flag("calm");
+    let _guard = atoll_observe::try_init(if calm {
+        ObserveConfig::calm()
+    } else {
+        ObserveConfig {
+            format: LogFormat::Json,
+            ..ObserveConfig::default()
+        }
     })
     .map_err(|_| ApiError::new(ErrorCode::Internal, "Node logging unavailable"))?;
     if name == "local" {

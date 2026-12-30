@@ -24,6 +24,8 @@ pub enum LogFormat {
     /// Human-readable multiline events.
     #[default]
     Pretty,
+    /// One short line per event, without its place in the code.
+    Plain,
     /// One structured JSON object per line, including the current span.
     Json,
 }
@@ -41,6 +43,17 @@ pub struct ObserveConfig {
     /// Dedicated diagnostic file for a copy of the standard error log.
     /// Use an existing parent directory. The file resets on reaching 8 MiB.
     pub log_file: Option<PathBuf>,
+}
+
+impl ObserveConfig {
+    /// For a person at a terminal. Only what went wrong, a line for each.
+    pub fn calm() -> Self {
+        Self {
+            filter: Some("warn".into()),
+            format: LogFormat::Plain,
+            log_file: None,
+        }
+    }
 }
 
 /// A tracing setup failure. Filter values and file paths are omitted.
@@ -130,6 +143,7 @@ fn build(config: ObserveConfig) -> Result<(Dispatch, Worker), InitError> {
         .with_writer(move || writer.clone());
     let dispatch = match config.format {
         LogFormat::Pretty => Dispatch::new(subscriber.with(layer.pretty())),
+        LogFormat::Plain => Dispatch::new(subscriber.with(layer.compact().with_target(false))),
         LogFormat::Json => Dispatch::new(subscriber.with(layer.json())),
     };
     Ok((dispatch, worker))
@@ -304,6 +318,28 @@ mod tests {
         assert!(!text.contains("suppressed"));
         assert!(!text.contains("marker"));
         assert!(!text.contains('\x1b'));
+        Ok(())
+    }
+
+    #[test]
+    fn calm_logs_give_each_problem_one_line_without_its_source() -> Result<(), Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("diagnostics.log");
+        let (dispatch, worker) = build(ObserveConfig {
+            log_file: Some(path.clone()),
+            ..ObserveConfig::calm()
+        })?;
+        dispatcher::with_default(&dispatch, || {
+            tracing::info!("filtered");
+            tracing::warn!(count = 3, "retrying");
+            tracing::error!("stopped");
+        });
+        drop(worker);
+        let text = fs::read_to_string(path)?;
+        let lines: Vec<_> = text.lines().collect();
+        assert_eq!(lines.len(), 2, "{text}");
+        assert!(lines[0].ends_with("WARN retrying count=3"), "{text}");
+        assert!(lines[1].ends_with("ERROR stopped"), "{text}");
         Ok(())
     }
 
