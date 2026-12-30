@@ -36,12 +36,14 @@ sysinfo = { workspace = true, features = ["disk"] }
 tempfile.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
+toml.workspace = true
 tracing.workspace = true
 url.workspace = true
 uuid.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+atoll-part.workspace = true
 atoll-ai = { workspace = true, features = ["fake"] }
 atoll-kraken.workspace = true
 atoll-auth.workspace = true

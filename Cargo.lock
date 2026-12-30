@@ -636,6 +636,7 @@ name = "atoll-kraken"
 version = "0.0.0"
 dependencies = [
  "atoll-content",
+ "atoll-part",
  "atoll-store",
  "atoll-types",
  "atoll-world",
@@ -808,6 +809,7 @@ dependencies = [
  "atoll-model",
  "atoll-moderation",
  "atoll-pack",
+ "atoll-part",
  "atoll-routing",
  "atoll-social",
  "atoll-store",
@@ -827,6 +829,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "toml",
  "tracing",
  "url",
  "uuid",
@@ -839,6 +842,7 @@ version = "0.0.0"
 dependencies = [
  "atoll-content",
  "atoll-model",
+ "atoll-part",
  "atoll-store",
  "atoll-types",
  "base64 0.22.1",
