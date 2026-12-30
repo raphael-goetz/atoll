@@ -2459,6 +2459,67 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn part_and_reward_clicks_send_only_the_permitted_slot_and_release() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let data = dir.path().join("link");
+        std::fs::create_dir(&data)?;
+        let link = (atoll_types::InstanceId::generate(), 3);
+        let release = ReleaseId::generate();
+        let engine = engine(&dir.path().join("engine")).await?;
+        let (menus, _events) = engine.install_menus();
+        let bot = Bot::connect(engine.local_addr(), BotOptions::named("Viewer")).await?;
+        online(&engine, 1).await;
+        let player = PlayerId(bot.uuid());
+        let mut network = Network::open(&data, link)?;
+        answer(&data, Timestamp::now(), link, 1, &[])?;
+        network.read();
+        let mut state = State::new(Content::default(), None, None, Some(release), network);
+        let menu = ContentId::generate();
+        let actions = [
+            (
+                EMIT_PERMISSION,
+                Action::Interact {
+                    family: "events.session".into(),
+                    entry: ContentId::generate(),
+                    action: "join".into(),
+                    place: None,
+                },
+            ),
+            (
+                KIT_PERMISSION,
+                Action::GiveReward {
+                    reward: ContentId::generate(),
+                },
+            ),
+        ];
+        for (index, (permission, action)) in actions.into_iter().enumerate() {
+            let source = Source {
+                arrival: menus.arrival(player),
+                entry: menu,
+                page: 1,
+                slot: u8::try_from(index)?,
+                window: true,
+            };
+            engine.set_player_permission(bot.uuid(), permission, false);
+            assert!(state.act(&menus, player, action.clone(), source).is_err());
+            assert_eq!(click_files(&data)?.len(), index);
+            engine.set_player_permission(bot.uuid(), permission, true);
+            assert!(state.act(&menus, player, action, source)?.is_none());
+            let mut files = click_files(&data)?;
+            assert_eq!(files.len(), index + 1);
+            files.sort_by_key(|click| click.sequence);
+            let click = &files[index];
+            assert_eq!((click.player, click.arrival), (player, source.arrival));
+            assert_eq!((click.instance_id, click.generation), link);
+            assert_eq!(click.release, Some(release));
+            assert_eq!((click.menu, click.page, click.slot), (menu, 1, source.slot));
+        }
+        bot.disconnect().await?;
+        engine.shutdown().await?;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn values_and_clicks_travel_through_the_node_and_end_once() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let data = dir.path().join("link");
