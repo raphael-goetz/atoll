@@ -491,13 +491,25 @@ impl Menus {
 
     /// Current values for text bound to this viewer.
     pub fn viewer(&self, viewer: PlayerId) -> Result<MenuViewer, MenuError> {
-        let player = self.player(viewer)?;
-        Ok(MenuViewer {
-            name: player.gameprofile.name.clone(),
-            spectator: player.gamemode.load() == GameMode::Spectator,
-            server_online: self.server()?.get_player_count(),
-            locale: locale(&player),
-        })
+        self.viewer_batch()(viewer)
+    }
+
+    /// Resolve viewers for one refresh. Count the roster only on the first
+    /// successful lookup. Names, languages and presence remain per player.
+    pub fn viewer_batch(&self) -> impl Fn(PlayerId) -> Result<MenuViewer, MenuError> + '_ {
+        let online = std::cell::OnceCell::new();
+        move |viewer: PlayerId| {
+            let server = self.server()?;
+            let player = server
+                .get_player_by_uuid(viewer.0)
+                .ok_or(MenuError::Offline)?;
+            Ok(MenuViewer {
+                name: player.gameprofile.name.clone(),
+                spectator: player.gamemode.load() == GameMode::Spectator,
+                server_online: *online.get_or_init(|| server.get_player_count()),
+                locale: locale(&player),
+            })
+        }
     }
 
     /// Take one action from a player's allowance of ten a second, which
