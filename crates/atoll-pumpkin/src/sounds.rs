@@ -153,6 +153,28 @@ fn send(player: &Player, packet: &impl ClientPacket) {
     }
 }
 
+// Vanilla event names differ between the two editions. Released events
+// take precedence, and a stop must resolve exactly as the original play.
+fn bedrock_vanilla(path: &str) -> &str {
+    match path {
+        "block.sculk_shrieker.shriek" => "shriek.sculk_shrieker",
+        "entity.warden.heartbeat" => "mob.warden.heartbeat",
+        "entity.enderman.scream" => "mob.endermen.scream",
+        "entity.zombie.attack_wooden_door" => "mob.zombie.wood",
+        "block.wooden_door.open" => "random.door_open",
+        "block.wooden_door.close" => "random.door_close",
+        "entity.lightning_bolt.thunder" => "ambient.weather.thunder",
+        "block.bell.use" => "block.bell.hit",
+        "entity.creaking.ambient" => "mob.creaking.ambient",
+        "block.wood.step" => "step.wood",
+        "block.note_block.chime" => "note.chime",
+        "block.note_block.hat" => "note.hat",
+        "entity.item.pickup" => "random.pop",
+        "block.iron_door.open" => "open.iron_door",
+        _ => path,
+    }
+}
+
 pub(crate) fn deliver(player: &Player, command: &SoundCommand) {
     if let Some(client) = player.client.bedrock() {
         use atoll_wire::bedrock::world::audio;
@@ -160,13 +182,12 @@ pub(crate) fn deliver(player: &Player, command: &SoundCommand) {
             SoundCommand::Play { event, channel, .. }
             | SoundCommand::Stop { event, channel, .. } => (event, channel),
         };
-        let name = match crate::bedrock_resources::active(client) {
-            Some(table) => match table.sound(event.as_str(), channel.name()) {
-                Some(name) => name,
-                None if event.namespace() == "minecraft" => event.path(),
-                None => return,
-            },
-            None => event.as_str(),
+        let table = crate::bedrock_resources::active(client);
+        let name = match table.and_then(|t| t.sound(event.as_str(), channel.name())) {
+            Some(name) => name,
+            None if event.namespace() == "minecraft" => bedrock_vanilla(event.path()),
+            None if table.is_none() => event.as_str(),
+            None => return,
         };
         let packet = match command {
             SoundCommand::Play {

@@ -263,3 +263,114 @@ async fn storm(server: &RunningEngine, address: SocketAddr) -> Result<()> {
         .await?;
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn caught_uses_the_players_title_picture_and_heartbeat() -> Result<()> {
+    scenario_with(Distro::Arena.settings(), caught).await
+}
+
+async fn caught(server: &RunningEngine, address: SocketAddr) -> Result<()> {
+    use atoll_content::{ContentId, HudRegistry, RegisteredFont, RegisteredHud};
+    use atoll_pumpkin::HudContent;
+    use atoll_types::play::Category;
+    use atoll_wire::sounds::SoundPacket;
+    use serde_json::json;
+
+    let face = ContentId::generate();
+    let font: RegisteredFont = serde_json::from_value(json!({
+        "id":face,"key":"ghost_house:face","glyphs":{
+            "caught":{"character":"\u{e000}","advance":9,"glyph":{
+                "kind":"bitmap","height":8,"ascent":7,
+                "source":{"path":"ghost_house:textures/font/caught.png","hash":"a".repeat(64)}
+            }}
+        }
+    }))?;
+    let panel: RegisteredHud = serde_json::from_value(json!({
+        "id":ContentId::generate(),"key":"ghost_house:caught","hud":{
+            "surface":"title","width":9,
+            "layers":[{"x":0,"y":0,"glyph":{"font":face,"glyph":"caught"}}]
+        }
+    }))?;
+    let _huds = server.install_huds(HudContent {
+        release: None,
+        direct_pack: true,
+        registry: Arc::new(HudRegistry::for_preview(panel, [font])?),
+    })?;
+    let (id, mut java, bed) = match_pair(server, address).await?;
+    server.bedrock_test_index(
+        PlayerId(bed.uuid()),
+        &serde_json::to_vec(&json!({
+            "entries":{},"blocks":{},"items":{},"entities":{},
+            "fonts":{"ghost_house:face":{"\u{e000}":"\u{e101}"}}
+        }))?,
+    )?;
+    present(
+        server,
+        id,
+        Presentation::Picture {
+            viewer: None,
+            hud: "ghost_house:caught".into(),
+            fallback: "Caught".into(),
+            ticks: 16,
+        },
+    )
+    .await?;
+    java.wait_for(
+        |e| matches!(e, BotEvent::Hud(HudPacket::Title(t)) if t.contains('\u{e000}')),
+        WAIT,
+    )
+    .await?;
+    bed.wait_until(|s| s.titles.title.contains('\u{e101}'), WAIT)
+        .await?;
+
+    let heart = "minecraft:entity.warden.heartbeat";
+    present(
+        server,
+        id,
+        Presentation::Play {
+            viewer: None,
+            name: heart.into(),
+            channel: Category::Hostile,
+            at: None,
+            volume: 1.,
+            pitch: 1.,
+        },
+    )
+    .await?;
+    java.wait_for(
+        |e| matches!(e, BotEvent::Heard(SoundPacket::Play{name,..}) if name == heart),
+        WAIT,
+    )
+    .await?;
+    bed.wait_until(
+        |s| s.sounds.iter().any(|e| e.name == "mob.warden.heartbeat"),
+        WAIT,
+    )
+    .await?;
+    present(
+        server,
+        id,
+        Presentation::Stop {
+            viewer: None,
+            name: Some(heart.into()),
+            channel: Some(Category::Hostile),
+        },
+    )
+    .await?;
+    java.wait_for(
+        |e| matches!(e, BotEvent::Heard(SoundPacket::Stop{name:Some(name),..}) if name == heart),
+        WAIT,
+    )
+    .await?;
+    bed.wait_until(
+        |s| {
+            s.stopped_sounds
+                .iter()
+                .flatten()
+                .any(|n| n == "mob.warden.heartbeat")
+        },
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
