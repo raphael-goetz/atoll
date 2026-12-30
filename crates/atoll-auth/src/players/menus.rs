@@ -14,6 +14,7 @@
 //! memory only: they are worthless after ten seconds, and a click from before
 //! this process started is refused, so a restart cannot run one twice.
 
+mod parts;
 mod signs;
 
 use std::{
@@ -24,7 +25,7 @@ use std::{
 
 use atoll_control::{
     Boundary, CLICK_LIFETIME_MS, CLICKS_PER_EXCHANGE, ClickAnswer, ClickOutcome, DIRECT_CLICK,
-    LiveExchange, LiveValues, MenuClick, MenuTransfer,
+    LiveExchange, LiveValues, MenuClick, MenuTransfer, settlement::interaction::Interactions,
 };
 use atoll_kraken::{
     Kraken,
@@ -87,13 +88,16 @@ type Key = (InstanceId, u64, u64);
 enum Task {
     Move(GroupId),
     Run { operation: String, values: Values },
-    FirstVisit(Visit),
+    FirstVisit(Box<Visit>),
+    Interact(Box<parts::Binding>),
 }
 
 /// A request on the same spool as a direct click. The authority reads
 /// the schedule and map restriction from the pinned scene, never the node.
 #[derive(Clone, Debug)]
 struct Visit {
+    principal: Principal,
+    expires: Instant,
     scope: Boundary,
     node: atoll_types::NodeId,
     map: Option<atoll_store::BlobId>,
@@ -441,7 +445,9 @@ fn action(
             || visit
                 .map
                 .is_some_and(|revision| starts["map_revision"] == json!(revision));
-        return Ok((matches && starts["arrival"] == "once").then_some(Task::FirstVisit(visit)));
+        return Ok(
+            (matches && starts["arrival"] == "once").then(|| Task::FirstVisit(Box::new(visit)))
+        );
     }
     let action =
         entry(click.menu, &row.schema)?.and_then(|payload| bound(&row.schema, payload, click));
@@ -457,6 +463,9 @@ fn action(
             operation,
             values: parameters,
         }),
+        Some(action @ Action::Interact { .. }) => {
+            parts::binding(cms, &manifest, click, visit, action)?
+        }
         _ => None,
     })
 }
@@ -484,14 +493,9 @@ impl ReadOperation for Live {
         if input.clicks.len() > CLICKS_PER_EXCHANGE {
             return Err(invalid("Send at most 64 clicks"));
         }
-        let principal = &ctx.principal;
-        let credential = principal
-            .credential()
-            .filter(|_| principal.kind() == PrincipalKind::Node)
-            .ok_or_else(forbidden)?;
-        let scope = Boundary::Node(network_of(principal)?, credential);
+        let principal = ctx.principal.clone();
         let auth = ctx.service::<Service>()?.0.clone();
-        tokio::task::spawn_blocking(move || auth.live(scope, &input))
+        tokio::task::spawn_blocking(move || auth.live(&principal, &input))
             .await
             .map_err(|_| ApiError::new(ErrorCode::Internal, "Live value worker stopped"))?
     }
@@ -525,7 +529,17 @@ pub struct MenuMove {
 }
 
 impl Authenticator {
-    fn live(&self, scope: Boundary, input: &LiveExchange) -> Result<Vec<LiveValues>, ApiError> {
+    fn live(
+        &self,
+        principal: &Principal,
+        input: &LiveExchange,
+    ) -> Result<Vec<LiveValues>, ApiError> {
+        let credential = principal
+            .credential()
+            .filter(|_| principal.kind() == PrincipalKind::Node)
+            .ok_or_else(forbidden)?;
+        let scope = Boundary::Node(network_of(principal)?, credential);
+        let received = Instant::now();
         let now = Timestamp::now();
         let network = input.network_id;
         // This checks the node before anything else is read.
@@ -576,6 +590,11 @@ impl Authenticator {
                 None
             } else {
                 let visit = Visit {
+                    principal: principal.clone(),
+                    expires: received
+                        + Duration::from_millis(CLICK_LIFETIME_MS).saturating_sub(
+                            input.sent_at.duration_since(click.at).unwrap_or_default(),
+                        ),
                     scope,
                     node: input.node_id,
                     map: server.map,
@@ -830,20 +849,61 @@ impl Authenticator {
 /// its own turn: one operation at a time, in the order of the clicks. A slow
 /// one delays only its own network, and that for at most three seconds.
 pub async fn run_clicks(registry: &Registry, auth: Authenticator) {
+    run(registry, auth, None).await
+}
+
+/// Run the click worker with a network service host. A slow part cannot hold
+/// up a transfer, an approved operation or another player's interaction.
+pub async fn run_clicks_with_parts(
+    registry: &Registry,
+    auth: Authenticator,
+    parts: Arc<dyn Interactions>,
+) {
+    run(registry, auth, Some(parts)).await
+}
+
+async fn run(registry: &Registry, auth: Authenticator, parts: Option<Arc<dyn Interactions>>) {
     let mut busy = BTreeSet::new();
+    let mut interactions = 0;
     let mut running = FuturesUnordered::new();
     loop {
         for (key, network, release, group, click, task) in auth.clicks.next() {
             if matches!(task, Task::Move(_)) {
                 continue;
             }
-            if busy.contains(&network) || !auth.clicks.take(key, network, None) {
+            let interaction = matches!(task, Task::Interact(_));
+            // Part work has its own bound. The per-player order is already
+            // enforced by Clicks::next, even across different kinds of click.
+            let occupied = if interaction {
+                interactions >= 8
+            } else {
+                busy.contains(&network)
+            };
+            if occupied || !auth.clicks.take(key, network, None) {
                 continue;
             }
-            busy.insert(network);
+            if interaction {
+                interactions += 1;
+            } else {
+                busy.insert(network);
+            }
             let auth = &auth;
+            let parts = parts.clone();
             running.push(async move {
                 let outcome = match task {
+                    Task::Interact(binding) => {
+                        let host = auth.clone();
+                        match tokio::task::spawn_blocking(move || {
+                            binding.handle(&host, network, click, parts.as_deref())
+                        }).await {
+                            Ok(Ok(outcome)) => outcome,
+                            Ok(Err(error)) => {
+                                tracing::warn!(code = ?error.code, "The interaction did not finish");
+                                ClickOutcome::Failed
+                            }
+                            Err(_) => ClickOutcome::Failed,
+                        }
+                    }
                     Task::Run { operation, values } => {
                         Job {
                             network,
@@ -872,7 +932,7 @@ pub async fn run_clicks(registry: &Registry, auth: Authenticator) {
                     Task::Move(_) => unreachable!(),
                 };
                 auth.clicks.end(key, network, State::Running, outcome);
-                network
+                (!interaction).then_some(network)
             });
         }
         let more = async {
@@ -881,8 +941,12 @@ pub async fn run_clicks(registry: &Registry, auth: Authenticator) {
             auth.wait_for_clicks().await;
         };
         tokio::select! {
-            Some(network) = running.next() => {
-                busy.remove(&network);
+            Some(finished) = running.next() => {
+                if let Some(network) = finished {
+                    busy.remove(&network);
+                } else {
+                    interactions -= 1;
+                }
             }
             () = more => {}
         }
@@ -1416,6 +1480,7 @@ mod tests {
     use super::*;
     use crate::{Scope, players::PlayerSession};
 
+    mod interactions;
     mod open_games;
 
     struct Host {
@@ -2529,7 +2594,7 @@ mod tests {
             clicks: Vec::new(),
         };
         // The destination is allowed but has not started a replica yet.
-        let values = host.auth.live(scope, &request).unwrap();
+        let values = host.auth.live(&principal, &request).unwrap();
         assert_eq!(
             values[0].destination_online,
             BTreeMap::from([(host.home, 0)])

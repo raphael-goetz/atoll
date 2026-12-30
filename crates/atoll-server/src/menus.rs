@@ -668,6 +668,9 @@ impl State {
                     event,
                 }));
             }
+            Action::Interact { .. } => {
+                self.ask(menus, player, source, EMIT_PERMISSION)?;
+            }
             Action::RunOperation { .. } => {
                 self.ask(menus, player, source, OPERATION_PERMISSION)?;
             }
