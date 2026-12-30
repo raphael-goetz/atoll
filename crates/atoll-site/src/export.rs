@@ -146,7 +146,9 @@ fn stylesheet(root: &Path, files: &mut Files, issues: &mut Vec<String>) -> Resul
         .replace("; ", ";")
         .replace(";\n", ";")
         .replace(" {", "{")
-        .replace(" }", "}"))
+        .replace("{ ", "{")
+        .replace(" }", "}")
+        .replace(";}", "}"))
 }
 
 fn check(issues: Vec<String>) -> Result<()> {

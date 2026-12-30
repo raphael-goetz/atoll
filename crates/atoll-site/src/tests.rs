@@ -130,7 +130,7 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
     assert_eq!(home.matches("aria-live=\"polite\"").count(), 2);
     assert_eq!(home.matches("data-copy=\"").count(), 1);
     assert!(!css.contains(".ui-number:not(:hover"));
-    assert!(!css.contains(".ui-number > .ui-btn{ display:none"));
+    assert!(!css.contains(".ui-number > .ui-btn{display:none"));
     for field in ["target", "rounds", "runs"] {
         let binding = format!("id=\"{field}\" data-say=\"arena:{field}\"");
         assert!(home.contains(&binding), "{binding}");
