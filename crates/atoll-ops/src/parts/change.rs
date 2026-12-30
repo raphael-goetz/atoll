@@ -549,14 +549,11 @@ impl Proposal {
         let mut next = self.next.clone();
         if self.grant {
             let part = next.parts.get_mut(&self.id).ok_or_else(missing)?;
-            part.issuer
-                .clone_from(&ctx.service::<VerifiedReview>()?.reviewer);
-            for right in &part.grants {
-                if !active::permitted(ctx, part, right, Some(tx)) {
-                    return Err(active::denied(right));
-                }
-                active::live(ctx, tx, self.network, part, right)?;
+            let reviewer = &ctx.service::<VerifiedReview>()?.reviewer;
+            if self.upload.is_some() {
+                part.issuer.clone_from(reviewer);
             }
+            active::approve(ctx, tx, self.network, part, reviewer)?;
         }
         let part = next.parts.get(&self.id);
         if let Some((upload, _)) = self.upload {

@@ -221,21 +221,46 @@ pub(super) fn denied(right: &str) -> ApiError {
     )
 }
 
-pub(super) fn live(
+fn live<'a>(
     ctx: &Context,
     tx: &WriteTx,
     network: NetworkId,
     part: &InstalledPart,
-    right: &str,
+    account: &str,
+    rights: impl IntoIterator<Item = &'a str>,
 ) -> Result<(), ApiError> {
     let grants = ctx
         .service::<Arc<dyn PartAuthority>>()?
-        .grants(tx, &part.issuer, network)?;
-    if !part.grants.contains(right)
-        || !auth::delegable(right)
-        || !(grants.contains(right) || own_read(part, right))
-    {
-        return Err(denied(right));
+        .grants(tx, account, network)?;
+    for right in rights {
+        if !part.grants.contains(right)
+            || !auth::delegable(right)
+            || !(grants.contains(right) || own_read(part, right))
+        {
+            return Err(denied(right));
+        }
+    }
+    Ok(())
+}
+
+/// Only a newly reviewed release can change the issuer. Switching a part
+/// back on or editing one recipe cannot revive a revoked installation.
+pub(super) fn approve(
+    ctx: &Context,
+    tx: &WriteTx,
+    network: NetworkId,
+    part: &InstalledPart,
+    reviewer: &str,
+) -> Result<(), ApiError> {
+    for right in &part.grants {
+        if !permitted(ctx, part, right, Some(tx)) {
+            return Err(denied(right));
+        }
+    }
+    let rights = || part.grants.iter().map(String::as_str);
+    live(ctx, tx, network, part, reviewer, rights())?;
+    if reviewer != part.issuer {
+        live(ctx, tx, network, part, &part.issuer, rights())?;
     }
     Ok(())
 }
@@ -260,5 +285,5 @@ pub fn authorize(
         .get(part)
         .filter(|p| p.enabled)
         .ok_or_else(changed)?;
-    live(ctx, tx, network, part, right)
+    live(ctx, tx, network, part, &part.issuer, [right])
 }

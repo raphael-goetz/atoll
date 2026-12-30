@@ -168,4 +168,35 @@ async fn agent_installs_only_with_live_staff_grants_and_cannot_keep_a_revoked_ri
         .unwrap();
     assert!(!allowed("players.read"));
     assert!(allowed("messages.send"));
+
+    // A different operator can switch the part off, but cannot take over
+    // the installation's grants through a routine toggle.
+    let (operator_id, password) = f.account("operator").await;
+    f.change(
+        &f.owner,
+        "role.assign",
+        json!({
+            "account_id":operator_id,"role":"owner","scope":scope
+        }),
+    )
+    .await
+    .unwrap();
+    let operator = staff(&f.auth, "operator", &password, Some(scope));
+    let target = json!({"id":"demo.results"});
+    f.change(&operator, "part.disable", target.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        f.change(&operator, "part.enable", target)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Forbidden
+    );
+    assert!(
+        parts::active(&f.store, network)
+            .unwrap()
+            .part("demo.results")
+            .is_none()
+    );
 }
