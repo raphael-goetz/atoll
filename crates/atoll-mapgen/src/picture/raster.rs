@@ -152,14 +152,16 @@ fn illumination(v: Vertex, shade: f32, night: bool) -> Vector {
     let sky = f32::from(v.light >> 4) / 15.;
     let lamp = f32::from(v.light & 15) / 15.;
     let moon = if night {
-        [0.20, 0.28, 0.47]
+        [0.28, 0.35, 0.54]
     } else {
         [1., 1., 1.]
     };
+    // Let the eye adapt to unlit interiors while keeping the saved state
+    // of switched lamps. These floors apply in display color space.
     let ambient = if night {
-        [0.21, 0.22, 0.29]
+        [0.23, 0.25, 0.32]
     } else {
-        [0.39, 0.39, 0.42]
+        [0.64, 0.63, 0.63]
     };
     std::array::from_fn(|i| {
         let daylight = sky * sky * moon[i];
@@ -377,7 +379,8 @@ impl Frame {
             ([195., 222., 251.], [102., 158., 248.])
         };
         let up = (self.height as f32 * 0.5 - y as f32) / self.focal;
-        let t = (self.axes[2][1] + self.axes[1][1] * up)
+        // Even a view from above sees a little blue haze below the horizon.
+        let t = (self.axes[2][1] + self.axes[1][1] * up + 0.18)
             .clamp(0., 1.)
             .sqrt();
         std::array::from_fn(|i| (horizon[i] + (high[i] - horizon[i]) * t) as u8)
@@ -530,6 +533,8 @@ mod tests {
         let day = illumination(vertex(0xf0), 1., false);
         let night = illumination(vertex(0xf0), 1., true);
         let lamp = illumination(vertex(0x0f), 1., true);
+        let room = illumination(vertex(0x00), 1., false);
+        assert!(room[0] > 0.5 && room[0] < day[0]);
         assert!(
             night[2] > night[0] && day[0] > night[0] && lamp[0] > night[0] && lamp[0] > lamp[2]
         );
