@@ -4,6 +4,7 @@
 //! then use the name or number from this particular connection's index.
 //! The network adapter owns packet framing and conversion to binary tags.
 
+mod allocation;
 mod index;
 
 pub use index::{
