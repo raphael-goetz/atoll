@@ -668,7 +668,9 @@ impl Mutation for Scaffold {
         let mut grants: Vec<_> = [READ].iter().chain(&MAPS).map(|g| (*g).into()).collect();
         if matches!(input.map, Some(saved_map::Choice::Saved { .. }))
             || records(tx, super::network(ctx)?)?
-                .get(&input.key)
+                .remove(&input.key)
+                .map(|game| game.effective(&kraken::service(ctx)?))
+                .transpose()?
                 .is_some_and(|game| game.source_map.is_some())
         {
             grants.push("maps.read".into());
@@ -688,7 +690,10 @@ impl Mutation for Scaffold {
         let mut prepared = ctx.clone();
         let result = store
             .read(|tx| {
-                let known = records(tx, network)?.remove(&input.key);
+                let known = records(tx, network)?
+                    .remove(&input.key)
+                    .map(|game| game.effective(&kraken::service(ctx)?))
+                    .transpose()?;
                 let staged = staged(ctx, input, tx, known.as_ref())?;
                 if let World::Saved(selection) = &staged.world
                     && staged.world.reusable(known.as_ref()).is_none()
@@ -731,8 +736,12 @@ impl Mutation for Scaffold {
         let network = super::network(ctx)?;
         let cms = kraken::service(ctx)?;
         let actor = kraken::actor(ctx)?;
-        let games = records(tx, network)?;
-        let known = games.get(&input.key);
+        let mut games = records(tx, network)?;
+        let effective = games
+            .remove(&input.key)
+            .map(|game| game.effective(&cms))
+            .transpose()?;
+        let known = effective.as_ref();
         if known.is_none() && games.len() >= MAX_GAMES {
             return Err(conflict("This network has the most games it can hold"));
         }
@@ -862,7 +871,10 @@ impl Mutation for Scaffold {
                 .preview(tx, &cms, actor)?
                 .commit_audited(tx, &cms, Self::NAME, who.clone())?;
         }
-        let known = records(tx, network)?.remove(&input.key);
+        let known = records(tx, network)?
+            .remove(&input.key)
+            .map(|game| game.effective(&cms))
+            .transpose()?;
         staged.assets.save(ctx, tx)?;
         let maps = MapStore::new(ctx.service::<WriteServices>()?.store.clone());
         if let Some(bytes) = &staged.ready {
@@ -904,6 +916,7 @@ impl Mutation for Scaffold {
             network,
             &input.key,
             Record {
+                before_draft: known.as_ref().and_then(Record::before_edit),
                 name: input.name,
                 template: input.template,
                 values: staged.values.clone(),
@@ -1268,6 +1281,7 @@ impl Mutation for Push {
             &profile(ctx, input.digest, known.seed)?,
         )?;
         let draft = open_draft(&cms, Some(&known))?;
+        known.before_draft = known.before_edit();
         known.component = input.digest;
         known.pushed = Some(pushed);
         known.draft = draft;
@@ -1704,7 +1718,9 @@ impl ReadOperation for List {
         tokio::task::spawn_blocking(move || {
             Ok(store.read(|tx| {
                 let mut visible = Vec::new();
+                let cms = kraken::service(&ctx)?;
                 for (key, game) in records(tx, network)? {
+                    let game = game.effective(&cms)?;
                     if let Err(error) = game.authorize(&ctx, tx) {
                         if error.code == ErrorCode::Forbidden {
                             continue;

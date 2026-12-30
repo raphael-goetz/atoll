@@ -207,6 +207,21 @@ fn dev_name(key: &str) -> String {
     format!("dev.{key}")
 }
 
+/// The authoring state at the start of a draft. Reports, deployments and
+/// releases live independently of edits and must survive a discard.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct BeforeDraft {
+    name: String,
+    values: Values,
+    seed: u64,
+    component: BlobId,
+    pushed: Option<Pushed>,
+    source_map: Option<saved_map::Pin>,
+    map: MapId,
+    map_release: MapReleaseId,
+    world: BlobId,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Record {
     name: String,
@@ -219,6 +234,8 @@ struct Record {
     /// Set if an author pushed that build. The template's own otherwise.
     pushed: Option<Pushed>,
     draft: Option<DraftId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    before_draft: Option<BeforeDraft>,
     /// Origin of the saved world. The map below is always the game's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source_map: Option<saved_map::Pin>,
@@ -244,6 +261,51 @@ struct Record {
 }
 
 impl Record {
+    fn before_edit(&self) -> Option<BeforeDraft> {
+        if self.published.is_empty() || self.draft.is_some() {
+            return self.before_draft.clone();
+        }
+        Some(BeforeDraft {
+            name: self.name.clone(),
+            values: self.values.clone(),
+            seed: self.seed,
+            component: self.component,
+            pushed: self.pushed.clone(),
+            source_map: self.source_map.clone(),
+            map: self.map,
+            map_release: self.map_release,
+            world: self.world,
+        })
+    }
+
+    fn effective(mut self, cms: &atoll_kraken::Kraken) -> Result<Self, ApiError> {
+        use atoll_kraken::DraftStatus;
+        if let Some(id) = self.draft {
+            match cms.draft(id)?.status {
+                DraftStatus::Discarded => {
+                    if let Some(base) = self.before_draft.take() {
+                        self.name = base.name;
+                        self.values = base.values;
+                        self.seed = base.seed;
+                        self.component = base.component;
+                        self.pushed = base.pushed;
+                        self.source_map = base.source_map;
+                        self.map = base.map;
+                        self.map_release = base.map_release;
+                        self.world = base.world;
+                    }
+                    self.draft = None;
+                }
+                DraftStatus::Published(_) => {
+                    self.before_draft = None;
+                    self.draft = None;
+                }
+                _ => {}
+            }
+        }
+        Ok(self)
+    }
+
     fn source_for(&self, world: BlobId) -> Option<&saved_map::Pin> {
         self.source_map
             .iter()
@@ -346,7 +408,8 @@ fn record(
 ) -> Result<Record, ApiError> {
     let game = records(tx, network)?
         .remove(key)
-        .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "No such game"))?;
+        .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "No such game"))?
+        .effective(&crate::kraken::service(ctx)?)?;
     game.authorize(ctx, tx)?;
     Ok(game)
 }

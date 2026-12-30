@@ -761,6 +761,7 @@ pub(crate) fn gate(
         .map(|active| active.content)
         .unwrap_or_default();
     for (key, id, record) in released(tx, super::network(ctx)?, &release.content)? {
+        let record = record.effective(cms)?;
         let rows = collect(store, cms, id, &release.content)?;
         if active.get(&id).is_some_and(|row| !row.tombstone)
             && definition_digest(&collect(store, cms, id, &active)?)? == definition_digest(&rows)?

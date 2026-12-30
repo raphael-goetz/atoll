@@ -7,7 +7,7 @@ fn house(key: &str) -> Value {
 }
 
 // Keep playable terrain and trim optional props on older template worlds.
-fn saved(f: &Fixture) -> Value {
+pub(super) fn saved(f: &Fixture) -> Value {
     let maps = MapStore::new(f.store.clone());
     let mut platform = manor::generate(1);
     let allowed = |key: &str| {
@@ -196,6 +196,41 @@ async fn changing_the_branch_or_its_policy_invalidates_a_plan_and_hides_the_map(
         .await
         .unwrap_err();
     assert_eq!(denied.code, ErrorCode::Forbidden);
+}
+
+#[tokio::test]
+async fn discarding_a_map_change_restores_the_published_selection_and_next_scaffold() {
+    let f = Fixture::new().await;
+    let key = json!({"key":"night"});
+    let mut setup = house("night");
+    let first = saved(&f);
+    setup["map"] = first.clone();
+    let written = f.change("game.scaffold", setup.clone()).await;
+    let tested = f.test("night").await;
+    f.change("game.publish", key.clone()).await;
+    let second = rename_marker(&f, first.clone(), "Hall").await;
+    setup["map"] = second;
+    setup["seed"] = json!(2);
+    let changed = f.change("game.scaffold", setup.clone()).await;
+    let draft = &changed["draft_id"];
+    setup["name"] = json!("Another edit");
+    f.change("game.scaffold", setup).await;
+    f.change(
+        "kraken.draft.discard",
+        json!({
+            "draft_id":draft, "expected":f.version(draft).await
+        }),
+    )
+    .await;
+    let view = f.read("game.get", key).await;
+    assert_eq!(view["source_map"]["revision"], first["revision"]);
+    assert_eq!(view["source_map"]["newer"], true);
+    assert_eq!(view["candidate"], tested["report"]["candidate"]);
+    assert_eq!(view["releasable"], true);
+    let repeated = f.change("game.scaffold", house("night")).await;
+    assert_eq!(repeated["source_map"], first);
+    assert_eq!(repeated["manifest"], written["manifest"]);
+    assert_eq!(repeated["entries"], json!([]));
 }
 
 #[tokio::test]
