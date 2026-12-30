@@ -1,0 +1,103 @@
+/// A network service handles one delivery. No host calls, clock or persistent
+/// guest instance. All JSON strings use the schemas pinned for this delivery.
+package atoll:service@0.1.0;
+
+interface handler {
+    /// Set only for a result confirmed against the roster by the host.
+    record round-proof {
+        instance: string,
+        generation: u64,
+        round: u64,
+        release: string,
+    }
+
+    /// The host authenticates the source and supplies an opaque subject.
+    /// Retries retain the delivery ID. The body alone never proves a result.
+    record event {
+        id: string,
+        kind: string,
+        version: u32,
+        source: string,
+        subject: string,
+        proof: option<round-proof>,
+        body: string,
+    }
+
+    /// Definitions and referenced rewards stay pinned for an enrolment.
+    record definition {
+        kind: string,
+        id: string,
+        revision: string,
+        digest: string,
+        value: string,
+    }
+
+    /// A handle selects one permitted record, including its scope and owner.
+    /// An absent value has version zero. Schema versions are independent.
+    record snapshot {
+        handle: string,
+        kind: string,
+        schema: u32,
+        version: u64,
+        value: option<string>,
+    }
+
+    record delivery {
+        /// Recipe function or registered operation. Arguments are named
+        /// outputs of earlier steps, separate from the authenticated event.
+        function: string,
+        arguments: string,
+        trigger: event,
+        definitions: list<definition>,
+        state: list<snapshot>,
+    }
+
+    /// Conditional create, update or deletion of one supplied record.
+    record change {
+        handle: string,
+        expected: u64,
+        value: option<string>,
+    }
+
+    /// The host chooses the beneficiary and resolves the approved amount.
+    /// The receipt key uses the host enrolment and slot, never a revision.
+    record payment {
+        reward: string,
+        slot: string,
+    }
+
+    record action {
+        operation: string,
+        input: string,
+    }
+
+    /// Only fields in the approved public schema may leave the service.
+    /// The host supplies source, ID and replay cursor after commit.
+    record publication {
+        kind: string,
+        version: u32,
+        body: string,
+    }
+
+    variant effect {
+        pay(payment),
+        notify(string),
+        request(action),
+        publish(publication),
+    }
+
+    /// The host validates the whole proposal and rechecks rights, evidence
+    /// and versions before committing changes, receipts, audit and outbox.
+    /// A read may return output only. An error commits nothing.
+    record proposal {
+        output: string,
+        changes: list<change>,
+        effects: list<effect>,
+    }
+
+    handle: func(input: delivery) -> result<proposal, string>;
+}
+
+world service {
+    export handler;
+}

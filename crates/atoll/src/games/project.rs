@@ -56,7 +56,7 @@ const GHOST_SOURCES: &[(&str, &str)] = ghost_sources![
 ];
 
 /// Sources that every project gets. The SDK is `MIT OR Apache-2.0`.
-const SDK: [(&str, &str); 11] = [
+const SDK: [(&str, &str); 12] = [
     (
         "sdk/src/play.rs",
         include_str!("../../../atoll-game-sdk/src/play.rs"),
@@ -100,6 +100,10 @@ const SDK: [(&str, &str); 11] = [
     (
         "sdk/wit/game.wit",
         include_str!("../../../atoll-game-sdk/wit/game.wit"),
+    ),
+    (
+        "sdk/wit/service/service.wit",
+        include_str!("../../../atoll-game-sdk/wit/service/service.wit"),
     ),
 ];
 
@@ -670,7 +674,7 @@ mod tests {
                 .unwrap()
                 .count();
         assert_eq!(
-            sources + 1,
+            sources + 2,
             SDK.len(),
             "a source of the SDK is missing here"
         );
