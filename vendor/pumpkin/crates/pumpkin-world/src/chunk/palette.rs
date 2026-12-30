@@ -887,6 +887,53 @@ impl BlockPalette {
         }
     }
 
+    /// Per-cell runtime IDs in Bedrock X/Z/Y order. A stale logical entry
+    /// must never replace a different physical block or its vanilla peers.
+    #[must_use]
+    pub fn convert_be_network_with(
+        &self,
+        overrides: &[(usize, BlockStateId, u32)],
+    ) -> BeNetworkSerialization<u32> {
+        if overrides.is_empty() {
+            return self.convert_be_network();
+        }
+        let state = |i: usize| self.get(i >> 8, i & 15, (i >> 4) & 15);
+        let mut ids: Vec<_> = (0..Self::VOLUME)
+            .map(|i| BlockState::to_be_network_id(state(i)))
+            .collect();
+        for &(i, expected, replacement) in overrides {
+            if i < ids.len() && state(i) == expected {
+                ids[i] = replacement;
+            }
+        }
+        let mut palette = Vec::new();
+        let mut indices = FxHashMap::default();
+        for id in &mut ids {
+            *id = *indices.entry(*id).or_insert_with(|| {
+                palette.push(*id);
+                (palette.len() - 1) as u32
+            });
+        }
+        if palette.len() == 1 {
+            return BeNetworkSerialization {
+                bits_per_entry: 0,
+                palette: NetworkPalette::Single(palette[0]),
+                packed_data: Box::new([]),
+            };
+        }
+        let bits = bedrock_palette_bits(palette.len());
+        let per_word = 32 / usize::from(bits);
+        let mut words = vec![0; ids.len().div_ceil(per_word)];
+        for (i, index) in ids.into_iter().enumerate() {
+            words[i / per_word] |= index << ((i % per_word) * usize::from(bits));
+        }
+        BeNetworkSerialization {
+            bits_per_entry: bits,
+            palette: NetworkPalette::Indirect(palette.into_boxed_slice()),
+            packed_data: words.into_boxed_slice(),
+        }
+    }
+
     #[must_use]
     pub fn convert_be_network(&self) -> BeNetworkSerialization<u32> {
         match self {
@@ -1815,6 +1862,20 @@ mod tests {
         assert_eq!(network.bits_per_entry, 8);
         assert_eq!(network.packed_data.len(), 1024);
         assert!(matches!(network.palette, NetworkPalette::Indirect(values) if values.len() == 65));
+    }
+
+    #[test]
+    fn bedrock_override_is_local_and_checks_its_physical_state() {
+        let stone = Block::STONE.default_state.id;
+        let palette = BlockPalette::from_fn(|_, _, _| stone);
+        let index = 256 + 3 * 16 + 2;
+        let network = palette.convert_be_network_with(&[
+            (index, stone, 42),
+            (index + 1, BlockStateId::AIR, 43),
+        ]);
+        assert_eq!(network.bits_per_entry, 1);
+        assert_eq!(network.packed_data[index / 32], 1 << (index % 32));
+        assert!(matches!(network.palette, NetworkPalette::Indirect(ids) if ids.len() == 2 && ids[1] == 42));
     }
 
     #[test]
