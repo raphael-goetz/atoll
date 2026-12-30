@@ -1172,6 +1172,7 @@ mod tests {
     use crate::content::{self, support};
 
     mod cast;
+    mod permissions;
 
     const WAIT: Duration = Duration::from_secs(20);
 

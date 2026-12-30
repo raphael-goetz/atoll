@@ -43,6 +43,7 @@ tracing-subscriber.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+atoll-pumpkin = { path = "../atoll-pumpkin", default-features = false, features = ["bedrock-test"] }
 atoll-game-host = { path = "../atoll-game-host", features = ["testing"] }
 md5.workspace = true
 xxhash-rust.workspace = true
