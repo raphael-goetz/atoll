@@ -93,7 +93,8 @@ the underscore.
   each for `sound_outside_N`, `sound_upstairs_N` and `sound_cellar_N`.
 
 The [bot walk](../../crates/atoll-ops/src/games/template/ghost/bots.rs)
-uses the generated manor. Update the route in `game.json` for another layout.
+uses the saved floors, stairs and doors. If too few key blocks are reachable,
+the check names the places to fix. A custom walk in `game.json` takes priority.
 To edit the [round](../../crates/atoll-game-sdk/examples/ghost-house/rules.rs),
 run `atoll game new manor --template ghost-house`.
 See [Write your own rules](game-rules.md) or
