@@ -83,10 +83,12 @@ impl Remaining {
             || p.effects.iter().any(|effect| match effect {
                 Effect::Publish(event) => !is_json(&event.body),
                 Effect::Request(action) => !is_json(&action.input),
-                Effect::Wake(wake) => !is_json(&wake.body),
-                Effect::Pay(_) | Effect::Transfer(_) | Effect::Reverse(_) | Effect::Notify(_) => {
-                    false
-                }
+                // The clock returns the alarm body as an opaque string.
+                Effect::Wake(_)
+                | Effect::Pay(_)
+                | Effect::Transfer(_)
+                | Effect::Reverse(_)
+                | Effect::Notify(_) => false,
             })
         {
             return Err(ServiceError::Output);

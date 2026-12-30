@@ -109,6 +109,12 @@ fn proposals_share_the_effect_limit_and_check_nested_json() -> Result<(), Servic
     });
     assert_eq!(remaining.output(&proposal), Err(ServiceError::Limit));
 
+    proposal.effects.push(Effect::Wake(Wake {
+        name: "closing".into(),
+        at: Some(50),
+        body: "last round".into(),
+    }));
+    bounds::Remaining::default().output(&proposal)?;
     proposal.effects.push(Effect::Publish(Publication {
         kind: "demo.done".into(),
         version: 1,
