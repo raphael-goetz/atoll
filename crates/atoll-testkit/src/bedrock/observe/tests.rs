@@ -226,6 +226,11 @@ fn sounds_keep_world_coordinates_and_explicit_playback_locations() -> Result<()>
     for coordinate in [-12, 520, 6] {
         named.signed(coordinate);
     }
+    named.extend(0.75_f32.to_le_bytes());
+    named.extend(1.25_f32.to_le_bytes());
+    named.signed(0); // No client repeat.
+    named.extend([1, 0, 0, 0, 1]); // Bypass range, no handle or timings, attached.
+    named.long(782);
     receive(&mut state, 86, &named)?;
     let mut level = Vec::new();
     level.string("step");
@@ -238,6 +243,18 @@ fn sounds_keep_world_coordinates_and_explicit_playback_locations() -> Result<()>
     receive(&mut state, 123, &level)?;
     assert_eq!(state.sounds[0].name, "test.chime");
     assert_eq!(state.sounds[0].position, [-1.5, 65., 0.75]);
+    assert_eq!(state.sounds[0].volume, 0.75);
+    assert_eq!(state.sounds[0].pitch, 1.25);
+    assert_eq!(state.sounds[0].attached, Some(782));
     assert_eq!(state.sounds[1].position, [4., 5., 6.]);
+    assert_eq!(state.sounds[1].attached, None);
+
+    let mut stop = Vec::new();
+    stop.string("test.chime");
+    stop.extend([0, 0]);
+    receive(&mut state, 87, &stop)?;
+    receive(&mut state, 87, &[0, 1, 0])?;
+    assert_eq!(state.stopped_sounds[0].as_deref(), Some("test.chime"));
+    assert_eq!(state.stopped_sounds[1], None);
     Ok(())
 }
