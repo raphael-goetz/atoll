@@ -59,6 +59,13 @@ needs a test name and a path so another contributor can repeat it.
   [`live_lines_keep_their_ids_and_each_players_language`](../../crates/atoll-testkit/tests/all/bedrock/screens.rs)
   also checks localized in-game text on both clients.
 
+- See edition, address and counts in Studio: [`both_editions_share_filters_private_messages_reports_and_support`](../../crates/atoll/tests/up/bedrock_chat.rs)
+  joins through the address returned to Studio and checks both live editions,
+  totals beyond page one and filtered counts. Studio's render tests
+  [`studio_only_offers_the_join_address_and_port_while_listening`](../../crates/atoll-studio/src/settings/joining/bedrock.rs)
+  and [`studio_shows_the_live_edition_and_totals_beyond_the_visible_page`](../../crates/atoll-studio/src/players_board.rs)
+  check the Joining and Players views. The address is the server's join address.
+
 ## Connection plan
 
 The optional listener belongs to the proxy. The usual Bedrock port is 19132

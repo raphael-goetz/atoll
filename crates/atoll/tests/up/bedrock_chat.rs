@@ -52,11 +52,14 @@ async fn both_editions_share_filters_private_messages_reports_and_support() -> R
         .studio(&password)
         .await?
         .with_scope(Scope::Network(ready.network_id));
-    observe(&staff, |v| v.listening).await?;
+    let join = observe(&staff, |v| v.listening).await?;
+    assert_eq!(join.addresses, [Ipv4Addr::LOCALHOST]);
+    assert_eq!(join.settings.port, address.port());
+    let advertised = SocketAddr::new(join.addresses[0].into(), join.settings.port);
     let mut java = Bot::connect(ready.public, BotOptions::named("Observer")).await?;
     plays(&mut java).await?;
     let mut phone = Phone::connect(
-        address,
+        advertised,
         PhoneOptions {
             locale: "de_DE".into(),
             ..PhoneOptions::named("Visitor")
