@@ -107,6 +107,18 @@ pub(super) struct Live {
 }
 
 impl Live {
+    /// The workspace only mounts after authenticated discovery succeeded.
+    /// The optional join address may still be loading at this point.
+    pub(super) fn discovered() -> Self {
+        let mut live = Self::default();
+        live.refresh();
+        live
+    }
+
+    fn starting(&self) -> bool {
+        !self.api_ok && self.latest.updated.is_none() && self.unavailable.is_none()
+    }
+
     pub(super) fn visible(&self) -> &Snapshot {
         self.paused.as_ref().unwrap_or(&self.latest)
     }
@@ -264,6 +276,32 @@ pub(super) async fn interval() {
     wait_until_visible().await;
 }
 
+/// Observe state changes, including failures, without polling or reserving
+/// another slot on the host. A caller owns the deadline and the pending UI.
+pub(super) async fn wait_for_first(live: Signal<Live>, timeout: impl Future<Output = ()>) -> bool {
+    use dioxus::dioxus_core::ReactiveContext;
+    use futures_util::{
+        StreamExt,
+        future::{Either, select},
+    };
+    if !live.peek().starting() {
+        return live.peek().api_ok;
+    }
+    let (observer, mut changes) = ReactiveContext::new();
+    let ready = async {
+        while observer.run_in(|| live.read().starting()) {
+            if changes.next().await.is_none() {
+                return false;
+            }
+        }
+        live.peek().api_ok
+    };
+    match select(std::pin::pin!(ready), std::pin::pin!(timeout)).await {
+        Either::Left((connected, _)) => connected,
+        Either::Right(_) => false,
+    }
+}
+
 pub(super) async fn wait(_millis: u32) {
     #[cfg(target_arch = "wasm32")]
     gloo_timers::future::TimeoutFuture::new(_millis).await;
@@ -338,8 +376,7 @@ pub(super) fn use_refresh(
                 let allowed =
                     network.is_some() && crate::insights::offers(&catalog.peek(), "network.join");
                 if join.due(allowed) {
-                    // This read also gates changes while the page opens. It
-                    // competes with the page's own reads for the same slots.
+                    // This competes with the page's own reads for the same slots.
                     let address = reads::patient(async || {
                         client
                             .read::<JoinAddress>("network.join", &serde_json::json!({}))
@@ -559,6 +596,34 @@ mod tests {
         assert_eq!(live.positions["group.scale"], 2);
         assert_eq!(live.latest.events.len(), 1);
         assert_eq!(live.latest.events[&2], "group.scale");
+    }
+
+    #[test]
+    fn a_press_waits_for_the_first_answer_only_until_its_deadline() {
+        fn probe() -> Element {
+            use futures_util::FutureExt;
+            let mut live = Signal::new(Live::default());
+            let mut pending = std::pin::pin!(wait_for_first(live, std::future::pending()));
+            assert!(pending.as_mut().now_or_never().is_none());
+            assert_eq!(
+                wait_for_first(live, std::future::ready(())).now_or_never(),
+                Some(false)
+            );
+            live.set(Live::discovered());
+            assert_eq!(pending.now_or_never(), Some(true));
+            live.write().unavailable(ErrorCode::Unavailable);
+            assert_eq!(
+                wait_for_first(live, std::future::pending()).now_or_never(),
+                Some(false)
+            );
+            live.write().reconnect();
+            assert_eq!(
+                wait_for_first(live, std::future::pending()).now_or_never(),
+                Some(false)
+            );
+            rsx! {}
+        }
+        VirtualDom::new(probe).rebuild_in_place();
     }
 
     #[test]

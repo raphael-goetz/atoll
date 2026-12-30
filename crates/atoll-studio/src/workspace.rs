@@ -73,6 +73,18 @@ impl Session {
         self.live.read().connection(&[]).is_connected()
             && !matches!(*self.signing_out.read(), WriteState::Pending { .. })
     }
+
+    /// Wait only for initial discovery. A later disconnect or sign-out
+    /// always requires a new press, never replay a change after recovery.
+    pub(super) async fn ready_to_change(self) -> bool {
+        if self.connected() {
+            return true;
+        }
+        if matches!(*self.signing_out.peek(), WriteState::Pending { .. }) {
+            return false;
+        }
+        live::wait_for_first(self.live, live::wait(10_000)).await && self.connected()
+    }
 }
 
 /// Tern needs a network in scope and a session that may call
@@ -189,7 +201,7 @@ fn ScopedWorkspace(
     let mut signing_out = use_signal(WriteState::default);
     let mut attempts = use_signal(|| 0u64);
     let mut generation = use_signal(|| 0u64);
-    let mut live = use_signal(Live::default);
+    let mut live = use_signal(Live::discovered);
     let read = use_signal(BTreeSet::new);
     let mut changes_open = use_signal(|| false);
     let route = use_route::<Route>();
