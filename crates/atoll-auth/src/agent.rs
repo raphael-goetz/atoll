@@ -35,6 +35,7 @@ pub(super) fn delegable(grant: &str) -> bool {
             // Directory access follows the live network.read ceiling of a
             // personal API token. It cannot be delegated on its own.
             MAPS_AUDIT
+                | roles::PICTURE_SETTINGS
                 | "cms.audit"
                 | "ops.production"
                 | "plans.approve"

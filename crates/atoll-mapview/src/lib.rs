@@ -2,6 +2,7 @@
 //! dimension. The browser owns HTTP cancellation and advances decoding and
 //! upload on animation frames. No game client or server dependencies are used.
 
+pub mod atlas;
 pub mod camera;
 pub mod gpu;
 pub mod pick;

@@ -59332,6 +59332,154 @@
         "title": "CheckedMetadata",
         "type": "object"
       },
+      "map.pictures.configure.Input": {
+        "$defs": {
+          "Source": {
+            "enum": [
+              "disabled",
+              "local",
+              "mojang"
+            ],
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "accept_minecraft_eula": {
+            "default": false,
+            "description": "Required for Mojang downloads. Only an interactive staff session may agree.",
+            "type": "boolean"
+          },
+          "check_again": {
+            "default": false,
+            "description": "Verify the selected source and retry missing pictures without changing consent.",
+            "type": "boolean"
+          },
+          "expected_generation": {
+            "description": "Reject changes made since map.pictures.get, even before planning.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "path": {
+            "description": "Absolute client JAR path on the computer running Atoll. Omit for launcher discovery.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "writeOnly": true
+          },
+          "source": {
+            "$ref": "#/components/schemas/map.pictures.configure.Input/$defs/Source",
+            "description": "Use the palette, a local Minecraft Java client, or a verified download."
+          }
+        },
+        "required": [
+          "source"
+        ],
+        "title": "Choice",
+        "type": "object"
+      },
+      "map.pictures.configure.Output": {
+        "$defs": {
+          "Source": {
+            "enum": [
+              "disabled",
+              "local",
+              "mojang"
+            ],
+            "type": "string"
+          }
+        },
+        "properties": {
+          "automatic": {
+            "description": "Atoll found the local client in the launcher's versions folder.",
+            "type": "boolean"
+          },
+          "generation": {
+            "description": "Changes when the picture settings change. Zero before the first choice.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "problem": {
+            "description": "A selected local file that needs attention. The path remains private.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "$ref": "#/components/schemas/map.pictures.configure.Output/$defs/Source"
+          },
+          "version": {
+            "description": "Minecraft Java Edition version required by this installation.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "version",
+          "generation",
+          "automatic"
+        ],
+        "title": "State",
+        "type": "object"
+      },
+      "map.pictures.get.Input": {
+        "additionalProperties": false,
+        "title": "Empty",
+        "type": "object"
+      },
+      "map.pictures.get.Output": {
+        "$defs": {
+          "Source": {
+            "enum": [
+              "disabled",
+              "local",
+              "mojang"
+            ],
+            "type": "string"
+          }
+        },
+        "properties": {
+          "automatic": {
+            "description": "Atoll found the local client in the launcher's versions folder.",
+            "type": "boolean"
+          },
+          "generation": {
+            "description": "Changes when the picture settings change. Zero before the first choice.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "problem": {
+            "description": "A selected local file that needs attention. The path remains private.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "$ref": "#/components/schemas/map.pictures.get.Output/$defs/Source"
+          },
+          "version": {
+            "description": "Minecraft Java Edition version required by this installation.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "version",
+          "generation",
+          "automatic"
+        ],
+        "title": "State",
+        "type": "object"
+      },
       "map.release.configure.Input": {
         "$defs": {
           "ContentId": {
@@ -95537,6 +95685,59 @@
         "title": "Revision",
         "type": "object"
       },
+      "tiles.atlas.Input": {
+        "$defs": {
+          "MapId": {
+            "pattern": "^map_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "map": {
+            "$ref": "#/components/schemas/tiles.atlas.Input/$defs/MapId"
+          },
+          "report": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "revision": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "map",
+          "revision"
+        ],
+        "title": "Selection",
+        "type": "object"
+      },
+      "tiles.atlas.Output": {
+        "properties": {
+          "data_base64": {
+            "type": "string"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "media_type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "digest",
+          "media_type",
+          "data_base64"
+        ],
+        "title": "Artifact",
+        "type": "object"
+      },
       "tiles.get.Input": {
         "$defs": {
           "MapId": {
@@ -95789,6 +95990,17 @@
         },
         "description": "Immutable preview manifest published after all work is complete.",
         "properties": {
+          "atlas": {
+            "description": "Private atlas of client sprites used in this report. Absent for\npalette previews and reports from before the installation switch.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "can_render": {
+            "description": "Whether this caller may request a new picture of this revision.",
+            "type": "boolean"
+          },
           "changed_chunks": {
             "description": "Changes compared with the first parent, or all saved chunks on import.",
             "items": {
@@ -95805,6 +96017,13 @@
           },
           "isometric": {
             "description": "Isometric PNG. Old reports have only the overhead preview.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "refresh": {
+            "description": "While enabling real blocks, the palette stays available until publication.",
             "type": [
               "string",
               "null"
@@ -95837,6 +96056,7 @@
         },
         "required": [
           "report",
+          "can_render",
           "revision",
           "renderer",
           "tiles",
@@ -98684,6 +98904,69 @@
           }
         ],
         "summary": "Authorize one WebSocket subscription"
+      }
+    },
+    "/v1/maps/{map}/{revision}/atlas/{report}": {
+      "get": {
+        "operationId": "downloadMapAtlas",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "in": "path",
+            "name": "map",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "revision",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "report",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {}
+            },
+            "description": "Authorized map artifact",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "Quoted BLAKE3 digest",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "summary": "Read the private Minecraft sprites for a pinned preview",
+        "x-capability": "maps.read"
       }
     },
     "/v1/maps/{map}/{revision}/thumbnail": {
@@ -120893,6 +121176,222 @@
         "x-version": 1
       }
     },
+    "/v1/operations/map.pictures.configure": {
+      "post": {
+        "description": "Set the source for every network. Local paths are on the Atoll host. Mojang downloads require a person to accept the Minecraft EULA. Map pictures refresh in the background.",
+        "operationId": "map.pictures.configure",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/map.pictures.configure.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/map.pictures.configure.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Choose real blocks or palette colors for map pictures",
+        "x-capability": "maps.pictures.manage",
+        "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/map.pictures.get": {
+      "post": {
+        "description": "Show the shared texture source and required Minecraft Java version. Never returns the local path.",
+        "operationId": "map.pictures.get",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/map.pictures.get.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/map.pictures.get.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Show how this installation draws map pictures",
+        "x-capability": "maps.pictures.manage",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
     "/v1/operations/map.release.configure": {
       "post": {
         "description": "Set runtime and game validation inputs and invalidate outstanding approvals",
@@ -121466,7 +121965,7 @@
     },
     "/v1/operations/map.render": {
       "post": {
-        "description": "Pin the current branch revision. Poll job.get for progress and tiles.status for the published preview.",
+        "description": "Pin a branch head or a retained revision of this map. Poll job.get for progress and tiles.status for the published preview.",
         "operationId": "map.render",
         "parameters": [
           {
@@ -137277,6 +137776,92 @@
         "x-idempotent": false,
         "x-risk": "write",
         "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/tiles.atlas": {
+      "post": {
+        "description": "Select a published map revision. Omit report for its latest build, or pin an exact report digest.",
+        "operationId": "tiles.atlas",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/tiles.atlas.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/tiles.atlas.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Read the private Minecraft sprites used by a map preview",
+        "x-capability": "maps.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
         "x-version": 1
       }
     },

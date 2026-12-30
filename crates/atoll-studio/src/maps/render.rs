@@ -111,9 +111,9 @@ pub(super) fn Status(
             }
         });
     let label = match picture {
-        Picture::Large => "Make a picture",
+        Picture::Large(_) | Picture::Manual(_) => "Make a picture",
         Picture::Ready => "Remake picture",
-        Picture::Failed => "Try again",
+        Picture::Failed(_) => "Try again",
         _ => "Make a preview of this version",
     };
     rsx! {

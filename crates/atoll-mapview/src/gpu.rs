@@ -27,6 +27,8 @@ pub struct View {
     pub fog: f32,
     /// Follow Studio's light palette.
     pub light: bool,
+    /// Dim the sky independently of lamp light for reports with a shared atlas.
+    pub night: bool,
 }
 
 const UNIFORMS: usize = 128;

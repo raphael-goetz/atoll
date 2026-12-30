@@ -1,7 +1,10 @@
 //! Bake reusable quads from the exact resource layers pinned to the snapshot.
 //! Atoll's compiler has already applied project overlays and generated carriers.
 
-mod archive;
+pub(crate) mod archive;
+mod biome;
+pub(crate) use biome::Tints;
+mod entities;
 mod geometry;
 mod state;
 
@@ -36,6 +39,7 @@ pub(crate) struct Quad {
     pub(crate) uv: [[f32; 2]; 4],
     pub(crate) cull: Option<[i8; 3]>,
     pub(crate) tinted: bool,
+    pub(crate) dye: Option<[u8; 3]>,
     pub(crate) water: bool,
     pub(crate) texture: Arc<Texture>,
     pub(crate) pass: Pass,
@@ -167,6 +171,7 @@ pub(crate) struct Resources {
     registry: Registry,
     palette: bool,
     programs: BTreeMap<String, Programs>,
+    biomes: BTreeMap<String, Option<biome::Colors>>,
     memory: Memory,
 }
 
@@ -219,6 +224,7 @@ impl Resources {
             registry,
             palette: vanilla.is_none(),
             programs: BTreeMap::new(),
+            biomes: BTreeMap::new(),
             memory: Memory::default(),
         })
     }
@@ -226,6 +232,7 @@ impl Resources {
     /// Cache pressure in a previously rendered tile must never change this tile.
     pub(crate) fn start_tile(&mut self) {
         self.programs.clear();
+        self.biomes.clear();
         self.memory.evict();
         self.assets.start_tile();
     }
@@ -239,6 +246,17 @@ impl Resources {
         dependencies
             .iter()
             .all(|(path, prior)| self.assets.fingerprint(path) == *prior)
+    }
+
+    pub(crate) fn vanilla_enabled(&self) -> bool {
+        !self.palette
+    }
+
+    /// Resolve a reference to the same client sprite used to build the mesh.
+    pub(crate) fn vanilla_sprite(&mut self, path: &str, id: BlobId) -> Option<Arc<Texture>> {
+        self.assets
+            .sprite(path)
+            .filter(|sprite| sprite.id == id && sprite.vanilla_path.is_some())
     }
 
     pub(crate) fn block(&mut self, state: &BlockState, seed: u64) -> Arc<Model> {
@@ -318,14 +336,29 @@ fn file(name: &str, folder: &str, suffix: &str) -> String {
 #[serde(default)]
 struct Definition {
     parent: Option<String>,
-    textures: BTreeMap<String, String>,
+    textures: BTreeMap<String, SpriteRef>,
     elements: Option<Vec<Element>>,
+}
+
+// The same sprite can be drawn in different passes. Keep the override on
+// the binding, so a glass model cannot change another model's cached sprite.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SpriteRef {
+    Name(String),
+    Detailed {
+        sprite: String,
+        #[serde(default)]
+        force_translucent: bool,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]
 enum Fault {
     #[error("missing or invalid resource {0}")]
     Missing(String),
+    #[error("model has no elements: {0}")]
+    NoGeometry(String),
     #[error("oversized geometry")]
     Oversized,
 }
@@ -352,7 +385,10 @@ impl<'a> Builder<'a> {
         if fault.is_some() {
             self.quads = fallback_quads();
         }
-        let diagnostic = fault.map(|err| format!("{}: {err}", label(name)));
+        self.baked(fault.map(|err| format!("{}: {err}", label(name))))
+    }
+
+    fn baked(mut self, diagnostic: Option<String>) -> Arc<Model> {
         for quad in &self.quads {
             self.hash.update(quad.texture.id.to_string().as_bytes());
         }
@@ -377,8 +413,8 @@ impl<'a> Builder<'a> {
             false
         };
         let kind = state.name.strip_prefix("minecraft:").unwrap_or(&state.name);
-        let result = if matches!(kind, "water" | "lava") {
-            self.fluid(kind == "water")
+        let result = if matches!(kind, "water" | "lava") || (!palette && kind == "bubble_column") {
+            self.fluid(kind != "lava")
         } else if parts.is_empty() {
             if palette && !present && !kind.contains(':') {
                 self.quads = palette_quads(kind);
@@ -391,12 +427,62 @@ impl<'a> Builder<'a> {
                 .iter()
                 .try_for_each(|part| self.append(&part.model, part.rotation, None))
         };
-        let result = result.and_then(|()| {
-            if state
-                .properties
-                .get("waterlogged")
-                .is_some_and(|s| s == "true")
+        // The game draws some blocks separately. Preserve authored pack models
+        // and use the client's own elements wherever they are available.
+        let waterlogged = state
+            .properties
+            .get("waterlogged")
+            .is_some_and(|s| s == "true");
+        let result = match result {
+            Err(Fault::NoGeometry(_))
+                if !palette
+                    && self.quads.is_empty()
+                    && matches!(
+                        kind,
+                        "barrier" | "light" | "moving_piston" | "structure_void"
+                    ) =>
             {
+                // Particle-only models are deliberately invisible. The water
+                // in a waterlogged barrier still has its own surface.
+                if !waterlogged {
+                    return self.baked(None);
+                }
+                Ok(())
+            }
+            Err(Fault::NoGeometry(_)) if !palette && self.quads.is_empty() => {
+                self.entity(kind, state)
+            }
+            Ok(())
+                if !palette
+                    && kind == "bell"
+                    && parts.iter().any(|part| {
+                        self.assets
+                            .get(&file(&part.model, "models", ".json"))
+                            .is_some_and(|f| f.vanilla)
+                    }) =>
+            {
+                self.entity(kind, state)
+            }
+            other => other,
+        };
+        let result = result.and_then(|()| {
+            if !palette {
+                // A tint index requests the block's color provider. Most
+                // plants use the biome, but some leaves have a fixed hue.
+                // The same cauldron model is used with three different fills.
+                for face in self.quads.iter_mut().filter(|q| q.tinted) {
+                    match kind {
+                        "water_cauldron" => face.water = true,
+                        "spruce_leaves" => face.dye = Some([97, 153, 97]),
+                        "birch_leaves" => face.dye = Some([128, 167, 85]),
+                        "cherry_leaves" | "lava_cauldron" | "powder_snow_cauldron" => {
+                            face.tinted = false;
+                        }
+                        _ => (),
+                    }
+                }
+            }
+            if waterlogged {
                 self.fluid(true)?;
             }
             Ok(())
@@ -548,7 +634,10 @@ impl<'a> Builder<'a> {
     ) -> Bake<()> {
         self.hash.update(&rotation.dependency());
         let model = self.definition(name)?;
-        let elements = model.elements.ok_or_else(|| Fault::Missing(label(name)))?;
+        let elements = model
+            .elements
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| Fault::NoGeometry(label(name)))?;
         if elements.len() > MAX_QUADS {
             return Err(Fault::Oversized);
         }
@@ -572,28 +661,50 @@ impl<'a> Builder<'a> {
                     }
                 }
                 let mut slot = face.texture.as_str();
+                let mut translucent = false;
                 let mut depth = 0;
-                while let Some(alias) = slot.strip_prefix('#') {
+                // Some client models use a bare key on the face. Only the
+                // first lookup is implicit. Binding values are sprite paths
+                // unless they explicitly refer to another binding.
+                while let Some(alias) = slot
+                    .strip_prefix('#')
+                    .or_else(|| (depth == 0 && model.textures.contains_key(slot)).then_some(slot))
+                {
                     depth += 1;
                     if depth > 64 {
                         return Err(Fault::Missing(label(slot)));
                     }
-                    slot = model
+                    slot = match model
                         .textures
                         .get(alias)
-                        .ok_or_else(|| Fault::Missing(label(slot)))?;
+                        .ok_or_else(|| Fault::Missing(label(slot)))?
+                    {
+                        SpriteRef::Name(name) => name,
+                        SpriteRef::Detailed {
+                            sprite,
+                            force_translucent,
+                        } => {
+                            translucent |= *force_translucent;
+                            sprite
+                        }
+                    };
                 }
                 let path = file(slot, "textures", ".png");
                 let texture = self
                     .assets
                     .sprite(&path)
                     .ok_or_else(|| Fault::Missing(label(&path)))?;
-                let pass = texture.pass;
+                let pass = if translucent {
+                    Pass::Translucent
+                } else {
+                    texture.pass
+                };
                 self.quads.push(Quad {
                     positions: shape.positions,
                     uv: shape.uv,
                     cull: shape.cull,
                     tinted: face.tintindex.is_some_and(|i| i >= 0),
+                    dye: None,
                     water: false,
                     texture,
                     pass,
@@ -645,29 +756,31 @@ fn builtin(location: &str) -> Option<Definition> {
 }
 
 fn full_cube(quads: &[Quad]) -> bool {
-    if quads.len() != 6 {
+    if quads.len() < 6 {
         return false;
     }
+    // Grass and other cubes can have a tinted cutout over a solid side.
+    // Each of the six boundaries still needs a complete opaque face.
     let mut mask = 0u8;
-    for face in quads {
+    'faces: for face in quads {
         if face.pass != Pass::Opaque {
-            return false;
+            continue;
         }
         let Some(side) = (0..3).find(|&axis| {
             let value = face.positions[0][axis];
             matches!(value, 0. | 1.) && face.positions.iter().all(|p| p[axis] == value)
         }) else {
-            return false;
+            continue;
         };
         let mut corners = 0u8;
         for p in face.positions {
             if !p.iter().all(|v| matches!(*v, 0. | 1.)) {
-                return false;
+                continue 'faces;
             }
             corners |= 1 << (p[(side + 1) % 3] as u8 + 2 * p[(side + 2) % 3] as u8);
         }
         if corners != 15 {
-            return false;
+            continue;
         }
         mask |= 1 << (2 * side + face.positions[0][side] as usize);
     }
@@ -690,6 +803,7 @@ fn cube(texture: Arc<Texture>, pass: Pass, tinted: bool, water: bool, height: f3
                 uv,
                 cull,
                 tinted,
+                dye: None,
                 water,
                 texture: texture.clone(),
                 pass,

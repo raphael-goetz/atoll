@@ -28,13 +28,13 @@ const MAX_METADATA: usize = 4 << 20;
 const HEADER: u16 = 40;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-/// Sprite binding. No Mojang texture bytes are distributed in the atlas.
+/// A project sprite in this tile or a reference to the private report atlas.
 pub struct Material {
     /// Digest of the source sprite.
     pub id: BlobId,
-    /// Atlas X, Y, width and height in pixels. Zero for client-local textures.
+    /// Tile atlas X, Y, width and height in pixels. Zero for report sprites.
     pub rect: [u16; 4],
-    /// Resource path in a viewer's own client archive.
+    /// Resource path in the owner's client archive.
     pub vanilla_path: Option<String>,
     /// Original palette or representative RGBA swatch.
     pub average: [u8; 4],

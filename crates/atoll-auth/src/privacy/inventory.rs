@@ -49,6 +49,7 @@ const OTHER: &str = "
     kraken.schemas kraken.search_version
     packs.archives packs.builds packs.index packs.scopes
     mapgen.cache mapgen.observed mapgen.vanilla_clients
+    ops.map_picture_settings ops.map_build_generation ops.map_attempt_generation
     ops.games ops.lobby_drafts ops.lobby_worlds ops.map_builds ops.map_preview_attempts ops.map_render_roots uploads.staged_worlds
     world.active_instances world.by_scope world.closing world.collection_epoch
     world.instance_pins world.maps world.retained world.scopes
@@ -65,6 +66,7 @@ const WRITERS: &[(&str, usize, &str)] = &[
     ("atoll/src/backup.rs", 1, "backup key"),
     ("atoll/src/games/mod.rs", 2, "isolated trial"),
     ("atoll/src/games/project.rs", 2, "guest starter"),
+    ("atoll/src/picture.rs", 1, "private map picture"),
     ("atoll/src/session.rs", 3, "local login"),
     ("atoll/src/up/seed.rs", 1, "bootstrap"),
     ("atoll/src/up/status.rs", 1, "health"),
@@ -150,6 +152,7 @@ const KINDS: &str = "
     atoll.toml node.toml proxy.toml pumpkin.toml capacity.toml lobby.toml
     Cargo.toml Cargo.lock rust-toolchain.toml {name}.toml {value}.toml
     pictures icon.svg banner.gif banner-slogan.png
+    Roaming .minecraft versions {GAME_VERSION}.jar version.json
     up.json identity.json status.json launch.json diagnostics.log
     server.log stdout.log stderr.log instance-{instance_id}-generation-{generation}.log
     live.json item-deliveries-v1.json atoll-blocks.json atoll-furniture.json atoll-mobs.json

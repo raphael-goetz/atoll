@@ -18,7 +18,7 @@ pub(crate) struct Change {
     pub destructive: bool,
 }
 
-/// Why the host refused backup settings, in its own words. Only a request
+/// Why the host refused installation settings, in its own words. Only a request
 /// that got no answer is about a machine that may be offline.
 pub(crate) fn refusal(error: &ApiError) -> String {
     if error.code == ErrorCode::InvalidInput
@@ -98,7 +98,7 @@ pub(crate) fn Save(
                 Modal { id: "settings-planning", title: "Checking the change", on_dismiss: dismiss,
                     if let Some(Err(error)) = other {
                         p { role: "alert",
-                            if change.op == "backup.configure" { {refusal(error)} }
+                            if matches!(change.op, "backup.configure" | super::pictures::CONFIGURE) { {refusal(error)} }
                             else if error.details["reason"] == "password_known" {
                                 "Somebody who doesn’t have this role still knows the password of this person, and could use it. Give the person a new password yourself first, then the role."
                             } else { {failure(error)} }
@@ -181,6 +181,7 @@ pub(crate) fn Save(
                                     "token.rotate" => "Replaced the token.",
                                     "backup.create" => "Requested a backup.",
                                     "backup.configure" => "Saved backup settings.",
+                                    super::pictures::CONFIGURE => "Saved map picture settings.",
                                     "webhook.replay" => "Requested another delivery.",
                                     "webhook.create" => "Added a destination.",
                                     "webhook.update" => "Updated the destination.",
@@ -203,7 +204,7 @@ pub(crate) fn Save(
                             if let Some(mut unsure) = unsure { unsure.set(true); }
                             uncertain.set(Some(failure(&e)));
                         }
-                        Err(e) => refused.set(Some(if change.op == "backup.configure" { refusal(&e) } else { failure(&e) })),
+                        Err(e) => refused.set(Some(if matches!(change.op, "backup.configure" | super::pictures::CONFIGURE) { refusal(&e) } else { failure(&e) })),
                     }
                 });
             }

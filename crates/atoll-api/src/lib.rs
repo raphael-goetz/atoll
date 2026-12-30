@@ -231,6 +231,7 @@ impl Api {
             .route("/v1/operations", get(list))
             .route("/v1/operations/{name}", post(call))
             .route(tiles::TILE, get(tiles::get))
+            .route(tiles::ATLAS, get(tiles::atlas))
             .route(tiles::THUMBNAIL, get(tiles::thumbnail))
             .route(uploads::UPLOADS, post(uploads::upload))
             .route(uploads::PARTS, post(uploads::part))
