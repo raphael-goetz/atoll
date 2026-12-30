@@ -11,6 +11,13 @@ use pumpkin_protocol::bedrock::{
 
 use super::*;
 
+#[test]
+fn a_backend_cannot_redirect_the_public_connection() -> io::Result<()> {
+    let packet = transfer("game.example", 19132)?;
+    assert!(World::default().observe(&packet).is_err());
+    Ok(())
+}
+
 fn dimension_ack(entity: u64) -> io::Result<Vec<u8>> {
     let mut packet = vec![SPlayerAction::PACKET_ID as u8];
     VarULong(entity).write(&mut packet)?;
