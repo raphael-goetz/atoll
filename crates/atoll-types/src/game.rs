@@ -64,9 +64,9 @@ fn block(entry: &Value) -> Option<[i32; 3]> {
     };
     let (x, y, z) = (x.as_f64()?, y.as_f64()?, z.as_f64()?);
     (point["dimension"] == "minecraft:overworld"
-        && x.abs() <= 100.0
-        && z.abs() <= 100.0
-        && (1.0..=200.0).contains(&y))
+        && x.abs() <= 29_999_984.0
+        && z.abs() <= 29_999_984.0
+        && (-64.0..320.0).contains(&y))
     .then(|| [x.floor() as i32, y.floor() as i32, z.floor() as i32])
 }
 
@@ -160,9 +160,7 @@ impl PlaceRequirement {
 }
 
 fn bounds(id: &str) -> String {
-    format!(
-        "move {id} into the overworld within 100 blocks of the origin on X and Z, at height 1 to 200"
-    )
+    format!("move {id} into the overworld within ±29,999,984 on X and Z, at height −64 through 319")
 }
 
 /// Check the contract returned by `game.template.list`. The current saved-map
@@ -328,10 +326,13 @@ mod tests {
         map["objectives"]["lock_1"]["kind"] = json!("lock");
         let rules = &[lock];
         assert!(check_places(rules, &map).is_ok());
+        map["markers"]["lock_1"] = point(350);
+        map["objectives"]["lock_1"]["position"] = point(351)["position"].clone();
+        assert!(check_places(rules, &map).is_ok());
         map["markers"]["lock_1"] = point(8);
-        map["markers"]["lock_2"] = point(101);
+        map["markers"]["lock_2"] = point(30_000_000);
         let error = check_places(rules, &map).unwrap_err().to_string();
-        for part in ["2 key blocks", "lock_1", "lock_2", "100 blocks"] {
+        for part in ["2 key blocks", "lock_1", "lock_2", "29,999,984"] {
             assert!(error.contains(part), "{error}");
         }
     }

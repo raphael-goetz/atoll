@@ -16,7 +16,10 @@ impl PinnedBlocks {
     pub(in crate::games) fn get(&self, at: &[i32; 3]) -> Option<&str> {
         let [x, y, z] = *at;
         // Include floor support and headroom for the lowest and highest feet.
-        if !(-100..=100).contains(&x) || !(-100..=100).contains(&z) || !(0..=201).contains(&y) {
+        if x.unsigned_abs() > 29_999_984
+            || z.unsigned_abs() > 29_999_984
+            || !(-64..320).contains(&y)
+        {
             return None;
         }
         let section = self.0.get(&at.map(|n| n.div_euclid(16)))?;
@@ -43,20 +46,20 @@ pub(in crate::games) fn pinned_blocks(
             continue;
         }
         let [rx, rz] = index.region;
-        if !(-1..=0).contains(&rx) || !(-1..=0).contains(&rz) {
+        if rx.unsigned_abs() > 58_594 || rz.unsigned_abs() > 58_594 {
             continue;
         }
         for &slot in index.slots.keys() {
             let slot = i32::from(slot);
             let (x, z) = (rx * 32 + slot % 32, rz * 32 + slot / 32);
-            if !(-7..=6).contains(&x) || !(-7..=6).contains(&z) {
+            if !(-1_875_000..1_875_000).contains(&x) || !(-1_875_000..1_875_000).contains(&z) {
                 continue;
             }
             let chunk = maps.chunk(world, &index.dimension, index.kind, x, z)?.into_data()
                 .map_err(|_| ApiError::new(ErrorCode::InvalidInput,
                     format!("Cannot read the terrain in chunk {x}, {z}. Save this map again in Build.")))?;
             for (y, section) in chunk.sections {
-                let Some(mut palette) = section.blocks.filter(|_| (0..=12).contains(&y)) else {
+                let Some(mut palette) = section.blocks.filter(|_| (-4..20).contains(&y)) else {
                     continue;
                 };
                 for state in &mut palette.entries {
@@ -106,10 +109,10 @@ mod tests {
             .stage_platform(&platform)
             .unwrap();
         let blocks = pinned_blocks(&store, world.id()).unwrap();
-        for x in [-100, -17, -1, 0, 1] {
+        for x in [-101, -100, -17, -1, 0, 1] {
             assert_eq!(blocks.get(&[x, 63, -1]), Some(state));
         }
-        for at in [[-101, 63, 0], [1, 64, 1], [2, 63, 0]] {
+        for at in [[-30_000_000, 63, 0], [1, 64, 1], [2, 63, 0]] {
             assert_eq!(blocks.get(&at), None);
         }
     }
