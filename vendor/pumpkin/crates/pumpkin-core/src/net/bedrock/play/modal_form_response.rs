@@ -9,7 +9,10 @@ pub(in crate::net::bedrock) struct PendingForms(std::sync::Mutex<VecDeque<u32>>)
 
 impl PendingForms {
     fn record(&self, id: u32) {
-        let mut pending = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut pending = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         pending.retain(|&old| old != id);
         if pending.len() == 64 {
             pending.pop_front();
@@ -18,7 +21,10 @@ impl PendingForms {
     }
 
     fn take(&self, id: u32) -> bool {
-        let mut pending = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut pending = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(index) = pending.iter().position(|&old| old == id) else {
             return false;
         };
@@ -56,7 +62,10 @@ impl BedrockClient {
         packet: pumpkin_protocol::bedrock::server::modal_form_response::SModalFormResponse<'_>,
     ) {
         if !self.pending_forms.take(packet.form_id.0) {
-            self.try_kick(DisconnectReason::BadPacket, "Unexpected form response".into());
+            self.try_kick(
+                DisconnectReason::BadPacket,
+                "Unexpected form response".into(),
+            );
             return;
         }
         let event =

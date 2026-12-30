@@ -2157,8 +2157,8 @@ impl Player {
         let attack_speed = base_attack_speed + add_speed;
 
         if let Some(min_charge) = item_stack
-            .get_data_component::<pumpkin_data::data_component_impl::MinimumAttackChargeImpl>()
-            && min_charge.charge > 0.0
+            .get_data_component::<pumpkin_data::data_component_impl::MinimumAttackChargeImpl>(
+        ) && min_charge.charge > 0.0
         {
             let charge_progress = self.get_attack_cooldown_progress(
                 f64::from(server.basic_config.tps),
@@ -2169,8 +2169,11 @@ impl Player {
                 return;
             }
         }
-        let attack_cooldown_progress =
-            self.get_attack_cooldown_progress(f64::from(server.basic_config.tps), 0.5, attack_speed);
+        let attack_cooldown_progress = self.get_attack_cooldown_progress(
+            f64::from(server.basic_config.tps),
+            0.5,
+            attack_speed,
+        );
         self.last_attacked_ticks.store(0, Ordering::Relaxed);
 
         if self.deflect_projectile(victim.as_ref()) {
@@ -3929,7 +3932,9 @@ impl Player {
                         false
                     };
                     if !cancelled
-                        && client.handle_play_packet(&player_arc, &server_arc, &packet).is_err()
+                        && client
+                            .handle_play_packet(&player_arc, &server_arc, &packet)
+                            .is_err()
                     {
                         tracing::debug!(packet_id = packet.id, "Invalid Bedrock play packet");
                         client.try_kick(DisconnectReason::BadPacket, "Invalid game packet".into());

@@ -344,7 +344,10 @@ mod tests {
         let offset = f64::from(1.62_f32);
         for surface in [-62.0, 63.0, 70.0, 70.0625, 255.5, 320.0] {
             let eye = (surface + offset) as f32;
-            assert_eq!(landing_height(f64::from(eye) - offset, eye, offset), surface);
+            assert_eq!(
+                landing_height(f64::from(eye) - offset, eye, offset),
+                surface
+            );
             let above = eye.next_up();
             let feet = f64::from(above) - offset;
             assert_eq!(landing_height(feet, above, offset), feet);

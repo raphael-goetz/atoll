@@ -1410,7 +1410,10 @@ impl BedrockClient {
             session.close().await;
         }
         let mut clients = self.be_clients.lock().await;
-        if clients.get(&self.address).is_some_and(|c| std::ptr::eq(c.as_ref(), self)) {
+        if clients
+            .get(&self.address)
+            .is_some_and(|c| std::ptr::eq(c.as_ref(), self))
+        {
             clients.remove(&self.address);
         }
     }
@@ -1856,7 +1859,10 @@ impl BedrockClient {
     pub async fn progress_player_packets(self: &Arc<Self>, player: &Arc<Player>) {
         while let Some(packet) = self.get_packet().await {
             if player.inbound_packets.len() >= MAX_PENDING_INPUTS {
-                self.try_kick(DisconnectReason::BadPacket, "Too many pending packets".into());
+                self.try_kick(
+                    DisconnectReason::BadPacket,
+                    "Too many pending packets".into(),
+                );
                 break;
             }
             player.inbound_packets.push(packet);
