@@ -50,7 +50,7 @@ pub(super) struct Built {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-struct Stamp {
+pub(super) struct Stamp {
     blob: BlobId,
     codec: u8,
     native: bool,
@@ -58,7 +58,7 @@ struct Stamp {
 
 type Inventory = BTreeMap<ChangedChunk, Stamp>;
 
-fn inventory(maps: &MapStore, manifest: &Manifest) -> Result<Inventory> {
+pub(super) fn inventory(maps: &MapStore, manifest: &Manifest) -> Result<Inventory> {
     let mut chunks = BTreeMap::new();
     for &id in manifest.regions.values() {
         let region = maps.index(id)?;
@@ -100,7 +100,7 @@ fn inventory(maps: &MapStore, manifest: &Manifest) -> Result<Inventory> {
     Ok(chunks)
 }
 
-fn anchor(p: &Placement) -> TileId {
+pub(super) fn anchor(p: &Placement) -> TileId {
     let [x, _, z] = p.position.xyz;
     TileId {
         level: 0,
@@ -233,7 +233,7 @@ impl Cursor {
     }
 }
 
-fn budget(config: &RenderConfig, manifest: &Manifest) -> Result<()> {
+pub(super) fn budget(config: &RenderConfig, manifest: &Manifest) -> Result<()> {
     if !(3..=16).contains(&config.levels) || !(6..=wire::MAX_QUADS).contains(&config.max_quads) {
         return Err(Error::Budget);
     }
@@ -297,7 +297,7 @@ impl Batch<'_> {
                     .stamp(&tile.dimension, 2 * tile.x + dx, 2 * tile.z + dz);
                 if x && z {
                     own.push(stamp);
-                } else if x || z {
+                } else {
                     apron.push(stamp);
                 }
             }
