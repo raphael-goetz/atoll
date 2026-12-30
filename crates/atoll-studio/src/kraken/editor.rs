@@ -288,7 +288,11 @@ async fn load(
     } else {
         entry["revision"].as_u64()
     };
-    let read_only = if locked.is_some() {
+    let read_only = if let Some(part) = entry["missing_part"].as_str() {
+        Some(format!(
+            "This entry is read-only until you install and turn on {part}."
+        ))
+    } else if locked.is_some() {
         locked
     } else if !details["agent"].is_null() {
         Some("Open Publish to copy this proposal and its references before editing.".into())

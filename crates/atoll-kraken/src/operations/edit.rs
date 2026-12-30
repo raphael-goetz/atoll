@@ -354,6 +354,7 @@ fn stage(
     {
         return Err(conflict("content key is already in use"));
     }
+    crate::parts::ownership::writable(tx, n, &row.schema, id)?;
     if parent.is_none() {
         crate::parts::check_active(tx, n, &row.schema, row.schema_version)?;
     }
@@ -415,8 +416,11 @@ fn stage(
     rows.insert(id, row);
     let store = cms.store.clone();
     Ok(Prepared::new(observed, impact, move |tx| {
-        if let Some(row) = rows.get(&id).filter(|row| row.parent.is_none()) {
-            crate::parts::check_active(tx, n, &row.schema, row.schema_version)?;
+        if let Some(row) = rows.get(&id) {
+            crate::parts::ownership::writable(tx, n, &row.schema, id)?;
+            if row.parent.is_none() {
+                crate::parts::check_active(tx, n, &row.schema, row.schema_version)?;
+            }
         }
         let digest = atoll_store::Storage::blobs(&store)
             .put(&bytes)

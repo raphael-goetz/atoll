@@ -45,7 +45,7 @@ const OTHER: &str = "
     kraken.collected_releases kraken.consumer_index kraken.consumers
     kraken.draft_edits kraken.environments kraken.generations kraken.heads
     kraken.inventory kraken.inventory_count kraken.keys kraken.members
-    kraken.part_texts kraken.part_types
+    kraken.part_providers kraken.part_texts kraken.part_types
     kraken.proposals kraken.releases kraken.revisions kraken.schema_index
     kraken.schemas kraken.search_version
     packs.archives packs.builds packs.index packs.part_files packs.scopes

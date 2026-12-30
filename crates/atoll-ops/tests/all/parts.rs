@@ -927,3 +927,56 @@ async fn beacon_quests_reaches_a_server_from_an_empty_network_and_retires_safely
     assert_eq!(cms.get(reward.id, None)?, Some(reward));
     Ok(())
 }
+
+#[tokio::test]
+async fn editorial_restore_keeps_absent_providers_read_only_and_named()
+-> Result<(), Box<dyn std::error::Error>> {
+    use atoll_kraken::{
+        Kraken,
+        operations::{GetEntry, ListDrafts, Query},
+    };
+    use atoll_types::AccountId;
+    let n = Network::new();
+    let cms = Kraken::new(n.store.clone(), n.network);
+    n.change("part.install", n.upload(&rules())).await?;
+    n.change("part.install", n.upload(&words("first", "")))
+        .await?;
+    let list: ListDrafts = serde_json::from_value(json!({"environment":"dev"}))?;
+    let drafts = n.store.read(|tx| Ok(list.query(tx, &cms, None)?.items))?;
+    let id = serde_json::from_value(serde_json::to_value(drafts)?[0]["draft_id"].clone())?;
+    let proposal = cms.submit_draft(id, cms.draft(id)?.edit_version)?;
+    cms.publish(id, proposal.digest, AccountId::generate())?;
+    let text = cms.get_by_key(&"test.first:hello".parse()?, None)?.unwrap();
+    let rule = cms.create("hub:one".parse()?, "demo.rule", 1, json!({}))?;
+    n.change("part.disable", json!({"id":"demo.rules"})).await?;
+    let original = cms.export_history()?;
+    let bytes = serde_json::to_vec(&original)?;
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let restored = Kraken::new(store.clone(), n.network);
+    restored.import_history(&serde_json::from_slice(&bytes)?)?;
+    assert_eq!(restored.export_history()?.digest, original.digest);
+    for (row, origin) in [(rule, "demo.rules"), (text, "test.first")] {
+        let read: GetEntry = serde_json::from_value(json!({"id":row.id}))?;
+        let view = store.read(|tx| Ok(read.query(tx, &restored, None)?))?;
+        assert_eq!(serde_json::to_value(view)?["missing_part"], origin);
+        assert!(
+            restored
+                .delete(row.id, row.revision)
+                .unwrap_err()
+                .message
+                .contains(origin)
+        );
+        assert!(
+            restored
+                .update(row.id, row.revision, row.schema_version, row.payload)
+                .is_err()
+        );
+    }
+    assert!(
+        restored
+            .create("hub:two".parse()?, "demo.rule", 1, json!({}))
+            .is_err()
+    );
+    Ok(())
+}

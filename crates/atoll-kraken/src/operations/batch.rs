@@ -179,6 +179,7 @@ impl DraftBatch {
         }
         let head = storage::lookup(tx, self.network, id, None)?;
         let parent = head.as_ref().map(|row| row.revision);
+        crate::parts::ownership::writable(tx, self.network, &schema.id, id)?;
         if parent.is_none() {
             crate::parts::check_active(tx, self.network, &schema.id, schema.version)?;
         }

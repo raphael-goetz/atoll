@@ -2,7 +2,10 @@
 //! Schema rows are immutable. Only the small family-to-version index changes
 //! when the installer replaces the active set, in the same store transaction.
 
-use std::collections::BTreeMap;
+pub(crate) mod ownership;
+
+use ownership::PROVIDERS;
+use std::collections::{BTreeMap, BTreeSet};
 
 use atoll_part::{Documents, Kind, Manifest};
 use atoll_store::{ReadTransaction, Table, WriteTransaction};
@@ -16,7 +19,7 @@ use crate::{
 // A retired family remains reserved so reinstalling a part cannot take
 // over a family someone else authored in the meantime.
 type Versions = BTreeMap<String, Option<u32>>;
-const VERSIONS: Table<NetworkId, Versions> = Table::new("kraken.part_types", 1);
+pub(crate) const VERSIONS: Table<NetworkId, Versions> = Table::new("kraken.part_types", 1);
 
 pub(crate) fn versions(tx: &impl ReadTransaction, network: NetworkId) -> Result<Versions> {
     Ok(tx
@@ -106,6 +109,8 @@ pub(crate) fn check_active(
 pub struct PartTypes {
     schemas: Vec<Schema>,
     versions: Versions,
+    owners: BTreeMap<String, String>,
+    origins: BTreeSet<String>,
 }
 
 impl PartTypes {
@@ -116,6 +121,7 @@ impl PartTypes {
     ) -> Result<Self> {
         let mut types = Self::default();
         for (manifest, docs) in providers {
+            types.origins.insert(manifest.id.clone());
             for (_, item) in &manifest.provide {
                 if !matches!(item.kind, Kind::Type {}) {
                     continue;
@@ -132,6 +138,7 @@ impl PartTypes {
                 {
                     return Err(conflict("Select one provider for each content type"));
                 }
+                types.owners.insert(item.id.clone(), manifest.id.clone());
                 let mut schema =
                     Schema::new(&item.id, definition.version, definition.json_schema.clone());
                 schema.references.clone_from(&definition.references);
@@ -153,6 +160,18 @@ impl PartTypes {
         visible: bool,
     ) -> Result<()> {
         let before = versions(tx, network)?;
+        if let Some(row) = tx.get(PROVIDERS, &network)? {
+            for (family, origin) in &self.owners {
+                if let Some(owner) = row.value.owners.get(family)
+                    && owner != origin
+                {
+                    return Err(ApiError::new(
+                        ErrorCode::Conflict,
+                        format!("Rename {family} because it belongs to {owner}."),
+                    ));
+                }
+            }
+        }
         // A byte-identical version still belongs to the network. Accepting
         // it would silently reserve all of the family's other versions.
         if let Some(catalog) = tx.get(crate::operations::CATALOG, &network)? {
@@ -239,6 +258,18 @@ impl PartTypes {
             after.entry(id.clone()).or_default();
         }
         crate::install(tx, network, &self.schemas, true)?;
+        let mut providers = tx
+            .get(PROVIDERS, &network)?
+            .map(|r| r.value)
+            .unwrap_or_default();
+        providers.owners.extend(self.owners.clone());
+        providers
+            .absent
+            .retain(|name, _| !self.owners.contains_key(name));
+        providers
+            .messages
+            .retain(|_, origin| !self.origins.contains(origin));
+        tx.put(PROVIDERS, &network, &providers, None)?;
         if before != after {
             tx.put(VERSIONS, &network, &after, None)?;
             history::record(

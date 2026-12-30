@@ -46445,7 +46445,7 @@
             "type": "object"
           }
         },
-        "description": "One immutable save. The default type includes the canonical JSON payload.",
+        "description": "One immutable save and its authoring restrictions.",
         "properties": {
           "dependencies": {
             "description": "References extracted from declared fields in deterministic order.",
@@ -46465,6 +46465,13 @@
           "key": {
             "$ref": "#/components/schemas/kraken.draft.entry.Output/$defs/ContentKey",
             "description": "The key at the time of this save."
+          },
+          "missing_part": {
+            "description": "Absent provider that keeps this entry read-only.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "parent": {
             "description": "Previous revision of this identity, absent only on creation.",
@@ -46509,9 +46516,10 @@
           "payload",
           "dependencies",
           "digest",
-          "tombstone"
+          "tombstone",
+          "missing_part"
         ],
-        "title": "ContentRevision",
+        "title": "EntryView",
         "type": "object"
       },
       "kraken.draft.get.Input": {
@@ -48152,7 +48160,7 @@
             "type": "object"
           }
         },
-        "description": "One immutable save. The default type includes the canonical JSON payload.",
+        "description": "One immutable save and its authoring restrictions.",
         "properties": {
           "dependencies": {
             "description": "References extracted from declared fields in deterministic order.",
@@ -48172,6 +48180,13 @@
           "key": {
             "$ref": "#/components/schemas/kraken.entry.get.Output/$defs/ContentKey",
             "description": "The key at the time of this save."
+          },
+          "missing_part": {
+            "description": "Absent provider that keeps this entry read-only.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "parent": {
             "description": "Previous revision of this identity, absent only on creation.",
@@ -48216,9 +48231,10 @@
           "payload",
           "dependencies",
           "digest",
-          "tombstone"
+          "tombstone",
+          "missing_part"
         ],
-        "title": "ContentRevision",
+        "title": "EntryView",
         "type": "object"
       },
       "kraken.entry.history.Input": {
