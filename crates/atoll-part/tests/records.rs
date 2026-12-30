@@ -229,3 +229,22 @@ provide=[{kind="service",id="awards.run",file="awards.wasm",definitions=["league
         rejects(&dir, &deps, message);
     }
 }
+
+#[test]
+fn proposed_changes_and_transfers_need_handles_from_the_same_function() {
+    let dir = folder();
+    let path = dir.path().join("part.toml");
+    let valid = MANIFEST
+        .replace("rights=[", "rights=[\"money.move\",")
+        .replace(
+            "accounts={prize",
+            "effects=[\"atoll.change\",\"atoll.transfer\"],accounts={prize",
+        );
+    fs::write(&path, &valid).unwrap();
+    check_draft(dir.path(), &[]).unwrap();
+    fs::write(&path, valid.replace(",recipient=\"winner\"", "")).unwrap();
+    rejects(&dir, &[], "both account handles");
+    let no_read = valid.replace("update={", "empty={effects=[\"atoll.change\"]},update={");
+    fs::write(&path, no_read).unwrap();
+    rejects(&dir, &[], "Select an exact record");
+}

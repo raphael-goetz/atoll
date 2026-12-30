@@ -212,6 +212,17 @@ impl super::Scope<'_> {
                 "Use a bounded page only in a read operation without effects",
             );
         }
+        if exact.is_empty()
+            && (function.effects.contains("atoll.change") || function.effects.contains("atoll.pay"))
+        {
+            report(
+                "effects",
+                "Select an exact record before proposing a change or an enrolment payment",
+            );
+        }
+        if function.effects.contains("atoll.transfer") && function.accounts.len() < 2 {
+            report("accounts", "Supply both account handles for a transfer");
+        }
         for (alias, source) in &function.accounts {
             let player = matches!(source.as_str(), "caller" | "subject")
                 || function
