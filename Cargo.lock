@@ -1093,6 +1093,7 @@ name = "atoll-testkit"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "atoll-api",
  "atoll-auth",
  "atoll-content",
@@ -1109,20 +1110,27 @@ dependencies = [
  "atoll-types",
  "atoll-wire",
  "axum",
+ "base64 0.22.1",
  "blake3",
+ "bytes",
+ "flate2",
  "getrandom 0.4.4",
  "hex",
  "md5",
+ "p384",
+ "rand 0.10.5",
  "reqwest 0.13.5",
  "rustix",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "sysinfo",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "ulid",
  "uuid",
+ "webrtc",
 ]
 
 [[package]]

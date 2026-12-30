@@ -146,15 +146,18 @@ atoll-game-host = { path = "crates/atoll-game-host" }
 atoll-build = { path = "crates/atoll-build" }
 atoll-testkit = { path = "crates/atoll-testkit" }
 aes = { version = "0.9.4", default-features = false }
+async-trait = "0.1.92"
 cfb8 = { version = "0.9.1", default-features = false }
 data-encoding = { version = "2.11.1", default-features = false, features = ["alloc"] }
 hkdf = { version = "0.13.0", default-features = false }
 hmac = { version = "0.13.0", default-features = false }
 md5 = { version = "0.8.1", default-features = false }
 num-bigint = "0.4.8"
+p384 = { version = "0.14.0", default-features = false, features = ["ecdsa", "pkcs8", "std"] }
 rand = { version = "0.10.5", default-features = false, features = ["thread_rng"] }
 rsa = { version = "0.10.0", default-features = false, features = ["std", "encoding", "pkcs1v15"] }
 sha2 = { version = "0.11.3", default-features = false }
+webrtc = "0.21.4"
 x25519-dalek = { version = "3.0.0", default-features = false }
 
 # Development automation (xtask).
