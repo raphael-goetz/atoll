@@ -1,33 +1,23 @@
 # Add a page to Studio
 
-You'll add a **Backup history** tab where an owner can list saved copies and request another one.
+You'll add a **Backup history** tab where an owner can see saved copies
+and request another one.
 
-**You need** a [source checkout and Rust](first-change.md) with the `wasm32-unknown-unknown` target.
-Run commands from the repository root. To try the tab in a browser, use an **Owner** account on
-a test installation with [backups turned on](backups.md).
+**You need** [Rust and a copy of Atoll](first-change.md) with
+`wasm32-unknown-unknown`. Work from the repository root. To try the tab,
+use an **Owner** account on a test installation with [backups enabled](backups.md).
 
-## Does it need a page?
+## Choose a place for the page
 
-1. Check the [screen layouts](../style-guide/screens.md). Keep the menu short. Put related
-   controls in a section. Give a second view a tab if people need a link to it.
-2. Start from **Settings** → **This installation** → **Kept backups**. Give the list an
-   address of its own for practice. Leave setup and restore instructions where they are.
+1. Check the [screen layouts](../style-guide/screens.md). Use a section
+   for related controls or a tab if people need a link to it.
+2. Open **Settings → This installation → Kept backups**. Give the list
+   its own address. Leave setup and restore instructions in place.
 
-The `atoll-studio` crate runs in the browser as WebAssembly. A route maps an address to a Dioxus
-component, a Rust function that draws part of the page with `rsx!`. [Workspace](../../crates/atoll-studio/src/workspace.rs)
-puts it in `StudioFrame` with navigation and search. Its `Session` supplies the network,
-API client and catalog of operations the account may use. An operation is a named request
-shared with the CLI, HTTP and MCP. Pages can read on open or follow [live events](../../crates/atoll-studio/src/live.rs).
-
-| You need | Use these [atoll-ui components](../style-guide/components.md) and Studio helpers |
-| --- | --- |
-| List or table | `page::Row` for one item, `DataTable` to compare columns |
-| Form | `TextField`, `Select` and [form controls](../style-guide/components/forms.md) |
-| Dialog | `Modal` |
-| Confirm a write | Studio’s [Confirm](../../crates/atoll-studio/src/confirm.rs), through `Save` in Settings |
-| Empty page or failed read | `EmptyState` or `page::Trouble` with a retry |
-| Status dot with words | `page::StateText` with a `Mood` draws a small square beside the label |
-| Main button | `Button` with `ButtonVariant::Game` |
+A **route** maps an address to a Dioxus component, a Rust function
+that draws the page with `rsx!`. [Workspace](../../crates/atoll-studio/src/workspace.rs)
+adds navigation and search. Its `Session` supplies the network, API client
+and available operations. Pick controls from [atoll-ui](../style-guide/components.md).
 
 **It worked if the page has one job and at most one raised blue button.**
 
@@ -41,9 +31,9 @@ shared with the CLI, HTTP and MCP. Pages can read on open or follow [live events
    HistorySettings { network: Option<String> },
    ```
 
-   Add `| Self::HistorySettings { network }` after the retention line in `network_field`
-   to read the network from a link. In `with_network`, copy the retention arm and replace
-   both `RetentionSettings` names with `HistorySettings` to stay on the tab when switching networks.
+   In `network_field`, add `| Self::HistorySettings { network }` after the
+   retention line. In `with_network`, copy that arm and replace both
+   `RetentionSettings` names with `HistorySettings` to keep the tab on a network switch.
    Add `"/settings/history",` beside `"/settings/retention",` in
    `new_addresses_round_trip_and_switching_networks_drops_detail_targets`.
 2. In [workspace.rs](../../crates/atoll-studio/src/workspace.rs), add
@@ -76,11 +66,10 @@ shared with the CLI, HTTP and MCP. Pages can read on open or follow [live events
    with the global catalog. The network catalog omits `backups.read` even for an owner.
 3. In `Index`, append `Section::History` to the `first` list for **This installation**.
    In `Layout`, extend `Section::Networks | Section::Retention` with `| Section::History`.
-   Append `Section::History` to the list in that arm too. `Layout` draws the heading with
-   `PageHead`. Without the list entry, `PageTabs` will leave out the link.
-4. Extend the retention branch as shown. Keep it below `!allowed.contains` to check direct links.
-   The existing `create` checks for `backup.create`. Only the button needs `backups.run`.
-   The host checks permissions again on every call.
+   Append `Section::History` to that arm's tab list too.
+4. Add the history branch after retention. Keep it below `!allowed.contains`
+   so direct links check access. The existing `create` checks for
+   `backup.create`. Only the button needs `backups.run`.
 
    ```rust
    } else if section == Section::Retention {
@@ -98,8 +87,9 @@ shared with the CLI, HTTP and MCP. Pages can read on open or follow [live events
 ## List copies and review a request
 
 1. Add this after `Copies` in [restore.rs](../../crates/atoll-studio/src/settings/about/restore.rs).
-   A signal holds a value between renders. Setting `request` opens [Save](../../crates/atoll-studio/src/settings/change.rs).
-   It asks for a plan, shows what will change and applies that plan only after confirmation.
+   A signal holds a value between renders. Setting `request` opens
+   [Save](../../crates/atoll-studio/src/settings/change.rs) to
+   [review and apply the change](add-an-operation.md#4-preview-and-save-the-change).
 
    ```rust
    #[component]
@@ -156,13 +146,12 @@ shared with the CLI, HTTP and MCP. Pages can read on open or follow [live events
    }
    ```
 
-2. The [`use_kept` hook](../../crates/atoll-studio/src/settings/kept.rs) remembers this read while
-   the tab is open. Show `Waiting` only on first load. A failed refresh keeps the rows with a
-   warning and a retry. Losing access clears them. Change the component’s `key` when its target changes.
-3. If [`live::reads`](../../crates/atoll-studio/src/live/reads.rs) has `use_display`, follow
-   [Games](../../crates/atoll-studio/src/games.rs) for lists that can show a recent answer on return.
-   Pass `move || session.query("game.list", json!({}))` and the matching loader. Include every filter
-   in the query. Before editing, check for success, `!rows.pending()` and `rows_delay().is_none()`.
+2. Follow [`Copies`](../../crates/atoll-studio/src/settings/about/restore.rs)
+   and use [`settings::kept::use_kept`](../../crates/atoll-studio/src/settings/kept.rs)
+   to keep the last successful list while the tab is open.
+   Show `Waiting` on first load. If a refresh fails, show the rows with a
+   warning and a retry. Losing access clears the rows.
+3. Change the component's `key` when the account or target changes.
    Always get fresh permissions and plans.
 
 **It worked if Studio says “Backup requested.”** Atoll has queued the work. The copy can still fail.
@@ -191,7 +180,7 @@ shared with the CLI, HTTP and MCP. Pages can read on open or follow [live events
 ## Test the address
 
 1. Append these tests to [route_tests/settings/backups.rs](../../crates/atoll-studio/src/route_tests/settings/backups.rs).
-   `mount` opens the route in memory. `settle` waits for the page to show the expected state.
+   Use the [route helpers](test-a-change.md#press-a-button-in-studio) to check what each role sees.
 
    ```rust
    const HISTORY: &str = "/settings/history";
@@ -251,10 +240,14 @@ shared with the CLI, HTTP and MCP. Pages can read on open or follow [live events
 
 ## See it in Studio
 
-1. [Build and start Studio](first-change.md). Open **Settings** → **This installation** →
+1. [Rebuild Studio and restart Atoll](first-change.md#what-to-rebuild). Open **Settings** → **This installation** →
    **Backup history**. Reload. Press Ctrl K or ⌘K and try `saved copies`. Check the selected network.
 2. Use Tab and Enter to open **Back up now**. Read **What will happen**. Dismiss with Escape
    and check that focus returns. Then confirm once on the test installation.
 3. Check labels and focus rings in light and dark, with reduced motion, at 320 pixels and at 200% text. See the [style guide](../style-guide/README.md).
 
 **It worked if reloading after the next scheduled check shows the time of the new copy.**
+
+## Next
+
+[Add a content type](add-a-content-type.md) with a picker and a preview in Studio.
