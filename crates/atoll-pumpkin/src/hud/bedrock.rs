@@ -36,6 +36,39 @@ pub(super) fn hide_bar(client: &BedrockClient, shown: &Shown) {
     client.try_enqueue_client_packet(&CBossEvent::hide(VarLong(id(shown))));
 }
 
+/// Stock Bedrock has no player-list caption slots. Keep both lines together
+/// and update only the text of one connection-local bar.
+pub(super) fn list(
+    client: &BedrockClient,
+    player: &Player,
+    captions: Option<&[TextComponent; 2]>,
+    fresh: bool,
+) {
+    let boss = VarLong(i64::MIN + 1);
+    let Some(captions) = captions else {
+        client.try_enqueue_client_packet(&CBossEvent::hide(boss));
+        return;
+    };
+    let title = captions
+        .iter()
+        .map(|text| line(player, text))
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let packet = if fresh {
+        CBossEvent::show(
+            boss,
+            title,
+            1.,
+            BOSS_EVENT_COLOUR_WHITE,
+            BOSS_EVENT_OVERLAY_PROGRESS,
+        )
+    } else {
+        CBossEvent::update_title(boss, title)
+    };
+    client.try_enqueue_client_packet(&packet);
+}
+
 pub(super) fn sidebar(client: &BedrockClient) {
     client.try_enqueue_client_packet(&CSetDisplayObjective {
         display_slot_name: "sidebar".into(),

@@ -11,6 +11,7 @@
 //! world it was opened in. A respawn sends every live presentation again.
 
 mod bedrock;
+mod player_list;
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -161,6 +162,7 @@ struct Sent {
     title: Option<TextComponent>,
     subtitle: Option<TextComponent>,
     sidebar: bool,
+    list: Option<[TextComponent; 2]>,
 }
 
 /// Remove every child drawn in a custom font: icons, bars and spaces. What
@@ -454,6 +456,9 @@ impl Viewer {
         if self.sent.sidebar {
             clear_sidebar(player);
             self.sent.sidebar = false;
+        }
+        if let Some(lines) = self.sent.list.take() {
+            self.list(player, Some(lines));
         }
         // Clients stack boss bars in arrival order. Handle IDs do not keep it.
         let mut ids: Vec<_> = self.shown.iter().map(|(id, s)| (s.order, *id)).collect();
