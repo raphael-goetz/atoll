@@ -33,6 +33,7 @@ fn new_evidence_kinds_need_no_change_to_the_service_world() {
         version: 1,
         source: "harbour".into(),
         subject: "visitor".into(),
+        occurred_at: 1735689600000,
         proof: Some(Evidence {
             kind: "island.ticket".into(),
             version: 2,
@@ -41,6 +42,27 @@ fn new_evidence_kinds_need_no_change_to_the_service_world() {
         body: "{}".into(),
     };
     let proof = event.proof.unwrap();
+    assert_eq!(event.occurred_at, 1735689600000);
     assert_ne!(proof.kind, event.kind);
     assert_eq!(proof.version, 2);
+}
+
+#[test]
+fn an_absent_record_can_be_a_deletion_in_a_bounded_page() {
+    use atoll_game_sdk::service::{Caller, CallerKind, Snapshot};
+    let staff = Caller { kind: CallerKind::Staff, id: "operator".into() };
+    let deleted = Snapshot {
+        handle: "opaque".into(),
+        read: "journeys".into(),
+        key: r#"{"stop":"pier","player":"visitor"}"#.into(),
+        entry: Some("pier".into()),
+        enrolment: Some("ticket".into()),
+        kind: "island.journey".into(),
+        schema: 1,
+        version: 3,
+        value: None,
+    };
+    assert_ne!(staff.id, "visitor");
+    assert_ne!(deleted.version, 0);
+    assert_eq!(deleted.entry.as_deref(), Some("pier"));
 }
