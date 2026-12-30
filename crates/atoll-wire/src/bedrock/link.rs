@@ -13,7 +13,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// Marker following a successful seat offer. Never a valid Java frame.
 pub const MARKER: u8 = 0;
-const MAGIC: [u8; 4] = [MARKER, b'B', b'E', 1];
+const MAGIC: [u8; 4] = [MARKER, b'B', b'E', 2];
 const MAX_HEADER: usize = 8 << 20;
 const MAX_INPUT: usize = 256 << 10;
 const MAX_OUTPUT: usize = 8 << 20;
@@ -25,6 +25,13 @@ type Signer = Hmac<Sha256>;
 pub struct Tables {
     blocks: [u8; 32],
     items: [u8; 32],
+}
+
+impl Tables {
+    /// Fingerprints of the exact block and item numbering sent at first spawn.
+    pub const fn new(blocks: [u8; 32], items: [u8; 32]) -> Self {
+        Self { blocks, items }
+    }
 }
 
 /// The current engine's built-in tables. Custom registries need their own
@@ -81,8 +88,13 @@ impl Header {
             && self.expires_at > Timestamp::now()
             && self.entity >= 1 << 30
             && self.dimension.is_none_or(|id| (0..=2).contains(&id))
-            && self.tables == TABLES
             && (!self.verified || self.xuid != 0)
+    }
+
+    /// A new connection can learn any tables. A running client cannot replace
+    /// the numbering in place, even if only one of the two tables changed.
+    pub fn compatible_with(&self, destination: Tables) -> bool {
+        self.dimension.is_none() || self.tables == destination
     }
 }
 
@@ -98,7 +110,7 @@ fn transcript(key: &[u8], client: &[u8; 32], server: &[u8; 32]) -> io::Result<Si
         return Err(refused());
     }
     let mut mac = Signer::new_from_slice(key).map_err(|_| refused())?;
-    mac.update(b"atoll/bedrock/v1/");
+    mac.update(b"atoll/bedrock/v2/");
     mac.update(client);
     mac.update(server);
     Ok(mac)
@@ -226,6 +238,29 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Link<S> {
         Ok((Self::new(socket, signed_header, false), header))
     }
 
+    /// First authenticated reply after checking the seat and profile. Send
+    /// this even when the incumbent world would require a fresh connection.
+    pub async fn send_tables(&mut self, tables: Tables) -> io::Result<()> {
+        let mut frame = [0; 66];
+        frame[..2].copy_from_slice(&[MARKER, b'T']);
+        frame[2..34].copy_from_slice(&tables.blocks);
+        frame[34..].copy_from_slice(&tables.items);
+        self.send(&frame).await
+    }
+
+    /// Only a signed table reply can trigger a reconnect. A disconnect,
+    /// malformed control frame or ordinary game packet is a failed placement.
+    pub async fn receive_tables(&mut self) -> io::Result<Tables> {
+        let frame = self.receive().await?;
+        if frame.len() != 66 || frame[..2] != [MARKER, b'T'] {
+            return Err(refused());
+        }
+        Ok(Tables::new(
+            frame[2..34].try_into().map_err(|_| refused())?,
+            frame[34..].try_into().map_err(|_| refused())?,
+        ))
+    }
+
     /// A cancelled write ends the connection. Never append a second frame.
     pub async fn send(&mut self, packet: &[u8]) -> io::Result<()> {
         let tag = self.output.packet(packet)?.finalize().into_bytes();
@@ -306,9 +341,26 @@ mod tests {
             false
         ));
         assert!(!read.matches(data.player, data.epoch, data.expires_at, true));
+        assert!(read.compatible_with(TABLES));
         read.tables.items[0] ^= 1;
-        assert!(!read.matches(data.player, data.epoch, data.expires_at, false));
+        assert!(!read.compatible_with(TABLES));
+        read.dimension = None;
+        assert!(read.compatible_with(TABLES));
         Ok((proxy, game))
+    }
+
+    #[tokio::test]
+    async fn a_registry_change_needs_a_signed_table_reply() -> io::Result<()> {
+        let (mut proxy, mut game) = pair().await?;
+        let mut next = TABLES;
+        next.blocks[0] ^= 1;
+        game.send_tables(next).await?;
+        let received = proxy.receive_tables().await?;
+        assert!(received == next);
+        assert!(!header()?.compatible_with(received));
+        game.send(&[0; 66]).await?;
+        assert!(proxy.receive_tables().await.is_err());
+        Ok(())
     }
 
     #[tokio::test]

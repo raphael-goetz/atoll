@@ -6,7 +6,7 @@ mod play;
 use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::PathBuf,
-    sync::{Arc, atomic::AtomicI32},
+    sync::{Arc, OnceLock, atomic::AtomicI32},
     time::Duration,
 };
 
@@ -115,6 +115,7 @@ pub(super) struct Passport {
     address: SocketAddr,
     entity: i32,
     dimension: AtomicI32,
+    tables: OnceLock<atoll_wire::bedrock::link::Tables>,
 }
 
 impl Proxy {
@@ -205,6 +206,7 @@ impl Proxy {
                 address,
                 entity: (rand::random::<i32>() & i32::MAX) | (1 << 30),
                 dimension: AtomicI32::new(-1),
+                tables: OnceLock::new(),
             });
             let mut client = Client::new(socket.clone(), passport.clone());
             client.packs().await?;
@@ -328,6 +330,7 @@ mod tests {
             address: java.local_addr()?,
             entity: 1 << 30,
             dimension: AtomicI32::new(-1),
+            tables: OnceLock::new(),
         });
         let deadline = watch::Sender::new(Instant::now() + edge.deadline());
         let mut host = String::new();

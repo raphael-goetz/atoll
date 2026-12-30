@@ -10,7 +10,7 @@ use std::{
 
 use atoll_types::PlayerId;
 use atoll_wire::bedrock::{
-    link::{Header, Link, MARKER},
+    link::{Header, Link, MARKER, TABLES},
     login::{PROTOCOL, xbox_id},
     world,
 };
@@ -94,7 +94,7 @@ impl Incoming {
             return Ok(Self::Java(socket));
         }
         socket.set_nodelay(true)?;
-        let (link, header) = Link::accept(socket, secret).await?;
+        let (mut link, header) = Link::accept(socket, secret).await?;
         if !header.matches(seat.player, seat.epoch, seat.expires_at, seat.spectator)
             || (header.verified && header.player != xbox_id(header.xuid))
         {
@@ -102,6 +102,11 @@ impl Incoming {
         }
         let data =
             serde_json::from_str(&header.client_data).map_err(|_| io::ErrorKind::InvalidData)?;
+        link.send_tables(TABLES).await?;
+        if !header.compatible_with(TABLES) {
+            // Do not create a player or acknowledge the provisional seat.
+            return Err(io::ErrorKind::InvalidData.into());
+        }
         Ok(Self::Bedrock(Box::new(Accepted {
             link,
             header,
@@ -240,7 +245,6 @@ mod tests {
     use std::net::Ipv4Addr;
 
     use atoll_types::{PlayerId, Timestamp, players::SessionEpoch};
-    use atoll_wire::bedrock::link::TABLES;
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
