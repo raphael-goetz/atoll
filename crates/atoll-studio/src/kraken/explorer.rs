@@ -202,7 +202,10 @@ pub(super) fn Explorer(
     };
     if !request.is_empty()
         && (request != kind.schema
-            || version > 0 && !data.versions[&kind.schema].contains(&version))
+            || match data.versions.get(&kind.schema) {
+                Some(active) => version > 0 && !active.contains(&version),
+                None => create,
+            })
     {
         return rsx! {
             PageHead { title: "Content" }
@@ -435,7 +438,8 @@ fn Library(
         }
         f.remember();
     };
-    let default_kind = kinds
+    let creatable = data.creatable(&kinds);
+    let default_kind = creatable
         .iter()
         .filter(|k| k.schema != "atoll.map")
         .find(|k| {
@@ -445,7 +449,11 @@ fn Library(
                 k.schema == f.schema
             }
         })
-        .or_else(|| kinds.iter().find(|k| k.schema != "atoll.map"));
+        .or_else(|| {
+            creatable
+                .iter()
+                .find(|k| k.schema != "atoll.map" && f.schema.is_empty())
+        });
     let can_create = default_kind.is_some()
         && cms.can("draft.add")
         && (cms.can("draft.create") || !target.read().is_empty());
@@ -557,7 +565,7 @@ fn Library(
         if importing() {
             ImportMap { on_close: move |_| importing.set(false) }
         } else if creating() {
-            create::New { data, kinds, starter,draft:target(), replace:create, direct:!f.schema.is_empty(), faces, on_close:close }
+            create::New { data, kinds:creatable, starter,draft:target(), replace:create, direct:!f.schema.is_empty(), faces, on_close:close }
         }
     }
 }
@@ -772,6 +780,9 @@ fn Results(
         for (kind,rows,places) in &sections {
             section {key:"{kind.schema}",class:"k-collection",
                 h2 { {plural(&kind.schema)} " " span { "{kind.count}" } }
+                if !data.versions.contains_key(&kind.schema) {
+                    p { class:"ui-field-help", "Read-only while the part that supplies this type is unavailable." }
+                }
                 if uses_cards(&kind.schema) {
                     div {class:"k-cards",
                         for (row,name) in rows {
