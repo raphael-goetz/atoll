@@ -211,6 +211,17 @@ impl Game for House {
         self.pending_watchers.retain(|&pending| pending != id);
         if let Some(r) = &mut self.round {
             r.leave(id, ctx.tick() + 30 * SECOND);
+            if ctx.player_count() == 0 {
+                // There is no audience for the results interval. Settle
+                // before the managed queue can retire an empty arena.
+                if !r.committed {
+                    r.abandon(ctx.tick());
+                    combat::settle(ctx, r);
+                }
+                if r.committed {
+                    check(ctx, ctx.finish_round());
+                }
+            }
         }
     }
 

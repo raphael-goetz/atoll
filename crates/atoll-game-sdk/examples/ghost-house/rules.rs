@@ -367,6 +367,15 @@ impl Round {
         None
     }
 
+    pub(super) fn abandon(&mut self, now: u64) {
+        // A final blow can already have settled the contest in this batch.
+        if self.phase != Phase::End && self.winner(now).is_none() {
+            self.expire(u64::MAX);
+        }
+        self.advance(now);
+        self.deadline = now;
+    }
+
     pub(super) fn advance(&mut self, now: u64) -> bool {
         if self.phase == Phase::End {
             return false;

@@ -92,6 +92,27 @@ fn writes(effects: &[Effect], state: u16) -> BTreeSet<[i32; 3]> {
 }
 
 #[test]
+fn the_last_departure_seals_one_result_before_the_queue_closes() {
+    let guest = manor();
+    let host = host();
+    let name = guest.game.clone();
+    host.activate(guest, &ghost_guest::bytes().unwrap())
+        .unwrap();
+    let mut game = host.create_match(1, 1, &name).unwrap();
+    let players = roster(&mut game, 3);
+    game.set_world(Arc::new(Catalog::default()));
+    through(&mut game, 401);
+    assert!(game.players_left(&players));
+    assert!(!game.round_active());
+    game.close();
+    let records = game.take_unsettled();
+    assert_eq!(records.len(), 1);
+    let result = records[0].result.as_ref().unwrap();
+    assert_eq!(result.winner.as_deref(), Some("ghost"));
+    assert!(result.placements.is_empty());
+}
+
+#[test]
 fn a_full_house_turns_every_key_and_brings_down_all_three_ghosts() {
     crowded_round(false);
 }
