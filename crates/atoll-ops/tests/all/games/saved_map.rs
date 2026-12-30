@@ -444,3 +444,50 @@ async fn a_builder_gets_one_message_for_all_missing_places() {
     assert!(error.message.contains("only the map it builds"), "{error}");
     assert_eq!(f.read("game.list", json!({})).await, json!([]));
 }
+
+/// Compare a full plan and apply on the largest lit footprint. Setup and
+/// imports are outside the clock. Keep timings out of CI assertions.
+#[tokio::test]
+#[ignore = "manual scaffold timing on the shared runner"]
+async fn time_a_large_saved_arena_with_history() {
+    let f = Fixture::new().await;
+    let maps = MapStore::new(f.store.clone());
+    let mut platform = manor::generate(1);
+    platform.blocks.push(atoll_world::Cuboid {
+        min: [-128, 40, -128],
+        max: [127, 40, 127],
+        block: "minecraft:stone",
+    });
+    let world = maps.stage_platform(&platform).unwrap();
+    let scope = &f.ctx.principal.scope;
+    let map = f
+        .store
+        .write(|tx| Ok(maps.create(tx, scope, "Estate", None, &world)?))
+        .unwrap();
+    let mut revision = world.id();
+    for edit in 1..=48 {
+        platform.metadata.markers.get_mut("lock_1").unwrap().label = format!("Room {edit}");
+        revision = maps
+            .update_metadata(scope, map.id, "main", revision, &platform.metadata)
+            .unwrap();
+    }
+    let chunks: usize = maps
+        .manifest(revision)
+        .unwrap()
+        .regions
+        .values()
+        .map(|&id| maps.index(id).unwrap().slots.len())
+        .sum();
+    assert_eq!(chunks, 576);
+    let bytes = maps.release_size(revision).unwrap();
+    let mut setup = house("estate");
+    setup["map"] = json!({"map":map.id,"branch":"main"});
+    setup["values"] = json!({"dynamic_light":false});
+    let start = std::time::Instant::now();
+    let game = f.change("game.scaffold", setup).await;
+    let elapsed = start.elapsed();
+    assert_eq!(game["manifest"]["world"], json!(revision));
+    eprintln!(
+        "saved arena: {chunks} chunks, {bytes} bytes, 48 prior versions, plan + apply {elapsed:?}"
+    );
+}
