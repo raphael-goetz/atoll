@@ -14,6 +14,8 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use super::invalid;
 use crate::bedrock::link::Link;
 
+mod item;
+
 const MAX_INDEX: usize = 8 << 20;
 const PIECE: usize = 128 << 10;
 
@@ -132,8 +134,7 @@ impl Registry {
             }
             let entry = index.entries.get(&id).ok_or_else(invalid)?;
             let number = i16::try_from(entry.number).map_err(|_| invalid())?;
-            let component_data =
-                nbt(&json!({"name":entry.name,"id":entry.number,"components":components}))?;
+            let component_data = item::definition(entry, &components)?;
             result.items.insert(
                 id,
                 ItemData {
