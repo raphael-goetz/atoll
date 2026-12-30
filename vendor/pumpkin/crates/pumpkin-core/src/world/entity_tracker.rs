@@ -1121,13 +1121,17 @@ impl TrackedEntity {
             }
         }
 
-        if player.client.java().is_some()
-            && let Some(subject) = self.entity.get_player()
+        if let Some(subject) = self.entity.get_player()
             && let Some(policy) = subject.world().player_policy.get()
             && policy.glowing_to(subject, player)
-            && let Some(data) = self.player_flags(true)
         {
-            enqueue(data);
+            if player.client.bedrock().is_some() {
+                self.bedrock_outline(viewer, subject, true);
+            } else if player.client.java().is_some()
+                && let Some(data) = self.player_flags(true)
+            {
+                enqueue(data);
+            }
         }
         let entity = self.entity.get_entity();
         self.send_pairing_passengers(viewer, entity);
@@ -1158,13 +1162,41 @@ impl TrackedEntity {
         JavaClient::serialize_packet_for_version(&packet, CURRENT_MC_VERSION).ok()
     }
 
-    /// Update one existing Java pairing after a host changes a private outline.
+    // Bedrock has no Java shared glowing bit. Send an independent mark to
+    // just this viewer. Ordinary flags (including invisibility) stay intact.
+    fn bedrock_outline(&self, viewer: &Arc<TrackingViewer>, subject: &Player, on: bool) {
+        use pumpkin_protocol::bedrock::client::{MetadataValue, entity_data_key};
+
+        if !viewer.bedrock_spawn_queued.load(Ordering::Acquire) {
+            return;
+        }
+        let mut actor_data = SyncedActorDataList::new();
+        actor_data.set(
+            entity_data_key::MARK_VARIANT,
+            MetadataValue::Int(if on { 2 } else { 0 }),
+        );
+        let name = &subject.gameprofile.name;
+        actor_data.set(
+            entity_data_key::NAME,
+            MetadataValue::String(if on {
+                format!("§f◆ {name} ◆")
+            } else {
+                name.clone()
+            }),
+        );
+        let packet = CSetActorData {
+            target_runtime_id: VarULong(self.entity_id as u64),
+            actor_data,
+            synced_properties: PropertySyncData::default(),
+            tick: VarULong(0),
+        };
+        self.send_bedrock_viewer(viewer, &packet, || Some(()));
+    }
+
+    /// Update one existing pairing after a host changes a private outline.
     /// As at spawn, a queued packet dies with this particular pairing.
     pub fn refresh_player_flags(&self, player: &Player) {
         let Some(subject) = self.entity.get_player() else {
-            return;
-        };
-        let Some(client) = player.client.java() else {
             return;
         };
         let seen = self.seen_by.read().unwrap_or_else(PoisonError::into_inner);
@@ -1179,7 +1211,13 @@ impl TrackedEntity {
             .player_policy
             .get()
             .is_some_and(|policy| policy.glowing_to(subject, player));
-        if let Some(data) = self.player_flags(outline) {
+        if player.client.bedrock().is_some() {
+            let viewer = Arc::clone(viewer);
+            drop(seen);
+            self.bedrock_outline(&viewer, subject, outline);
+        } else if let Some(client) = player.client.java()
+            && let Some(data) = self.player_flags(outline)
+        {
             self.enqueue_java_pairing(client, viewer, data, None);
         }
     }
