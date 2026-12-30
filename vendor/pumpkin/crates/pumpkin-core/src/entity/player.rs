@@ -2156,11 +2156,8 @@ impl Player {
 
         let attack_speed = base_attack_speed + add_speed;
 
-        let is_bedrock = matches!(self.client.as_ref(), ClientPlatform::Bedrock(_));
-        if !is_bedrock
-            && let Some(min_charge) = item_stack
-                .get_data_component::<pumpkin_data::data_component_impl::MinimumAttackChargeImpl>(
-            )
+        if let Some(min_charge) = item_stack
+            .get_data_component::<pumpkin_data::data_component_impl::MinimumAttackChargeImpl>()
             && min_charge.charge > 0.0
         {
             let charge_progress = self.get_attack_cooldown_progress(
@@ -2172,11 +2169,8 @@ impl Player {
                 return;
             }
         }
-        let attack_cooldown_progress = if is_bedrock {
-            1.0
-        } else {
-            self.get_attack_cooldown_progress(f64::from(server.basic_config.tps), 0.5, attack_speed)
-        };
+        let attack_cooldown_progress =
+            self.get_attack_cooldown_progress(f64::from(server.basic_config.tps), 0.5, attack_speed);
         self.last_attacked_ticks.store(0, Ordering::Relaxed);
 
         if self.deflect_projectile(victim.as_ref()) {

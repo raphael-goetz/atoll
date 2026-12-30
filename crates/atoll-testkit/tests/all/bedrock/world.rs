@@ -380,6 +380,36 @@ async fn bedrock_moves_and_drops_the_same_stack_as_java() -> Result<()> {
 async fn bedrock_and_java_take_the_same_damage_and_knockback() -> Result<()> {
     scenario(async |server, address| {
         let mut pair = Pair::join(server, address).await?;
+        // A teleport alone doesn't put the player on the ground. Each player
+        // looks at the other and takes one grounded step towards them.
+        pair.java.look(-90., 0.).await?;
+        pair.bed.look(90., 0.).await?;
+        let west = [-0.25, 70., 0.5];
+        let east = [1.25, 70., 0.5];
+        pair.java.step(west, -90., 0., true).await?;
+        pair.bed.step(east, 90., 0., true).await?;
+        // Fists recharge at 1.6 attacks per second on this 20 TPS server.
+        // The players signed in at different ticks. Compare two full hits.
+        let charged = server.metrics().tick_count + 13;
+        timeout(WAIT, async {
+            loop {
+                let players = server.online_players();
+                let at = |id, pos| {
+                    players
+                        .iter()
+                        .any(|p| p.uuid == id && near([p.x, p.y, p.z], pos))
+                };
+                if server.metrics().tick_count >= charged
+                    && at(pair.java.uuid(), west)
+                    && at(pair.bed.uuid(), east)
+                {
+                    return Ok::<_, anyhow::Error>(());
+                }
+                server.commands().try_enqueue(|_| ())?.wait().await?;
+            }
+        })
+        .await
+        .context("fighters did not reach their starting positions with a charged attack")??;
         // Fight in both directions. Each player takes one unarmed hit.
         pair.java.attack(pair.bed.entity_id()).await?;
         let mut bed_damage = None;
@@ -402,7 +432,7 @@ async fn bedrock_and_java_take_the_same_damage_and_knockback() -> Result<()> {
                 WAIT,
             )
             .await
-            .context("Bedrock damage and knockback")?;
+            .with_context(|| format!("Bedrock damage {bed_damage:?}, motion {bed_motion:?}"))?;
         pair.bed.attack(pair.java.entity_id()).await?;
         let mut java_damage = None;
         let mut java_motion = None;
@@ -427,7 +457,7 @@ async fn bedrock_and_java_take_the_same_damage_and_knockback() -> Result<()> {
                 WAIT,
             )
             .await
-            .context("Java damage and knockback")?;
+            .with_context(|| format!("Java damage {java_damage:?}, motion {java_motion:?}"))?;
         ensure!(
             bed_damage == java_damage,
             "damage {bed_damage:?} vs {java_damage:?}"

@@ -24,8 +24,6 @@ use crate::{
     world::World,
 };
 
-use crate::net::ClientPlatform;
-
 /// Resolve one client melee attack, including packet-only targets owned by a host.
 /// Both editions must reach the same permission, item and interaction hooks.
 pub(crate) fn attack_entity(player: &Arc<Player>, entity_id: i32, server: &Arc<Server>) {
@@ -141,7 +139,6 @@ impl AttackType {
         let held_item = player.inventory().held_item();
 
         let sword = held_item.is_sword();
-        let is_bedrock = matches!(player.client.as_ref(), ClientPlatform::Bedrock(_));
 
         let is_strong = attack_cooldown_progress > 0.9;
         if sprinting && is_strong {
@@ -152,7 +149,7 @@ impl AttackType {
             return Self::Critical;
         }
 
-        if sword && is_strong && !is_bedrock && on_ground {
+        if sword && is_strong && on_ground {
             let max_speed = player
                 .living_entity
                 .get_attribute_value(&Attributes::MOVEMENT_SPEED)
