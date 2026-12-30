@@ -16,11 +16,20 @@ mod tests;
 
 pub(crate) const SYSTEM: &str = "system:map-preview";
 const MAX_CHUNKS: usize = 1_024;
-type Target = (String, MapId, BlobId);
 // Keep the last attempt even after job history is pruned, as long as the map
 // revision has a picture. These identifiers do not pin any blobs. A deliberate
 // manual retry may replace a terminal job.
 const ATTEMPTS: Table<Target, jobs::JobId> = Table::new("ops.map_preview_attempts", 1);
+
+const ATTEMPTED_WITH: Table<Target, u64> = Table::new("ops.map_attempt_generation", 1);
+
+pub(super) fn attempted(
+    tx: &impl ReadTransaction,
+    key: &Target,
+    generation: u64,
+) -> atoll_store::Result<bool> {
+    Ok(tx.get(ATTEMPTED_WITH, key)?.map_or(0, |row| row.value) == generation)
+}
 
 struct Automatic;
 
@@ -51,6 +60,7 @@ pub(super) fn admit(
 ) -> Result<(), ApiError> {
     let key = (ctx.principal.scope.clone(), input.map, input.revision);
     let automatic = requested(ctx);
+    let generation = settings::policy(tx)?.generation;
     if jobs::has_staged_input(tx, Render::NAME, &key.0, |value| {
         serde_json::from_value::<RenderInput>(value.clone())
             .is_ok_and(|prior| prior.map == input.map && prior.revision == input.revision)
@@ -58,7 +68,7 @@ pub(super) fn admit(
         return Err(conflict());
     }
     if let Some(previous) = tx.get(ATTEMPTS, &key)?
-        && (automatic || active(tx, previous.value)?)
+        && ((automatic && attempted(tx, &key, generation)?) || active(tx, previous.value)?)
     {
         return Err(conflict());
     }
@@ -66,13 +76,14 @@ pub(super) fn admit(
         && (RenderService::from_context(ctx)
             .pressure
             .load(Ordering::Acquire)
-            || tx.get(BUILDS, &key)?.is_some()
+            || (tx.get(BUILDS, &key)?.is_some() && current(tx, &key, generation)?)
             || jobs::unfinished(tx, SYSTEM, Render::NAME, Timestamp::now())? > 0
             || busy(tx)?)
     {
         return Err(conflict());
     }
     tx.put(ATTEMPTS, &key, &id, None)?;
+    tx.put(ATTEMPTED_WITH, &key, &generation, None)?;
     Ok(())
 }
 
@@ -82,7 +93,12 @@ pub(super) fn pending(
     key: &Target,
     maps: &MapStore,
 ) -> Result<ApiError, ApiError> {
-    let state = match tx.get(ATTEMPTS, key)? {
+    let attempt = if attempted(tx, key, settings::policy(tx)?.generation)? {
+        tx.get(ATTEMPTS, key)?
+    } else {
+        None
+    };
+    let state = match attempt {
         Some(job) if !active(tx, job.value)? => "failed",
         Some(_) => "working",
         None if !small(maps, key.2)? => "large",
@@ -139,16 +155,37 @@ fn candidate(store: &Store, skipped: &mut HashSet<BlobId>) -> Result<Option<Targ
     let targets = store.read(|tx| {
         let mut targets = Vec::new();
         if jobs::unfinished(tx, SYSTEM, Render::NAME, Timestamp::now())? == 0 {
+            let generation = settings::policy(tx)?.generation;
+            let mut heads = HashMap::new();
+            let ready = |key: &Target| -> atoll_store::Result<bool> {
+                Ok(!skipped.contains(&key.2)
+                    && !(tx.get(ATTEMPTS, key)?.is_some() && attempted(tx, key, generation)?))
+            };
             MapStore::visit_main_heads(tx, |scope, map, revision| {
+                heads.insert((scope.clone(), map), revision);
                 let key = (scope, map, revision);
-                if !skipped.contains(&revision)
-                    && tx.get(BUILDS, &key)?.is_none()
-                    && tx.get(ATTEMPTS, &key)?.is_none()
+                if ready(&key)?
+                    && (tx.get(BUILDS, &key)?.is_none() || !current(tx, &key, generation)?)
                 {
                     targets.push(key);
                 }
                 Ok(())
             })?;
+            // Current cards take priority. Refresh retained comparisons only
+            // for maps which still have an active main branch.
+            if generation > 0 {
+                tx.visit(BUILDS, |key, _| {
+                    if heads
+                        .get(&(key.0.clone(), key.1))
+                        .is_some_and(|head| *head != key.2)
+                        && !current(tx, &key, generation)?
+                        && ready(&key)?
+                    {
+                        targets.push(key);
+                    }
+                    Ok(())
+                })?;
+            }
         }
         if !targets.is_empty() && busy(tx)? {
             targets.clear();
@@ -197,6 +234,8 @@ pub(super) fn maintain(store: &Store, _: Timestamp) -> Result<(), ApiError> {
                     tx.delete(BUILDS, &key, None)?;
                 }
                 tx.delete(ATTEMPTS, &key, None)?;
+                tx.delete(ATTEMPTED_WITH, &key, None)?;
+                tx.delete(BUILT_WITH, &key, None)?;
             }
             tx.visit(BUILDS, |_, row| {
                 for report in &row.value {

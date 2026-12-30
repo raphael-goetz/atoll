@@ -58,6 +58,17 @@ impl RenderService {
         static DEFAULT: LazyLock<RenderService> = LazyLock::new(RenderService::default);
         ctx.service::<Self>().unwrap_or(&DEFAULT)
     }
+
+    // Admission, restarted workers and publication all use the same durable
+    // installation setting. No network or filesystem work in this transaction.
+    fn configured(&self, tx: &impl ReadTransaction) -> Result<(u64, RenderConfig), ApiError> {
+        let policy = settings::policy(tx)?;
+        let mut config = self.config.clone();
+        if let Some(source) = policy.source {
+            config.vanilla = source;
+        }
+        Ok((policy.generation, config))
+    }
 }
 
 // One process owns the embedded store. Even if it runs multiple job loops,
@@ -68,6 +79,13 @@ static PERMIT: Mutex<()> = Mutex::new(());
 // builds associated with their exact scope, map and source revision.
 const BUILDS: Table<(String, MapId, BlobId), Vec<BlobId>> = Table::new("ops.map_builds", 1);
 const ROOTS: Table<(), Vec<BlobId>> = Table::new("ops.map_render_roots", 1);
+type Target = (String, MapId, BlobId);
+// Old installations have only generation zero, with the switch off.
+const BUILT_WITH: Table<Target, u64> = Table::new("ops.map_build_generation", 1);
+
+fn current(tx: &impl ReadTransaction, key: &Target, generation: u64) -> atoll_store::Result<bool> {
+    Ok(tx.get(BUILT_WITH, key)?.map_or(0, |row| row.value) == generation)
+}
 
 /// Include this callback among the non-world roots of [MapStore::collect].
 /// Defer collection on conflict while a render can publish staged or reused
@@ -142,7 +160,15 @@ impl JobOperation for Render {
         // Check the branch and all affected regions again at publication.
         let store = &ctx.service::<WriteServices>()?.store;
         let revision = if automatic::requested(ctx) && input.branch == "main" {
-            MapStore::main_head(tx, &ctx.principal.scope, input.map)?
+            let head = MapStore::main_head(tx, &ctx.principal.scope, input.map)?;
+            let key = (ctx.principal.scope.clone(), input.map, input.revision);
+            // A background refresh can revisit a comparison only while the
+            // same map still owns the published revision and is not archived.
+            if head != input.revision && tx.get(BUILDS, &key)?.is_some() {
+                input.revision
+            } else {
+                head
+            }
         } else {
             MapStore::new(store.clone()).authorize_branch(
                 tx,
@@ -156,7 +182,7 @@ impl JobOperation for Render {
         if revision != input.revision {
             return Err(conflict());
         }
-        let config = &RenderService::from_context(ctx).config;
+        let (generation, config) = RenderService::from_context(ctx).configured(tx)?;
         let warnings = match &config.vanilla {
             VanillaSource::Disabled => {
                 vec!["The server uses a flat-color palette for missing vanilla resources.".into()]
@@ -172,7 +198,7 @@ impl JobOperation for Render {
             _ => Vec::new(),
         };
         Ok(Preview {
-            observed: encode((input.revision, digest(config)?))?,
+            observed: encode((input.revision, digest((generation, &config))?))?,
             impact: Impact {
                 resources: vec![input.map.to_string()],
                 changes: encode(input)?,
@@ -215,19 +241,30 @@ impl JobOperation for Render {
         };
         let previous: Option<Checkpoint> =
             serde_json::from_value(value).map_err(|_| unavailable())?;
-        let config = digest(&service.config)?;
+        let key = (ctx.principal.scope.clone(), input.map, input.revision);
+        let (generation, options) = store.read(|tx| {
+            let config = service.configured(tx)?;
+            if !automatic::attempted(tx, &key, config.0)? {
+                return Err(conflict().into());
+            }
+            Ok(config)
+        })?;
+        let config = digest((generation, &options))?;
         if previous.as_ref().is_some_and(|p| p.config != config) {
             return Err(conflict());
         }
         let (state, percent) = render_step(
             store,
             input.revision,
-            &service.config,
+            &options,
             previous.as_ref().map(|p| p.state),
         )
         .map_err(|error| match error {
             atoll_mapgen::Error::Budget => {
                 ApiError::new(ErrorCode::RateLimited, "Map render budget exceeded")
+            }
+            atoll_mapgen::Error::Vanilla(reason) => {
+                ApiError::new(ErrorCode::Unavailable, reason.to_string())
             }
             _ => unavailable(),
         })?;
@@ -260,13 +297,32 @@ impl JobOperation for Render {
     ) -> Result<Option<BlobId>, ApiError> {
         let report = serde_json::from_value(ready).map_err(|_| unavailable())?;
         let key = (ctx.principal.scope.clone(), input.map, input.revision);
+        let generation = settings::policy(tx)?.generation;
         let mut builds = tx.get(BUILDS, &key)?.map(|r| r.value).unwrap_or_default();
+        let mut retired = HashSet::new();
+        if !current(tx, &key, generation)? {
+            retired.extend(builds.drain(..));
+        }
         builds.retain(|id| *id != report);
         builds.push(report);
         tx.put(BUILDS, &key, &builds, None)?;
+        tx.put(BUILT_WITH, &key, &generation, None)?;
         let mut roots = tx.get(ROOTS, &())?.map(|r| r.value).unwrap_or_default();
-        if !roots.contains(&report) {
+        if !retired.is_empty() {
+            // Two maps can share the same report. Only drop the last root.
+            tx.visit(BUILDS, |_, row| {
+                for id in row.value {
+                    retired.remove(&id);
+                }
+                Ok(())
+            })?;
+            roots.retain(|id| !retired.contains(id));
+        }
+        let new_root = !roots.contains(&report);
+        if new_root {
             roots.push(report);
+        }
+        if !retired.is_empty() || new_root {
             tx.put(ROOTS, &(), &roots, None)?;
         }
         Ok(Some(report))
@@ -348,6 +404,8 @@ async fn read<T: Send + 'static>(
     let store = ctx.service::<WriteServices>()?.store.clone();
     let scope = ctx.principal.scope.clone();
     let actor = ctx.principal.id.clone();
+    let staff =
+        ctx.principal.kind() == crate::PrincipalKind::Staff && ctx.agent_surface().is_none();
     tokio::task::spawn_blocking(move || {
         let key = (scope, selection.map, selection.revision);
         let builds = store.read(|tx| {
@@ -368,6 +426,28 @@ async fn read<T: Send + 'static>(
                 MapAction::Read,
                 selection.revision,
             )?;
+            let policy = settings::policy(tx)?;
+            if !current(tx, &key, policy.generation)? {
+                if selection.report.is_some() {
+                    return Err(missing().into());
+                }
+                return Err(automatic::pending(tx, &key, &MapStore::new(store.clone()))?.into());
+            }
+            if matches!(
+                policy.source,
+                Some(
+                    VanillaSource::Local { .. }
+                        | VanillaSource::Pinned { .. }
+                        | VanillaSource::Mojang { .. }
+                )
+            ) && !staff
+            {
+                return Err(ApiError::new(
+                    ErrorCode::Forbidden,
+                    "Sign in as staff to open real block pictures",
+                )
+                .into());
+            }
             match builds {
                 Some(builds) => Ok(builds.value),
                 None => Err(automatic::pending(tx, &key, &MapStore::new(store.clone()))?.into()),
