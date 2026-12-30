@@ -283,14 +283,10 @@ impl Proxy {
         }
         report(response);
         if matches!(session.gate(), Gate::Held { .. }) {
-            return Err(ProxyError::Refused(
-                if response == Response::Declined {
-                    "This server requires a custom resource pack"
-                } else {
-                    "Server resource pack couldn't be applied"
-                }
-                .into(),
-            ));
+            return Err(ProxyError::Refused(atoll_wire::packs::disconnect_text(
+                response == Response::Declined,
+                client.locale(),
+            )));
         }
         if !session.fully_applied() {
             client.send(&world::pack_stack()?).await?;
