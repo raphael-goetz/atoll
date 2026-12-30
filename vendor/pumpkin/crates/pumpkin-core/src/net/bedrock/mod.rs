@@ -97,6 +97,9 @@ use pumpkin_world::{CURRENT_BEDROCK_MC_PROTOCOL, level::SyncChunk};
 pub use versions::BedrockVersions;
 
 const MAX_PENDING_INPUTS: usize = 4096;
+const MAX_INPUT_BYTES: usize = 4 << 20;
+// Include room for the packet ID and the retained private frame tag.
+const INPUT_OVERHEAD: usize = 64;
 
 tokio::task_local! {
     static PACKET_WRITER: u64;
@@ -269,6 +272,7 @@ pub struct BedrockClient {
 
     /// Tracks total buffered payload bytes in the outgoing queues.
     pub pending_bytes: Arc<AtomicUsize>,
+    queued_input_bytes: AtomicUsize,
 
     /// The packet encoder for outgoing packets.
     network_writer: Arc<RwLock<BedrockBatchEncoder>>,
@@ -353,6 +357,7 @@ impl BedrockClient {
             writer_id: id,
             writer_callback: Arc::new(Mutex::new(())),
             pending_bytes: Arc::new(AtomicUsize::new(0)),
+            queued_input_bytes: AtomicUsize::new(0),
             next_form_id: AtomicU32::new(0),
             pending_forms: Default::default(),
             inventory_opened: AtomicBool::new(false),
@@ -424,6 +429,7 @@ impl BedrockClient {
             writer_id: self.writer_id,
             writer_callback: Arc::clone(&self.writer_callback),
             pending_bytes: self.pending_bytes.clone(),
+            queued_input_bytes: AtomicUsize::new(0),
             next_form_id: AtomicU32::new(0),
             pending_forms: Default::default(),
             inventory_opened: AtomicBool::new(false),
@@ -669,7 +675,7 @@ impl BedrockClient {
         if !matches!(self.session, BedrockLink::Forwarded { .. })
             || id > 0x3ff
             || !self.packet_limiter.check_packet()
-            || player.inbound_packets.len() >= MAX_PENDING_INPUTS
+            || !self.reserve_input(player.inbound_packets.len(), payload.len())
         {
             return Err(Error::other("Bedrock input refused"));
         }
@@ -679,6 +685,23 @@ impl BedrockClient {
             payload,
         });
         Ok(())
+    }
+
+    fn reserve_input(&self, count: usize, bytes: usize) -> bool {
+        count < MAX_PENDING_INPUTS
+            && self
+                .queued_input_bytes
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+                    used.checked_add(bytes)?
+                        .checked_add(INPUT_OVERHEAD)
+                        .filter(|total| *total <= MAX_INPUT_BYTES)
+                })
+                .is_ok()
+    }
+
+    pub(crate) fn release_input(&self, bytes: usize) {
+        self.queued_input_bytes
+            .fetch_sub(bytes + INPUT_OVERHEAD, Ordering::AcqRel);
     }
 
     /// The player's own runtime ID, reserved by the host for this visit.
@@ -1922,7 +1945,7 @@ impl BedrockClient {
 
     pub async fn progress_player_packets(self: &Arc<Self>, player: &Arc<Player>) {
         while let Some(packet) = self.get_packet().await {
-            if player.inbound_packets.len() >= MAX_PENDING_INPUTS {
+            if !self.reserve_input(player.inbound_packets.len(), packet.payload.len()) {
                 self.try_kick(
                     DisconnectReason::BadPacket,
                     "Too many pending packets".into(),
@@ -2190,6 +2213,31 @@ impl BedrockClient {
 mod tests {
     use super::*;
     use pumpkin_protocol::bedrock::client::biome_definition_list::CBiomeDefinitionList;
+
+    #[tokio::test]
+    async fn stalled_tick_limits_bytes_and_releases_capacity_on_dequeue() {
+        let (packets, _receiver) = tokio::sync::mpsc::channel(1);
+        let client = BedrockClient::new(
+            1,
+            BedrockLink::Forwarded {
+                packets,
+                entity_id: 1,
+            },
+            ([127, 0, 0, 1], 0).into(),
+            Arc::default(),
+            PacketRateLimiter::new(false, 0.0, 0.0),
+            std::sync::Weak::new(),
+        );
+        let size = (256 << 10) - INPUT_OVERHEAD;
+        for count in 0..16 {
+            assert!(client.reserve_input(count, size));
+        }
+        assert!(!client.reserve_input(16, 1));
+        client.release_input(size);
+        assert!(!client.reserve_input(MAX_PENDING_INPUTS, 1));
+        assert!(client.reserve_input(15, size));
+        assert!(!client.reserve_input(16, size));
+    }
 
     #[tokio::test]
     async fn forwarded_kick_survives_writer_cancellation_without_private_text() {

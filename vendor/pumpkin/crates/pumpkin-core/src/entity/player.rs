@@ -3914,6 +3914,10 @@ impl Player {
         let mut count = 0;
 
         while let Some(mut packet) = self.inbound_packets.pop() {
+            if let Some(client) = self.client.bedrock() {
+                // Release the original size before a plugin can replace the payload.
+                client.release_input(packet.payload.len());
+            }
             if self.client.closed() {
                 break;
             }
