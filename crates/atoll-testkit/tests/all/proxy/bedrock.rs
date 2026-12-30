@@ -579,19 +579,44 @@ async fn bedrock_waits_for_a_lobby_and_cancels_the_ticket() -> Result {
     );
     assert!(seats.inspect_queues()?.tickets.is_empty());
 
-    let mut phone = bedrock::Bot::connect(address, bedrock::BotOptions::named("Waiting")).await?;
+    let mut first = bedrock::Bot::connect(address, bedrock::BotOptions::named("First")).await?;
     until(|| seats.inspect_queues().is_ok_and(|q| q.queued == 1)).await?;
-    phone
+    first
         .wait_until(
-            |s| {
-                s.chat
-                    .iter()
-                    .any(|line| line.contains("Position 1.") && line.contains("/cancel"))
+            |s| s.chat.iter().any(|line| line.contains("Position 1.")),
+            WAIT,
+        )
+        .await?;
+    let mut phone = bedrock::Bot::connect(address, bedrock::BotOptions::named("Waiting")).await?;
+    until(|| seats.inspect_queues().is_ok_and(|q| q.queued == 2)).await?;
+    phone
+        .wait_for(
+            |e| {
+                matches!(e, bedrock::Event::Chat { text }
+                if text.contains("Position 2.") && text.contains("/cancel"))
             },
             WAIT,
         )
         .await
-        .context("Bedrock displays the queue position and cancel command")?;
+        .context("Bedrock displays the second place and cancel command")?;
+    first.command("/cancel").await?;
+    first
+        .wait_for(
+            |e| matches!(e, bedrock::Event::Disconnected(reason) if reason == "Cancelled"),
+            WAIT,
+        )
+        .await?;
+    phone
+        .wait_for(
+            |e| {
+                matches!(e, bedrock::Event::Chat { text }
+            if text.contains("Position 1.") && text.contains("/cancel"))
+            },
+            WAIT,
+        )
+        .await
+        .context("the same Bedrock player moves from second to first")?;
+    until(|| seats.inspect_queues().is_ok_and(|q| q.queued == 1)).await?;
     // Neither another login for the same account nor draining the proxy
     // should take the first client's place or disable its cancel command.
     let duplicate = bedrock::Bot::connect(address, bedrock::BotOptions::named("Waiting")).await;
