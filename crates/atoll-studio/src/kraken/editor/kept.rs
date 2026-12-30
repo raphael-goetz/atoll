@@ -89,7 +89,7 @@ pub(super) async fn join(cms: Cms, shelf: &Shelf, record: &mut Record) -> Result
         storage::remove(&shelf.at("changes"));
         return Ok(false);
     };
-    let open = details["environment"] == cms.env
+    let open = details["environment"] == cms.environment()
         && details["status"] == "editing"
         && details["agent"].is_null()
         && details["source_release"].is_null()

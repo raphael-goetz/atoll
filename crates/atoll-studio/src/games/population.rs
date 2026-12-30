@@ -98,16 +98,16 @@ pub(super) fn use_population(
     let session = use_context::<Session>();
     let servers_allowed = use_memo(move || allowed(session, "instance.list"));
     let queue_allowed = use_memo(move || allowed(session, "queue.inspect"));
-    let mut keep = super::refresh::use_last("the player counts");
-    use_resource(move || async move {
+    super::refresh::use_display("the player counts",
+        move || session.query("instance.list", json!({"network_id":session.network,"servers":servers_allowed(),"queue":queue_allowed()})),
+        move || async move {
         refresh();
         if !servers_allowed() {
-            return keep("none", Ok(std::rc::Rc::default()));
+            return Ok(std::rc::Rc::default());
         }
         let client = (session.client)();
         let input = json!({"network_id":session.network});
         let queue = queue_allowed();
-        let result = async {
             let servers = control::list(&client, "instance.list", input.clone()).await?;
             let line = if queue {
                 Some(read(&client, "queue.inspect", &input).await?)
@@ -115,10 +115,7 @@ pub(super) fn use_population(
                 None
             };
             Ok(std::rc::Rc::new(Population { servers, line }))
-        }
-        .await;
-        keep(if queue { "queue" } else { "servers" }, result)
-    })
+    }).0
 }
 
 #[cfg(test)]

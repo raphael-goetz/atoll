@@ -207,7 +207,7 @@ pub(super) async fn settings(
     }
     let live = if rows.len() > 1 {
         let env = cms
-            .read("environment.get", json!({"environment":cms.env}))
+            .read("environment.get", json!({"environment":cms.environment()}))
             .await?;
         match env["active"].as_str() {
             Some(release) => cms

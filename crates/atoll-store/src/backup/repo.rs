@@ -884,10 +884,11 @@ impl Repository {
         self.listed(self.candidates(policy, expiry, None, None)?)
     }
 
-    /// A quick listing for display, without hashing the entire repository.
+    /// A quick listing for display, without waiting for a writer or hashing
+    /// the entire repository.
     /// Use inventory for retention planning.
     pub fn catalogue(&self) -> Result<Inventory, BackupError> {
-        let _lease = self.read_lock()?;
+        let _lease = self.try_read_lock()?;
         self.listed(self.complete()?)
     }
 

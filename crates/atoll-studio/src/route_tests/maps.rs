@@ -11,12 +11,15 @@ async fn choosing_a_template_does_not_create_a_map_without_confirmation() {
         .with_root_context(history)
         .with_root_context(owner.clone());
     dom.rebuild_in_place();
-    settle(&mut dom, "the empty gallery", |html| {
-        html.contains("Use New map")
+    settle(&mut dom, "the New map button", |html| {
+        ready(html, "new-map")
     })
     .await;
     interact(&mut dom, "new-map", None);
-    let choices = dioxus::ssr::render(&dom);
+    let choices = settle(&mut dom, "the map sources after one press", |html| {
+        html.contains("Upload a world")
+    })
+    .await;
     assert!(choices.contains("Start from a template") && choices.contains("Upload a world"));
     assert!(!choices.contains("Copy a map"));
     interact(&mut dom, "new-map-template-start", None);

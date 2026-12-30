@@ -302,7 +302,7 @@ fn MobChoices(
     let released = released.read();
     let (mut rigs, drops) = match &*released {
         None => {
-            return rsx! { p { class: "ui-caption", role: "status", "Loading models and items" } };
+            return rsx! { p { class: "ui-caption ui-loading", role: "status", "Loading models and items" } };
         }
         Some(Err(error)) => {
             return rsx! { p { class: "ui-field-error", role: "alert", "{error.message}" } };

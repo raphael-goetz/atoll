@@ -1,7 +1,7 @@
 //! A single scoped workspace owns the refresh task and its bounded event
 //! subscriptions. Navigating inside it keeps both replay positions and the current join address.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use atoll_client::Client;
 use atoll_types::{ErrorCode, GroupId, OperationDescriptor, Timestamp};
@@ -10,9 +10,10 @@ use dioxus::prelude::*;
 use serde::Deserialize;
 
 mod kept;
+pub(crate) mod memory;
 /// Reads that a form or list keeps while a refresh fails.
 pub(crate) mod reads;
-pub(crate) use kept::{Kept, RefreshNotice, use_kept};
+pub(crate) use kept::{Kept, RefreshNotice, use_check, use_kept, use_listing};
 
 const HISTORY: usize = 50;
 const MAX_STREAMS: usize = 4;
@@ -33,11 +34,13 @@ impl Heartbeat {
 }
 
 fn publish_catalog(
+    memory: memory::Memory,
     mut catalog: Signal<Vec<OperationDescriptor>>,
     mut live: Signal<Live>,
     items: Vec<OperationDescriptor>,
 ) {
     if *catalog.peek() != items {
+        memory.clear();
         live.write().retain(&topics(&items));
         catalog.set(items);
     }
@@ -97,20 +100,30 @@ pub(super) struct Live {
     pub paused: Option<Snapshot>,
     pub join: Option<JoinAddress>,
     positions: BTreeMap<String, u64>,
-    open: BTreeSet<String>,
-    failed: BTreeSet<String>,
+    failed: BTreeMap<String, Timestamp>,
     api_ok: bool,
-    unavailable: bool,
+    unavailable: Option<Timestamp>,
     pub throttled: bool,
 }
 
 impl Live {
+    /// The workspace only mounts after authenticated discovery succeeded.
+    /// The optional join address may still be loading at this point.
+    pub(super) fn discovered() -> Self {
+        let mut live = Self::default();
+        live.refresh();
+        live
+    }
+
+    fn starting(&self) -> bool {
+        !self.api_ok && self.latest.updated.is_none() && self.unavailable.is_none()
+    }
+
     pub(super) fn visible(&self) -> &Snapshot {
         self.paused.as_ref().unwrap_or(&self.latest)
     }
 
     pub(super) fn reconnect(&mut self) {
-        self.open.clear();
         self.failed.clear();
         self.api_ok = false;
     }
@@ -132,17 +145,16 @@ impl Live {
     fn refresh(&mut self) {
         self.latest.updated = Some(Timestamp::now().to_string());
         self.api_ok = true;
-        self.unavailable = false;
+        self.unavailable = None;
         self.throttled = false;
     }
 
-    fn unavailable(&mut self, code: ErrorCode) {
+    pub(crate) fn unavailable(&mut self, code: ErrorCode, at: Timestamp) {
         self.api_ok = false;
-        self.unavailable = true;
+        self.unavailable.get_or_insert(at);
         if code == ErrorCode::RateLimited {
             // Socket permits count against the same principal's HTTP limit.
             self.throttled = true;
-            self.open.clear();
             self.failed.clear();
         }
         if code == ErrorCode::Forbidden {
@@ -151,11 +163,24 @@ impl Live {
         }
     }
 
+    /// Opening a page adds subscriptions. An unopened subscription says
+    /// nothing about connectivity. Only a failed request starts the clock.
+    pub(super) fn failure_since(&self, topics: &[String]) -> Option<Timestamp> {
+        self.unavailable
+            .into_iter()
+            .chain(
+                topics
+                    .iter()
+                    .filter_map(|name| self.failed.get(name).copied()),
+            )
+            .min()
+    }
+
     pub(super) fn connection(&self, topics: &[String]) -> Connection {
         let last_updated = self.latest.updated.clone().unwrap_or_default();
-        if self.unavailable || topics.iter().any(|name| self.failed.contains(name)) {
+        if self.failure_since(topics).is_some() {
             Connection::Offline { last_updated }
-        } else if !self.api_ok || topics.iter().any(|name| !self.open.contains(name)) {
+        } else if !self.api_ok {
             Connection::Reconnecting { last_updated }
         } else {
             Connection::Connected
@@ -165,12 +190,13 @@ impl Live {
     /// Home shows its own partial-read warning only when the frame has
     /// no connection failure to explain first.
     pub(super) fn updates_available(&self) -> bool {
-        self.api_ok && !self.unavailable && self.failed.is_empty()
+        self.api_ok && self.failed.is_empty()
     }
 
     fn disconnected(&mut self, operation: &str, code: ErrorCode) {
-        self.open.remove(operation);
-        self.failed.insert(operation.into());
+        self.failed
+            .entry(operation.into())
+            .or_insert_with(Timestamp::now);
         if matches!(code, ErrorCode::Forbidden | ErrorCode::Conflict) {
             self.positions.remove(operation);
             self.latest.events.retain(|_, name| name != operation);
@@ -181,8 +207,7 @@ impl Live {
     }
 
     fn retain(&mut self, topics: &[String]) {
-        self.open.retain(|name| topics.contains(name));
-        self.failed.retain(|name| topics.contains(name));
+        self.failed.retain(|name, _| topics.contains(name));
         self.positions.retain(|name, _| topics.contains(name));
         self.latest.events.retain(|_, name| topics.contains(name));
         self.latest
@@ -251,6 +276,32 @@ pub(super) async fn interval() {
     wait_until_visible().await;
 }
 
+/// Observe state changes, including failures, without polling or reserving
+/// another slot on the host. A caller owns the deadline and the pending UI.
+pub(super) async fn wait_for_first(live: Signal<Live>, timeout: impl Future<Output = ()>) -> bool {
+    use dioxus::dioxus_core::ReactiveContext;
+    use futures_util::{
+        StreamExt,
+        future::{Either, select},
+    };
+    if !live.peek().starting() {
+        return live.peek().api_ok;
+    }
+    let (observer, mut changes) = ReactiveContext::new();
+    let ready = async {
+        while observer.run_in(|| live.read().starting()) {
+            if changes.next().await.is_none() {
+                return false;
+            }
+        }
+        live.peek().api_ok
+    };
+    match select(std::pin::pin!(ready), std::pin::pin!(timeout)).await {
+        Either::Left((connected, _)) => connected,
+        Either::Right(_) => false,
+    }
+}
+
 pub(super) async fn wait(_millis: u32) {
     #[cfg(target_arch = "wasm32")]
     gloo_timers::future::TimeoutFuture::new(_millis).await;
@@ -279,6 +330,7 @@ impl JoinRefresh {
 /// Refresh the catalog and join address once for the entire workspace. A
 /// retry drops the old task, including its outstanding reads.
 pub(super) fn use_refresh(
+    memory: memory::Memory,
     client: Signal<Client>,
     catalog: Signal<Vec<OperationDescriptor>>,
     mut live: Signal<Live>,
@@ -286,6 +338,7 @@ pub(super) fn use_refresh(
     mut heartbeat: Signal<Heartbeat>,
 ) -> UseFuture {
     let network = use_route::<crate::Route>().network().ok().flatten();
+    let account = use_context::<Signal<crate::auth::SignedIn>>();
     let mut address = use_context::<Signal<crate::workspace::JoinAddress>>();
     use_effect(move || {
         let value = live
@@ -312,21 +365,25 @@ pub(super) fn use_refresh(
             let result = async {
                 if !std::mem::take(&mut *initial.write()) {
                     let session = client.discover_session().await?;
+                    if session.handle.is_some() && session.handle != account.peek().0 {
+                        expired.call(());
+                        return Ok(());
+                    }
                     let operations =
                         crate::auth::studio_catalog(session.operations, session.can_erase);
-                    publish_catalog(catalog, live, operations);
+                    publish_catalog(memory, catalog, live, operations);
                 }
                 let allowed =
                     network.is_some() && crate::insights::offers(&catalog.peek(), "network.join");
                 if join.due(allowed) {
-                    // This read also gates changes while the page opens. It
-                    // competes with the page's own reads for the same slots.
+                    // This competes with the page's own reads for the same slots.
                     let address = reads::patient(async || {
                         client
                             .read::<JoinAddress>("network.join", &serde_json::json!({}))
                             .await
                     })
                     .await;
+                    memory.access("network.join", &address);
                     match address {
                         Ok(response) => {
                             if live.peek().join.as_ref() != Some(&response.output) {
@@ -365,11 +422,11 @@ pub(super) fn use_refresh(
                 }
                 Err(error) => {
                     if error.code == ErrorCode::Forbidden {
-                        publish_catalog(catalog, live, Vec::new());
+                        publish_catalog(memory, catalog, live, Vec::new());
                     }
                     let mut state = live.write();
                     state.latest.updated = heartbeat.peek().at.map(|at| at.to_string());
-                    state.unavailable(error.code);
+                    state.unavailable(error.code, Timestamp::now());
                 }
             }
             interval().await;
@@ -388,7 +445,6 @@ pub(super) fn Watch(
     let name = operation.clone();
     use_drop(move || {
         if let Ok(mut state) = live.try_write() {
-            state.open.remove(&name);
             state.failed.remove(&name);
         }
     });
@@ -402,8 +458,9 @@ pub(super) fn Watch(
                 let error = match client().events(&operation, after).await {
                     Ok(mut stream) => {
                         asked_again = false;
-                        live.write().failed.remove(&operation);
-                        live.write().open.insert(operation.clone());
+                        if live.peek().failed.contains_key(&operation) {
+                            live.write().failed.remove(&operation);
+                        }
                         loop {
                             match stream.recv().await {
                                 Ok(event) => {
@@ -470,6 +527,7 @@ mod tests {
             .unwrap();
             let catalog = Signal::new(vec![item.clone()]);
             let live = Signal::new(Live::default());
+            let memory = memory::Memory::new();
             let mut clock = Signal::new(Heartbeat::default());
             let (page, mut reads) = ReactiveContext::new();
             let (badge, mut ticks) = ReactiveContext::new();
@@ -480,17 +538,17 @@ mod tests {
             badge.run_in(|| {
                 let _heartbeat = clock.read();
             });
-            publish_catalog(catalog, live, vec![item.clone()]);
+            publish_catalog(memory, catalog, live, vec![item.clone()]);
             clock.write().advance();
             assert_eq!(ticks.next().now_or_never(), Some(Some(())));
             assert_eq!(reads.next().now_or_never(), None);
             assert_eq!(clock.peek().count, 1);
             assert!(clock.peek().at.is_some());
             item.output_schema = serde_json::json!({"type":"array"});
-            publish_catalog(catalog, live, vec![item]);
+            publish_catalog(memory, catalog, live, vec![item]);
             assert_eq!(reads.next().now_or_never(), Some(Some(())));
             assert_eq!(catalog.peek()[0].output_schema["type"], "array");
-            publish_catalog(catalog, live, Vec::new());
+            publish_catalog(memory, catalog, live, Vec::new());
             assert!(catalog.peek().is_empty());
             rsx! {}
         }
@@ -542,11 +600,57 @@ mod tests {
     }
 
     #[test]
+    fn a_press_waits_for_the_first_answer_only_until_its_deadline() {
+        fn probe() -> Element {
+            use futures_util::FutureExt;
+            let mut live = Signal::new(Live::default());
+            let mut pending = std::pin::pin!(wait_for_first(live, std::future::pending()));
+            assert!(pending.as_mut().now_or_never().is_none());
+            assert_eq!(
+                wait_for_first(live, std::future::ready(())).now_or_never(),
+                Some(false)
+            );
+            live.set(Live::discovered());
+            assert_eq!(pending.now_or_never(), Some(true));
+            live.write()
+                .unavailable(ErrorCode::Unavailable, Timestamp::now());
+            assert_eq!(
+                wait_for_first(live, std::future::pending()).now_or_never(),
+                Some(false)
+            );
+            live.write().reconnect();
+            assert_eq!(
+                wait_for_first(live, std::future::pending()).now_or_never(),
+                Some(false)
+            );
+            rsx! {}
+        }
+        VirtualDom::new(probe).rebuild_in_place();
+    }
+
+    #[test]
+    fn new_topics_are_quiet_and_only_an_actual_failure_has_an_age() {
+        let mut live = Live::default();
+        live.refresh();
+        let home = ["group.scale".to_string()];
+        assert!(live.connection(&home).is_connected());
+        assert_eq!(live.failure_since(&home), None);
+        live.disconnected("group.scale", ErrorCode::Unavailable);
+        let failed = live.failure_since(&home);
+        assert!(failed.is_some());
+        live.refresh();
+        assert_eq!(live.failure_since(&home), failed);
+        assert_eq!(live.failure_since(&[]), None);
+        live.retain(&[]);
+        assert!(live.connection(&home).is_connected());
+    }
+
+    #[test]
     fn failure_after_a_sample_keeps_its_time_until_recovery() {
         let mut live = Live::default();
         live.refresh();
         let sample = live.latest.updated.clone();
-        live.unavailable(ErrorCode::RateLimited);
+        live.unavailable(ErrorCode::RateLimited, Timestamp::now());
         assert!(live.throttled);
         assert!(!live.updates_available());
         assert!(!live.connection(&[]).is_connected());

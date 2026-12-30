@@ -1,6 +1,8 @@
 r#"
 .machines { container:machines / inline-size }
 .machine-lines { display:grid; grid-template-columns:minmax(0,1fr); gap:.5rem }
+.machine-lines .machine-line { min-block-size:4.5rem }
+.machine-lines .machine-line[role=status] { border-color:transparent }
 .machine-line { display:grid; grid-template-columns:minmax(7rem,1fr) repeat(2,minmax(8rem,1fr)) minmax(12rem,1.8fr); gap:.75rem 2rem; padding:.75rem 0; align-items:center; color:var(--text); text-decoration:none; overflow-wrap:anywhere; border-bottom:1px solid var(--border) }
 .machine-line:hover,.machine-line:focus-visible { background:var(--canvas-band) }
 .machine-line:is(:hover,:focus-visible) strong,.machine-room > span { color:var(--accent); text-decoration:underline }
@@ -10,6 +12,7 @@ r#"
 .machine-room { text-align:end; grid-column:-2/-1 }
 .machine-sample { grid-column:span 2 }
 @media (max-width:62rem) {
+    .machine-lines .machine-line { min-block-size:8.5rem }
     .machine-line { grid-template-columns:repeat(2,minmax(0,1fr)); gap:.625rem 1rem }
     .machine-line > strong,.machine-room { grid-column:1/-1; text-align:start }
 }

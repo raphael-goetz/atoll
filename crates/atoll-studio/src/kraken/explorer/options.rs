@@ -55,7 +55,7 @@ pub(super) fn Install(on_done: EventHandler<String>) -> Element {
 #[component]
 pub(in crate::kraken) fn Types() -> Element {
     let cms = use_context::<Cms>();
-    let (list, retry) = use_kept(move || catalog::versions(cms));
+    let (list, retry) = crate::live::use_kept(move || catalog::versions(cms));
     let snapshot = list.read();
     let mut receipt = use_signal(|| None::<String>);
     let create = View::Designer {
@@ -75,7 +75,7 @@ pub(in crate::kraken) fn Types() -> Element {
         }
         if let Some(at)=snapshot.stale_since() { RefreshNotice {last_success:at,on_retry:retry} }
         match (&snapshot.value,&snapshot.error) {
-            (None,None) => rsx! { p { role:"status","Loading types…" } },
+            (None,None) => rsx! { p { class: "ui-loading", role:"status","Loading types…" } },
             (None,Some(e)) => rsx! {
                 EmptyState { title:"Can’t load types",kind:EmptyKind::Unavailable,guidance:e.message.clone(),
                     action:rsx! {Button {label:"Try again", on_press:retry} } }
@@ -171,9 +171,9 @@ pub(super) fn Preferences(
     ];
     rsx! {
         div {class:"k-grid",
-            if cms.envs.len() > 1 {
+            if cms.envs.read().len() > 1 {
                 Select { id:"kraken-environment",label:"View content in", value:cms.environment(),
-                    options:cms.envs.iter().map(|e|Choice::new(*e,environment_label(e))).collect(),
+                    options:cms.places(),
                     on_select:move |name| cms.go_in(name,View::Explorer) }
             }
             if !data.entries.is_empty() {

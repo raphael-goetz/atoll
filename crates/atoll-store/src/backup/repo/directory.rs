@@ -3,15 +3,48 @@
 
 use std::{
     ffi::{OsStr, OsString},
-    fs::File,
+    fs::{File, TryLockError},
     io::{self, ErrorKind, Read, Write},
     os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Component, Path},
+    time::{Duration, Instant},
 };
 
 use rustix::fs::{Access, AtFlags, Dir, Mode, OFlags, mkdirat, openat, renameat, unlinkat};
 
 use super::{BackupError, encode_hex};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Lease {
+    Shared,
+    Exclusive,
+    Probe,
+}
+
+impl Lease {
+    // A concurrent fork can keep the last copy of a locked file open until
+    // exec. Give it a moment to close, except when reporting current status.
+    pub(super) fn acquire(self, dir: &File, busy: BackupError) -> Result<(), BackupError> {
+        let deadline = Instant::now() + Duration::from_millis(500);
+        loop {
+            let result = match self {
+                Self::Shared | Self::Probe => dir.try_lock_shared(),
+                Self::Exclusive => dir.try_lock(),
+            };
+            match result {
+                Ok(()) => return Ok(()),
+                Err(TryLockError::Error(error)) => return Err(error.into()),
+                Err(TryLockError::WouldBlock) => {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if self == Self::Probe || remaining.is_zero() {
+                        return Err(busy);
+                    }
+                    std::thread::sleep(remaining.min(Duration::from_millis(10)));
+                }
+            }
+        }
+    }
+}
 
 pub(in crate::backup) fn open_dir(path: &Path, create: bool) -> io::Result<File> {
     let mut parent = File::open(if path.is_absolute() { "/" } else { "." })?;

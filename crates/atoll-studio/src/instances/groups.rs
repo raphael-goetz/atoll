@@ -1,7 +1,7 @@
 //! Server directory. Machine readings, servers and waiting places refresh
 //! independently, sharing the same scoped names and assignments.
 use atoll_client::Client;
-use atoll_types::{ApiError, ErrorCode, GroupId, NetworkId, Timestamp};
+use atoll_types::{ApiError, GroupId, NetworkId, Timestamp};
 use atoll_ui::{
     Alert, AlertTone, Button, ButtonVariant, Choice, Glyph, Modal, ModalKind, NumberField,
     ReadState, Scope, Select, ShellNavigation, format_number,
@@ -132,23 +132,11 @@ fn OnlyWaiting(network: NetworkId) -> Element {
 #[component]
 fn Directory(network: NetworkId, games: bool, #[props(default)] address: bool) -> Element {
     let session = use_context::<Session>();
-    let client = session.client;
-    let expired = session.expired;
-    let mut rows = use_signal(live::Kept::default);
-    let mut refresh = use_future(move || async move {
-        let mut titles = Titles::default();
-        loop {
-            live::wait_until_visible().await;
-            let result = load_rows(&client(), network, games, &mut titles).await;
-            let unauthorized = matches!(&result, Err(e) if e.code==ErrorCode::Unauthorized);
-            rows.write().update(result);
-            if unauthorized {
-                expired.call(());
-                return;
-            }
-            live::interval().await;
-        }
-    });
+    let (rows, mut refresh, verified) = super::polling::use_list(
+        session.query("group.list", json!({"network_id":network,"games":games})),
+        15_000,
+        async move |client, titles: &mut Titles| load_rows(&client, network, games, titles).await,
+    );
     let mut rules = use_signal(|| false);
     let mut computer = use_signal(|| address);
     let navigator = use_navigator();
@@ -176,9 +164,9 @@ fn Directory(network: NetworkId, games: bool, #[props(default)] address: bool) -
         rows.iter()
             .find(|row| Some(row.group.id) == restart() && restartable(row))
     });
-    let fresh = data.is_some() && snapshot.error.is_none();
+    let fresh = verified() && data.is_some() && snapshot.error.is_none();
     let idle = fresh && !adding() && restart().is_none();
-    use_actions(if create && idle {
+    use_actions(if create && !adding() && restart().is_none() {
         vec![Action::callback(
             "Add servers",
             "New server",
@@ -193,7 +181,7 @@ fn Directory(network: NetworkId, games: bool, #[props(default)] address: bool) -
             actions: rsx! {
                 if create {
                     Button { id: "add-servers", label: "Add servers", variant: ButtonVariant::Game,
-                        icon: Glyph::Plus, disabled: !fresh, on_press: move |_| adding.set(true) }
+                        icon: Glyph::Plus, on_press: open }
                 }
                 queues::RulesMenu { rules }
             }
@@ -228,7 +216,7 @@ fn Directory(network: NetworkId, games: bool, #[props(default)] address: bool) -
                 } }
             }
         }
-        if adding() && create && !matches!(state, ReadState::Failed { .. }) {
+        if adding() && create && verified() && !matches!(state, ReadState::Failed { .. }) {
             AddServers { network, fresh, names: data.unwrap_or_default().iter().map(|row| row.key.clone()).collect::<Vec<_>>(),
                 on_cancel: move |_| adding.set(false), on_created: move |_| { adding.set(false); refresh.restart(); } }
         }

@@ -448,8 +448,9 @@ fn rise() -> AnimationClip {
     }
 }
 
-/// Counters as of the last complete tick.
-async fn sample(server: &RunningEngine) -> Result<ActorStats> {
+/// Counters as of the last complete tick. A bot can see a packet before the tick that sent it has
+/// counted it.
+pub(super) async fn sample(server: &RunningEngine) -> Result<ActorStats> {
     let actors = server.actors();
     let receipt = server.commands().try_enqueue(move |_| actors.stats())?;
     Ok(receipt.wait().await?.1)

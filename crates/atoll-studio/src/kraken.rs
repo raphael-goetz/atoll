@@ -13,6 +13,8 @@ mod review;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
+use std::rc::Rc;
+
 use atoll_types::NetworkId;
 use atoll_ui::{
     Button, EmptyKind, EmptyState,
@@ -64,28 +66,9 @@ fn back(cms: Cms) -> BackLink {
 /// Every network starts with these. `environment.create` adds more.
 const DEFAULTS: &[&str] = &["dev", "staging", "production"];
 
-thread_local! {
-    static KNOWN: std::cell::Cell<&'static [&'static str]> = const { std::cell::Cell::new(DEFAULTS) };
-}
-
-/// Keep the names of a network for the lifetime of the page, so that a scope
-/// stays a plain copyable value. Memory grows only with new names.
-fn known(names: &[String]) -> &'static [&'static str] {
-    let current = KNOWN.get();
-    if current.iter().eq(names) {
-        return current;
-    }
-    let list: Vec<&'static str> = names
-        .iter()
-        .map(|name| match current.iter().find(|&known| known == name) {
-            Some(known) => *known,
-            None => Box::leak(name.clone().into_boxed_str()),
-        })
-        .collect();
-    let list: &'static [&'static str] = Box::leak(list.into_boxed_slice());
-    KNOWN.set(list);
-    list
-}
+// The session reading owns the names. Closing the workspace releases the
+// last list, including any network-specific environments.
+type Environments = Rc<[String]>;
 
 pub(super) fn environment_label(name: &str) -> String {
     match name {
@@ -162,7 +145,8 @@ impl View {
         }
     }
 
-    fn route(&self, network: Option<NetworkId>, env: &str) -> Route {
+    fn route(&self, network: Option<NetworkId>, env: impl ToString) -> Route {
+        let env = env.to_string();
         let (schema, version) = match self {
             Self::Designer { schema, version }
             | Self::Kind { schema, version }
@@ -174,7 +158,7 @@ impl View {
         };
         Route::Kraken {
             network: network.map(|id| id.to_string()),
-            environment: (env != "dev").then(|| env.into()),
+            environment: (env != "dev").then_some(env),
             screen: (*self != Self::Explorer).then(|| self.name().into()),
             schema,
             version,
@@ -261,14 +245,22 @@ impl Route {
 struct Cms {
     session: Session,
     network: NetworkId,
-    env: &'static str,
-    envs: &'static [&'static str],
+    env: CopyValue<String>,
+    envs: ReadSignal<Environments>,
     nav: Navigator,
 }
 
 impl Cms {
     fn environment(self) -> String {
-        self.env.into()
+        self.env.cloned()
+    }
+
+    fn places(self) -> Vec<atoll_ui::Choice> {
+        self.envs
+            .read()
+            .iter()
+            .map(|name| atoll_ui::Choice::new(name, environment_label(name)))
+            .collect()
     }
 
     fn network(self) -> String {
@@ -295,25 +287,18 @@ pub(super) fn Kraken(
     draft: Option<String>,
 ) -> Element {
     let session = use_context::<Session>();
-    let nav = use_navigator();
+    let can_read = crate::content::use_allowed(session.catalog, &["kraken.schema.list"]);
     let can_list = crate::content::use_allowed(session.catalog, &["kraken.environment.list"]);
-    let mut listing = use_resource(use_reactive(
-        (&session.network,),
-        move |(network,)| async move {
-            let Some(network) = network else {
-                return Ok(DEFAULTS);
-            };
-            let cms = Cms {
-                session,
-                network,
-                env: DEFAULTS[0],
-                envs: DEFAULTS,
-                nav,
-            };
-            if !can_list() {
-                return Ok(DEFAULTS);
+    let (mut listing, delay) = crate::live::reads::use_display(
+        move || session.query("kraken.environment.list", json!({})),
+        use_reactive((&session.network,), move |(network,)| async move {
+            if network.is_none() || !can_list() {
+                return Ok(DEFAULTS
+                    .iter()
+                    .map(|name| name.to_string())
+                    .collect::<Environments>());
             }
-            let rows = cms.pages("environment.list", json!({})).await?;
+            let rows = collect(&(session.client)(), "kraken.environment.list", json!({})).await?;
             let mut names: Vec<_> = rows
                 .iter()
                 .filter_map(|row| row["name"].as_str().map(String::from))
@@ -323,9 +308,9 @@ pub(super) fn Kraken(
                 let place = DEFAULTS.iter().position(|known| known == name);
                 (place.unwrap_or(DEFAULTS.len()), name.clone())
             });
-            Ok::<_, atoll_types::ApiError>(known(&names))
-        },
-    ));
+            Ok::<_, atoll_types::ApiError>(names.into())
+        }),
+    );
     let Some(network) = session.network else {
         return rsx! {
             EmptyState { kind: EmptyKind::FirstUse, title: "Choose a network",
@@ -344,7 +329,7 @@ pub(super) fn Kraken(
     };
     let wanted = environment.as_deref().unwrap_or("dev");
     let envs = match listing.read().as_ref() {
-        Some(Ok(names)) => *names,
+        Some(Ok(names)) => names.clone(),
         Some(Err(error)) => {
             return rsx! {
                 EmptyState { kind:EmptyKind::Unavailable, title:"Can’t load places to publish",
@@ -354,17 +339,10 @@ pub(super) fn Kraken(
         }
         None => return rsx! { PageHead { title: "Content" } Waiting { what: "content" } },
     };
-    let Some(env) = envs.iter().copied().find(|&e| e == wanted) else {
+    if !envs.iter().any(|e| e == wanted) {
         return invalid();
-    };
-    let cms = Cms {
-        session,
-        network,
-        env,
-        envs,
-        nav,
-    };
-    if !cms.can("schema.list") {
+    }
+    if !can_read() {
         return rsx! {
             EmptyState { kind: EmptyKind::MissingAccess, title: "You can’t view this network’s content",
                 guidance: "Ask an administrator for access to Content." }
@@ -403,19 +381,15 @@ pub(super) fn Kraken(
         _ => return invalid(),
     };
     rsx! {
-        for env in [env] {
-            Environment { key: "{network}:{env}", view: view.clone(), environment: env, envs, network }
+        {crate::live::reads::warning(delay, "places to publish")}
+        for env in [wanted] {
+            Environment { key: "{network}:{env}", view: view.clone(), environment: env.to_string(), envs:envs.clone(), network }
         }
     }
 }
 
 #[component]
-fn Environment(
-    view: View,
-    environment: &'static str,
-    envs: &'static [&'static str],
-    network: NetworkId,
-) -> Element {
+fn Environment(view: View, environment: String, envs: Environments, network: NetworkId) -> Element {
     let filters = use_signal(explorer::Filters::remembered);
     use_context_provider(|| filters);
     let start = use_signal(|| None::<explorer::Start>);
@@ -425,10 +399,10 @@ fn Environment(
     // once, and never crosses a workspace or environment boundary.
     let registered = use_signal(|| None::<(String, u32)>);
     use_context_provider(|| registered);
-    let key = view.route(Some(network), environment).to_string();
+    let key = view.route(Some(network), &environment).to_string();
     rsx! {
         for view in [view] {
-            Screen { key: "{key}", view, environment, envs, network }
+            Screen { key: "{key}", view, environment:environment.clone(), envs:envs.clone(), network }
         }
     }
 }
@@ -436,27 +410,27 @@ fn Environment(
 #[component]
 fn Screen(
     view: View,
-    environment: &'static str,
-    envs: &'static [&'static str],
+    environment: String,
+    envs: ReadSignal<Environments>,
     network: NetworkId,
 ) -> Element {
     let session = use_context::<Session>();
     let nav = use_navigator();
-    let env = environment;
     let cms = use_context_provider(|| Cms {
         session,
         network,
-        env,
+        env: CopyValue::new(environment),
         envs,
         nav,
     });
     let draft = view.draft();
+    let check_draft = draft.is_some();
     let mut scope = use_resource(move || {
         let draft = draft.clone();
         async move {
             if let Some(id) = draft {
                 let item = cms.read("draft.get", json!({"draft_id": id})).await?;
-                if item["environment"] != env {
+                if item["environment"] != cms.environment() {
                     return Err(atoll_types::ApiError::new(
                         atoll_types::ErrorCode::Conflict,
                         "These changes belong to a different environment. Open Content where you saved them.",
@@ -469,6 +443,7 @@ fn Screen(
     rsx! {
         section { class: "kraken", aria_label: "Content",
             match scope.read().as_ref() {
+                None if !check_draft => view.render(),
                 None => rsx! { PageHead { title: "Content" } Waiting { what: "content" } },
                 Some(Ok(())) => view.render(),
                 Some(Err(error)) => rsx! {
