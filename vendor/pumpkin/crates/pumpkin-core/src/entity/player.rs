@@ -9071,7 +9071,7 @@ impl Player {
 
     /// The client closed a window. A late close of a window the server has
     /// already replaced leaves the current one open.
-    pub fn on_window_closed(&self, window_id: i32) {
+    pub fn on_window_closed(&self, window_id: i32) -> bool {
         let current_screen_handler = self
             .current_screen_handler
             .lock()
@@ -9081,9 +9081,11 @@ impl Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .sync_id();
-        if i32::from(sync_id) == window_id {
-            self.screen_closed(current_screen_handler);
+        if i32::from(sync_id) != window_id {
+            return false;
         }
+        self.screen_closed(current_screen_handler);
+        true
     }
 
     fn screen_closed(&self, current_screen_handler: SharedScreenHandler) {

@@ -3,10 +3,16 @@ use super::*;
 
 impl BedrockClient {
     pub fn handle_container_close(&self, player: &Arc<Player>, packet: &SContainerClose) {
-        if packet.container_id == 0 || packet.container_id == 0xff {
+        // A server close can be acknowledged after another chest has opened.
+        // An acknowledgement must not close that chest or reset its cursor.
+        let inventory = matches!(packet.container_id, 0 | 0xff);
+        let id = if inventory { 0 } else { i32::from(packet.container_id) };
+        if packet.server_initiated_close || !player.on_window_closed(id) {
+            return;
+        }
+        if inventory {
             self.inventory_opened.store(false, Ordering::Relaxed);
         }
-        player.on_handled_screen_closed();
 
         self.try_enqueue_client_packet(&SContainerClose {
             container_id: packet.container_id,

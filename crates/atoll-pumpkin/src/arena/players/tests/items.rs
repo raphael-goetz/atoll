@@ -153,6 +153,22 @@ async fn the_placement_rule_covers_boats_and_decorations_but_allows_tools() -> R
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_late_close_leaves_the_replacement_chest_open() -> Result {
+    let f = Fixture::new().await?;
+    let bot = f.bot(4.)?;
+    let player = &bot.player;
+    let first = player.open_ender_chest().ok_or("no first chest")?;
+    player.close_handled_screen();
+    let second = player.open_ender_chest().ok_or("no second chest")?;
+    assert_ne!(first, second);
+    assert!(!player.on_window_closed(i32::from(first)));
+    assert!(!player.on_window_closed(0));
+    assert!(player.on_window_closed(i32::from(second)));
+    assert!(!player.on_window_closed(i32::from(second)));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn down_closes_the_container_and_revive_corrects_the_predicted_hotbar_slot() -> Result {
     let f = Fixture::new().await?;
     let mut bot = f.bot(4.)?;
