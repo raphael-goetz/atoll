@@ -6,7 +6,7 @@ use super::{
     house::{Hunter, Noise, Person},
     manor::distance2,
 };
-use atoll_game_sdk::{Ctx, DownInfo, PlayerId, Sound, Vec3};
+use atoll_game_sdk::{Ctx, PlayerId, Sound, Vec3};
 
 fn eye(at: Vec3) -> Vec3 {
     Vec3 {
@@ -124,15 +124,7 @@ fn touch(ctx: &Ctx, r: &mut Round, gear: &Gear, player: PlayerId, from: Vec3) {
     s.opening = None;
     let health = s.hp.current - r.settings.damage;
     if health <= 0. {
-        combat::catch(
-            ctx,
-            r,
-            gear,
-            DownInfo {
-                player,
-                attacker: None,
-            },
-        );
+        combat::caught(ctx, r, gear, i, Some("The house".into()));
         return;
     }
     s.hp.current = health;

@@ -760,3 +760,42 @@ fn the_first_haunted_message_explains_the_configured_turn() {
         );
     }
 }
+
+#[test]
+fn only_contact_with_the_figure_credits_the_house() {
+    for contact in [false, true] {
+        let mut g = with_options(1, &[("ghost_damage", "20")]);
+        begin_hunt(&mut g);
+        let id = state(&g).seats[0].id;
+        let now = state(&g).since;
+        if contact {
+            g.tick(now + 10 * SECOND);
+            let figure = state(&g).hunter.as_ref().unwrap().at.unwrap();
+            move_to(&mut g, 0, figure);
+            let mut tick = now + 10 * SECOND;
+            while state(&g).phase == Phase::Night {
+                tick += 1;
+                g.tick(tick);
+            }
+        } else {
+            g.on_input(InputEvent::Down(DownInfo {
+                player: id,
+                attacker: None,
+            }));
+            g.tick(now + 1);
+        }
+        let seat = &state(&g).seats[0];
+        assert_eq!(seat.life, Life::Dead);
+        assert_eq!(seat.caught_by.as_deref(), contact.then_some("The house"));
+        let name = seat.name.clone();
+        g.tick(state(&g).since + SECOND);
+        let caught = format!("The house caught {name}");
+        assert_eq!(
+            g.mock()
+                .take()
+                .iter()
+                .any(|a| matches!(a, Action::Message(_, line) if line.contains(&caught))),
+            contact
+        );
+    }
+}

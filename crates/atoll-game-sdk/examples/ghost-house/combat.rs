@@ -264,7 +264,7 @@ pub(super) fn down(ctx: &Ctx, r: &mut Round, gear: &Gear, down: DownInfo) {
     }
 }
 
-pub(super) fn catch(ctx: &Ctx, r: &mut Round, gear: &Gear, down: DownInfo) {
+fn catch(ctx: &Ctx, r: &mut Round, gear: &Gear, down: DownInfo) {
     let Some(i) = r.seat(down.player) else { return };
     if !r.seats[i].active() {
         return;
@@ -274,8 +274,12 @@ pub(super) fn catch(ctx: &Ctx, r: &mut Round, gear: &Gear, down: DownInfo) {
         stat(ctx, a.id, "kills", 1);
         Some(a.name.clone())
     } else {
-        r.hunter.as_ref().map(|_| "The house".to_owned())
+        None
     };
+    caught(ctx, r, gear, i, killer);
+}
+
+pub(super) fn caught(ctx: &Ctx, r: &mut Round, gear: &Gear, i: usize, killer: Option<String>) {
     let s = &mut r.seats[i];
     s.sample_position(ctx);
     s.caught_by = killer;
