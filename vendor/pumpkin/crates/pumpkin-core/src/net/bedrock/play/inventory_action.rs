@@ -59,7 +59,12 @@ impl BedrockClient {
                     || claimed.stack_size != actual.stack_size
                     || claimed.aux_value != actual.aux_value
                 {
-                    player.sync_inventory_to_client();
+                    let index = if hand == Hand::Right {
+                        usize::from(inv.get_selected_slot())
+                    } else {
+                        PlayerInventory::OFF_HAND_SLOT
+                    };
+                    player.sync_hand_slot(index, inv.get_stack_in_hand(hand));
                     return;
                 }
             }
