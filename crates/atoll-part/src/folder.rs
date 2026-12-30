@@ -175,14 +175,14 @@ fn inspect(
         )]);
     }
     let mut scan = Scan::default();
-    let dir = open(folder, FLAGS | OFlags::DIRECTORY, Mode::empty()).map_err(|_| {
+    let dir = open_folder(folder).map_err(|_| {
         vec![Problem::new(
             ".",
             1,
             "Open a readable part folder, without a link",
         )]
     })?;
-    let complete = scan.walk(&dir.into(), "").is_ok();
+    let complete = scan.walk(&dir, "").is_ok();
     if !complete {
         scan.errors.push(Problem::new(
             ".",
@@ -353,6 +353,29 @@ fn verify_pins(
         }
     }
     pins(part)
+}
+
+// NOFOLLOW protects only the final component of one open. Pin each directory
+// before looking up the next, including parents in the caller's input path.
+fn open_folder(folder: &Path) -> io::Result<File> {
+    use std::path::Component;
+
+    if folder.as_os_str().is_empty() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    // On Linux an ancestor only needs search permission.
+    #[cfg(target_os = "linux")]
+    let parents = OFlags::PATH | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::DIRECTORY;
+    #[cfg(not(target_os = "linux"))]
+    let parents = FLAGS | OFlags::DIRECTORY;
+    let start = if folder.is_absolute() { "/" } else { "." };
+    let mut dir = open(start, parents, Mode::empty())?;
+    for part in folder.components() {
+        if matches!(part, Component::Normal(_) | Component::ParentDir) {
+            dir = openat(&dir, part.as_os_str(), parents, Mode::empty())?;
+        }
+    }
+    Ok(openat(&dir, ".", FLAGS | OFlags::DIRECTORY, Mode::empty())?.into())
 }
 
 // Directory-relative opens also protect the read if a link replaces an entry

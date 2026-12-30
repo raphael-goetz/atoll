@@ -9,6 +9,25 @@ use atoll_part::check;
 const HEADER: &str = "format = 1\nid = 'demo.folder'\nversion = '1.0.0'\nhost = '^1'\n";
 
 #[test]
+fn every_component_of_the_supplied_root_must_be_a_real_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let root = base.join("real/part");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("part.toml"), HEADER).unwrap();
+    std::os::unix::fs::symlink("real", base.join("alias")).unwrap();
+    assert!(check(&base.join("real/../real/part")).is_ok());
+    for supplied in ["alias/part", "alias/../real/part"] {
+        let problems = check(&base.join(supplied)).unwrap_err();
+        assert!(
+            problems
+                .iter()
+                .any(|e| e.file == "." && e.message.contains("link"))
+        );
+    }
+}
+
+#[test]
 fn a_directory_cannot_stand_in_for_the_lock_or_manifest() {
     for name in ["part.lock", "part.toml"] {
         let dir = tempfile::tempdir().unwrap();
