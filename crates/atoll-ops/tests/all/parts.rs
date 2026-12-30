@@ -1676,6 +1676,25 @@ async fn beacon_quests_reaches_a_server_from_an_empty_network_and_retires_safely
     Ok(())
 }
 
+#[test]
+fn a_network_export_without_parts_retains_its_independent_types()
+-> Result<(), Box<dyn std::error::Error>> {
+    use atoll_kraken::{Kraken, Schema};
+    let n = Network::new();
+    let cms = Kraken::new(n.store.clone(), n.network);
+    cms.register_schema(Schema::new("demo.rule", 1, json!({"type":"object"})))?;
+    let rule = cms.create("hub:one".parse()?, "demo.rule", 1, json!({}))?;
+    let original = cms.export_history()?;
+    let data = serde_json::to_value(&original)?;
+    assert!(data["records"].get("parts").is_none());
+    let dir = tempfile::tempdir()?;
+    let restored = Kraken::new(Store::open(dir.path())?, n.network);
+    restored.import_history(&serde_json::from_value(data)?)?;
+    assert_eq!(restored.export_history()?.digest, original.digest);
+    restored.update(rule.id, rule.revision, 1, json!({"enabled":true}))?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn editorial_restore_keeps_absent_providers_read_only_and_named()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -1697,17 +1716,7 @@ async fn editorial_restore_keeps_absent_providers_read_only_and_named()
     let text = cms.get_by_key(&"test.first:hello".parse()?, None)?.unwrap();
     let rule = cms.create("hub:one".parse()?, "demo.rule", 1, json!({}))?;
     n.change("part.disable", json!({"id":"demo.rules"})).await?;
-    let digest = cms.export_history()?.digest;
-    // The first export from an older network only has the installer index.
-    // The disabled provider's identity must survive that path too.
-    use atoll_store::{Table, WriteTransaction};
-    const OWNERS: Table<NetworkId, Value> = Table::new("kraken.part_providers", 1);
-    n.store.write(|tx| {
-        tx.delete(OWNERS, &n.network, None)?;
-        Ok(())
-    })?;
     let original = cms.export_history()?;
-    assert_eq!(original.digest, digest);
     let bytes = serde_json::to_vec(&original)?;
     let dir = tempfile::tempdir()?;
     let store = Store::open(dir.path())?;

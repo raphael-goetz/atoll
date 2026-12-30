@@ -37,33 +37,20 @@ pub(crate) struct Providers {
 
 pub(crate) const PROVIDERS: Table<NetworkId, Providers> = Table::new("kraken.part_providers", 1);
 
-// Before ownership was exported, the installer alone kept the provider
-// name. Use only confirmed managed families, never an arbitrary catalogue
-// match. This also covers a first export while a part is switched off.
 pub(super) fn providers(
     tx: &impl ReadTransaction,
     network: NetworkId,
     managed: &Versions,
 ) -> Result<Providers> {
-    let mut providers = tx
+    let providers = tx
         .get(PROVIDERS, &network)?
         .map(|row| row.value)
         .unwrap_or_default();
-    if managed
-        .keys()
-        .any(|name| !providers.owners.contains_key(name))
-        && let Some(set) = tx.get(atoll_store::parts::SETS, &network)?
-    {
-        for (origin, part) in set.value.parts {
-            for (name, (kind, _)) in part.exports {
-                if kind == "type" && managed.contains_key(&name) {
-                    providers
-                        .owners
-                        .entry(name)
-                        .or_insert_with(|| origin.clone());
-                }
-            }
-        }
+    if !managed.keys().eq(providers.owners.keys()) {
+        return Err(ApiError::new(
+            ErrorCode::Internal,
+            "Missing content type ownership",
+        ));
     }
     Ok(providers)
 }
@@ -99,10 +86,8 @@ impl Contributions {
                 && schemas.iter().any(|schema| {
                     schema.id == *family && version.is_none_or(|v| schema.version == v)
                 })
-        }) && self
-            .owners
-            .keys()
-            .all(|family| self.versions.contains_key(family))
+        }) && self.versions.keys().eq(self.owners.keys())
+            && self.owners.values().all(|owner| !owner.is_empty())
             && self.texts.0.iter().all(|(origin, imports)| {
                 imports
                     .requested
@@ -186,6 +171,17 @@ pub(crate) fn writable(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn managed_families_require_an_owner_even_while_disabled() {
+        let schema = Schema::new("demo.rule", 1, json!({"type":"object"}));
+        let contributions = Contributions {
+            versions: BTreeMap::from([("demo.rule".into(), None)]),
+            owners: BTreeMap::new(),
+            texts: ByPart::default(),
+        };
+        assert!(!contributions.valid(&[schema]));
+    }
 
     #[test]
     fn imports_require_a_separate_origin_and_explicit_source_and_proposal_maps() {
