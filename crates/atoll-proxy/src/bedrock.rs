@@ -470,6 +470,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn occupied_bedrock_port_does_not_stop_java_and_is_retried() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        let java = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let busy = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let address = java.local_addr()?;
+        let listen = busy.local_addr()?;
+        let mut edge = proxy(false).await?;
+        edge.config.bedrock = Some(BedrockConfig {
+            listen,
+            identity_key: home.path().join("identity"),
+            ..Default::default()
+        });
+        let task = tokio::spawn(edge.serve(java));
+        tokio::time::timeout(Duration::from_secs(10), atoll_wire::ping(address)).await??;
+        drop(busy);
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while tokio::net::TcpStream::connect(listen).await.is_err() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await?;
+        tokio::time::timeout(Duration::from_secs(10), atoll_wire::ping(address)).await??;
+        task.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn listener_keeps_the_authentication_policy_of_its_owner() -> anyhow::Result<()> {
         let home = tempfile::tempdir()?;
         let offline = proxy(false).await?;

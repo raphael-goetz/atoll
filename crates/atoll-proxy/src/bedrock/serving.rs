@@ -18,6 +18,7 @@ use crate::{Proxy, ProxyError};
 type Ready = (Arc<Session>, SocketAddr, Login);
 
 pub(crate) enum Source {
+    Configured(BedrockConfig),
     Fixed(BedrockListener),
     Managed(Host, PathBuf),
 }
@@ -38,6 +39,22 @@ impl Proxy {
 impl Source {
     pub(crate) async fn serve(self, proxy: &Proxy, send: mpsc::Sender<Ready>) {
         let (host, key) = match self {
+            Self::Configured(config) => {
+                while !proxy.switches.draining() {
+                    match proxy.bind_bedrock(config.clone()).await {
+                        Ok(listener) => {
+                            admit(&listener, proxy, &send).await;
+                            listener.transport.retire().await;
+                            return;
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "Bedrock unavailable, retrying in five seconds");
+                            sleep(Duration::from_secs(5)).await;
+                        }
+                    }
+                }
+                return;
+            }
             Self::Fixed(listener) => {
                 admit(&listener, proxy, &send).await;
                 listener.transport.retire().await;

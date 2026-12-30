@@ -278,12 +278,12 @@ impl Proxy {
 
     /// Serve an already-bound TCP listener until cancelled or an accept error occurs.
     pub async fn serve(self, listener: TcpListener) -> Result<(), ProxyError> {
-        let bedrock = match &self.config.bedrock {
-            Some(config) => Some(self.bind_bedrock(config.clone()).await?),
-            None => None,
-        };
-        self.serve_listeners(listener, bedrock.map(bedrock::serving::Source::Fixed))
-            .await
+        let source = self
+            .config
+            .bedrock
+            .clone()
+            .map(bedrock::serving::Source::Configured);
+        self.serve_listeners(listener, source).await
     }
 
     /// Serve both editions with one directory, ownership registry and connection limit.
