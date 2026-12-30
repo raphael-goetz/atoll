@@ -109,7 +109,13 @@ impl Scope<'_> {
                 .recipe(&change.with)
                 .and_then(|_| self.step(&change.with));
             if original.is_none() || original != substitute {
-                errors.push(Problem::manifest(*line,format!("Match the scope, named inputs and outputs of {}.{} with an unsubscribed recipe",change.recipe,change.step)));
+                errors.push(Problem::manifest(
+                    *line,
+                    format!(
+                        "Use an unsubscribed recipe for {} that matches the scope, named inputs and outputs of {}.{}",
+                        change.with, change.recipe, change.step
+                    ),
+                ));
             }
         }
     }
@@ -272,7 +278,10 @@ pub(super) fn check(
             {
                 report(
                     &on.event,
-                    "Choose a declared network event version and request its read right",
+                    &format!(
+                        "Declare the network event {} at version {} and request its read right",
+                        on.event, on.version
+                    ),
                 );
             }
             recipe.validate(|name| ctx.step(name), &mut report);

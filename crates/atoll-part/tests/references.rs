@@ -64,6 +64,15 @@ file = "form.json"
         assert_eq!(refs.len(), 1);
         assert_eq!(refs["/ids/*"], "atoll.map");
     }
+    for name in ["atoll.missing", "kraken.entry.get", "atoll.text"] {
+        write(json!({"/ids":name}));
+        let errors = check(root).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.file == "route.json" && e.line > 1 && e.message.contains(name))
+        );
+    }
     write(json!({"/ids":"atoll.map","/ids/*":"atoll.reward"}));
     let errors = check(root).unwrap_err();
     assert!(

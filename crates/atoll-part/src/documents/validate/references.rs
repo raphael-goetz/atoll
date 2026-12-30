@@ -22,10 +22,16 @@ impl Definition {
         report: &mut impl FnMut(&str, &str),
     ) {
         for (path, target) in std::mem::take(&mut self.references) {
-            let Some(member) = self
-                .member_path(&path)
-                .filter(|_| qualified(&target) && visible(&target))
-            else {
+            if !qualified(&target) || !visible(&target) {
+                report(
+                    &path,
+                    &format!(
+                        "Declare the content type {target} here or in a direct dependency and request its read right"
+                    ),
+                );
+                continue;
+            }
+            let Some(member) = self.member_path(&path) else {
                 report(
                     &path,
                     "Point to a string ID or list of IDs. Use * for each array member and name the target type",

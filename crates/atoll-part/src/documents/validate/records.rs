@@ -241,7 +241,7 @@ impl super::Scope<'_> {
             if !name(alias) {
                 report("facts", "Give each fact a short name");
             } else if let Err(message) = self.require(usage, &function.inputs, false) {
-                report(alias, message);
+                report(alias, &format!("{message} ({})", usage.fact));
             }
         }
     }
@@ -303,7 +303,7 @@ pub(super) fn check(ctx: &super::Scope<'_>, errors: &mut Problems) {
             if let Some(required) = &operation.requires
                 && let Err(message) = ctx.require(required, &function.inputs, true)
             {
-                report(message);
+                report(&format!("{message} ({})", required.fact));
             }
         }
         if let Some(recipe) = local.recipes.get(id) {
