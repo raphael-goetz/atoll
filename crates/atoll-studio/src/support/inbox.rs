@@ -34,7 +34,7 @@ use crate::{
     instances::{Proposal, read},
     live::{
         self,
-        reads::{use_kept, use_kept_by, warning},
+        reads::{use_kept, use_read, warning},
     },
     player::PlayerName,
     staff::{Roster, Tab, offers, problem as failure},
@@ -354,20 +354,24 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
     let mut revoked = use_signal(|| false);
     let tickets_allowed = crate::staff::use_allowed(LIST);
     let cases_allowed = crate::staff::use_allowed(timeline::LIST);
-    let (mut filtered, filter_delay) = use_kept_by(
+    let (mut filtered, filter_delay) = use_read(
         move || show.cloned(),
-        move || async move {
+        |_| live::Kept::default(),
+        move |_| async move {
             changes();
             let filter = show();
             if filter == "open" || revoked() || !tickets_allowed() {
                 return Ok(vec![]);
             }
-            tickets(&client(), &filter).await
+            let answer = tickets(&client(), &filter).await;
+            session.checked("support.filter", &answer);
+            answer
         },
     );
-    let (mut reports, reports_delay) = use_kept_by(
+    let (mut reports, reports_delay) = use_read(
         move || show.cloned(),
-        move || async move {
+        |_| live::Kept::default(),
+        move |_| async move {
             let filter = show();
             // Finding the closed reports makes the server read all of them.
             if filter == "ended" {
@@ -378,7 +382,9 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
             if !cases_allowed() {
                 return Ok(vec![]);
             }
-            queue::reports(&client(), &filter).await
+            let answer = queue::reports(&client(), &filter).await;
+            session.checked("inbox.reports", &answer);
+            answer
         },
     );
     use_future(move || async move {
@@ -395,7 +401,12 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
                             after = event.cursor;
                             dirty.set(true);
                         }
+                        Err(error) if error.code == ErrorCode::Unauthorized => {
+                            session.expired.call(());
+                            return;
+                        }
                         Err(error) if error.code == ErrorCode::Forbidden => {
+                            session.memory.refused(LIST);
                             workload.tickets.cancel();
                             workload.tickets.set(Some(Ok(vec![])));
                             revoked.set(true);
@@ -408,7 +419,12 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
                         Err(_) => break,
                     }
                 },
+                Err(error) if error.code == ErrorCode::Unauthorized => {
+                    session.expired.call(());
+                    return;
+                }
                 Err(error) if error.code == ErrorCode::Forbidden => {
+                    session.memory.refused(LIST);
                     workload.tickets.cancel();
                     workload.tickets.set(Some(Ok(vec![])));
                     revoked.set(true);
@@ -565,6 +581,7 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
                 },
                 Some(Target::Report(id)) => rsx! { timeline::Report { key: "{id}", id } },
                 None if opened => rsx! { p { role: "alert", "This item is unavailable." } },
+                None if loading => rsx! {},
                 None => rsx! { super::InboxFigures {} },
                 }
             }

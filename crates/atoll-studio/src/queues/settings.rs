@@ -286,7 +286,9 @@ pub(crate) fn GameWaiting(network: NetworkId, group: GroupId, name: String, edit
     let mut review = use_signal(|| None::<Proposal>);
     let status = loaded.read();
     let settings = match &*status {
-        None => return rsx! { p { class: "games-note", role: "status", "Loading the wait" } },
+        None => {
+            return rsx! { p { class: "games-note ui-loading", role: "status", "Loading the wait" } };
+        }
         Some(Err(error)) => {
             return rsx! {
                 p { role: "alert", "Couldn’t load how long players wait. {crate::instances::failure(error)}" }
@@ -398,7 +400,7 @@ pub(super) fn Panel(
     let Some(games) = &*known else {
         return rsx! {
             SidePanel { title: "Rules for waiting", on_close,
-                p { role: "status", "Loading the games" }
+                p { class: "ui-loading", role: "status", "Loading the games" }
             }
         };
     };

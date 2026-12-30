@@ -178,10 +178,11 @@ async fn servers(cms: Cms) -> Result<Vec<Server>, ApiError> {
     let groups =
         crate::control::list::<Value>(&client, "group.list", json!({"network_id":cms.network}))
             .await?;
+    let environment = cms.environment();
     let groups = groups
         .iter()
         .filter(|group| {
-            group["environment"] == cms.env
+            group["environment"] == environment
                 && !matches!(
                     group["kind"].as_str(),
                     Some("proxy" | "limbo" | "build" | "development" | "dev")

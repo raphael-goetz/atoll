@@ -131,7 +131,7 @@ fn Report(from: String, to: Value, #[props(default)] check_only: bool) -> Elemen
             p { class: "ui-field-error", role: "alert", "{diagnostic(error)}" }
             Button { label: "Retry comparison", on_press: move |_| report.restart() }
         },
-        None => rsx! { p { role: "status", "Comparing snapshots…" } },
+        None => rsx! { p { class: "ui-loading", role: "status", "Comparing snapshots…" } },
     }
 }
 
@@ -166,9 +166,12 @@ fn Initial(changes: Vec<Value>, #[props(default)] check_only: bool) -> Element {
 async fn histories(cms: Cms) -> Result<Vec<Choice>, atoll_types::ApiError> {
     let current = cms.environment();
     let mut choices = Vec::new();
-    for environment in std::iter::once(current.as_str())
-        .chain(cms.envs.iter().copied().filter(|name| *name != current))
-    {
+    for environment in std::iter::once(current.as_str()).chain(
+        (cms.envs)()
+            .iter()
+            .map(String::as_str)
+            .filter(|name| *name != current),
+    ) {
         let rows = cms
             .pages("release.history", json!({"environment":environment}))
             .await?;
@@ -318,7 +321,7 @@ fn Choices(draft: String, baseline: String, changes: Vec<Value>) -> Element {
                     p { class: "ui-field-error", role: "alert", "{diagnostic(error)}" }
                     Button { label: "Retry history", on_press: move |_| history.restart() }
                 },
-                None => rsx! { p { role: "status", "Loading versions…" } },
+                None => rsx! { p { class: "ui-loading", role: "status", "Loading versions…" } },
             }
         }
     }

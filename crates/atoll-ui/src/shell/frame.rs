@@ -236,7 +236,10 @@ pub(crate) const CSS: &str = r#"
 .ui-places .ui-nav-scroll { gap:2px }
 .ui-places .ui-nav-link { padding-inline:.5rem .75rem; border-inline-start-width:3px; color:var(--edge-strong);
   font:400 .9375rem/1.4667 var(--font-body) }
-.ui-places .ui-nav-link[aria-current] { border-inline-start-color:var(--series-1); color:var(--text); background:var(--raised); font-weight:600 }
+.ui-places .ui-nav-link { transition:none }
+.ui-places .ui-nav-link:is([aria-current],:active) { border-inline-start-color:var(--series-1); color:var(--text); background:var(--raised); font-weight:600 }
+.ui-places:has(.ui-nav-link:active) .ui-nav-link[aria-current]:not(:active) {
+  border-inline-start-color:transparent; color:var(--edge-strong); background:transparent; font-weight:400 }
 :is(.ui-places .ui-nav-count,.ui-studio-brand .ui-mobile-toggle) .ui-badge { background:var(--tag-yellow); color:var(--on-tag-yellow); border:0 }
 .ui-places .ui-settings { border:0; display:grid; gap:var(--space-3); grid-template-columns:minmax(0,1fr) }
 .ui-places .ui-share { padding-inline-start:.75rem; font:400 .8125rem/1.46 var(--font-body) }

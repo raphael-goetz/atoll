@@ -101,7 +101,7 @@ pub fn NotificationCenter(
                 if let Some(error) = error {
                     Alert { tone: AlertTone::Danger, title: "Notifications unavailable", body: error }
                 } else if loading {
-                    p { role: "status", "Loading notifications…" }
+                    p { class: "ui-loading", role: "status", "Loading notifications…" }
                 } else if items.is_empty() {
                     EmptyState { kind: EmptyKind::FirstUse, title: "No notifications",
                         guidance: empty_guidance, compact: true, illustration: true }

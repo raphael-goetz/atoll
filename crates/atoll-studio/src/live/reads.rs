@@ -54,10 +54,7 @@ impl<K: PartialEq, T: Clone> Last<K, T> {
         result: Result<T, ApiError>,
         now: Timestamp,
     ) -> Result<T, ApiError> {
-        // A missing individual record can mean it has been erased.
-        if self.key.as_ref() != Some(&key)
-            || matches!(&result, Err(error) if error.code == ErrorCode::NotFound)
-        {
+        if self.key.as_ref() != Some(&key) {
             self.snapshot = Kept::default();
             self.since = None;
         }
@@ -73,28 +70,71 @@ impl<K: PartialEq, T: Clone> Last<K, T> {
 }
 
 pub(crate) fn use_kept<T: Clone + 'static, F: Future<Output = Result<T, ApiError>> + 'static>(
-    load: impl FnMut() -> F + 'static,
+    mut load: impl FnMut() -> F + 'static,
 ) -> Read<T> {
-    use_kept_by(|| (), load)
+    let session = try_consume_context::<crate::workspace::Session>();
+    use_read(
+        || (),
+        |_| Kept::default(),
+        move |_| {
+            let request = Box::pin(load());
+            async move {
+                let result = request.await;
+                if let Some(session) = session {
+                    session.checked_hook::<F, _>(&result);
+                }
+                result
+            }
+        },
+    )
 }
 
-pub(crate) fn use_kept_by<
-    K: PartialEq + 'static,
+/// Reuse a list on mount, including its age if the first refresh fails.
+pub(crate) fn use_display<T: Clone + 'static, F: Future<Output = Result<T, ApiError>> + 'static>(
+    query: impl Fn() -> super::memory::Query + 'static,
+    mut load: impl FnMut() -> F + 'static,
+) -> Read<T> {
+    use_read(query, super::memory::Query::last, move |query| {
+        let query = query.clone();
+        let pending = Box::pin(load());
+        async move { query.run(pending).await }
+    })
+}
+
+pub(crate) fn use_read<
+    K: Clone + PartialEq + 'static,
     T: Clone + 'static,
     F: Future<Output = Result<T, ApiError>> + 'static,
 >(
     key: impl Fn() -> K + 'static,
-    mut load: impl FnMut() -> F + 'static,
+    initial: impl FnOnce(&K) -> Kept<T>,
+    load: impl FnMut(&K) -> F + 'static,
 ) -> Read<T> {
+    use_revocable(key, initial, load).0
+}
+
+/// A subscription can deny access between HTTP reads. Cancel the request
+/// and erase the private snapshot before exposing the failure or retry.
+pub(crate) fn use_revocable<
+    K: Clone + PartialEq + 'static,
+    T: Clone + 'static,
+    F: Future<Output = Result<T, ApiError>> + 'static,
+>(
+    key: impl Fn() -> K + 'static,
+    initial: impl FnOnce(&K) -> Kept<T>,
+    mut load: impl FnMut(&K) -> F + 'static,
+) -> (Read<T>, Callback<ApiError>) {
+    let selected = key();
+    let mut active = use_hook(|| CopyValue::new(selected.clone()));
     let mut last = use_signal(|| Last {
-        key: None,
         snapshot: Kept::default(),
+        key: None,
         since: None,
     });
     let mut delay = use_signal(|| None);
-    let read = use_resource(move || {
-        let key = key();
-        let request = load();
+    let mut read = use_resource(move || {
+        let key = active.read().clone();
+        let request = load(&key);
         async move {
             let result = request.await;
             let mut last = last.write();
@@ -105,12 +145,68 @@ pub(crate) fn use_kept_by<
             visible
         }
     });
-    (read, delay)
+    // A changed filter must not relabel the old rows, even for one frame.
+    // Seeding the value leaves the resource pending for fresh-only callers.
+    if last.peek().key.as_ref() != Some(&selected) {
+        // A prop change need not fire a signal read inside the resource.
+        // Cancel its task synchronously before accepting the next filter.
+        if *active.read() != selected {
+            active.set(selected.clone());
+            read.restart();
+        }
+        let snapshot = initial(&selected);
+        if snapshot.value.is_some() || read.peek().is_some() {
+            read.set(snapshot.value.clone().map(Ok));
+        }
+        if delay.peek().is_some() {
+            delay.set(None);
+        }
+        last.set(Last {
+            key: Some(selected),
+            snapshot,
+            since: None,
+        });
+    }
+    let revoke = use_callback(move |error| {
+        read.cancel();
+        let mut last = last.write();
+        last.snapshot = Kept::default();
+        last.since = None;
+        delay.set(None);
+        read.set(Some(Err(error)));
+    });
+    ((read, delay), revoke)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_new_filter_never_shows_the_last_filters_rows() {
+        fn probe() -> Element {
+            let mut selected = use_signal(|| 0u8);
+            let (read, _) = use_read(
+                move || *selected.read(),
+                |key| Kept {
+                    value: ["first", "second"].get(usize::from(*key)).copied(),
+                    ..Kept::default()
+                },
+                |_| std::future::pending::<Result<&'static str, ApiError>>(),
+            );
+            let label = read().and_then(Result::ok).unwrap_or("empty");
+            rsx! { button { id:"choose",onclick:move |_| selected += 1,"{label}" } }
+        }
+        let mut dom = VirtualDom::new(probe);
+        dom.rebuild_in_place();
+        for expected in ["first", "second", "empty"] {
+            assert!(dioxus::ssr::render(&dom).contains(expected));
+            if expected != "empty" {
+                crate::route_tests::interact(&mut dom, "choose", None);
+            }
+        }
+    }
+
     #[tokio::test]
     async fn a_read_waits_for_a_busy_host_and_for_nothing_else() {
         let answer = |code, retryable| {

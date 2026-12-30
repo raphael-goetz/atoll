@@ -123,9 +123,9 @@ pub(super) fn Transfer(
         } else {
             "production"
         };
-        cms.envs
+        (cms.envs)()
             .iter()
-            .copied()
+            .map(String::as_str)
             .filter(|name| *name != env.name)
             .min_by_key(|name| *name != suggested)
             .unwrap_or_default()
@@ -203,7 +203,7 @@ pub(super) fn Transfer(
                 }
             } else if other {
                 Select { id: "kraken-target", label: "Where should this version go?", value: destination(),
-                    options: cms.envs.iter().copied().filter(|&name| name != env.name)
+                    options: (cms.envs)().iter().map(String::as_str).filter(|&name| name != env.name)
                         .map(|name| Choice::new(name, environment_label(name))).collect(),
                     on_select: move |value| destination.set(value) }
                 for name in [destination()] {

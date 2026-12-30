@@ -277,7 +277,7 @@ pub(super) fn BeforeAfter(draft: String, row: Value) -> Element {
             p { role: "alert", class: "ui-field-error", "{error.message}" }
             Button { label: "Try comparison again", on_press: move |_| pair.restart() }
         },
-        None => rsx! { p { role: "status", "Comparing changes…" } },
+        None => rsx! { p { class: "ui-loading", role: "status", "Comparing changes…" } },
     }
 }
 

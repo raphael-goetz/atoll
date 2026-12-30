@@ -680,6 +680,19 @@ async fn render(client: &Client, path: &str, wait_for: &str) -> String {
     dioxus::ssr::render(&dom)
 }
 
+#[test]
+fn revisiting_the_directory_restores_names_but_no_session_actions() {
+    let active = entry(true, &["kick"]);
+    let display = desk::display_only(Listing {
+        players: vec![active.clone()],
+        total: 1,
+    });
+    assert_eq!(display.players[0].name, active.name);
+    assert!(display.players[0].actions.is_empty());
+    assert!(display.players[0].session.is_none());
+    assert!(active.session.is_some());
+}
+
 fn entry(session: bool, actions: &[&str]) -> Entry {
     let destination = Destination {
         proxy: InstanceId::generate(),
