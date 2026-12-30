@@ -112,10 +112,7 @@ pub(super) async fn ingest(store: &Store) -> Result<bool, ApiError> {
                         for (seq, source) in &projected {
                             if source.scope != dest.scope
                                 || source.target.is_some_and(|target| target != id)
-                                || !dest.accepts(*seq, &source.envelope)
-                                || !dest
-                                    .subscriptions
-                                    .accepts(&source.envelope.kind, source.pin.as_ref())
+                                || !dest.accepts(*seq, source)
                             {
                                 continue;
                             }

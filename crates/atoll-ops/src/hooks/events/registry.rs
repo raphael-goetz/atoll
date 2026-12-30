@@ -333,7 +333,7 @@ pub fn publish_event(
 #[derive(Default, Serialize, Deserialize)]
 pub(crate) struct Subscriptions {
     pub(crate) listener: Option<JobOwner>,
-    pins: BTreeMap<String, EventPin>,
+    pub(crate) pins: BTreeMap<String, EventPin>,
 }
 
 impl Subscriptions {
@@ -388,5 +388,47 @@ impl Subscriptions {
             pin.check(ctx, tx, name)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hooks::PreviousFilter;
+
+    #[test]
+    fn reusing_a_name_cannot_widen_a_saved_webhook_filter() {
+        let name = "trail.completed".to_owned();
+        let pin = EventPin {
+            network: NetworkId::generate(),
+            owner: "trail.beacon_quests".into(),
+            right: "trail.completed.read".into(),
+            export: BlobId::digest(b"original"),
+        };
+        let filter = PreviousFilter {
+            through: 18,
+            pins: BTreeMap::from([(name.clone(), pin.clone())]),
+            events: BTreeSet::from([name.clone()]),
+            environments: BTreeSet::new(),
+        };
+        let mut source = Source {
+            scope: format!("network:{}", pin.network),
+            target: None,
+            pin: Some(pin.clone()),
+            envelope: Envelope {
+                id: OperationId::generate().to_string(),
+                kind: name,
+                version: 1,
+                occurred_at: Timestamp::now(),
+                environment: "network".into(),
+                payload: serde_json::json!({"outcome":"completed"}),
+            },
+        };
+        assert!(filter.accepts(&source));
+        source.pin = Some(EventPin {
+            export: BlobId::digest(b"replacement"),
+            ..pin
+        });
+        assert!(!filter.accepts(&source));
     }
 }

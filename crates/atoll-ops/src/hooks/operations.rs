@@ -625,25 +625,30 @@ impl Mutation for Update {
         let mut dest = destination(tx, &ctx.principal.scope, input.id)?.value;
         let data_dir = ctx.service::<WriteServices>()?.store.data_dir().to_owned();
         let (config, moved) = input.merge(ctx, &dest)?;
-        dest.subscriptions = events::Subscriptions::select(ctx, &config.events)?;
-        dest.subscriptions.check(ctx, tx)?;
+        let subscriptions = events::Subscriptions::select(ctx, &config.events)?;
+        subscriptions.check(ctx, tx)?;
         let view = &mut dest.view;
         super::worker::require_idle(input.id)?;
         if moved {
             dest.after = tx.outbox_tail()?;
             dest.previous.clear();
-        } else if view.events != config.events || view.environments != config.environments {
+        } else if view.events != config.events
+            || view.environments != config.environments
+            || dest.subscriptions.pins != subscriptions.pins
+        {
             let cursor = tx.get(CURSOR, &())?.ok_or_else(internal)?.value;
             dest.previous.retain(|f| f.through > cursor);
             let through = tx.outbox_tail()?;
             if through > cursor {
                 dest.previous.push(super::PreviousFilter {
                     through,
+                    pins: dest.subscriptions.pins,
                     events: view.events.clone(),
                     environments: view.environments.clone(),
                 });
             }
         }
+        dest.subscriptions = subscriptions;
         view.description = config.description;
         view.events = config.events;
         view.environments = config.environments;

@@ -25,7 +25,7 @@ pub(crate) fn claim_for_test(
     Ok(worker::claim_as(store, restore, audit, Timestamp::now())?.is_some())
 }
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use atoll_store::{ReadTransaction, Record, Table};
 use atoll_types::{ApiError, ErrorCode, OperationId, Timestamp};
@@ -76,20 +76,32 @@ struct Destination {
 #[derive(Serialize, Deserialize)]
 struct PreviousFilter {
     through: u64,
+    #[serde(default)]
+    pins: BTreeMap<String, events::EventPin>,
     events: BTreeSet<String>,
     environments: BTreeSet<String>,
 }
 
+impl PreviousFilter {
+    fn accepts(&self, source: &events::Source) -> bool {
+        let event = &source.envelope;
+        self.pins.get(&event.kind) == source.pin.as_ref()
+            && matches_filter(event, &self.events, &self.environments)
+    }
+}
+
 impl Destination {
-    fn accepts(&self, sequence: u64, event: &Envelope) -> bool {
+    fn accepts(&self, sequence: u64, source: &events::Source) -> bool {
+        let event = &source.envelope;
         sequence > self.after
+            && self.subscriptions.accepts(&event.kind, source.pin.as_ref())
             && self.view.state != State::Disabled
             && self.view.accepts(event)
             && self
                 .previous
                 .iter()
                 .find(|f| f.through >= sequence)
-                .is_none_or(|f| matches_filter(event, &f.events, &f.environments))
+                .is_none_or(|f| f.accepts(source))
     }
 }
 
