@@ -15,6 +15,7 @@ use atoll_world::{GameField, MapMetadata, Position};
 
 use super::{Issue, KitItem, Number, NumberGroup, Values, number, stack};
 
+pub(in crate::games) use bots::pinned;
 pub(super) use bots::scenario;
 
 pub(super) const EARLIER: &str =

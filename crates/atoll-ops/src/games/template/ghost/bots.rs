@@ -9,7 +9,13 @@ mod terrain;
 use std::collections::{BTreeSet, HashMap};
 use terrain::{Grid, Move};
 
-use atoll_world::{MapMetadata, Platform, manor};
+use atoll_store::{BlobId, Store};
+use atoll_types::{ApiError, ErrorCode};
+use atoll_world::{
+    MapMetadata, MapStore, Platform,
+    chunk::{Chunk, ChunkKind},
+    manor,
+};
 
 use super::{Issue, Settings, sites};
 use crate::games::{Act, Expect, Place, Scenario, Step};
@@ -133,6 +139,76 @@ fn fight(steps: &mut Vec<Step>, who: &str, hits: usize) {
             });
         }
     }
+}
+
+/// Load only the chunks visited by this walk. Keep the compact block
+/// palettes, dropping raw chunk bytes and any unrelated data as we go.
+fn pinned_blocks<'a>(
+    maps: &'a MapStore,
+    revision: BlobId,
+    failure: &'a mut Option<ApiError>,
+) -> impl FnMut(Tile) -> Option<String> + 'a {
+    let mut chunks = HashMap::new();
+    move |[x, y, z]| {
+        let key = [x.div_euclid(16), z.div_euclid(16)];
+        // Bound memory independently of the size of the saved map.
+        if failure.is_some() || (chunks.len() >= 256 && !chunks.contains_key(&key)) {
+            return None;
+        }
+        let sections = chunks.entry(key).or_insert_with(|| {
+            match maps.chunk(
+                revision,
+                "minecraft:overworld",
+                ChunkKind::Terrain,
+                key[0],
+                key[1],
+            ) {
+                Ok(Chunk::Present(data)) => data.sections,
+                Ok(Chunk::Empty(_) | Chunk::Absent) => Default::default(),
+                Ok(Chunk::Corrupt(_) | Chunk::Unsupported(_)) => {
+                    *failure = Some(ApiError::new(
+                        ErrorCode::InvalidInput,
+                        format!("Cannot read the terrain at {x}, {z}."),
+                    ));
+                    Default::default()
+                }
+                Err(error) => {
+                    *failure = Some(error.into());
+                    Default::default()
+                }
+            }
+        });
+        let palette = sections.get(&y.div_euclid(16))?.blocks.as_ref()?;
+        let [u, v, w] = [x, y, z].map(|n| n.rem_euclid(16) as u8);
+        let state = palette.get(u, v, w)?;
+        if state.properties.is_empty() {
+            return Some(state.name.clone());
+        }
+        let props = state
+            .properties
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>();
+        Some(format!("{}[{}]", state.name, props.join(",")))
+    }
+}
+
+pub(in crate::games) fn pinned(
+    store: &Store,
+    revision: BlobId,
+    settings: &Settings,
+    seed: u64,
+) -> Result<Result<Scenario, Issue>, ApiError> {
+    let maps = MapStore::new(store.clone());
+    let map = maps.metadata(revision)?;
+    let mut failure = None;
+    let result = on_map(
+        settings,
+        seed,
+        &map,
+        pinned_blocks(&maps, revision, &mut failure),
+    );
+    failure.map_or(Ok(result), Err)
 }
 
 fn unreachable(ids: &[&str]) -> Issue {

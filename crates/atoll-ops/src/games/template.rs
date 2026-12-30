@@ -3,6 +3,7 @@
 //! Everything here is pure, so equal input gives equal output on every surface.
 
 mod ghost;
+pub(super) use ghost::pinned as pinned_house;
 
 use std::{
     borrow::Cow,

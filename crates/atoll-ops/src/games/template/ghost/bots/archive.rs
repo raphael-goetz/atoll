@@ -2,69 +2,28 @@
 //! Keep map archives outside the checkout.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet},
     fs::File,
     path::PathBuf,
 };
 
-use atoll_store::{BlobId, Store};
-use atoll_world::{MapMetadata, MapStore, chunk::ChunkKind};
+use atoll_store::Store;
+use atoll_world::{MapMetadata, MapStore};
 
 use super::{
     super::{Settings, numbers, places, sites},
-    on_map,
+    pinned, pinned_blocks,
     terrain::Grid,
 };
 use crate::games::Act;
-
-fn blocks(maps: &MapStore, revision: BlobId) -> HashMap<[i32; 3], String> {
-    let mut terrain = HashMap::new();
-    for &id in maps.manifest(revision).unwrap().regions.values() {
-        let region = maps.index(id).unwrap();
-        if region.dimension != "minecraft:overworld" || region.kind != ChunkKind::Terrain {
-            continue;
-        }
-        for &slot in region.slots.keys() {
-            let x = region.region[0] * 32 + i32::from(slot % 32);
-            let z = region.region[1] * 32 + i32::from(slot / 32);
-            let chunk = maps
-                .chunk(revision, &region.dimension, region.kind, x, z)
-                .unwrap()
-                .into_data()
-                .unwrap();
-            for (y, section) in chunk.sections {
-                let Some(palette) = section.blocks else {
-                    continue;
-                };
-                for i in 0..4096 {
-                    let [u, v, w] = [i % 16, i / 256, (i / 16) % 16];
-                    let state = palette.get(u as u8, v as u8, w as u8).unwrap();
-                    if state.name == "minecraft:air" {
-                        continue;
-                    }
-                    let mut text = state.name.clone();
-                    if !state.properties.is_empty() {
-                        let props = state
-                            .properties
-                            .iter()
-                            .map(|(key, value)| format!("{key}={value}"))
-                            .collect::<Vec<_>>();
-                        text.push_str(&format!("[{}]", props.join(",")));
-                    }
-                    terrain.insert([16 * x + u, 16 * y + v, 16 * z + w], text);
-                }
-            }
-        }
-    }
-    terrain
-}
 
 #[test]
 #[ignore = "Set ATOLL_TEST_MAP_DIR to a directory with world.zip and places.json"]
 fn imported_house_walks() {
     let input = PathBuf::from(std::env::var_os("ATOLL_TEST_MAP_DIR").unwrap());
     let dir = tempfile::tempdir().unwrap();
-    let maps = MapStore::new(Store::open(dir.path()).unwrap());
+    let store = Store::open(dir.path()).unwrap();
+    let maps = MapStore::new(store.clone());
     let world = maps
         .stage_zip(File::open(input.join("world.zip")).unwrap())
         .unwrap();
@@ -92,9 +51,8 @@ fn imported_house_walks() {
             )
         })
         .collect();
-    let terrain = blocks(&maps, revision);
-    let read = |at| terrain.get(&at).map(String::as_str);
-    let mut grid = Grid::new(read);
+    let mut failure = None;
+    let mut grid = Grid::new(pinned_blocks(&maps, revision, &mut failure));
     let start = tile(map.spawns["haunted_1"].position.xyz);
     let reachable = locks
         .values()
@@ -108,10 +66,12 @@ fn imported_house_walks() {
         sites(&map, "lamp").len(),
         settings.len()
     );
+    drop(grid);
+    assert!(failure.is_none());
     assert!(reachable >= 3);
     for house in ["1", "0"] {
         settings.insert("house".into(), house.into());
-        let suite = on_map(&settings, 1, &map, read).unwrap();
+        let suite = pinned(&store, revision, &settings, 1).unwrap().unwrap();
         suite.check(&settings).unwrap();
         let mut stood = start;
         let mut clicked = BTreeSet::new();
@@ -139,4 +99,53 @@ fn imported_house_walks() {
             suite.failure.len()
         );
     }
+}
+
+#[test]
+fn the_walk_uses_the_saved_floor_and_the_saved_lock_positions() {
+    use atoll_world::{Cuboid, Platform, manor};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let maps = MapStore::new(store.clone());
+    let mut map = manor::generate(1).metadata;
+    map.spawns.get_mut("haunted_1").unwrap().position.xyz = [-7.5, 64., 0.5];
+    map.objectives
+        .retain(|id, _| matches!(id.as_str(), "lock_1" | "lock_2" | "lock_3" | "lock_4"));
+    for i in 1..=4 {
+        let id = format!("lock_{i}");
+        let x = -7.5 + f64::from(i);
+        map.markers.get_mut(&id).unwrap().position.xyz = [x, 64., 0.5];
+        map.objectives.get_mut(&id).unwrap().position.xyz = [x, 65., 1.5];
+    }
+    let mut house = Platform {
+        spawn: [-8, 64, 0],
+        metadata: map,
+        blocks: vec![Cuboid {
+            min: [-8, 63, 0],
+            max: [-5, 63, 1],
+            block: "minecraft:stone",
+        }],
+    };
+    let saved = maps.stage_platform(&house).unwrap();
+    house.blocks[0].max[0] = -6;
+    let broken = maps.stage_platform(&house).unwrap();
+    let settings = Settings::from([("origin".into(), "0 0 0".into())]);
+    let problem = pinned(&store, broken.id(), &settings, 1)
+        .unwrap()
+        .unwrap_err();
+    assert!(problem.message.contains("lock_3") && problem.message.contains("lock_4"));
+    let walk = pinned(&store, saved.id(), &settings, 1).unwrap().unwrap();
+    let clicked = walk
+        .steps
+        .iter()
+        .filter_map(|s| match &s.act {
+            Act::UseBlock { at } => at.block(&settings),
+            _ => None,
+        })
+        .collect::<BTreeSet<_>>();
+    assert_eq!(
+        clicked,
+        BTreeSet::from([[-7, 65, 1], [-6, 65, 1], [-5, 65, 1]])
+    );
 }
