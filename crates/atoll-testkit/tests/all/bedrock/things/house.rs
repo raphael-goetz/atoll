@@ -333,6 +333,7 @@ async fn house(server: &RunningEngine, address: SocketAddr) -> Result<()> {
     )
     .await
     .context("shroud and eyes glide together")?;
+    pulse(server, id, &mut java, &bed, body, eyes).await?;
     states(server, id, &mut java, &bed).await?;
     let (_, gone) = server
         .commands()
@@ -366,6 +367,70 @@ async fn house(server: &RunningEngine, address: SocketAddr) -> Result<()> {
     use_and_return_kit(server, id, &bed).await?;
     bed.disconnect().await?;
     java.disconnect().await?;
+    Ok(())
+}
+
+// The house replaces only the shroud when a reveal begins or ends. Its
+// eyes remain a separate bright prop through both changes.
+async fn pulse(
+    server: &RunningEngine,
+    id: MatchId,
+    java: &mut Bot,
+    bed: &bedrock::Bot,
+    mut old: i32,
+    eyes: i32,
+) -> Result<()> {
+    let at = [2.5, 66.62, 2.5];
+    for full_bright in [true, false] {
+        let item = items::id(4)?.to_string();
+        let (_, accepted) = server
+            .commands()
+            .try_enqueue(move |ctx| {
+                let game = ctx.game_actions(id)?;
+                game.tick(Some((1, 1)));
+                Some(game.present(Presentation::Prop {
+                    slot: 0,
+                    viewer: None,
+                    change: PropChange::Show(PropBody {
+                        item,
+                        at,
+                        yaw: 90.,
+                        pitch: 10.,
+                        scale: 0.625,
+                        full_bright,
+                        transform: PropTransform::Head,
+                    }),
+                }))
+            })?
+            .wait()
+            .await?;
+        ensure!(accepted == Some(true), "shroud pulse was refused");
+        let BotEvent::DisplaySpawned { entity_id, .. } = java.wait_for(
+            |e| matches!(e, BotEvent::DisplaySpawned {uuid,position,..} if game_prop_slot(*uuid) == Some(0) && near(*position, at)), WAIT
+        ).await? else {
+            anyhow::bail!("missing shroud replacement")
+        };
+        if full_bright {
+            java.wait_for(|e| matches!(e,BotEvent::DisplayData{entity_id:id,data} if *id==entity_id && data.brightness==Some((15<<4)|(15<<20))),WAIT).await?;
+        }
+        bed.wait_until(
+            |s| {
+                !s.entities.contains_key(&old)
+                    && s.entities.get(&eyes).is_some_and(|e| e.mark == 1)
+                    && s.entities
+                        .get(&entity_id)
+                        .is_some_and(|e| e.mark == i32::from(full_bright))
+                    && s.armor
+                        .get(&entity_id)
+                        .and_then(|gear| gear.first())
+                        .is_some_and(|hat| hat.id == HEAD)
+            },
+            WAIT,
+        )
+        .await
+        .context("shroud changed brightness while eyes stayed lit")?;
+        old = entity_id;
+    }
     Ok(())
 }
 
