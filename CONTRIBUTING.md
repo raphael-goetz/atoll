@@ -18,30 +18,21 @@ plugins, bridge Bedrock clients or reproduce every vanilla mechanic. See the
 
 ## Build and test
 
-Fork the repository, clone your fork and work on a branch. Install Rust with
-[rustup](https://rustup.rs/). The [toolchain file](rust-toolchain.toml) selects
-stable Rust, rustfmt, Clippy and the browser and game targets. Run commands
-from the repository root. Start small to save disk space. For example, to
-work on the API client, run
+Follow [Make your first change](docs/guide/first-change.md) to set up Rust,
+work on a branch in your fork, run a test network and send a pull request.
+Run commands from the repository root. Build and test each changed crate
+with `-p` and `--locked`. Check workspace formatting and run Clippy on all
+targets of each changed crate with warnings denied. Check browser crates
+with `--target wasm32-unknown-unknown` and `atoll-game-sdk` with
+`--target wasm32-wasip2`.
 
-```sh
-cargo build --locked -p atoll-client
-cargo fmt -p atoll-client
-cargo fmt --all --check
-cargo clippy --locked -p atoll-client --all-targets -- -D warnings
-cargo test --locked -p atoll-client
-cargo check --locked -p atoll-client --target wasm32-unknown-unknown
-```
-
-Substitute the crate you changed. Use the last check for browser crates and
-`--target wasm32-wasip2` for `atoll-game-sdk`. Add a regression test for a bug
-and check a failure case for new behavior. For broader changes, follow the
+Add a regression test for a bug and check a failure case for new behavior.
+For broader changes, follow the
 [CI commands](docs/development/ci.md#run-the-checks-locally), including the
 separate license checks for the three permissive libraries.
 
-- To [run a network](README.md#run-from-source), build Studio and the game
-  templates first. Check the [server build inputs](crates/atoll-server/README.md#build-inputs-and-offline-test)
-  before working offline.
+- Before working offline, check the
+  [server build inputs](crates/atoll-server/README.md#build-inputs-and-offline-test).
 - For the book, update [the contents](docs/SUMMARY.md) when adding a chapter.
   Run `cargo xtask docs` to build it and check links.
 - For Studio, follow the [style guide](docs/style-guide/README.md). Check
@@ -56,8 +47,9 @@ For example, to change who may open a game, put the permission, scope, inputs,
 risk and result in **one operation** in [atoll-ops](crates/atoll-ops/).
 Studio, the CLI, HTTP and MCP should reach the same decision. For writes,
 test dry-run, plan and apply, including what happens if access changes between
-planning and applying. [Add an operation](docs/architecture/operations.md)
-walks through the registry.
+planning and applying. [Add an operation](docs/guide/add-an-operation.md)
+walks through a read and a write. See [the operation registry](docs/architecture/operations.md)
+for the contract.
 
 Only `atoll-wire` and `atoll-pumpkin` talk directly to Pumpkin. Discuss engine
 changes first. Keep each patch separate and record its files, reason and
