@@ -3,6 +3,7 @@
 
 mod play;
 mod rejoin;
+pub(super) mod serving;
 
 use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
@@ -131,6 +132,15 @@ pub(super) struct Passport {
 impl Proxy {
     /// Reserve the public sockets before starting [Self::serve_with_bedrock].
     pub async fn bind_bedrock(&self, config: BedrockConfig) -> Result<BedrockListener, ProxyError> {
+        self.bind_in(config, &mut atoll_nethernet::SocketPool::default())
+            .await
+    }
+
+    async fn bind_in(
+        &self,
+        config: BedrockConfig,
+        pool: &mut atoll_nethernet::SocketPool,
+    ) -> Result<BedrockListener, ProxyError> {
         self.config.validate(config.listen)?;
         if !login::valid_prefix(&config.username_prefix) {
             return Err(ProxyError::Config("invalid Bedrock name mark"));
@@ -145,28 +155,31 @@ impl Proxy {
         let population = self.switches.clone();
         let name = self.config.motd.clone();
         let max_players = self.config.max_players;
-        let transport = Listener::bind(atoll_nethernet::Config {
-            address: config.listen,
-            external_ip: config.external_ip,
-            identity_key: config.identity_key,
-            online,
-            verify_token: Arc::new(move |token| {
-                let snapshot = verifier.borrow().clone();
-                match snapshot {
-                    Some(keys) => keys.verify_offer(token).ok(),
-                    None if !online => login::offline_offer_key(token).ok(),
-                    None => None,
-                }
-            }),
-            status: Arc::new(move || Status {
-                name: name.clone(),
-                level: "Atoll".into(),
-                players: population.confirmed_count(),
-                max_players,
-                version: login::VERSION.into(),
-                protocol: login::PROTOCOL as u32,
-            }),
-        })
+        let transport = Listener::bind_in(
+            atoll_nethernet::Config {
+                address: config.listen,
+                external_ip: config.external_ip,
+                identity_key: config.identity_key,
+                online,
+                verify_token: Arc::new(move |token| {
+                    let snapshot = verifier.borrow().clone();
+                    match snapshot {
+                        Some(keys) => keys.verify_offer(token).ok(),
+                        None if !online => login::offline_offer_key(token).ok(),
+                        None => None,
+                    }
+                }),
+                status: Arc::new(move || Status {
+                    name: name.clone(),
+                    level: "Atoll".into(),
+                    players: population.confirmed_count(),
+                    max_players,
+                    version: login::VERSION.into(),
+                    protocol: login::PROTOCOL as u32,
+                }),
+            },
+            pool,
+        )
         .await?;
         Ok(BedrockListener {
             transport,

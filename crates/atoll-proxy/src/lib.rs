@@ -282,7 +282,8 @@ impl Proxy {
             Some(config) => Some(self.bind_bedrock(config.clone()).await?),
             None => None,
         };
-        self.serve_listeners(listener, bedrock).await
+        self.serve_listeners(listener, bedrock.map(bedrock::serving::Source::Fixed))
+            .await
     }
 
     /// Serve both editions with one directory, ownership registry and connection limit.
@@ -296,13 +297,14 @@ impl Proxy {
                 "Bedrock listener belongs to another proxy",
             ));
         }
-        self.serve_listeners(listener, Some(bedrock)).await
+        self.serve_listeners(listener, Some(bedrock::serving::Source::Fixed(bedrock)))
+            .await
     }
 
     async fn serve_listeners(
         self,
         listener: TcpListener,
-        bedrock: Option<BedrockListener>,
+        bedrock: Option<bedrock::serving::Source>,
     ) -> Result<(), ProxyError> {
         self.config.validate(listener.local_addr()?)?;
         self.refresh_chat(false).await?;
@@ -321,11 +323,6 @@ impl Proxy {
         let refresh = async {
             loop {
                 tokio::time::sleep(Duration::from_secs(1)).await;
-                if let Some(listener) = &bedrock
-                    && proxy.switches.draining()
-                {
-                    listener.drain();
-                }
                 proxy.waiters.refresh(&proxy).await;
                 proxy.switches.evacuate(&proxy.directory.snapshot());
                 if let Err(reason) = proxy.seats.refresh(proxy.switches()).await {
@@ -337,13 +334,20 @@ impl Proxy {
             }
         };
         tokio::pin!(refresh);
-        let keys = async {
-            if let Some(listener) = &bedrock {
-                listener.maintain().await;
+        let (source, mut incoming) = match bedrock {
+            Some(source) => {
+                let (send, receive) = tokio::sync::mpsc::channel(1);
+                (Some((source, send)), Some(receive))
+            }
+            None => (None, None),
+        };
+        let admissions = async {
+            if let Some((source, send)) = source {
+                source.serve(&proxy, send).await;
             }
             std::future::pending::<()>().await
         };
-        tokio::pin!(keys);
+        tokio::pin!(admissions);
         let social = sanctions::social::serve(&proxy);
         tokio::pin!(social);
         let chat = proxy.watch_chat();
@@ -358,7 +362,7 @@ impl Proxy {
             tokio::select! {
                 biased;
                 () = &mut refresh => return Err(ProxyError::Backend),
-                () = &mut keys => return Err(ProxyError::Backend),
+                () = &mut admissions => return Err(ProxyError::Backend),
                 () = &mut social => return Err(ProxyError::Backend),
                 () = &mut chat => return Err(ProxyError::Backend),
                 () = &mut observe => return Err(ProxyError::Backend),
@@ -367,20 +371,18 @@ impl Proxy {
                 Some(result) = sessions.join_next(), if !sessions.is_empty() => {
                     if result.is_err() { tracing::error!("Proxy connection task failed"); }
                 }
-                Some((session, address)) = async {
-                    match &bedrock {
-                        Some(listener) => listener.accept().await,
+                Some((session, address, login)) = async {
+                    match &mut incoming {
+                        Some(incoming) => incoming.recv().await,
                         None => std::future::pending().await,
                     }
-                }, if bedrock.is_some() => {
+                }, if incoming.is_some() => {
                     proxy.metrics.connections.increment(1);
                     if sessions.len() >= proxy.config.max_connections || proxy.switches.draining() {
                         proxy.metrics.failure(&ProxyError::Limit);
                         continue;
                     }
-                    let Some(listener) = &bedrock else { continue };
                     let owner = proxy.clone();
-                    let login = listener.login();
                     sessions.spawn(async move {
                         if let Err(error) = owner.bedrock_connection(session, address, login).await {
                             owner.metrics.failure(&error);
