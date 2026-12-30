@@ -40,6 +40,21 @@ impl Edit {
             }
     }
 
+    fn select_map(&mut self, (choice, _, players): Pick) {
+        // A field still holds text after an edit. Leave invalid text in
+        // place for the usual field error instead of silently replacing it.
+        if let (Selection::Saved(_), Some(range)) = (&choice, players)
+            && let Some(n) = self.form.number("/values/players").as_u64()
+        {
+            if n > u64::from(range.max) {
+                self.form.set_places(range.max);
+            } else if n < u64::from(range.min) {
+                self.form.set_places(range.min);
+            }
+        }
+        self.form.map = choice;
+    }
+
     /// Whether somebody else saved this game since the editing began.
     pub(super) fn outdated(&self, latest: &Game) -> bool {
         latest.form() != self.base.form()
@@ -510,18 +525,9 @@ pub(super) fn Rules(
             }
             if writable {
                 ChooseMap { template:template.clone(), selected:current.form.map.clone(), source:latest.source_map.clone(),
-                    on_change:move |(choice,_,players):Pick| {
+                    on_change:move |pick| {
                         marks.edited("/map");
-                        let mut draft = edit.write();
-                        if let (Selection::Saved(_),Some(range)) = (&choice,players) {
-                            let places = form::places(&draft.form.values);
-                            if places > u64::from(range.max) {
-                                draft.form.set_places(range.max);
-                            } else if places < u64::from(range.min) {
-                                draft.form.set_places(range.min);
-                            }
-                        }
-                        draft.form.map = choice;
+                        edit.write().select_map(pick);
                     } }
             }
             Sections { edit, template:template.clone(), more:false, writable, marks, latest:latest.clone() }
@@ -599,6 +605,29 @@ mod tests {
         };
         assert!(!has_reward(false));
         assert!(has_reward(true));
+    }
+
+    #[test]
+    fn map_limits_use_the_player_count_typed_in_rules() {
+        use crate::games::source::Players;
+        use serde_json::json;
+
+        let mut game = game();
+        game.template = "ghost-house".into();
+        game.values = json!({"players":16});
+        let pin =
+            serde_json::from_value(json!({"map":"hall","branch":"main","revision":"one"})).unwrap();
+        let pick: Pick = (
+            Selection::Saved(pin),
+            "Hall".into(),
+            Some(Players { min: 2, max: 8 }),
+        );
+        for (typed, shown) in [("6", "6"), ("1", "2"), ("12", "8"), ("many", "many")] {
+            let mut edit = Edit::from_game(&game);
+            edit.form.set("/values/players", typed.into());
+            edit.select_map(pick.clone());
+            assert_eq!(edit.form.text("/values/players"), shown);
+        }
     }
 
     #[test]
