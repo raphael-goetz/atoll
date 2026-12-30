@@ -12,8 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-    Call, Context, Descriptor, Impact, Mode, Operation, Plan, PlanId, PrincipalKind, Response,
-    Risk,
+    Call, Context, Contract, Impact, Mode, Operation, Plan, PlanId, PrincipalKind, Response, Risk,
     audit::{AuditMetadata, AuditRequest, AuditRow, Outcome, resource_target},
     encode, plans,
 };
@@ -444,7 +443,7 @@ impl WriteServices {
     pub(crate) async fn audit_access(
         &self,
         ctx: &Context,
-        op: &Descriptor,
+        op: &Contract<'_>,
         target: Option<String>,
         reason: Option<ErrorCode>,
         plan: Option<(PlanId, String)>,
@@ -464,20 +463,20 @@ impl WriteServices {
         let store = self.store.clone();
         let audit = self.audit.clone();
         let ctx = ctx.clone();
-        let capability = op.capability;
+        let capability = op.capability.to_owned();
         tokio::task::spawn_blocking(move || {
             // A read that is on record needs its checks and no second row. If
             // they fail, the writer below checks again and records the refusal.
             if let Some((key, recent)) = &recent
                 && recent.contains(key, Instant::now())
                 && let Ok(stale) =
-                    store.read(|tx| Ok(release(&ctx, capability, &access, &View::Snapshot(tx))))?
+                    store.read(|tx| Ok(release(&ctx, &capability, &access, &View::Snapshot(tx))))?
             {
                 return Ok(Ok(stale));
             }
             let decision = store.write(|tx| {
                 let decision = if reason.is_none() {
-                    release(&ctx, capability, &access, &View::Writer(tx))
+                    release(&ctx, &capability, &access, &View::Writer(tx))
                 } else {
                     Ok(vec![])
                 };
@@ -743,10 +742,14 @@ fn fingerprint(data: impl Serialize, sensitive: bool) -> Result<String, ApiError
 
 /// Whether every plan of this operation needs a member of staff to confirm it.
 pub(crate) fn always_confirmed<O: Mutation>() -> bool {
-    matches!(O::RISK, Risk::Destructive | Risk::Production)
-        || O::HUMAN_CONFIRMATION
+    confirmed(O::RISK, O::CAPABILITY, O::HUMAN_CONFIRMATION)
+}
+
+fn confirmed(risk: Risk, capability: &str, human: bool) -> bool {
+    matches!(risk, Risk::Destructive | Risk::Production)
+        || human
         || matches!(
-            O::CAPABILITY,
+            capability,
             "moderation.sanction" | "moderation.permanent" | "support.respond" | "auth.admin"
         )
 }
@@ -758,12 +761,16 @@ pub(crate) fn inspect<O: Mutation>(
     state: &impl ReadTransaction,
 ) -> Result<Preview, ApiError> {
     let mut preview = op.preview(ctx, input, state)?;
-    if matches!(O::RISK, Risk::Destructive | Risk::Production) {
+    approvals(&mut preview, O::RISK, O::CAPABILITY, O::HUMAN_CONFIRMATION);
+    Ok(preview)
+}
+
+pub(super) fn approvals(preview: &mut Preview, risk: Risk, capability: &str, human: bool) {
+    if matches!(risk, Risk::Destructive | Risk::Production) {
         preview.impact.approvals.push("ops.production".into());
-    } else if always_confirmed::<O>() {
+    } else if confirmed(risk, capability, human) {
         preview.impact.approvals.push("Human confirmation".into());
     }
-    Ok(preview)
 }
 
 fn plan_digest<O: action::Action>(

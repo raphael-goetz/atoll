@@ -1,0 +1,279 @@
+use std::{
+    collections::BTreeSet,
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+use atoll_store::{Store, Table, WriteTransaction};
+use atoll_types::{AccountId, TokenId};
+
+use super::*;
+use crate::{
+    AuditEvent, AuditSink, Authority, Impact, Mode, Plan, Principal, PrincipalKind,
+    auth::PartAuthority,
+    uploads::{UploadKind, Uploads},
+};
+
+const READ: &str = "trail.participation";
+const CHANGE: &str = "trail.archive";
+const EFFECT: Table<(), bool> = Table::new("testing.part_effect", 1);
+
+struct Audit;
+impl AuditSink for Audit {
+    fn record(&self, _: &mut WriteTx, _: &AuditEvent<'_>) -> Result<(), ApiError> {
+        Ok(())
+    }
+}
+
+struct Staff(Arc<AtomicBool>);
+impl Authority for Staff {
+    fn check(&self, _: &Principal, right: &str, _: Option<&WriteTx>) -> Result<(), ApiError> {
+        if right == "trail.progress.read" && !self.0.load(Ordering::SeqCst) {
+            return Err(ApiError::new(ErrorCode::Forbidden, "Right withdrawn"));
+        }
+        Ok(())
+    }
+}
+
+struct Issuer(BTreeSet<String>);
+impl PartAuthority for Issuer {
+    fn grants(&self, _: &WriteTx, _: &str, _: NetworkId) -> Result<BTreeSet<String>, ApiError> {
+        Ok(self.0.clone())
+    }
+}
+
+#[derive(Clone, Default)]
+struct Service {
+    member: Arc<AtomicBool>,
+    bad_result: Arc<AtomicBool>,
+}
+
+impl PartRuntime for Service {
+    fn requires(
+        &self,
+        _: &Context,
+        call: PartCall<'_>,
+        fact: &FactUse,
+        _: Option<&Value>,
+        _: &WriteTx,
+    ) -> Result<bool, ApiError> {
+        assert_eq!(call.name, CHANGE);
+        assert_eq!(fact.key["player"], "caller");
+        Ok(self.member.load(Ordering::SeqCst))
+    }
+
+    fn read(&self, _: &Context, call: PartCall<'_>, input: &Value, _: View<'_>) -> Response {
+        assert_eq!(call.operation.uses, "trail.quests.participation");
+        assert_eq!(input["quest"], "beacon");
+        Ok(
+            json!({"active":1, "completed":0, "steps":[{"step":"lighthouse", "waiting":1, "abandoned":0}], "next_cursor":null}),
+        )
+    }
+
+    fn preview(
+        &self,
+        _: &Context,
+        _: PartCall<'_>,
+        _: &Value,
+        _: View<'_>,
+    ) -> Result<Preview, ApiError> {
+        Ok(Preview {
+            observed: json!(1),
+            impact: Impact {
+                changes: json!({"archive":true}),
+                ..Default::default()
+            },
+        })
+    }
+
+    fn apply(&self, _: &Context, call: PartCall<'_>, _: &Value, tx: &mut WriteTx) -> Response {
+        assert_eq!(call.operation.uses, "trail.quests.archive");
+        tx.put(EFFECT, &(), &true, Some(0))?;
+        if self.bad_result.load(Ordering::SeqCst) {
+            return Ok(json!({"private":"never release this"}));
+        }
+        Ok(json!({"archived":true}))
+    }
+}
+
+struct Host {
+    registry: Registry,
+    ctx: Context,
+    service: Service,
+    right: Arc<AtomicBool>,
+}
+
+impl Host {
+    fn new(store: &Store) -> Self {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/parts/beacon-quests");
+        let mut rights = atoll_part::check(&path).unwrap().manifest.rights.clone();
+        rights.extend(["parts.manage".into(), "ops.production".into()]);
+        let right = Arc::new(AtomicBool::new(true));
+        let mut principal = Principal::new(AccountId::generate().to_string(), rights.clone())
+            .authenticated(
+                PrincipalKind::Staff,
+                TokenId::generate(),
+                Staff(right.clone()),
+            );
+        principal.scope = format!("network:{}", NetworkId::generate());
+        let ctx = Context::new(principal)
+            .with_service(WriteServices::new(store.clone(), Audit))
+            .with_service(Arc::new(Issuer(rights)) as Arc<dyn PartAuthority>);
+        let service = Service::default();
+        let registry = Registry::standard()
+            .unwrap()
+            .with_part_runtime(service.clone());
+        Self {
+            registry,
+            ctx,
+            service,
+            right,
+        }
+    }
+
+    async fn plan(&self, name: &str, input: Value) -> (Context, Call) {
+        let mut call = Call {
+            input,
+            mode: Mode::Plan,
+            plan_id: None,
+        };
+        let result = self
+            .registry
+            .dispatch(&self.ctx.fresh(), name, call.clone())
+            .await
+            .unwrap();
+        let plan: Plan = serde_json::from_value(result).unwrap();
+        call.mode = Mode::Apply;
+        call.plan_id = Some(plan.plan_id);
+        (
+            self.ctx.fresh().with_approval(&plan, &self.ctx.principal),
+            call,
+        )
+    }
+
+    async fn change(&self, name: &str, input: Value) {
+        let (ctx, call) = self.plan(name, input).await;
+        self.registry.dispatch(&ctx, name, call).await.unwrap();
+    }
+
+    async fn install(&self, store: &Store) {
+        let mut files = atoll_part::read_folder(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/parts/beacon-quests"),
+        )
+        .unwrap();
+        files.remove("part.lock");
+        let header = std::str::from_utf8(&files["part.toml"]).unwrap()
+            .replacen("provide = [", "provide = [\n{kind='operation',id='trail.archive',file='archive.json'},", 1)
+            .replacen("functions={", "functions={\narchive={inputs={quest='trail.quest'}, outputs={archived='atoll.boolean'}},", 1);
+        files.insert("part.toml".into(), header.into_bytes());
+        files.insert("archive.json".into(), serde_json::to_vec(&json!({
+            "version":1,"summary":"Archive a quest","uses":"trail.quests.archive","risk":"destructive",
+            "right":"trail.progress.read","requires":{"fact":"trail.finished","key":{"player":"caller","quest":"quest"}},
+            "input":{"type":"object","properties":{"quest":{"type":"string","x-atoll-type":"trail.quest"}},"required":["quest"],"additionalProperties":false},
+            "output":{"type":"object","properties":{"archived":{"type":"boolean"}},"required":["archived"],"additionalProperties":false}
+        })).unwrap());
+        let bytes = atoll_part::encode_folder(&files).unwrap();
+        let receipt = Uploads::default()
+            .receive(
+                store,
+                &self.ctx.principal,
+                UploadKind::Part,
+                None,
+                bytes.as_slice(),
+            )
+            .unwrap();
+        self.change("part.install", json!({"upload":receipt.upload.unwrap()}))
+            .await;
+    }
+
+    fn visible(&self, name: &str) -> bool {
+        self.registry
+            .catalog(&self.ctx)
+            .unwrap()
+            .descriptors()
+            .iter()
+            .any(|op| op.name == name)
+    }
+}
+
+#[tokio::test]
+async fn installation_and_revocation_change_the_live_catalogue_and_dispatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let host = Host::new(&store);
+    assert!(!host.visible(READ));
+    host.install(&store).await;
+    let catalog = host.registry.catalog(&host.ctx).unwrap();
+    let op = catalog.part_tool("trail_participation").unwrap();
+    assert_eq!(
+        (op.name, op.capability, op.risk),
+        (READ, "trail.progress.read", Risk::Read)
+    );
+    assert_eq!(op.input_schema["required"], json!(["quest"]));
+    assert!(!host.visible(CHANGE));
+    let read = Call {
+        input: json!({"quest":"beacon"}),
+        ..Default::default()
+    };
+    let result = host
+        .registry
+        .dispatch(&host.ctx.fresh(), READ, read.clone())
+        .await
+        .unwrap();
+    assert_eq!(result["steps"][0]["waiting"], 1);
+    let invalid = host
+        .registry
+        .dispatch(&host.ctx.fresh(), READ, Call::default())
+        .await
+        .unwrap_err();
+    assert_eq!(invalid.code, ErrorCode::InvalidInput);
+    host.right.store(false, Ordering::SeqCst);
+    assert!(!host.visible(READ));
+    assert_eq!(
+        host.registry
+            .dispatch(&host.ctx.fresh(), READ, read)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Forbidden
+    );
+    host.right.store(true, Ordering::SeqCst);
+    host.change("part.disable", json!({"id":"trail.beacon_quests"}))
+        .await;
+    assert!(!host.visible(READ));
+    assert_eq!(op.name, READ);
+}
+
+#[tokio::test]
+async fn part_writes_recheck_facts_grants_confirmation_and_receipts() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let host = Host::new(&store);
+    host.install(&store).await;
+    host.service.member.store(true, Ordering::SeqCst);
+    assert!(host.visible(CHANGE));
+    let (ctx, call) = host.plan(CHANGE, json!({"quest":"beacon"})).await;
+    let apply = || host.registry.dispatch(&ctx, CHANGE, call.clone());
+    assert_eq!(
+        host.registry
+            .dispatch(&host.ctx.fresh(), CHANGE, call.clone())
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Forbidden
+    );
+    host.right.store(false, Ordering::SeqCst);
+    assert_eq!(apply().await.unwrap_err().code, ErrorCode::Forbidden);
+    host.right.store(true, Ordering::SeqCst);
+    host.service.member.store(false, Ordering::SeqCst);
+    assert_eq!(apply().await.unwrap_err().code, ErrorCode::Forbidden);
+    host.service.member.store(true, Ordering::SeqCst);
+    host.service.bad_result.store(true, Ordering::SeqCst);
+    assert_eq!(apply().await.unwrap_err().code, ErrorCode::Internal);
+    assert!(store.read(|tx| tx.get(EFFECT, &())).unwrap().is_none());
+    host.service.bad_result.store(false, Ordering::SeqCst);
+    assert_eq!(apply().await.unwrap(), json!({"archived":true}));
+    assert_eq!(apply().await.unwrap(), json!({"archived":true}));
+    host.service.member.store(false, Ordering::SeqCst);
+    assert_eq!(apply().await.unwrap_err().code, ErrorCode::Forbidden);
+}
