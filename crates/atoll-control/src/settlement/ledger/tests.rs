@@ -209,3 +209,97 @@ fn two_spends_of_the_last_coins_allow_one_purchase_and_one_refund() -> Result<()
     assert_eq!(store.read(|tx| balance(tx, network, &account))?.amount, 0);
     Ok(())
 }
+
+#[test]
+fn erasure_scrubs_only_the_selected_endpoints_and_cannot_reopen_spent_receipts() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let network = NetworkId::generate();
+    let payer = PlayerRef::generate();
+    let payee = PlayerRef::generate();
+    let id = payer.to_string();
+    let buyer = wallet(payer);
+    let seller = wallet(payee);
+    let receipt = store.write(|tx| {
+        let mut ledger = Ledger::new(network, PART, 30, 2);
+        ledger.pay(tx, "entry", "coins", &id, &reward(10))?;
+        let approval = Approval::confirmed(network, PART, "gift", payer, &seller, 5, 1);
+        let receipt = ledger.transfer(tx, "gift", &buyer, &seller, 5, Some(&approval))?;
+        let approval = Approval::confirmed(network, PART, "book", payer, &till(), 5, 1);
+        ledger.transfer(tx, "book", &buyer, &till(), 5, Some(&approval))?;
+        Ok(receipt)
+    })?;
+    store.write(|tx| {
+        let rows = privacy::export(tx, network, &id, 1)?;
+        assert_eq!(rows.len(), 4);
+        let text = serde_json::to_string(&rows)?;
+        assert!(!text.contains(&payee.to_string()));
+        assert!(!text.contains(&receipt));
+        assert!(privacy::discover(tx, network, &id)?);
+        privacy::erase(tx, network, &id)?;
+        assert!(!privacy::discover(tx, network, &id)?);
+        assert!(privacy::export(tx, network, &id, 0)?.is_empty());
+        assert_eq!(
+            privacy::export(tx, network, &payee.to_string(), 0)?.len(),
+            2
+        );
+        let Owner::Record(record) = till().owner else {
+            unreachable!()
+        };
+        privacy::erase_records(tx, network, &[record].into())?;
+        assert_eq!(balance(tx, network, &till())?, Balance::default());
+        let serialized = serde_json::to_string(
+            &tx.scan(MOVEMENTS)?
+                .into_iter()
+                .map(|(_, row)| row.value)
+                .collect::<Vec<_>>(),
+        )?;
+        assert!(!serialized.contains(&id));
+        Ok(())
+    })?;
+    assert!(
+        store
+            .write(|tx| { Ledger::new(network, PART, 10, 3).reverse(tx, "refund", &receipt) })
+            .is_err()
+    );
+    assert!(
+        store
+            .write(|tx| {
+                Ledger::new(network, PART, 10, 3).pay(tx, "entry", "coins", &id, &reward(10))
+            })
+            .is_err()
+    );
+    store.read(|tx| {
+        assert_eq!(balance(tx, network, &buyer)?, Balance::default());
+        assert_eq!(balance(tx, network, &seller)?.amount, 5);
+        Ok(())
+    })
+}
+
+#[test]
+fn pruning_at_the_cutoff_keeps_the_balance_and_prevents_repayment() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let network = NetworkId::generate();
+    let player = PlayerRef::generate();
+    let grant = |tx: &mut WriteTx| {
+        Ledger::new(network, PART, 10, 2).pay(
+            tx,
+            "entry",
+            "coins",
+            &player.to_string(),
+            &reward(10),
+        )
+    };
+    store.write(|tx| {
+        grant(tx)?;
+        assert_eq!(privacy::expired(tx, 1)?, 0);
+        assert_eq!(privacy::expired(tx, 2)?, 1);
+        assert_eq!(privacy::retain(tx, 2)?, 1);
+        assert_eq!(privacy::retain(tx, 2)?, 0);
+        assert_eq!(balance(tx, network, &wallet(player))?.amount, 10);
+        Ok(())
+    })?;
+    assert!(store.write(grant).is_err());
+    Ok(())
+}

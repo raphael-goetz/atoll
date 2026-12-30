@@ -11,6 +11,8 @@ use atoll_store::{BlobId, ReadTransaction, Result, Table, WriteTransaction, Writ
 use atoll_types::{ApiError, ErrorCode, NetworkId, players::PlayerRef};
 use serde::{Deserialize, Serialize};
 
+pub mod privacy;
+
 const BALANCES: Table<(NetworkId, Account), u64> = Table::new("control.part_balances", 1);
 // The key survives retention. An empty value is a spent receipt.
 const MOVEMENTS: Table<(NetworkId, BlobId), Option<Movement>> =
