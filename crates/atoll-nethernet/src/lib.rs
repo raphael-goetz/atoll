@@ -1,0 +1,356 @@
+//! Bedrock's direct HTTP signaling and WebRTC transport for the Atoll proxy.
+//!
+//! Adapted from Pumpkin-MC/Pumpkin (GPL-3.0-only), vendored at d93303e,
+//! crates/pumpkin-core/src/net/bedrock/nethernet. The proxy uses WebRTC's
+//! authenticated UDP mux and owns no worlds, accounts or admission policy.
+//! See <https://mojang.github.io/bedrock-protocol-docs/guides/nether-net-onboarding-guide/>.
+
+mod gate;
+mod identity;
+mod session;
+
+use std::{
+    collections::VecDeque,
+    convert::Infallible,
+    io,
+    net::{IpAddr, SocketAddr, UdpSocket},
+    path::PathBuf,
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
+
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::{
+    Method, Request, Response, StatusCode,
+    body::Incoming,
+    header::{CONTENT_TYPE, HeaderValue},
+    server::conn::http1,
+    service::service_fn,
+};
+use hyper_util::rt::TokioIo;
+use p384::ecdsa::SigningKey;
+use tokio::{
+    net::TcpListener,
+    sync::Notify,
+    task::spawn_blocking,
+    time::{sleep, timeout},
+};
+use tokio_util::sync::CancellationToken;
+use webrtc::peer_connection::{
+    crypto::{self, RTCCryptoProvider},
+    transport::udp_mux::{UDPMux, UDPMuxDefault},
+};
+
+use gate::{Gate, Permit};
+pub use session::Session;
+
+const MAX_OFFER_BYTES: usize = 128 * 1024;
+const SIGNAL_DEADLINE: Duration = Duration::from_secs(10);
+const CHANNEL_DEADLINE: Duration = Duration::from_secs(30);
+
+/// Verify a GameServerToken and return its uncompressed SEC1 P-384 key.
+/// Runs on a blocking worker. Only loopback test listeners may skip trust checks.
+pub type VerifyToken = dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync;
+
+/// Parameters for one public address.
+pub struct Config {
+    /// The same port is reserved on TCP and UDP, including for port zero.
+    pub address: SocketAddr,
+    /// PKCS#8 operator identity. Keep this file when moving or restoring the proxy.
+    pub identity_key: PathBuf,
+    /// Advertise this IP instead of local ICE addresses behind a port forward.
+    pub external_ip: Option<IpAddr>,
+    /// Require a signed identity in the offer. Mandatory outside loopback.
+    pub online: bool,
+    /// The same token verifier used by the game login.
+    pub verify_token: Arc<VerifyToken>,
+    /// Cheap, live server-list snapshot.
+    pub status: Arc<dyn Fn() -> Status + Send + Sync>,
+}
+
+/// Fields returned by the capability check before the client joins.
+pub struct Status {
+    /// Server list message.
+    pub name: String,
+    /// Display name of the starting world.
+    pub level: String,
+    /// Current network population.
+    pub players: u32,
+    /// Advertised capacity.
+    pub max_players: u32,
+    /// Supported Bedrock network version.
+    pub protocol: u32,
+    /// Supported Bedrock game version.
+    pub version: String,
+}
+
+/// Owns the public sockets. Dropping it closes all sessions.
+/// To let existing players finish first, call [Self::drain] and retain the handle.
+pub struct Listener {
+    address: SocketAddr,
+    state: Arc<State>,
+}
+
+struct State {
+    config: Config,
+    key: SigningKey,
+    mux: Arc<UDPMuxDefault>,
+    crypto: Arc<dyn RTCCryptoProvider>,
+    incoming: Mutex<VecDeque<Pending>>,
+    ready: Notify,
+    drain: CancellationToken,
+    stop: CancellationToken,
+}
+
+struct Pending {
+    session: Session,
+    address: SocketAddr,
+    _permit: Arc<Permit>,
+}
+
+impl Listener {
+    /// Reserve TCP and UDP together and load the persistent signing key.
+    pub async fn bind(config: Config) -> io::Result<Self> {
+        if !config.online && !config.address.ip().to_canonical().is_loopback() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Offline Bedrock requires loopback",
+            ));
+        }
+        let tcp = TcpListener::bind(config.address).await?;
+        let address = tcp.local_addr()?;
+        let socket = UdpSocket::bind(address)?;
+        let runtime = webrtc::runtime::default_runtime()
+            .ok_or_else(|| io::Error::other("WebRTC runtime is unavailable"))?;
+        let crypto = crypto::default_provider()
+            .map_err(|_| io::Error::other("WebRTC crypto is unavailable"))?;
+        let mux = UDPMuxDefault::new(runtime, socket, crypto.clone())?;
+        let path = config.identity_key.clone();
+        let key = spawn_blocking(move || identity::load_key(&path))
+            .await
+            .map_err(io::Error::other)??;
+        let stop = CancellationToken::new();
+        let state = Arc::new(State {
+            config,
+            key,
+            mux,
+            crypto,
+            incoming: Mutex::default(),
+            ready: Notify::new(),
+            drain: stop.child_token(),
+            stop,
+        });
+        tokio::spawn(serve(tcp, state.clone()));
+        Ok(Self { address, state })
+    }
+
+    /// The shared TCP and UDP address.
+    pub fn local_addr(&self) -> SocketAddr {
+        self.address
+    }
+
+    /// Return a peer only after both channels are open. Returns None on drain.
+    pub async fn accept(&self) -> Option<(Arc<Session>, SocketAddr)> {
+        loop {
+            let ready = self.state.ready.notified();
+            {
+                let mut queue = self
+                    .state
+                    .incoming
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if self.state.drain.is_cancelled() {
+                    return None;
+                }
+                while let Some(pending) = queue.pop_front() {
+                    if !pending.session.is_closed() {
+                        return Some((Arc::new(pending.session), pending.address));
+                    }
+                }
+            }
+            tokio::select! {
+                () = self.state.drain.cancelled() => return None,
+                () = ready => {}
+            }
+        }
+    }
+
+    /// Stop new joins, including outstanding offers. Keep accepted peers alive.
+    pub fn drain(&self) {
+        self.state.drain.cancel();
+        self.state
+            .incoming
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+    }
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        self.drain();
+        self.state.stop.cancel();
+        self.state.mux.close();
+    }
+}
+
+async fn serve(tcp: TcpListener, state: Arc<State>) {
+    let gate = Arc::new(Gate::default());
+    loop {
+        let accepted = tokio::select! {
+            biased;
+            () = state.drain.cancelled() => return,
+            result = tcp.accept() => result,
+        };
+        let Ok((stream, address)) = accepted else {
+            sleep(Duration::from_millis(100)).await;
+            continue;
+        };
+        let Some(permit) = gate.admit(address.ip()) else {
+            continue;
+        };
+        let state = state.clone();
+        tokio::spawn(async move {
+            let service =
+                service_fn(|request| handle(state.clone(), permit.clone(), address, request));
+            let connection = http1::Builder::new()
+                .keep_alive(false)
+                .max_buf_size(16 * 1024)
+                .serve_connection(TokioIo::new(stream), service);
+            tokio::select! {
+                () = state.drain.cancelled() => {}
+                _ = timeout(SIGNAL_DEADLINE, connection) => {}
+            }
+        });
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+enum OfferError {
+    #[error("Invalid Bedrock sign-in.")]
+    Identity,
+    #[error("Invalid connection request.")]
+    Description,
+    #[error("The server could not sign its answer.")]
+    Sign,
+    #[error("The server is busy.")]
+    Unavailable,
+}
+
+async fn handle(
+    state: Arc<State>,
+    permit: Arc<Permit>,
+    address: SocketAddr,
+    request: Request<Incoming>,
+) -> Result<Response<Full<Bytes>>, Infallible> {
+    let path = request.uri().path();
+    let mut response = if request.method() == Method::GET
+        && matches!(
+            path,
+            "/v1/join" | "/join" | "/v1/ping" | "/ping" | "/status"
+        ) {
+        let status = (state.config.status)();
+        let body = serde_json::json!({
+            "name": status.name, "level": status.level,
+            "players": status.players, "maxPlayers": status.max_players,
+            "protocol": status.protocol, "version": status.version, "gameType": 2,
+        });
+        reply(StatusCode::OK, "application/json", body.to_string())
+    } else if request.method() == Method::POST
+        && path
+            .strip_prefix("/v1/join/")
+            .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+    {
+        match offer(state, permit, address, request.into_body()).await {
+            Ok(answer) => reply(StatusCode::OK, "application/sdp", answer),
+            Err(error) => {
+                let status = match error {
+                    OfferError::Identity => StatusCode::UNAUTHORIZED,
+                    OfferError::Description => StatusCode::BAD_REQUEST,
+                    OfferError::Sign | OfferError::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+                };
+                reply(status, "text/plain", error.to_string())
+            }
+        }
+    } else {
+        reply(StatusCode::NOT_FOUND, "text/plain", String::new())
+    };
+    response.headers_mut().insert(
+        hyper::header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store"),
+    );
+    Ok(response)
+}
+
+fn reply(status: StatusCode, content_type: &'static str, text: String) -> Response<Full<Bytes>> {
+    let mut response = Response::new(Full::new(Bytes::from(text)));
+    *response.status_mut() = status;
+    response
+        .headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
+    response
+}
+
+async fn offer(
+    state: Arc<State>,
+    permit: Arc<Permit>,
+    address: SocketAddr,
+    body: Incoming,
+) -> Result<String, OfferError> {
+    let bytes = Limited::new(body, MAX_OFFER_BYTES)
+        .collect()
+        .await
+        .map_err(|_| OfferError::Description)?
+        .to_bytes();
+    let auth = state.clone();
+    let budget = permit.clone();
+    let (description, key) = spawn_blocking(move || {
+        let _budget = budget;
+        let text = std::str::from_utf8(&bytes).map_err(|_| OfferError::Description)?;
+        identity::authenticate(text, auth.config.online, auth.config.verify_token.as_ref())
+    })
+    .await
+    .map_err(|_| OfferError::Unavailable)??;
+    let (session, answer) = Box::pin(Session::negotiate(&state, description, key)).await?;
+    let signer = state.clone();
+    let budget = permit.clone();
+    let signed = spawn_blocking(move || {
+        let _budget = budget;
+        identity::signed_answer(&answer, &signer.key)
+    })
+    .await
+    .map_err(|_| OfferError::Unavailable)??;
+    tokio::spawn(wait_for_channels(
+        state,
+        Pending {
+            session,
+            address,
+            _permit: permit,
+        },
+    ));
+    Ok(signed)
+}
+
+async fn wait_for_channels(state: Arc<State>, pending: Pending) {
+    tokio::select! {
+        () = state.drain.cancelled() => return,
+        result = timeout(CHANNEL_DEADLINE, pending.session.ready()) => {
+            if !matches!(result, Ok(true)) {
+                return;
+            }
+        }
+    }
+    let mut queue = state
+        .incoming
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if !state.drain.is_cancelled() {
+        queue.push_back(pending);
+        state.ready.notify_waiters();
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests;
