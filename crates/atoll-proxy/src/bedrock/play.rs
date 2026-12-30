@@ -379,6 +379,10 @@ impl Client {
             return Ok(());
         }
         if world::disconnected(packet) {
+            if world::player_kick(packet) {
+                self.dismiss("The game server ended your session.").await?;
+                return Err(ProxyError::Denied);
+            }
             return Err(ProxyError::Backend);
         }
         if self.resumed && world::initial_only(packet)? {

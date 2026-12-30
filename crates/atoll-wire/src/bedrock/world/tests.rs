@@ -251,6 +251,24 @@ fn waiting_room_negotiates_once_and_sends_terrain_before_spawn() -> io::Result<(
 }
 
 #[test]
+fn malformed_input_and_kicks_are_terminal_but_shutdown_can_recover() -> io::Result<()> {
+    for reason in [48, 49, 50, 55, 56, 57, 90] {
+        assert!(player_kick(&encode(&CDisconnect::new(
+            reason,
+            String::new()
+        ))?));
+    }
+    for reason in [25, 32, 66, 68] {
+        assert!(!player_kick(&encode(&CDisconnect::new(
+            reason,
+            "Bad packet".into()
+        ))?));
+    }
+    assert!(!player_kick(&request_radius(8)?));
+    Ok(())
+}
+
+#[test]
 fn an_authenticated_link_only_carries_play_input() -> io::Result<()> {
     for id in [
         SLogin::PACKET_ID,

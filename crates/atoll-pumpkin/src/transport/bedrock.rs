@@ -270,7 +270,6 @@ impl Accepted {
                     tokio::select! {
                         biased;
                         () = server.stop_token.cancelled() => return,
-                        () = client.await_close_interrupt() => return,
                         result = &mut proof, if pending => {
                             if !matches!(result, Ok(Ok(()))) {
                                 return;
@@ -290,6 +289,14 @@ impl Accepted {
     }
 }
 
+// Never interrupt a signed frame and append another to a partial write.
+// Check for a retained kick only at frame boundaries.
+async fn write_game(link: &mut Link<TcpStream>, data: &[u8]) -> io::Result<()> {
+    tokio::time::timeout(Duration::from_secs(15), link.send(data))
+        .await
+        .map_err(|_| io::ErrorKind::TimedOut)?
+}
+
 async fn relay(
     mut link: Link<TcpStream>,
     client: &BedrockClient,
@@ -300,10 +307,17 @@ async fn relay(
     let mut spawned = false;
     let mut initialized = false;
     loop {
+        if client.is_closed() {
+            if let Some(packet) = client.forwarded_disconnect() {
+                write_game(&mut link, packet).await?;
+            }
+            return Ok(());
+        }
         tokio::select! {
+            () = client.await_close_interrupt() => continue,
             outbound = outgoing.recv() => {
                 let data = outbound.ok_or(io::ErrorKind::BrokenPipe)?;
-                link.send(&data).await?;
+                write_game(&mut link, &data).await?;
                 spawned |= world::spawned(&data);
             }
             inbound = link.receive() => {
@@ -311,9 +325,12 @@ async fn relay(
                 if !initialized && spawned && world::initialized(&data, entity) {
                     initialized = true;
                 } else if !(world::radius(&data).is_some() || initialized && world::play_input(&data)) {
-                    return Err(io::ErrorKind::PermissionDenied.into());
+                    client.try_kick(pumpkin_core::net::DisconnectReason::BadPacket, String::new());
+                    continue;
                 }
-                client.receive_forwarded(player, data.into())?;
+                if client.receive_forwarded(player, data.into()).is_err() {
+                    client.try_kick(pumpkin_core::net::DisconnectReason::BadPacket, String::new());
+                }
             }
         }
     }
