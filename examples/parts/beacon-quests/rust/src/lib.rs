@@ -88,10 +88,23 @@ fn confirmed(event: &Event) -> bool {
             .all(|key| data[key].as_u64().is_some_and(|n| n > 0))
 }
 
+const PAGE_LIMIT: usize = 128;
+
 fn participation(input: &Delivery) -> Result<Proposal, String> {
+    let args: Value = read(&input.arguments)?;
+    let quest = args["quest"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .ok_or("Select a quest")?;
+    if input.state.len() > PAGE_LIMIT {
+        return Err("Supply one page of quest progress".into());
+    }
     let mut by_step = BTreeMap::<String, (usize, usize)>::new();
     let mut completed = 0;
     for state in &input.state {
+        if state.entry.as_deref() != Some(quest) || read::<Value>(&state.key)?["quest"] != quest {
+            return Err("Supply progress for the selected quest only".into());
+        }
         let Some(value) = &state.value else { continue };
         let progress: Progress = read(value)?;
         match progress.status {

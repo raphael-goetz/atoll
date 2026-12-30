@@ -8,7 +8,7 @@
     "drafts": {"operation": "kraken.draft.list", "arguments": {"environment": "context.environment"}},
     "published": {"operation": "kraken.entry.get", "arguments": {"id": "selection.id", "revision": "selection.revision"}},
     "proposed": {"operation": "kraken.draft.entry", "arguments": {"id": "selection.id", "draft_id": "selection.draft_id"}},
-    "progress": {"operation": "trail.participation", "arguments": {"quest": "selection.id"}},
+    "progress": {"operation": "trail.participation", "arguments": {"quest": "selection.id", "cursor": "selection.participation_cursor"}},
     "delivery": {"operation": "kraken.consumer.list", "arguments": {"environment": "context.environment"}},
     "candidate": {"operation": "kraken.draft.validate", "arguments": {"draft_id": "selection.draft_id", "expected": "selection.edit_version"}}
   },
@@ -37,7 +37,7 @@
         {"id": "stage", "field": "status", "label": "Review stage"}
       ]
     }},
-    {"id": "participation", "label": "Participation", "widget": {"kind": "section", "children": [
+    {"id": "participation", "label": "Participation on this page", "widget": {"kind": "section", "children": [
       {"id": "active", "label": "Playing", "widget": {"kind": "figure", "read": "progress", "field": "active"}},
       {"id": "completed", "label": "Finished", "widget": {"kind": "figure", "read": "progress", "field": "completed"}},
       {"id": "stuck", "label": "Where players stopped", "widget": {

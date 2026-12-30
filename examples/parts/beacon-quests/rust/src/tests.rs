@@ -322,3 +322,48 @@ fn leaving_is_distinct_from_waiting_and_cannot_advance() {
         json!([{"step":"lighthouse","waiting":1,"abandoned":1}])
     );
 }
+
+#[test]
+fn participation_rejects_mixed_quests_and_undeclared_records() {
+    let mut page = overview(round());
+    let mut other = page.state[0].clone();
+    other.handle = "another-record".into();
+    other.enrolment = Some("another-enrolment".into());
+    other.entry = Some("other".into());
+    other.key = json!({"quest":"other","player":"visitor"}).to_string();
+    page.state.push(other);
+    assert!(Quests::handle(page.clone()).is_err());
+    page.state[1].entry = Some("beacon".into());
+    assert!(Quests::handle(page.clone()).is_err());
+    page.state.pop();
+    page.state[0].read = "unrelated".into();
+    assert!(Quests::handle(page.clone()).is_err());
+    page.state.clear();
+    page.arguments = "{}".into();
+    assert!(Quests::handle(page).is_err());
+}
+
+#[test]
+fn participation_reports_one_bounded_page_and_passes_on_the_host_cursor() {
+    let mut page = overview(round());
+    let first = page.state.remove(0);
+    let enrolment = |i| Snapshot {
+        handle: format!("record-{i}"),
+        key: json!({"quest":"beacon","player":format!("player-{i}")}).to_string(),
+        enrolment: Some(format!("enrolment-{i}")),
+        ..first.clone()
+    };
+    page.state = (0..PAGE_LIMIT).map(enrolment).collect();
+    page.next_cursor = Some("next-page".into());
+    let result: Value = read(&Quests::handle(page.clone()).unwrap().output).unwrap();
+    assert_eq!(result["active"], PAGE_LIMIT);
+    assert_eq!(result["next_cursor"], "next-page");
+    page.state.push(enrolment(PAGE_LIMIT));
+    assert!(Quests::handle(page.clone()).is_err());
+    page.state = vec![enrolment(PAGE_LIMIT)];
+    page.arguments = json!({"quest":"beacon","cursor":result["next_cursor"]}).to_string();
+    page.next_cursor = None;
+    let result: Value = read(&Quests::handle(page).unwrap().output).unwrap();
+    assert_eq!(result["active"], 1);
+    assert_eq!(result["next_cursor"], Value::Null);
+}

@@ -1,18 +1,19 @@
 {
   "version": 1,
-  "summary": "Count active and completed enrolments and show where players left the selected quest.",
-  "service": "trail.quests",
+  "summary": "Count one page of enrolments for the selected quest. Continue with the returned cursor.",
+  "uses": "trail.quests.participation",
   "right": "trail.progress.read",
   "risk": "read",
   "input": {
     "type": "object", "additionalProperties": false,
     "required": ["quest"],
-    "properties": {"quest": {"type": "string"}}
+    "properties": {"quest": {"type": "string", "x-atoll-type": "trail.quest"}, "cursor": {"type": "string"}}
   },
   "output": {
     "type": "object", "additionalProperties": false,
-    "required": ["active", "completed", "steps"],
+    "required": ["active", "completed", "steps", "next_cursor"],
     "properties": {
+      "next_cursor": {"type": ["string", "null"]},
       "active": {"type": "integer", "minimum": 0},
       "completed": {"type": "integer", "minimum": 0},
       "steps": {
