@@ -232,6 +232,8 @@ pub trait BedrockResources: Send + Sync + std::any::Any {
 pub struct BedrockClient {
     /// Set once before joining the world, absent on ordinary connections.
     pub resources: std::sync::OnceLock<Arc<dyn BedrockResources>>,
+    // The host can still send the reason after the writer is cancelled.
+    forwarded_disconnect: std::sync::OnceLock<Bytes>,
     pub id: u64,
     /// Sub-client slot (`Main` for the primary player, `SubClient0..=2` for split-screen players).
     pub sub_client_id: SubClient,
@@ -326,6 +328,7 @@ impl BedrockClient {
         Self {
             id,
             resources: Default::default(),
+            forwarded_disconnect: Default::default(),
             sub_client_id: SubClient::Main,
             parent: None,
             sub_clients: std::sync::Mutex::new(HashMap::new()),
@@ -396,6 +399,7 @@ impl BedrockClient {
         Arc::new(Self {
             id,
             resources: Default::default(),
+            forwarded_disconnect: Default::default(),
             sub_client_id,
             parent: Some(Arc::downgrade(self)),
             sub_clients: std::sync::Mutex::new(HashMap::new()),
@@ -715,7 +719,27 @@ impl BedrockClient {
             .set_prefixed_compression(prefixed);
     }
 
+    /// A reason-only disconnect for the authenticated host. The game server's
+    /// free-form diagnostic is not suitable for display on a public connection.
+    pub fn forwarded_disconnect(&self) -> Option<&[u8]> {
+        self.forwarded_disconnect.get().map(AsRef::as_ref)
+    }
+
+    fn retain_forwarded_disconnect(&self, reason: i32) -> bool {
+        if !matches!(self.session, BedrockLink::Forwarded { .. }) {
+            return false;
+        }
+        if let Ok(data) = self.serialize_packet(&CDisconnect::new(reason, String::new())) {
+            let _ = self.forwarded_disconnect.set(data);
+        }
+        self.close_token.cancel();
+        true
+    }
+
     pub fn try_kick(&self, reason: DisconnectReason, message: String) {
+        if self.retain_forwarded_disconnect(reason as i32) {
+            return;
+        }
         warn!("Closing connection for {}: {message}", self.address);
         let packet = CDisconnect::new(reason as i32, message);
         if let Some(data) = self
@@ -765,6 +789,10 @@ impl BedrockClient {
     }
 
     async fn send_disconnect_and_close(self: &Arc<Self>, packet: CDisconnect) {
+        if self.retain_forwarded_disconnect(packet.reason.0) {
+            self.close().await;
+            return;
+        }
         if self.is_in_writer_callback() {
             let client = Arc::clone(self);
             self.spawn_task(async move {
@@ -2162,6 +2190,29 @@ impl BedrockClient {
 mod tests {
     use super::*;
     use pumpkin_protocol::bedrock::client::biome_definition_list::CBiomeDefinitionList;
+
+    #[tokio::test]
+    async fn forwarded_kick_survives_writer_cancellation_without_private_text() {
+        let (packets, _receiver) = tokio::sync::mpsc::channel(1);
+        let client = BedrockClient::new(
+            1,
+            BedrockLink::Forwarded {
+                packets,
+                entity_id: 1,
+            },
+            ([127, 0, 0, 1], 0).into(),
+            Arc::default(),
+            PacketRateLimiter::new(false, 0.0, 0.0),
+            std::sync::Weak::new(),
+        );
+        client.try_kick(DisconnectReason::BadPacket, "Internal detail".into());
+        client.close().await;
+        let expected = client
+            .serialize_packet(&CDisconnect::new(90, String::new()))
+            .unwrap();
+        assert!(client.is_closed());
+        assert_eq!(client.forwarded_disconnect(), Some(expected.as_ref()));
+    }
 
     #[tokio::test]
     async fn forwarded_pack_wait_is_not_idle_play() {
