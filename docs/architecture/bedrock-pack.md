@@ -101,16 +101,33 @@ Test touch controls, safe areas, interface scale, small screens and controller
 navigation for every supported client version. Disable a layout on versions
 where it would cover a control or hide a message.
 
-## First five checks on a device
+## First look on a phone
 
-1. Join with a fresh cache over the web, then with only the game port reachable.
-   Rejoin unchanged and again after editing a texture. Check download prompts.
-2. Compare an asymmetric item in inventory, in both hands, on another player
-   and on the head. Check the direction of the handle.
-3. Place each orientation of a block, walk over its collision box, check the
-   light at night and time a break.
-4. Walk around a Ghost House creature and rotated furniture. Check left and
-   right, bent joints, face textures, glowing eyes in darkness and moving clips.
-5. Switch languages. Check pictures in chat, menus and the sidebar, a title
-   and a changing bar. Listen for near and distant sounds and adjust the music
-   slider. Check lowercase page and language filenames on a case-sensitive device.
+Ask the host for the address and port of a Bedrock test server with these
+examples set up. Have a friend join to compare what you both see.
+
+1. **Check the download.** In Minecraft, open **Play**, then **Servers** and
+   **Add Server**. Enter the address and port, join and accept the resource pack.
+   The lobby should open with its custom pictures. Leave and rejoin. The same
+   pack should load without another download. Have the host change a picture
+   and offer the update through the game alone. Rejoin and check that the new
+   picture replaces the old one.
+2. **Try the Ghost House items.** Find **Fire poker** in your inventory, hold
+   it and have your friend do the same. In both views the handle should sit in
+   the hand and the tip should point away. Equip **The mourner** on your head.
+   Your friend should see the mask while your own view stays clear.
+3. **Place a glowing half block.** Face two different directions as you place
+   two copies beside each other. The front should turn with you. Walk onto
+   them and check that your feet rest halfway up. In the dark they should
+   light the floor. Hold to break each one with the same tool. Both should
+   take the same amount of time.
+4. **Walk around the models.** Circle a chair and a moving creature, then look
+   at your friend's mourner mask in a dark spot. The chair should stay on the
+   floor, the creature's limbs should bend at the joints and its markings
+   should stay on the same side. The eyes should glow while the cloth darkens.
+5. **Check words, pictures and sound.** Switch to another language the host
+   has prepared and reopen the menu. The labels should change. Look for the
+   same icon in chat and the sidebar, with no empty squares. Start the test
+   round. The title should be readable and the progress bar should fill.
+   Walk away from the music box until it fades. Lower the music volume during
+   a music track. The track should get quieter while nearby effects stay audible.

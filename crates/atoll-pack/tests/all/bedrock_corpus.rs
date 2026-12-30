@@ -80,11 +80,11 @@ fn bedrock_keeps_the_golems_clip_the_chair_and_the_mourners_luminous_eyes() {
     let mut models = BTreeMap::new();
     for i in 0..zip.len() {
         let file = zip.by_index(i).unwrap();
-        if file.name().starts_with("entity/") {
+        if file.name_raw().starts_with(b"entity/") {
             let mut doc: Value = serde_json::from_reader(file).unwrap();
             let desc = doc["minecraft:client_entity"]["description"].take();
             clients.insert(desc["identifier"].as_str().unwrap().to_owned(), desc);
-        } else if file.name().starts_with("models/entity/") {
+        } else if file.name_raw().starts_with(b"models/entity/") {
             let doc: Value = serde_json::from_reader(file).unwrap();
             for model in doc["minecraft:geometry"].as_array().unwrap() {
                 let count = model["bones"]

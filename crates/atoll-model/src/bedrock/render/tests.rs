@@ -80,8 +80,10 @@ fn java<'a>(model: &Model, images: &'a BTreeMap<AssetHash, Image>) -> Vec<Face<'
 
 fn differences(a: &Image, b: &Image) -> usize {
     a.pixels
-        .chunks_exact(4)
-        .zip(b.pixels.chunks_exact(4))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.pixels.as_chunks::<4>().0)
         .filter(|(p, q)| p != q)
         .count()
 }
@@ -109,7 +111,13 @@ fn compare(model: &Model, bytes: &BTreeMap<AssetHash, Vec<u8>>, target: &Baked, 
             let draw = |faces: &[Face<'_>]| render(faces, 160, camera, Some(scale));
             let a = draw(&displays);
             let b = draw(&faces);
-            let painted = a.pixels.chunks_exact(4).filter(|p| p[3] != 0).count();
+            let painted = a
+                .pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|p| p[3] != 0)
+                .count();
             assert!(painted > 100, "empty comparison at {pitch}/{yaw}");
             let delta = differences(&a, &b);
             // Points on texel and silhouette boundaries can land either side
@@ -238,7 +246,7 @@ fn inventory_uses_the_authored_side_roll_scale_and_translation() {
         .icon_transformed([0., 180., 90.], [2., 3., 0.], [1., 0.5, 1.])
         .unwrap();
     let image = Image::decode(&icon).unwrap();
-    for (i, pixel) in image.pixels.chunks_exact(4).enumerate() {
+    for (i, pixel) in image.pixels.as_chunks::<4>().0.iter().enumerate() {
         let visible = (18..22).contains(&(i % 32)) && (2..18).contains(&(i / 32));
         assert_eq!(pixel[3] != 0, visible, "pixel {i}");
     }
