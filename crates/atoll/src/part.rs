@@ -152,7 +152,8 @@ fn support(checked: &Checked) -> Value {
         let gap = match &item.kind {
             Kind::Type {} => {
                 available.insert("Check content schemas and reference paths");
-                "Deliver custom types and nested references to servers and games"
+                available.insert("Deliver custom types and nested references to servers and games");
+                continue;
             }
             Kind::State { .. } => {
                 records.get_or_insert("Store and update records by key");
@@ -177,7 +178,10 @@ fn support(checked: &Checked) -> Value {
                 pending.insert(MATCH_STEPS);
                 "Launch games from parts"
             }
-            Kind::Texts {} | Kind::Pack { .. } => "Load texts and pack files from parts",
+            Kind::Texts {} | Kind::Pack { .. } => {
+                available.insert("Load texts and pack files from parts");
+                continue;
+            }
         };
         pending.insert(gap);
     }

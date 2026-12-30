@@ -15,7 +15,7 @@ declared event through a registered binding.
 
 A [scene](scenes.md) can also signal
 `retry` for a viewer in this match. To pin the scene with the game,
-include `{"kind": "scene", "id": "<scene entry_id>"}` in the game's
+include `{"kind": "atoll.scene", "id": "<scene entry_id>"}` in the game's
 `dependencies`. The dependency pins the content. Start playback with
 `scene.play` or the in-game staff command.
 
@@ -69,14 +69,14 @@ and a weighted supply table. The model and pack digests are immutable.
   "initial_phase": "countdown",
   "phases": {"countdown": ["fight"], "fight": ["results"], "results": []},
   "settings_schema": {
-    "kit": {"kind": "reference", "target": "kit"},
+    "kit": {"kind": "reference", "target": "atoll.kit"},
     "friendly_fire": {"kind": "boolean", "default": false},
     "rounds": {"kind": "integer", "min": 1, "max": 9, "default": 3}
   },
   "settings": {"kit": "cnt_01J00000000000000000000003"},
   "dependencies": [
-    {"kind": "reward", "id": "cnt_01J00000000000000000000004"},
-    {"kind": "message", "id": "cnt_01J00000000000000000000005"}
+    {"kind": "atoll.reward", "id": "cnt_01J00000000000000000000004"},
+    {"kind": "atoll.message", "id": "cnt_01J00000000000000000000005"}
   ],
   "loot_tables": {
     "supply": [
@@ -162,6 +162,12 @@ inclusive signed 32-bit bounds and `reference` with an explicit target kind.
 a default requires an override. `Game::typed_settings()` fills defaults and
 returns typed values, including the target family with each permanent ID.
 
+Use the full Kraken schema ID in a reference's `target` and in a dependency's
+`kind`. Both accept any registered family. For example, declare
+`{"kind": "reference", "target": "league.prize"}` and set its value to
+the prize's content ID. The release pins the prize and each entry it
+references. A missing prize or a reference to another type blocks release.
+
 Compare revisions with `previous.compatible(&next)` in Studio. Changing
 values, widening numeric, player or team bounds, and adding fields with valid
 defaults preserve the guest contract. Removing a setting, changing its
@@ -179,3 +185,21 @@ one validated release view. Preserve the resulting game and map pins, world
 manifest, component, kits, translations, model and pack digests and other
 direct dependency revisions with the match. Retain the same release view
 for transitive lookups, reconnects and late spectators.
+
+## Give a part its released entries
+
+A game's `settings` declaration names the type of its settings entry.
+Request that type in the [server template](kraken-operations.md#request-types-on-a-server)
+or reference the entry from a released game. Before starting a match, call
+`View::game_settings` with the checked game declaration and an exact
+`RevisionRef`. Pass `settings_json()` to the match step. The JSON object
+contains `release`, `root` and `entries` keyed by content ID. Each entry
+includes its typed payload, schema version, revision and references.
+Use `target(source, "/steps/2/map")` on the pinned input to resolve a row.
+
+A service lists every type it reads in `definitions`. The host supplies
+the delivery's release, root revision and family to
+`Grant::service_definitions`. The service must have permission to read
+every entry in full. An undeclared type or a partial grant stops the
+delivery. Both host calls limit a graph to 1,024 entries and 4 MiB of
+serialized entry data.

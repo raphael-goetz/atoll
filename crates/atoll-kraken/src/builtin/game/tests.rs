@@ -46,11 +46,8 @@ fn documented_definitions_match_editor_schemas_and_typed_settings() {
     assert_eq!(settings["rounds"], SettingValue::Integer(3));
     assert_eq!(settings["friendly_fire"], SettingValue::Boolean(false));
     assert!(matches!(
-        settings["kit"],
-        SettingValue::Reference(GameDependency {
-            kind: GameResource::Kit,
-            ..
-        })
+        &settings["kit"],
+        SettingValue::Reference(dependency) if dependency.kind == crate::builtin::KIT
     ));
     assert_eq!(
         duel.settings_json_schema()["properties"]["kit"]["x-atoll-reference"],
@@ -85,6 +82,12 @@ fn game_errors_identify_the_exact_field() {
         ),
         ("/settings", json!({}), "/settings/kit"),
         ("/settings/kit", json!(true), "/settings/kit"),
+        ("/dependencies/0/kind", json!(""), "/dependencies/0/kind"),
+        (
+            "/settings_schema/kit/target",
+            json!("two words"),
+            "/settings_schema/kit/target",
+        ),
         (
             "/settings_schema/rounds/default",
             json!(10),
@@ -95,6 +98,52 @@ fn game_errors_identify_the_exact_field() {
         *payload.pointer_mut(path).unwrap() = replacement;
         let error = decode::<Game>(&payload).unwrap().validate().unwrap_err();
         assert_eq!(error.path, expected, "{path}");
+    }
+}
+
+#[test]
+fn match_pins_accept_network_types_and_keep_secondary_maps_independent() {
+    let game_id = ContentId::generate();
+    let prize = ContentId::generate();
+    let course = ContentId::generate();
+    let second_map = ContentId::generate();
+    let mut payload = example(1);
+    payload["settings_schema"]["prize"] =
+        json!({"kind":"reference","target":"league.prize","default":prize});
+    payload["dependencies"] = json!([
+        {"kind":"league.course","id":course},
+        {"kind":MAP,"id":second_map}
+    ]);
+    let game: Game = decode(&payload).unwrap();
+    let mut targets = Targets::from([
+        (game_id, target(GAME, 1, payload.clone())),
+        (game.map.id, target(MAP, 1, example(3))),
+        (second_map, target(MAP, 9, example(3))),
+        (course, target("league.course", 3, json!({}))),
+        (prize, target("league.prize", 8, json!({}))),
+    ]);
+    targets.get_mut(&prize).unwrap().schema_version = 4;
+    let schema = BindingCatalog::default()
+        .schemas()
+        .into_iter()
+        .find(|schema| schema.id == GAME)
+        .unwrap();
+    let check = |targets: &Targets| {
+        crate::builtin::validation::check(&schema, &payload, targets, &|_| false)
+    };
+    check(&targets).unwrap();
+    let pins = MatchPins::resolve(game_id, &targets).unwrap();
+    assert_eq!(pins.map.revision, 1);
+    assert_eq!(
+        pins.dependencies,
+        BTreeMap::from([(prize, 8), (course, 3), (second_map, 9)])
+    );
+    targets.get_mut(&prize).unwrap().schema = "league.course".into();
+    for problem in [
+        check(&targets).unwrap_err(),
+        MatchPins::resolve(game_id, &targets).unwrap_err(),
+    ] {
+        assert_eq!(problem.path, "/settings_schema/prize/default");
     }
 }
 
@@ -476,10 +525,10 @@ fn removing_any_linked_game_resource_reports_the_referring_field() -> TestResult
         }),
     )?;
     let mut payload = parkour(&map);
-    payload["settings_schema"]["starter"] = json!({"kind":"reference","target":"kit"});
+    payload["settings_schema"]["starter"] = json!({"kind":"reference","target":KIT});
     payload["settings"]["starter"] = json!(kit.id);
     payload["dependencies"] = json!([
-        {"kind":"message","id":message.id}, {"kind":"reward","id":reward.id}
+        {"kind":MESSAGE,"id":message.id}, {"kind":REWARD,"id":reward.id}
     ]);
     let game = cms.create("arena:course".parse()?, GAME, 1, payload)?;
     let live = publish(&cms, game.reference())?;

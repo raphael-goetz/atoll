@@ -6963,8 +6963,8 @@
               "description": "Permanent content identity, resolved in the same release."
             },
             "kind": {
-              "$ref": "#/$defs/GameResource",
-              "description": "Required target family."
+              "description": "Full target schema ID, such as `atoll.kit` or `league.prize`.",
+              "type": "string"
             }
           },
           "required": [
@@ -7018,81 +7018,6 @@
             "spawns"
           ],
           "type": "object"
-        },
-        "GameResource": {
-          "description": "Families a game can consume as typed settings or explicit dependencies.",
-          "oneOf": [
-            {
-              "const": "kit",
-              "description": "Equipment layout.",
-              "type": "string"
-            },
-            {
-              "const": "reward",
-              "description": "Typed grants.",
-              "type": "string"
-            },
-            {
-              "const": "message",
-              "description": "Translation bundle.",
-              "type": "string"
-            },
-            {
-              "const": "item",
-              "description": "Custom item.",
-              "type": "string"
-            },
-            {
-              "const": "block",
-              "description": "Custom block.",
-              "type": "string"
-            },
-            {
-              "const": "menu",
-              "description": "Inventory view.",
-              "type": "string"
-            },
-            {
-              "const": "npc",
-              "description": "Interactive character.",
-              "type": "string"
-            },
-            {
-              "const": "font",
-              "description": "Bitmap font.",
-              "type": "string"
-            },
-            {
-              "const": "hud",
-              "description": "HUD layout.",
-              "type": "string"
-            },
-            {
-              "const": "sidebar",
-              "description": "Sidebar layout.",
-              "type": "string"
-            },
-            {
-              "const": "tab_list",
-              "description": "Tab list layout.",
-              "type": "string"
-            },
-            {
-              "const": "sound",
-              "description": "Registered sound.",
-              "type": "string"
-            },
-            {
-              "const": "mob",
-              "description": "Registered mob.",
-              "type": "string"
-            },
-            {
-              "const": "scene",
-              "description": "Registered scene.",
-              "type": "string"
-            }
-          ]
         },
         "LootEntry": {
           "additionalProperties": false,
@@ -7237,8 +7162,8 @@
                   "type": "string"
                 },
                 "target": {
-                  "$ref": "#/$defs/GameResource",
-                  "description": "Required schema."
+                  "description": "Full target schema ID, such as `atoll.kit` or `league.prize`.",
+                  "type": "string"
                 }
               },
               "required": [

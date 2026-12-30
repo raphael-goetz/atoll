@@ -8,6 +8,7 @@
 //! [Hub::new] bounds outstanding generations before a snapshot replaces replay.
 //! Synchronous policy and reporting methods belong on a blocking worker.
 
+mod definitions;
 mod grant;
 mod protocol;
 pub(crate) mod rollout;
@@ -20,6 +21,7 @@ use atoll_store::{BlobId, EventStream, ReadTransaction, Storage, Store};
 use atoll_types::{ApiError, ErrorCode};
 use futures_util::future::BoxFuture;
 
+pub use definitions::{PinnedDefinitions, ServiceDefinition};
 pub use grant::{EntryRule, Grant};
 pub use protocol::*;
 pub use rollout::{ConsumerStatus, FinishEffect, Recovery, ReleaseTrial, Rollout, RolloutStatus};

@@ -5,16 +5,16 @@
 //! No lookup falls back to a live head. The browser build has no store,
 //! networking, wall clock or game engine dependencies.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::LazyLock};
 
 use atoll_types::ContentId;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value as Json;
 
 use super::{
-    ACTIONS, BINDINGS, FURNITURE, FURNITURE_VERSION, Furniture, GAME, GROUPS, Game, HOLOGRAM,
-    Hologram, INTERACTION_VERSION, KIT, Kit, MAP, MENU, Map, Menu, NETWORK_SETTINGS, NPC,
-    NPC_VERSION, NetworkSettings, Npc, Problem, REWARD, Reward, VERSION,
+    ACTIONS, BINDINGS, BindingCatalog, FURNITURE, Furniture, GAME, GROUPS, Game, HOLOGRAM,
+    Hologram, KIT, Kit, MAP, MENU, Map, Menu, NETWORK_SETTINGS, NPC, NetworkSettings, Npc, Problem,
+    REWARD, Reward,
 };
 use crate::{Dependency, Schema, canonical_json};
 
@@ -63,7 +63,7 @@ pub(crate) fn supported(id: &str, version: u32) -> bool {
         GAME | MAP | KIT | REWARD | NETWORK_SETTINGS | MENU | NPC | HOLOGRAM => true,
         // An earlier entry is a shape alone. Releases may keep it, and
         // servers leave it out.
-        FURNITURE => version >= FURNITURE_VERSION,
+        FURNITURE => version >= super::FURNITURE_VERSION,
         _ => false,
     }
 }
@@ -140,17 +140,25 @@ pub(crate) fn local(
     }
 }
 
-/// The newest version of a built-in family that this build installs. Entries
-/// of every earlier one stay valid.
-fn newest(schema: &str) -> u32 {
-    match schema {
-        MENU => INTERACTION_VERSION,
-        NPC => NPC_VERSION,
-        HOLOGRAM => super::HOLOGRAM_VERSION,
-        super::SOUND_EMITTER => super::SOUND_EMITTER_VERSION,
-        super::SCENE => super::SCENE_VERSION,
-        FURNITURE => FURNITURE_VERSION,
-        _ => VERSION,
+/// Latest native reader for this family. Other definitions use the
+/// network's published schema and the generic JSON reader.
+pub fn native_version(family: &str) -> Option<u32> {
+    static VERSIONS: LazyLock<BTreeMap<String, u32>> = LazyLock::new(|| {
+        BindingCatalog::default()
+            .schemas()
+            .into_iter()
+            .map(|schema| (schema.id, schema.version))
+            .collect()
+    });
+    VERSIONS.get(family).copied()
+}
+
+impl Target {
+    pub(super) fn matches(&self, family: &str) -> bool {
+        self.schema == family
+            && self.revision > 0
+            && self.schema_version > 0
+            && native_version(family).is_none_or(|latest| self.schema_version <= latest)
     }
 }
 
@@ -161,11 +169,10 @@ fn resolved(
     targets: &Targets,
 ) -> Result<(), Problem> {
     for edge in edges {
-        if targets.get(&edge.id).is_none_or(|target| {
-            target.schema != edge.schema
-                || !(VERSION..=newest(&target.schema)).contains(&target.schema_version)
-                || target.revision == 0
-        }) {
+        if targets
+            .get(&edge.id)
+            .is_none_or(|target| !target.matches(&edge.schema))
+        {
             return Err(Problem::new(
                 &edge.path,
                 "select a live revision of the required family in a version this build knows",

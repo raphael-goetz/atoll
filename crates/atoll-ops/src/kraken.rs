@@ -25,6 +25,10 @@ use crate::{
 };
 
 pub(super) const READ: &str = "content.read";
+#[cfg(unix)]
+mod parts;
+#[cfg(unix)]
+pub use parts::PartContent;
 pub(super) const EDIT: &str = "cms.write";
 const REVIEW: &str = "cms.review";
 const PUBLISH: &str = "content.publish";

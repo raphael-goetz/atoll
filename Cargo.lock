@@ -636,6 +636,7 @@ name = "atoll-kraken"
 version = "0.0.0"
 dependencies = [
  "atoll-content",
+ "atoll-part",
  "atoll-store",
  "atoll-types",
  "atoll-world",
@@ -802,6 +803,7 @@ dependencies = [
  "atoll-chat",
  "atoll-content",
  "atoll-control",
+ "atoll-game-sdk",
  "atoll-import",
  "atoll-kraken",
  "atoll-mapgen",
@@ -828,6 +830,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "toml",
  "tracing",
  "url",
  "uuid",
@@ -840,6 +843,7 @@ version = "0.0.0"
 dependencies = [
  "atoll-content",
  "atoll-model",
+ "atoll-part",
  "atoll-store",
  "atoll-types",
  "base64 0.22.1",

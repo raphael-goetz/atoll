@@ -34,6 +34,8 @@ use crate::{
 };
 
 pub(crate) mod blocks;
+#[cfg(all(test, unix))]
+mod definitions;
 
 /// Fetch the pinned content release of one running lifetime.
 pub const NODE_CONTENT: &str = "node.content";
@@ -71,14 +73,59 @@ pub struct ContentBundle {
     pub items: Option<ItemBuild>,
 }
 
-// Exactly the definitions the server's compiler accepts, every build output
-// and the allocation. A family it does not know, such as a custom schema, stays out.
-// Capabilities are the release's own requirements, which control already
-// checked against the distro when the revision was pinned.
-fn grant(compiler: &Compiler, consumer: &str, release: &ReleaseManifest) -> Grant {
+// The template owner selects additional families, never the node request.
+// Keep the rest of the configuration and parser details out of diagnostics.
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+struct Requests {
+    types: BTreeSet<String>,
+    required_entry: Option<ContentId>,
+    schema: Option<String>,
+}
+
+impl Requests {
+    fn load(store: &Store, configuration: BlobId) -> Result<Self, ApiError> {
+        #[derive(serde::Deserialize)]
+        struct Template {
+            #[serde(default)]
+            content: Requests,
+        }
+        let bytes = store
+            .blobs()
+            .clone()
+            .with_max_bytes(1024 * 1024)
+            .get(configuration)
+            .map_err(atoll_store::Error::from)?;
+        let invalid = || {
+            ApiError::new(
+                ErrorCode::InvalidInput,
+                "Check the content settings in the server template",
+            )
+        };
+        let text = std::str::from_utf8(&bytes).map_err(|_| invalid())?;
+        let mut request = toml::from_str::<Template>(text)
+            .map_err(|_| invalid())?
+            .content;
+        if request.required_entry.is_some() != request.schema.is_some() {
+            return Err(invalid());
+        }
+        request.types.extend(request.schema.iter().cloned());
+        Ok(request)
+    }
+}
+
+fn grant(
+    compiler: &Compiler,
+    consumer: &str,
+    release: &ReleaseManifest,
+    request: &Requests,
+) -> Grant {
     let mut grant = Grant::new(consumer, ConsumerKind::Server, &release.environment);
-    for schema in compiler.schemas() {
-        grant = grant.allow_schema(schema);
+    for schema in compiler
+        .schemas()
+        .chain(request.types.iter().map(String::as_str))
+    {
+        grant = grant.allow_graph(schema);
     }
     // The files of the asset library reach servers and players in the pack.
     for name in release.artifacts.keys() {
@@ -103,40 +150,23 @@ fn project(
     cms: &Kraken,
     consumer: &str,
     release: &ReleaseManifest,
+    request: &Requests,
 ) -> Result<(BTreeSet<String>, Snapshot), ApiError> {
-    let compiler = Compiler::server(&BindingCatalog::default())?;
-    let known: BTreeSet<_> = compiler.schemas().collect();
-    let grant = grant(&compiler, consumer, release);
+    let mut compiler = Compiler::server(&BindingCatalog::default())?;
+    for schema in &request.types {
+        compiler.require_type(schema)?;
+    }
+    if let Some((id, schema)) = request.required_entry.zip(request.schema.as_deref()) {
+        compiler.require_entry(id, schema)?;
+    }
+    let grant = grant(&compiler, consumer, release, request);
     let hello = grant.hello();
     let snapshot = grant.pinned(cms, &hello, release.release)?;
-    let absent = |id: &ContentId| !snapshot.entries.contains_key(id);
-    let dropped: Vec<_> = release
-        .content
-        .values()
-        .filter(|row| known.contains(row.schema.as_str()) && absent(&row.id))
-        .collect();
-    // Name the entry with the unusable reference before those that need it.
-    let cause = dropped.iter().find_map(|row| {
-        let edge = row.dependencies.iter().find(|edge| {
-            release
-                .content
-                .get(&edge.id)
-                .is_none_or(|target| !known.contains(target.schema.as_str()))
-        })?;
-        Some((row, edge))
-    });
-    if let Some((row, edge)) = cause {
-        let mut error = ApiError::new(
-            ErrorCode::InvalidInput,
-            format!(
-                "Servers cannot load {}: {} refers to a definition of type {}, which they do not support",
-                row.key, edge.path, edge.schema
-            ),
-        );
-        error.details = json!({"id": row.id, "path": edge.path});
-        return Err(error);
-    }
-    if let Some(row) = dropped.first() {
+    // Reject an incomplete graph before the controller advances the group.
+    if let Some(row) = release.content.values().find(|row| {
+        !snapshot.entries.contains_key(&row.id)
+            && (request.types.contains(&row.schema) || compiler.schemas().any(|s| s == row.schema))
+    }) {
         let mut error = ApiError::new(
             ErrorCode::InvalidInput,
             format!("Servers cannot load {} with its references", row.key),
@@ -183,13 +213,19 @@ fn bundle(
     input: &ProvisionContent,
     scope: Boundary,
 ) -> Result<Option<ContentBundle>, ApiError> {
-    let Some(id) = store.read(|tx| Ok(input.release(tx, scope)?))? else {
+    let manifest = store.read(|tx| Ok(input.manifest(tx, scope)?))?;
+    let Some(id) = manifest.content_release else {
         return Ok(None);
     };
     let cms = Kraken::new(store.clone(), input.network_id);
     let release = cms.release(id)?;
     let consumer = input.instance_id.to_string();
-    let (capabilities, snapshot) = project(&cms, &consumer, &release)?;
+    let (capabilities, snapshot) = project(
+        &cms,
+        &consumer,
+        &release,
+        &Requests::load(store, manifest.configuration)?,
+    )?;
     let projection = snapshot.cursor.projection;
     let frame = serde_json::to_value(atoll_kraken::distribution::ServerMessage::Snapshot(
         snapshot,
@@ -265,11 +301,16 @@ pub(crate) fn register(registry: &mut Registry) -> Result<(), RegistrationError>
 /// Whether a release has definitions that become part of a Java pack.
 /// Servers with only server-side content are joinable without one.
 pub fn needs_pack(store: &Store, network: NetworkId, release: ReleaseId) -> Result<bool, ApiError> {
-    Ok(Kraken::new(store.clone(), network)
-        .release(release)?
-        .content
-        .values()
-        .any(|row| in_pack(&row.schema, row.schema_version)))
+    let release = Kraken::new(store.clone(), network).release(release)?;
+    Ok(release
+        .artifacts
+        .keys()
+        .filter_map(|name| library_file(name))
+        .any(atoll_pack::parts::is_part_file)
+        || release
+            .content
+            .values()
+            .any(|row| in_pack(&row.schema, row.schema_version)))
 }
 
 // The servers read the item registry from the Java build, and players need
@@ -282,7 +323,12 @@ fn prepare(
     // The same projection a node will ask for. A release that servers could
     // only load in part is blocked here, before anything is built or pinned.
     let cms = Kraken::new(store.clone(), step.network_id);
-    project(&cms, "preview", &cms.release(step.release)?)?;
+    project(
+        &cms,
+        "preview",
+        &cms.release(step.release)?,
+        &Requests::load(store, step.manifest.configuration)?,
+    )?;
     store.read(|tx| Ok(step.check_lobby_map(tx, store)?))?;
     if needs_pack(store, step.network_id, step.release)? {
         crate::packs::publish_followed(store, audit, step.network_id, step.release)?;
@@ -441,7 +487,7 @@ mod tests {
     use super::*;
 
     // An editor who may bind the actions of the menu and the NPC below.
-    fn author(store: &Store, network: NetworkId) -> Kraken {
+    pub(super) fn author(store: &Store, network: NetworkId) -> Kraken {
         Kraken::new(store.clone(), network).with_binding_permissions(["cms.write"])
     }
 
@@ -449,7 +495,7 @@ mod tests {
         json!({"translations": {"en": value}, "packaged": value})
     }
 
-    fn publish(cms: &Kraken, rows: &[atoll_kraken::ContentRevision]) -> ReleaseManifest {
+    pub(super) fn publish(cms: &Kraken, rows: &[atoll_kraken::ContentRevision]) -> ReleaseManifest {
         let author = AccountId::generate();
         let draft = cms.create_draft("dev", "Everything", author).unwrap();
         let edits: Vec<_> = rows.iter().map(|r| DraftEdit::Pin(r.reference())).collect();
@@ -465,7 +511,7 @@ mod tests {
     }
 
     // Only a published world can become a map entry.
-    fn reviewed_world(store: &Store, network: NetworkId) -> atoll_world::MapRelease {
+    pub(super) fn reviewed_world(store: &Store, network: NetworkId) -> atoll_world::MapRelease {
         use atoll_world::{Decision, MapStore};
 
         let maps = MapStore::new(store.clone());
@@ -629,9 +675,9 @@ mod tests {
                     "spawns": {"s1": {"purpose": "start", "team": null}}},
                 "initial_phase": "ready", "phases": {"ready": []}, "events": ["retry"],
                 "settings_schema": {},
-                "dependencies": [depends("item", item), depends("block", block),
-                    depends("font", font), depends("hud", hud), depends("kit", kit),
-                    depends("reward", reward), depends("mob", mob), depends("scene", scene)]}),
+                "dependencies": [depends(ITEM, item), depends(BLOCK, block),
+                    depends(FONT, font), depends(HUD, hud), depends(KIT, kit),
+                    depends(REWARD, reward), depends(MOB, mob), depends(SCENE, scene)]}),
         );
         let menu = add(
             MENU,
@@ -676,13 +722,13 @@ mod tests {
         assert_eq!(covered, offered, "add the new schema to this release");
         let release = publish(&cms, &rows);
 
-        let (_, snapshot) = project(&cms, "server", &release).unwrap();
+        let (_, snapshot) = project(&cms, "server", &release, &Requests::default()).unwrap();
         for row in &rows {
             assert!(snapshot.entries.contains_key(&row.id), "{}", row.schema);
         }
         // Stage and restore it as the node and the server do.
         let compiler = Compiler::server(&catalog).unwrap();
-        let hello = grant(&compiler, "server", &release).hello();
+        let hello = grant(&compiler, "server", &release, &Requests::default()).hello();
         let compiler = Arc::new(compiler);
         let open = || {
             let cache = Cache::open(dir.path().join("server")).unwrap();
@@ -764,13 +810,13 @@ mod tests {
     }
 
     #[test]
-    fn an_entry_that_needs_an_unsupported_definition_blocks_the_release_by_name() {
+    fn an_unsupported_native_version_still_blocks_the_release_by_name() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         let network = NetworkId::generate();
         let cms = author(&store, network);
-        // A later version of a known type can add a dependency that this
-        // server cannot project. Every dependency of the built-ins is known.
+        // The extra dependency can travel. A new native schema version
+        // still needs a compatible native reader.
         let custom = "demo.effect";
         cms.register_schema(atoll_kraken::Schema::new(
             custom,
@@ -794,10 +840,11 @@ mod tests {
             )
             .unwrap();
         let release = publish(&cms, &[scene, effect]);
-        let error = project(&cms, "server", &release).unwrap_err();
+        let error = project(&cms, "server", &release, &Requests::default()).unwrap_err();
         assert_eq!(error.code, ErrorCode::InvalidInput);
         assert!(error.message.contains("demo:scene"), "{}", error.message);
-        assert!(error.message.contains(custom), "{}", error.message);
+        assert_eq!(error.details["schema"], SCENE);
+        assert_eq!(error.details["version"], version);
     }
 
     #[test]

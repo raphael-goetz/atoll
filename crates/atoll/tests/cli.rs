@@ -1570,16 +1570,16 @@ fn beacon_quests_reports_exactly_what_is_still_missing() {
             "Check recipe connections",
             "Check service component exports",
             "Check the folder and verify file digests",
-            "Install, update and remove parts"
+            "Deliver custom types and nested references to servers and games",
+            "Install, update and remove parts",
+            "Load texts and pack files from parts"
         ])
     );
     // Remove a line only with a passing acceptance test for that host path.
     assert_eq!(
         report["pending"],
         json!([
-            "Deliver custom types and nested references to servers and games",
             "Evaluate facts from permitted records",
-            "Load texts and pack files from parts",
             "Open contributed pages and forms in Studio",
             "Publish and replay events from parts",
             "Read records in bounded pages",

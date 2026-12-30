@@ -38,7 +38,7 @@ type Decode = dyn Fn(&ContentRevision) -> Result<Compiled> + Send + Sync;
 
 struct Definition {
     boundary: Boundary,
-    decode: Box<Decode>,
+    decode: Option<Box<Decode>>,
     outputs: BTreeSet<String>,
 }
 
@@ -48,6 +48,8 @@ pub struct Compiler {
     target: String,
     compiler: String,
     definitions: HashMap<String, HashMap<u32, Arc<Definition>>>,
+    projected: Option<Arc<Definition>>,
+    required_types: BTreeSet<String>,
     required: BTreeMap<ContentId, String>,
     packs: BTreeMap<Uuid, String>,
     any_build: bool,
@@ -75,6 +77,8 @@ impl Compiler {
             target: target.into(),
             compiler: compiler.into(),
             definitions: HashMap::new(),
+            projected: None,
+            required_types: BTreeSet::new(),
             required: BTreeMap::new(),
             packs: BTreeMap::new(),
             any_build: false,
@@ -133,7 +137,7 @@ impl Compiler {
             version,
             Arc::new(Definition {
                 boundary,
-                decode: Box::new(decode),
+                decode: Some(Box::new(decode)),
                 outputs: BTreeSet::new(),
             }),
         );
@@ -149,6 +153,25 @@ impl Compiler {
         }
         self.required.insert(id, schema.into());
         Ok(())
+    }
+
+    /// Require a released entry of this family, including on offline recovery.
+    pub fn require_type(&mut self, schema: &str) -> Result<()> {
+        if !valid_id(schema) {
+            return Err(invalid("Name a required content type"));
+        }
+        self.required_types.insert(schema.to_owned());
+        Ok(())
+    }
+
+    // Managed projections are authorized and schema-checked by Kraken.
+    // A new version of a native family must still pass its own reader.
+    pub(crate) fn accept_projected_types(&mut self) {
+        self.projected = Some(Arc::new(Definition {
+            boundary: Boundary::Live,
+            decode: None,
+            outputs: BTreeSet::new(),
+        }));
     }
 
     /// Require a named output for this schema version, e.g. a game component
@@ -208,11 +231,12 @@ impl Compiler {
         outputs: &BTreeMap<String, BlobId>,
         slot: &Slot,
     ) -> Result<Arc<Entry>> {
-        let Some(definition) = self
-            .definitions
-            .get(&row.schema)
-            .and_then(|v| v.get(&row.schema_version))
-        else {
+        let reader = match self.definitions.get(&row.schema) {
+            Some(versions) => versions.get(&row.schema_version),
+            None if valid_id(&row.schema) && row.schema_version > 0 => self.projected.as_ref(),
+            None => None,
+        };
+        let Some(definition) = reader else {
             let mut error = field_error(row.id, "/schema_version", "unsupported runtime schema");
             error.details["schema"] = json!(row.schema);
             error.details["version"] = json!(row.schema_version);
@@ -227,31 +251,33 @@ impl Compiler {
         }
         if !rebuilt
             && let Some(old) = &slot.before
-            && old.revision == row.reference()
-            && old.digest == row.digest
+            && old.row.reference() == row.reference()
+            && old.row.digest == row.digest
+            && old.row.schema == row.schema
+            && old.row.schema_version == row.schema_version
+            && old.row.key == row.key
             && Arc::ptr_eq(&old.definition, definition)
-            && row
-                .dependencies
-                .iter()
-                .map(|edge| edge.id)
-                .eq(old.dependencies.iter().copied())
+            && row.dependencies == old.row.dependencies
         {
             return Ok(old.clone());
         }
-        let value = (definition.decode)(row).map_err(|mut error| {
-            if error.details == Value::Null {
-                error.details = json!({"id": row.id, "path": "/payload"});
-            } else if error.details.is_object() && error.details["id"].is_null() {
-                error.details["id"] = json!(row.id);
-            }
-            error
-        })?;
+        let value = definition
+            .decode
+            .as_ref()
+            .map(|decode| decode(row))
+            .transpose()
+            .map_err(|mut error| {
+                if error.details == Value::Null {
+                    error.details = json!({"id": row.id, "path": "/payload"});
+                } else if error.details.is_object() && error.details["id"].is_null() {
+                    error.details["id"] = json!(row.id);
+                }
+                error
+            })?;
         Ok(Arc::new(Entry {
-            revision: row.reference(),
+            row: row.clone(),
             value,
             definition: definition.clone(),
-            digest: row.digest,
-            dependencies: row.dependencies.iter().map(|edge| edge.id).collect(),
         }))
     }
 
@@ -273,6 +299,23 @@ impl Compiler {
             return Err(invalid(
                 "incompatible runtime target, compiler or capability",
             ));
+        }
+        if !self.required_types.is_empty() {
+            let present = snapshot
+                .entries
+                .values()
+                .map(|r| r.schema.as_str())
+                .collect::<HashSet<_>>();
+            if let Some(schema) = self
+                .required_types
+                .iter()
+                .find(|schema| !present.contains(schema.as_str()))
+            {
+                let mut error = invalid("A required content type is missing");
+                error.message = format!("The release has no entries of the required type {schema}");
+                error.details = json!({"schema":schema});
+                return Err(error);
+            }
         }
         for (&id, schema) in &self.required {
             if snapshot
@@ -394,19 +437,21 @@ impl Compiler {
 }
 
 struct Entry {
-    revision: RevisionRef,
-    value: Compiled,
+    row: ContentRevision,
+    value: Option<Compiled>,
     definition: Arc<Definition>,
-    digest: BlobId,
-    dependencies: Vec<ContentId>,
 }
 
 impl Entry {
+    fn get<T: Send + Sync + 'static>(&self) -> Option<&T> {
+        match &self.value {
+            Some(value) => value.downcast_ref(),
+            None => (&self.row.payload as &dyn Any).downcast_ref(),
+        }
+    }
+
     fn game_pack(&self) -> Option<&atoll_content::AssetHash> {
-        self.value
-            .downcast_ref::<crate::builtin::Game>()?
-            .pack
-            .as_ref()
+        self.get::<crate::builtin::Game>()?.pack.as_ref()
     }
 }
 
@@ -474,7 +519,8 @@ fn group(
                     edges.entry(other).or_default().push(id);
                 }
             }
-            for &target in &entry.dependencies {
+            for edge in &entry.row.dependencies {
+                let target = edge.id;
                 edges.entry(id).or_default().push(target);
                 edges.entry(target).or_default().push(id);
             }
@@ -650,20 +696,35 @@ impl View {
     }
 
     /// Read the effective compiled value without decoding, locking or I/O.
+    /// Projected types without a native reader return a serde_json::Value.
     pub fn get<T: Send + Sync + 'static>(&self, id: ContentId) -> Option<&T> {
-        self.entry(id)?.value.downcast_ref()
+        self.entry(id)?.get()
     }
 
     /// Every effective definition of one compiled type, in unspecified order.
     pub fn iter<T: Send + Sync + 'static>(&self) -> impl Iterator<Item = (ContentId, &T)> {
         self.slots
             .iter()
-            .filter_map(|(id, slot)| Some((*id, slot.at(self.reached)?.value.downcast_ref::<T>()?)))
+            .filter_map(|(id, slot)| Some((*id, slot.at(self.reached)?.get::<T>()?)))
     }
 
     /// Effective revision of a single definition, including partial activation.
     pub fn revision(&self, id: ContentId) -> Option<RevisionRef> {
-        Some(self.entry(id)?.revision)
+        Some(self.entry(id)?.row.reference())
+    }
+
+    /// The published value and every concrete reference, including those
+    /// of native readers. No access to newer authoring heads.
+    pub fn definition(&self, id: ContentId) -> Option<&ContentRevision> {
+        Some(&self.entry(id)?.row)
+    }
+
+    /// Enumerate just the released entries of one family in this view.
+    pub fn definitions<'a>(&'a self, family: &'a str) -> impl Iterator<Item = &'a ContentRevision> {
+        self.slots.values().filter_map(move |slot| {
+            let row = &slot.at(self.reached)?.row;
+            (row.schema == family).then_some(row)
+        })
     }
 
     /// Get an artifact from the effective pack bundle. For a game component

@@ -8,3 +8,4 @@ pub mod assets;
 pub mod compiler;
 pub mod host;
 pub mod offer;
+pub mod parts;
