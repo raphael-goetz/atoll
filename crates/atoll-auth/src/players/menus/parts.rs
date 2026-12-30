@@ -25,12 +25,12 @@ use super::{
     released_entry, rewards::Claim,
 };
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(super) struct Binding {
     visit: Visit,
     pins: Pins,
     event: Trigger,
-    claim: Option<Arc<Claim>>,
+    claim: Option<Claim>,
 }
 
 pub(super) fn binding(
@@ -60,7 +60,7 @@ pub(super) fn binding(
                 reward,
                 "give_reward".into(),
                 None,
-                Some(Arc::new(claim)),
+                Some(claim),
             )
         }
         _ => return Ok(None),
@@ -120,7 +120,7 @@ pub(super) fn binding(
         // stays with the host and is checked in the settlement transaction.
         proof: None,
     };
-    Ok(Some(Task::Interact(Box::new(Binding {
+    Ok(Some(Task::Interact(Arc::new(Binding {
         visit,
         pins: Pins {
             release,
@@ -180,7 +180,7 @@ impl Visit {
 
 impl Binding {
     pub(super) fn handle(
-        self,
+        &self,
         auth: &Authenticator,
         network: NetworkId,
         click: MenuClick,
@@ -190,15 +190,16 @@ impl Binding {
             return Ok(ClickOutcome::Expired);
         };
         let release = self.pins.release;
+        let visit = self.visit.clone();
         let interaction = Interaction {
             network,
-            event: self.event,
+            event: self.event.clone(),
             player,
             recipient: click.player,
-            pins: self.pins,
-            check: Arc::new(move |tx| self.visit.recheck(tx, network, release, &click, player)),
+            pins: self.pins.clone(),
+            check: Arc::new(move |tx| visit.recheck(tx, network, release, &click, player)),
         };
-        if let Some(claim) = self.claim {
+        if let Some(claim) = &self.claim {
             return claim.settle(&auth.store, interaction);
         }
         let Some(parts) = parts else {

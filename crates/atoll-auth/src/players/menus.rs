@@ -90,7 +90,7 @@ enum Task {
     Move(GroupId),
     Run { operation: String, values: Values },
     FirstVisit(Box<Visit>),
-    Interact(Box<parts::Binding>),
+    Interact(Arc<parts::Binding>),
 }
 
 /// A request on the same spool as a direct click. The authority reads
@@ -278,7 +278,12 @@ impl Clicks {
         self.lock().contains_key(&key)
     }
 
-    fn add(&self, key: Key, row: Row) {
+    fn add(&self, key: Key, mut row: Row) {
+        // Retrying a completed click needs only its answer. The binding
+        // may include a large reward and a live credential proof.
+        if matches!(row.state, State::Ended(_)) {
+            row.task = None;
+        }
         self.lock().entry(key).or_insert(row);
     }
 
@@ -304,6 +309,7 @@ impl Clicks {
                 State::Waiting => row.state = State::Ended(ClickOutcome::Expired),
                 State::Running | State::Moving(_) => row.state = State::Ended(ClickOutcome::Failed),
             }
+            row.task = None;
             row.since = Instant::now();
             true
         });
@@ -318,6 +324,7 @@ impl Clicks {
             return;
         };
         row.state = State::Ended(outcome);
+        row.task = None;
         row.since = Instant::now();
         drop(rows);
         // The player's next click may have waited for this one.
@@ -336,6 +343,8 @@ impl Clicks {
         };
         row.since = Instant::now();
         row.state = proxy.map_or(State::Running, State::Moving);
+        // The worker has the binding. Keep just the ordering marker.
+        row.task = None;
         true
     }
 
@@ -587,7 +596,7 @@ impl Authenticator {
                         .reload
                         .as_ref()
                         .is_some_and(|r| r.strategy == atoll_control::Strategy::Live));
-            let task = if stale {
+            let task = if stale || !timely {
                 None
             } else {
                 let visit = Visit {

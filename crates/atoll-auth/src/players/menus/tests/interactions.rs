@@ -173,6 +173,13 @@ async fn a_slot_and_a_figure_use_their_release_and_recheck_the_original_visit() 
         () = tokio::time::sleep(Duration::from_secs(30)) => panic!("No interaction answer"),
     }
     let answers = host.send_clicks(&node, vec![join]);
+    assert!(
+        host.auth
+            .clicks
+            .lock()
+            .values()
+            .all(|row| row.task.is_none())
+    );
     assert_eq!(
         answers[0]
             .answers
