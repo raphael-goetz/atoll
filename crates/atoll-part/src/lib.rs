@@ -11,7 +11,9 @@ mod documents;
 mod folder;
 mod function;
 mod manifest;
+mod problems;
 mod resolve;
+use problems::Problems;
 
 pub mod page;
 pub mod recipe;

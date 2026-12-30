@@ -112,7 +112,7 @@ pub fn check_set(root: &Path, other: &[PathBuf]) -> Result<Checked, Vec<Problem>
     }
     let mut manifests = Vec::new();
     let mut paths = BTreeMap::new();
-    let mut errors = Vec::new();
+    let mut errors = crate::Problems::default();
     for dir in other {
         match read_header(dir) {
             Ok(manifest) => {
@@ -123,7 +123,7 @@ pub fn check_set(root: &Path, other: &[PathBuf]) -> Result<Checked, Vec<Problem>
         }
     }
     if !errors.is_empty() {
-        return Err(errors);
+        return Err(errors.finish());
     }
     let mut checked = Vec::new();
     for id in crate::resolve(&manifests)?.order {
@@ -217,7 +217,7 @@ fn inspect(
         },
     };
     let Some(part) = manifest else {
-        return Err(errors);
+        return Err(errors.finish());
     };
     let documents =
         validate::documents(&part, &files, dependencies, verified.is_none(), &mut errors);
@@ -293,8 +293,7 @@ fn inspect(
         Err(problems) => errors.extend(problems),
         _ => {}
     }
-    errors.sort();
-    Err(errors)
+    Err(errors.finish())
 }
 
 // Two independently checked branches may have used different bytes for the
@@ -302,7 +301,7 @@ fn inspect(
 fn verify_pins(
     part: &Manifest,
     dependencies: &[Checked],
-    errors: &mut Vec<Problem>,
+    errors: &mut crate::Problems,
 ) -> BTreeMap<String, Pin> {
     let mut available = BTreeMap::new();
     for dep in dependencies {
@@ -396,7 +395,7 @@ struct Scan {
     files: BTreeMap<String, Vec<u8>>,
     // Keep an unreadable or oversized file distinct from an absent one.
     rejected: BTreeSet<String>,
-    errors: Vec<Problem>,
+    errors: crate::Problems,
     names: BTreeSet<String>,
     entries: usize,
     bytes: u64,

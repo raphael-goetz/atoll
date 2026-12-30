@@ -38,7 +38,7 @@ fn schema(value: &Value) -> bool {
 pub(crate) fn json<T: DeserializeOwned>(
     file: &str,
     data: &[u8],
-    errors: &mut Vec<Problem>,
+    errors: &mut crate::Problems,
 ) -> Option<T> {
     match super::strict::from_slice(data) {
         Ok(value) => Some(value),
@@ -52,9 +52,13 @@ pub(crate) fn json<T: DeserializeOwned>(
 fn issue<'a>(
     item: &'a Contribution,
     data: &'a [u8],
-    errors: &'a mut Vec<Problem>,
+    errors: &'a mut crate::Problems,
 ) -> impl FnMut(&str, &str) + 'a {
     move |key, message| {
+        if errors.full() {
+            return;
+        }
+        let key = if key.len() <= 240 { key } else { "" };
         let quoted = format!("\"{key}\"");
         let line = data
             .split(|&b| b == b'\n')
@@ -70,7 +74,7 @@ pub(crate) fn documents(
     files: &Files,
     dependencies: &[crate::Checked],
     lookup: Option<&Lookup<'_>>,
-    errors: &mut Vec<Problem>,
+    errors: &mut crate::Problems,
 ) -> Documents {
     let direct = || {
         dependencies

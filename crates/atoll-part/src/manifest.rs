@@ -205,14 +205,14 @@ fn string(value: &Spanned<toml::Value>) -> &str {
 /// Parse bounded TOML and return all independently identifiable errors.
 /// A syntax error that prevents reading the document is reported on its own.
 pub fn parse(text: &str) -> Result<Manifest, Vec<Problem>> {
-    let mut errors = Vec::new();
+    let mut errors = crate::Problems::default();
     match read(text, &mut errors) {
         Some(part) if errors.is_empty() => Ok(part),
-        _ => Err(errors),
+        _ => Err(errors.finish()),
     }
 }
 
-pub(crate) fn read(text: &str, errors: &mut Vec<Problem>) -> Option<Manifest> {
+pub(crate) fn read(text: &str, errors: &mut crate::Problems) -> Option<Manifest> {
     if text.len() > MAX_MANIFEST {
         errors.push(Problem::manifest(1, "Keep part.toml within 64 KiB"));
         return None;
@@ -396,7 +396,7 @@ pub(crate) fn read(text: &str, errors: &mut Vec<Problem>) -> Option<Manifest> {
 fn rows<T: DeserializeOwned>(
     items: Vec<Spanned<toml::Value>>,
     line: impl Fn(usize) -> usize,
-    errors: &mut Vec<Problem>,
+    errors: &mut crate::Problems,
 ) -> Vec<(usize, T)> {
     items
         .into_iter()

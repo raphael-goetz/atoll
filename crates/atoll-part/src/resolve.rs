@@ -33,7 +33,7 @@ pub(crate) fn for_parts(parts: &[&Manifest]) -> Result<Resolution, Vec<Problem>>
             "Use at most 256 parts in one installation",
         )]);
     }
-    let mut errors = Vec::new();
+    let mut errors = crate::Problems::default();
     let mut available = BTreeMap::new();
     let mut owners = BTreeMap::new();
     let mut assets = BTreeSet::new();
@@ -204,7 +204,6 @@ pub(crate) fn for_parts(parts: &[&Manifest]) -> Result<Resolution, Vec<Problem>>
             vec![]
         }
     };
-    errors.sort();
     if errors.is_empty() {
         Ok(Resolution {
             versions: available
@@ -220,7 +219,7 @@ pub(crate) fn for_parts(parts: &[&Manifest]) -> Result<Resolution, Vec<Problem>>
             bindings,
         })
     } else {
-        Err(errors)
+        Err(errors.finish())
     }
 }
 
