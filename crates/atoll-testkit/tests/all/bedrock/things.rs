@@ -528,6 +528,31 @@ async fn furniture(server: &RunningEngine, address: SocketAddr) -> Result<()> {
     pair.bed.interact(target).await?;
     ensure!(timeout(WAIT, uses.recv()).await? == Some((piece, PlayerId(pair.bed.uuid()))));
 
+    // Cross both the view radius and the chunk boundary. Re-entry must
+    // replay the current turn even when the static model has not changed.
+    server.run_console_command("gamemode creative East").await?;
+    server.run_console_command("tp East 81.5 70 0.5").await?;
+    pair.bed
+        .wait_until(
+            |s| near(s.position, [81.5, 70., 0.5]) && !s.entities.contains_key(&target),
+            WAIT,
+        )
+        .await
+        .context("post out of range")?;
+    server.run_console_command("tp East 1.5 70 0.5").await?;
+    pair.bed
+        .wait_until(
+            |s| {
+                near(s.position, [1.5, 70., 0.5])
+                    && s.entities.get(&target).is_some_and(|e| {
+                        near(e.position, at) && e.head_yaw == 90. && e.kind == "atoll:post"
+                    })
+            },
+            WAIT,
+        )
+        .await
+        .context("post on return")?;
+
     // Each viewer gets a private copy. A later public removal fences both streams.
     let mut private = ActorSpec::new(Arc::new(Rig::new(graph()?)?), Vec::new(), [2.5, 70., 2.5]);
     private.model = Some((id, 0.));
@@ -558,14 +583,24 @@ async fn furniture(server: &RunningEngine, address: SocketAddr) -> Result<()> {
         .context("furniture")?
         .await?;
     ensure!(removal.removed == 1);
+    let (mut gone, mut clear) = (false, false);
     pair.java
         .wait_for(
-            |e| matches!(e, BotEvent::EntitiesRemoved(ids) if ids.contains(&display)),
+            |e| {
+                gone |= matches!(e, BotEvent::EntitiesRemoved(ids) if ids.contains(&display));
+                clear |= matches!(e, BotEvent::BlocksChanged { states, .. }
+                    if states.contains(&([0, 70, 2], 0)));
+                gone && clear
+            },
             WAIT,
         )
         .await?;
+    let [air, _] = atoll_pumpkin::Engine::bedrock_test_layers(0).context("air")?;
     pair.bed
-        .wait_until(|s| !s.entities.contains_key(&target), WAIT)
+        .wait_until(
+            |s| !s.entities.contains_key(&target) && s.terrain.block([0, 70, 2]) == Some(air),
+            WAIT,
+        )
         .await?;
     ensure!(!leaked && !pair.bed.state().entities.contains_key(&west_id));
     ensure!(actors.remove(east) && actors.remove(west));
