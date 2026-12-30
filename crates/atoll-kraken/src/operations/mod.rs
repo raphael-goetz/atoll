@@ -322,10 +322,12 @@ impl Change for DiscardDraft {
         let n = cms.network;
         let item = draft::draft(tx, n, self.draft_id)?;
         actor.owns(&item)?;
+        crate::parts::ownership::check_discard(tx, n, &item)?;
         let closed = draft::discard(&item, self.expected)?;
         let mut impact = impact(item.id, json!({"from": item.status, "to": closed.status}));
         impact.recovery = vec!["Recreate the proposal in a new draft.".into()];
         Ok(Prepared::new(json!(item), impact, move |tx| {
+            crate::parts::ownership::check_discard(tx, n, &item)?;
             tx.put(draft::DRAFTS, &(n, closed.id), &closed, None)?;
             crate::distribution::rollout::forget(tx, n, &closed)?;
             Ok(DraftSummary::from(&closed))

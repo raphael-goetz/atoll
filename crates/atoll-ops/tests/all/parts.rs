@@ -811,8 +811,18 @@ async fn replacing_a_scheduled_import_requires_cancelling_its_guard_first()
     let disable = json!({"id":"test.second"});
     let op = "part.disable";
     let stale = n.plan(op, &disable).await;
+    let discard = "kraken.draft.discard";
+    let close = json!({"draft_id":draft.id,"expected":draft.edit_version});
+    let earlier = n.plan(discard, &close).await;
     let hub = Hub::new(cms.clone(), "dev", 8)?;
     hub.schedule_guarded(trial(), candidate.digest, author)?;
+    let (ctx, call) = n.approve(&earlier, close.clone());
+    assert!(n.registry.dispatch(&ctx, discard, call).await.is_err());
+    let error = n.refused_plan(discard, close).await;
+    assert!(
+        error.message.contains("Cancel the scheduled rollout"),
+        "{error}"
+    );
     let (ctx, call) = n.approve(&stale, disable.clone());
     assert!(n.registry.dispatch(&ctx, op, call).await.is_err());
     let refused = n.refused_plan(op, disable.clone()).await;

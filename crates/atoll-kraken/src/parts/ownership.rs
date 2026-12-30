@@ -27,6 +27,35 @@ pub(crate) struct ByPart(pub(crate) BTreeMap<String, Imports>);
 
 pub(crate) const IMPORTS: Table<NetworkId, ByPart> = Table::new("kraken.part_texts", 1);
 
+// A scheduled import reserves the next generation. Neither a part switch
+// nor a direct discard may leave the gate pointing at a closed draft.
+pub(crate) fn check_discard(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    item: &crate::Draft,
+) -> Result<()> {
+    let scope = (network, item.environment.clone());
+    let policy = crate::distribution::rollout::Policy::load(tx, &scope)?;
+    if let Some(recovery) = policy.open().and_then(|gate| gate.recovery.as_ref())
+        && (recovery.draft == Some(item.id) || item.candidate == Some(recovery.candidate))
+        && let Some(imports) = tx.get(IMPORTS, &network)?
+        && let Some((origin, _)) = imports
+            .value
+            .0
+            .iter()
+            .find(|(_, import)| import.draft.is_some_and(|(id, _)| id == item.id))
+    {
+        return Err(ApiError::new(
+            ErrorCode::Conflict,
+            format!(
+                "Cancel the scheduled rollout in {} before closing the content import for {origin}",
+                item.environment
+            ),
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Default, Serialize, Deserialize, PartialEq)]
 pub(crate) struct Providers {
     pub(crate) owners: BTreeMap<String, String>,
