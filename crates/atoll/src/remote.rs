@@ -482,6 +482,24 @@ impl Remote {
         })
     }
 
+    /// Stage a bounded folder or pinned Git checkout. Both return the handle
+    /// that must be reused unchanged between review and apply.
+    pub(super) async fn upload_part_folder(&self, bytes: Vec<u8>) -> Result<Value, ApiError> {
+        self.client
+            .clone()
+            .with_timeout(FINISH_TIMEOUT)
+            .upload("part", None, bytes)
+            .await
+    }
+
+    pub(super) async fn fetch_part(&self, url: &str, commit: &str) -> Result<Value, ApiError> {
+        self.change(
+            "part.fetch",
+            &serde_json::json!({"url":url,"commit":commit}),
+        )
+        .await
+    }
+
     /// Upload a component and pin it as the development build of a game.
     pub(super) async fn push_game(
         self,
