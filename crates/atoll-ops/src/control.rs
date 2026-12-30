@@ -418,6 +418,7 @@ macro_rules! contracts {
         /// Install the control plane on a host with a transactional audit sink.
         pub fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
             registry.register_read(join::Join)?;
+            crate::bedrock::register(registry)?;
             results::register(registry)?;
             registry.register_read(Artifact)?;
             registry.register_read_hidden(crate::secrets::Bootstrap, None)?;

@@ -27,7 +27,7 @@ const OTHER: &str = "
     social.head moderation.head moderation.compaction
     moderation.edge.progress moderation.subject_count
 
-    network.access proxy.door
+    network.access network.bedrock proxy.door
     control.admission_directory control.desired control.follow_retries
     control.health control.health_cursor control.health_latest control.health_partial control.idle
     control.lobby_maps control.lobby_settings

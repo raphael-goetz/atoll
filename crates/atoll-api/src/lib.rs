@@ -92,6 +92,7 @@ pub struct Api {
     pack_observations: Option<PackObservations>,
     chat_history: Option<atoll_chat::evidence::History>,
     java: Option<atoll_ops::control::JavaListener>,
+    bedrock: Option<atoll_ops::bedrock::Host>,
     builds: Option<atoll_ops::build::Builds>,
     games: Option<atoll_ops::games::Lab>,
     pack_limits: packs::PackLimits,
@@ -117,6 +118,7 @@ impl Api {
             pack_observations: None,
             chat_history: None,
             java: None,
+            bedrock: None,
             builds: None,
             games: None,
             pack_limits: packs::PackLimits::default(),
@@ -166,6 +168,12 @@ impl Api {
         self
     }
 
+    /// Share the local Bedrock listener's observations with its network.
+    pub fn with_bedrock_listener(mut self, bedrock: atoll_ops::bedrock::Host) -> Self {
+        self.bedrock = Some(bedrock);
+        self
+    }
+
     /// Let the build operations reach the build worlds that this process hosts.
     pub fn with_builds(mut self, builds: atoll_ops::build::Builds) -> Self {
         self.builds = Some(builds);
@@ -196,6 +204,9 @@ impl Api {
         }
         if let Some(java) = &self.java {
             ctx = ctx.with_service(java.clone());
+        }
+        if let Some(bedrock) = &self.bedrock {
+            ctx = ctx.with_service(bedrock.clone());
         }
         if let Some(builds) = &self.builds {
             ctx = ctx.with_service(builds.clone());
