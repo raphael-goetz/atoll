@@ -64,9 +64,19 @@ pub(crate) fn use_kept<T: 'static, F: Future<Output = Result<T, ApiError>> + 'st
 
 /// Checks and mounted editors use an empty initial state on every visit.
 pub(crate) fn use_check<T: 'static, F: Future<Output = Result<T, ApiError>> + 'static>(
-    load: impl FnMut() -> F + 'static,
+    mut load: impl FnMut() -> F + 'static,
 ) -> (Signal<Kept<T>>, Resource<()>) {
-    use_snapshot(Kept::default, load)
+    let session = try_consume_context::<crate::workspace::Session>();
+    use_snapshot(Kept::default, move || {
+        let pending = Box::pin(load());
+        async move {
+            let result = pending.await;
+            if let Some(session) = session {
+                session.checked(std::any::type_name::<F>(), &result);
+            }
+            result
+        }
+    })
 }
 
 pub(crate) fn use_listing<T: Clone + 'static, F: Future<Output = Result<T, ApiError>> + 'static>(

@@ -363,7 +363,9 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
             if filter == "open" || revoked() || !tickets_allowed() {
                 return Ok(vec![]);
             }
-            tickets(&client(), &filter).await
+            let answer = tickets(&client(), &filter).await;
+            session.checked("support.filter", &answer);
+            answer
         },
     );
     let (mut reports, reports_delay) = use_read(
@@ -380,7 +382,9 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
             if !cases_allowed() {
                 return Ok(vec![]);
             }
-            queue::reports(&client(), &filter).await
+            let answer = queue::reports(&client(), &filter).await;
+            session.checked("inbox.reports", &answer);
+            answer
         },
     );
     use_future(move || async move {
@@ -397,7 +401,12 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
                             after = event.cursor;
                             dirty.set(true);
                         }
+                        Err(error) if error.code == ErrorCode::Unauthorized => {
+                            session.expired.call(());
+                            return;
+                        }
                         Err(error) if error.code == ErrorCode::Forbidden => {
+                            session.memory.refused(LIST);
                             workload.tickets.cancel();
                             workload.tickets.set(Some(Ok(vec![])));
                             revoked.set(true);
@@ -410,7 +419,12 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
                         Err(_) => break,
                     }
                 },
+                Err(error) if error.code == ErrorCode::Unauthorized => {
+                    session.expired.call(());
+                    return;
+                }
                 Err(error) if error.code == ErrorCode::Forbidden => {
+                    session.memory.refused(LIST);
                     workload.tickets.cancel();
                     workload.tickets.set(Some(Ok(vec![])));
                     revoked.set(true);

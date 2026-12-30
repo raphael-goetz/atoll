@@ -161,6 +161,9 @@ pub(super) fn Workspace(
     on_expired: EventHandler<()>,
 ) -> Element {
     let (networks, reload) = networks::use_directory(installation, catalog, on_expired);
+    let memory = use_hook(live::memory::Memory::new);
+    let access = use_memo(move || memory.scope(&catalog.read()))();
+    let revision = memory.revision();
     let route = use_route::<Route>();
     let nav = use_navigator();
     let directory = networks.read();
@@ -179,11 +182,16 @@ pub(super) fn Workspace(
             main { class: "studio-entry", atoll_ui::page::Waiting { what: "your network" } }
         };
     }
-    rsx! { ScopedWorkspace { client, network, networks, reload_networks: reload, catalog, on_expired } }
+    rsx! {
+        for scope in [access] {
+            ScopedWorkspace { key: "{scope}/{revision}", memory, client, network, networks, reload_networks: reload, catalog, on_expired }
+        }
+    }
 }
 
 #[component]
 fn ScopedWorkspace(
+    memory: live::memory::Memory,
     client: Signal<Client>,
     network: Option<NetworkId>,
     networks: Signal<ReadState<Vec<Network>>>,
@@ -206,7 +214,6 @@ fn ScopedWorkspace(
     let route = use_route::<Route>();
     let overview = matches!(route, Route::Overview { .. });
     let heartbeat = use_signal(live::Heartbeat::default);
-    let memory = use_hook(live::memory::Memory::new);
     let on_expired = use_callback(move |()| {
         memory.clear();
         on_expired.call(());
@@ -391,7 +398,7 @@ fn ScopedWorkspace(
     rsx! {
         for name in topics.into_iter().filter(|_| !throttled) {
             Watch { key: "{generation}-{name}", operation: name.clone(), client, live, on_expired,
-                on_forbidden: move |_| refresh.restart() }
+                on_forbidden: move |_| { memory.refused("events"); refresh.restart(); } }
         }
         StudioFrame {
             title, current, location: route.to_string(), links, settings, commands, editor, palette_open, fallback,

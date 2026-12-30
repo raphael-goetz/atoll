@@ -274,7 +274,73 @@ async fn refused_display_reads_drop_the_row_and_an_editor_always_starts_empty() 
     .await;
     assert!(!html.contains("harbor"));
     assert!(query.last::<String>().value.is_none());
+    assert!(session.memory.empty_or_dropped());
+    assert!(!frame(&mut app).contains("harbor"));
     host.abort();
+}
+
+#[tokio::test]
+async fn a_smaller_catalog_rebuilds_the_game_and_cannot_reuse_its_server_details() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (client, host) = games::with_templates(&store).await;
+    let id = sample_network(&client, &store).await;
+    change(
+        &client.clone().with_scope(Scope::Network(id)),
+        "game.scaffold",
+        json!({"template":"capture","key":"hill","name":"Hill","values":{}}),
+    )
+    .await;
+    let mut dom = mount(client, Route::game_tab(id, "hill", "versions"));
+    loaded(&mut dom, "Hill").await;
+    let mut before = workspace(&dom).1;
+    let old = before.query("game.get", json!({"key":"hill"}));
+    assert!(!before.memory.empty_or_dropped());
+    before
+        .catalog
+        .write()
+        .retain(|op| op.name != "instance.list");
+    let first = frame(&mut dom);
+    assert!(!first.contains("Hill"));
+    let after = workspace(&dom).1;
+    assert!(after.memory.empty_or_dropped());
+    assert!(old != after.query("game.get", json!({"key":"hill"})));
+    loaded(&mut dom, "Hill").await;
+    host.abort();
+}
+
+#[tokio::test]
+async fn a_revoked_player_directory_does_not_return_after_an_offline_retry() {
+    fn directory() -> Element {
+        let ((mut rows, _), revoke) = live::reads::use_revocable(
+            || (),
+            |_| live::Kept {
+                value: Some("previous player"),
+                ..Default::default()
+            },
+            |_| async { Err(ApiError::new(ErrorCode::Unavailable, "Offline")) },
+        );
+        rsx! {
+            button { id: "deny", onclick: move |_| revoke.call(ApiError::new(ErrorCode::Forbidden, "Removed")), "Deny" }
+            button { id: "again", onclick: move |_| rows.restart(), "Retry" }
+            match &*rows.read() {
+                Some(Ok(name)) => rsx! { "{name}" },
+                Some(Err(error)) => rsx! { "{error.message}" },
+                None => rsx! {},
+            }
+        }
+    }
+    let mut dom = VirtualDom::new(directory);
+    dom.rebuild_in_place();
+    assert!(dioxus::ssr::render(&dom).contains("previous player"));
+    interact(&mut dom, "deny", None);
+    assert!(dioxus::ssr::render(&dom).contains("Removed"));
+    interact(&mut dom, "again", None);
+    let html = settle(&mut dom, "an offline retry", |html| {
+        html.contains("Offline")
+    })
+    .await;
+    assert!(!html.contains("previous player"));
 }
 
 #[tokio::test]

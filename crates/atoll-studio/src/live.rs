@@ -390,6 +390,9 @@ pub(super) fn use_refresh(
                             }
                         }
                         Err(error) => {
+                            if error.code == ErrorCode::Forbidden {
+                                memory.refused("network.join");
+                            }
                             if matches!(error.code, ErrorCode::Unauthorized | ErrorCode::Forbidden)
                             {
                                 live.write().join = None;

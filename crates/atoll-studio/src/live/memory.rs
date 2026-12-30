@@ -2,7 +2,7 @@
 //! lifetime. A form, permission check or plan always uses its ordinary loader.
 use std::{any::Any, collections::VecDeque, rc::Rc, time::Duration};
 
-use atoll_types::{ApiError, ErrorCode, NetworkId, Timestamp};
+use atoll_types::{ApiError, ErrorCode, NetworkId, OperationDescriptor, Timestamp};
 use dioxus::prelude::*;
 use serde_json::Value;
 
@@ -17,8 +17,15 @@ const MAX_AGE: Duration = Duration::from_secs(120);
 #[derive(Clone, PartialEq)]
 struct Key {
     network: Option<NetworkId>,
+    rights: Rc<[(String, String)]>,
     operation: &'static str,
     input: Value,
+}
+
+#[derive(PartialEq)]
+enum Source {
+    Read(Key),
+    Other(&'static str),
 }
 
 struct Answer {
@@ -30,6 +37,9 @@ struct Answer {
 #[derive(Default)]
 struct Store {
     answers: VecDeque<Answer>,
+    rights: Rc<[(String, String)]>,
+    scope: u64,
+    refused: Vec<Source>,
     generation: u64,
     cleared: u64,
     removed: VecDeque<(Key, u64)>,
@@ -117,26 +127,72 @@ impl Store {
                     data: Rc::new(data),
                 });
             }
-            Err(error) if error.code == ErrorCode::Unauthorized => self.forget(None),
-            Err(error) if matches!(error.code, ErrorCode::Forbidden | ErrorCode::NotFound) => {
-                self.forget(Some(key))
+            Err(error) if matches!(error.code, ErrorCode::Unauthorized | ErrorCode::Forbidden) => {
+                self.forget(None)
             }
+            Err(error) if error.code == ErrorCode::NotFound => self.forget(Some(key)),
             _ => {}
         }
     }
 }
 
-/// Non-reactive. Publishing a reading must not wake unrelated pages.
+/// Only a change of access wakes the workspace, never an ordinary reading.
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) struct Memory(CopyValue<Store>);
+pub(crate) struct Memory(CopyValue<Store>, Signal<u64>);
 
 impl Memory {
     pub(crate) fn new() -> Self {
-        Self(CopyValue::new(Store::default()))
+        Self(CopyValue::new(Store::default()), Signal::new(0))
     }
 
     pub(crate) fn clear(mut self) {
-        self.0.write().forget(None);
+        let mut store = self.0.write();
+        store.forget(None);
+        store.refused.clear();
+    }
+
+    /// Discovery is the source of the signed-in account's effective rights.
+    /// Keep one immutable set for all the queries made with those rights.
+    pub(crate) fn scope(mut self, catalog: &[OperationDescriptor]) -> u64 {
+        let rights: Rc<[_]> = catalog
+            .iter()
+            .map(|op| (op.name.clone(), op.capability.clone()))
+            .collect();
+        let mut store = self.0.write();
+        if rights != store.rights {
+            store.forget(None);
+            store.refused.clear();
+            store.rights = rights;
+            store.scope += 1;
+        }
+        store.scope
+    }
+
+    pub(crate) fn revision(self) -> u64 {
+        (self.1)()
+    }
+
+    /// Rebuild mounted readers, including their private refresh snapshots.
+    /// A consistently refused source must not start a remount loop.
+    pub(crate) fn refused(self, source: &'static str) {
+        self.reject(Source::Other(source));
+    }
+
+    fn reject(mut self, source: Source) {
+        let mut store = self.0.write();
+        store.forget(None);
+        if store.refused.len() < LIMIT && !store.refused.contains(&source) {
+            store.refused.push(source);
+            drop(store);
+            self.1 += 1;
+        }
+    }
+
+    pub(crate) fn restored(mut self, source: &'static str) {
+        self.0
+            .write()
+            .refused
+            .retain(|name| *name != Source::Other(source));
     }
 
     #[cfg(test)]
@@ -156,6 +212,17 @@ pub(crate) struct Query {
 }
 
 impl Session {
+    /// Strict reads have no shared answer, but losing access there must
+    /// invalidate the display reads of the rest of the workspace too.
+    pub(crate) fn checked<T>(self, source: &'static str, answer: &Result<T, ApiError>) {
+        match answer {
+            Err(error) if error.code == ErrorCode::Unauthorized => self.expired.call(()),
+            Err(error) if error.code == ErrorCode::Forbidden => self.memory.refused(source),
+            Ok(_) => self.memory.restored(source),
+            _ => {}
+        }
+    }
+
     /// For an aggregate, include every input that selects its rows or projection.
     pub(crate) fn query(self, operation: &'static str, input: Value) -> Query {
         Query {
@@ -163,6 +230,7 @@ impl Session {
             expired: self.expired,
             key: Key {
                 network: self.network,
+                rights: self.memory.0.read().rights.clone(),
                 operation,
                 input,
             },
@@ -171,6 +239,7 @@ impl Session {
 }
 
 impl Query {
+    #[cfg(target_arch = "wasm32")]
     pub(crate) fn forget(&self) {
         let mut memory = self.memory;
         memory.0.write().forget(Some(&self.key));
@@ -204,11 +273,17 @@ impl Query {
             result.clone().map(project),
             Timestamp::now(),
         );
-        if result
-            .as_ref()
-            .is_err_and(|e| e.code == ErrorCode::Unauthorized)
-        {
-            self.expired.call(());
+        match &result {
+            Err(error) if error.code == ErrorCode::Unauthorized => self.expired.call(()),
+            Err(error) if error.code == ErrorCode::Forbidden => {
+                memory.reject(Source::Read(self.key.clone()))
+            }
+            Ok(_) => memory
+                .0
+                .write()
+                .refused
+                .retain(|name| !matches!(name, Source::Read(key) if *key == self.key)),
+            _ => {}
         }
         result
     }
@@ -222,6 +297,7 @@ mod tests {
     fn key(input: u32) -> Key {
         Key {
             network: None,
+            rights: Rc::default(),
             operation: "game.list",
             input: json!({"page":input}),
         }
@@ -320,7 +396,7 @@ mod tests {
             assert!(store.get::<u32>(&key(1), now).value.is_none());
             assert_eq!(
                 store.get::<u32>(&key(0), now).value.is_none(),
-                code == ErrorCode::Unauthorized
+                code != ErrorCode::NotFound
             );
         }
     }

@@ -287,7 +287,7 @@ fn use_roster(network: NetworkId, workspace: Workspace) -> Roster {
             offers(&catalog, "game.get"),
         )
     });
-    let (mut entries, entries_delay) = live::reads::use_read(
+    let ((mut entries, entries_delay), revoke) = live::reads::use_revocable(
         move || directory_read(workspace),
         live::memory::Query::last,
         move |_| async move {
@@ -366,6 +366,7 @@ fn use_roster(network: NetworkId, workspace: Workspace) -> Roster {
                 Ok(mut stream) => loop {
                     match stream.recv().await {
                         Ok(event) => {
+                            workspace.memory.restored("player.directory.events");
                             after = event.cursor;
                             dirty.set(true);
                         }
@@ -380,10 +381,9 @@ fn use_roster(network: NetworkId, workspace: Workspace) -> Roster {
                     return;
                 }
                 atoll_types::ErrorCode::Forbidden => {
-                    directory_read(workspace).forget();
+                    workspace.memory.refused("player.directory.events");
                     dirty.set(false);
-                    entries.cancel();
-                    entries.set(Some(Err(error)));
+                    revoke.call(error);
                     return;
                 }
                 atoll_types::ErrorCode::Conflict => after = 0,

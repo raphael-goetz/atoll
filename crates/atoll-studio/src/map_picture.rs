@@ -200,7 +200,9 @@ async fn download(
     if response.status() == 401 {
         session.expired.call(());
     }
-    if matches!(response.status(), 403 | 404) {
+    if response.status() == 403 {
+        session.memory.refused("tiles.thumbnail");
+    } else if response.status() == 404 {
         for overhead in [false, true] {
             thumbnail(session, map, revision, overhead).forget();
         }
@@ -318,7 +320,7 @@ async fn load(
                 }
             }
             Err(error) if error.code == ErrorCode::Forbidden => {
-                query.forget();
+                session.memory.refused("tiles.status");
                 return Err(Picture::Unavailable);
             }
             Err(_) => return Err(Picture::Unavailable),

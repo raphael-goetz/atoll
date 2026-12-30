@@ -72,7 +72,21 @@ impl<K: PartialEq, T: Clone> Last<K, T> {
 pub(crate) fn use_kept<T: Clone + 'static, F: Future<Output = Result<T, ApiError>> + 'static>(
     mut load: impl FnMut() -> F + 'static,
 ) -> Read<T> {
-    use_read(|| (), |_| Kept::default(), move |_| load())
+    let session = try_consume_context::<crate::workspace::Session>();
+    use_read(
+        || (),
+        |_| Kept::default(),
+        move |_| {
+            let request = Box::pin(load());
+            async move {
+                let result = request.await;
+                if let Some(session) = session {
+                    session.checked(std::any::type_name::<F>(), &result);
+                }
+                result
+            }
+        },
+    )
 }
 
 /// Reuse a list on mount, including its age if the first refresh fails.
@@ -94,8 +108,22 @@ pub(crate) fn use_read<
 >(
     key: impl Fn() -> K + 'static,
     initial: impl FnOnce(&K) -> Kept<T>,
-    mut load: impl FnMut(&K) -> F + 'static,
+    load: impl FnMut(&K) -> F + 'static,
 ) -> Read<T> {
+    use_revocable(key, initial, load).0
+}
+
+/// A subscription can deny access between HTTP reads. Cancel the request
+/// and erase the private snapshot before exposing the failure or retry.
+pub(crate) fn use_revocable<
+    K: PartialEq + 'static,
+    T: Clone + 'static,
+    F: Future<Output = Result<T, ApiError>> + 'static,
+>(
+    key: impl Fn() -> K + 'static,
+    initial: impl FnOnce(&K) -> Kept<T>,
+    mut load: impl FnMut(&K) -> F + 'static,
+) -> (Read<T>, Callback<ApiError>) {
     let selected = key();
     let mut last = use_signal(|| Last {
         snapshot: Kept::default(),
@@ -132,7 +160,15 @@ pub(crate) fn use_read<
             since: None,
         });
     }
-    (read, delay)
+    let revoke = use_callback(move |error| {
+        read.cancel();
+        let mut last = last.write();
+        last.snapshot = Kept::default();
+        last.since = None;
+        delay.set(None);
+        read.set(Some(Err(error)));
+    });
+    ((read, delay), revoke)
 }
 
 #[cfg(test)]

@@ -275,6 +275,9 @@ fn Stream(filter: Filter, hide_system: bool) -> Element {
                         true
                     }
                     ErrorCode::Forbidden | ErrorCode::NotFound => {
+                        if error.code == ErrorCode::Forbidden {
+                            workspace.memory.refused(STREAM);
+                        }
                         reader.write().revoke();
                         true
                     }

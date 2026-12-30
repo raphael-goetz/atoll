@@ -13,15 +13,13 @@ pub(crate) fn use_poll<T: 'static, F: Future<Output = Result<T, ApiError>> + 'st
     interval_ms: u32,
     load: impl Fn(Client) -> F + Copy + 'static,
 ) -> (Signal<Kept<T>>, UseFuture) {
-    let Session { expired, .. } = use_context::<Session>();
+    let session = use_context::<Session>();
     let (state, task, _) = use_loop(
         Kept::default,
         interval_ms,
         async move |client, _: &mut ()| {
             let response = load(client).await;
-            if matches!(&response, Err(e) if e.code == ErrorCode::Unauthorized) {
-                expired.call(());
-            }
+            session.checked(std::any::type_name::<F>(), &response);
             response
         },
     );
