@@ -77,18 +77,6 @@ impl<T> Pending<T> {
     }
 }
 
-fn equip_now(player: &Player, kit: Kit) {
-    use pumpkin_inventory::inventory::{Clearable, Inventory as _};
-    drop(player.take_screen_items());
-    player.inventory.clear();
-    for (slot, stack) in kit {
-        player.inventory.set_stack(slot, stack);
-    }
-    if crate::scenes::connected(player) {
-        player.sync_inventory_to_client();
-    }
-}
-
 impl Actor {
     fn inactive(&self) -> bool {
         self.down || self.view.watching()
@@ -543,7 +531,7 @@ impl GamePlayers {
                     continue;
                 }
                 if let Some(kit) = kit {
-                    equip_now(player, kit.value);
+                    self.equip_now(player, kit.value);
                 }
                 if let Some(at) = start {
                     player.request_teleport(at.value, 0., 0.);
@@ -616,7 +604,7 @@ impl GamePlayers {
             });
             player.request_respawn();
         } else if self.reserve_delivery(1) {
-            equip_now(&player, kit);
+            self.equip_now(&player, kit);
         } else {
             return false;
         }
