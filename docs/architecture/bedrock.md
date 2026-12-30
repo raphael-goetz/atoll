@@ -12,8 +12,8 @@ needs a test name and a path so another contributor can repeat it.
 | --- | --- | --- |
 | Join by address and sign in | — | — |
 | See the name, player count and picture on the server list | — | — |
-| Walk in the lobby and see a Java player who can see them too | — | — |
-| Visit a second server and return on the same connection | — | — |
+| Walk in the lobby and see a Java player who can see them too | ✅ | `bedrock_walks_past_java_and_returns_on_the_same_connection` in [`proxy/bedrock.rs`](../../crates/atoll-testkit/tests/all/proxy/bedrock.rs) |
+| Visit a second server and return on the same connection | ✅ | `bedrock_walks_past_java_and_returns_on_the_same_connection` in [`proxy/bedrock.rs`](../../crates/atoll-testkit/tests/all/proxy/bedrock.rs) |
 | Wait for a place, see the queue move and cancel | — | — |
 | Join a party and move together | — | — |
 | See figures and read signs | — | — |
