@@ -269,19 +269,6 @@ impl Query {
     }
 }
 
-/// Seed the resource before its first read. Its task is still pending, so a
-/// caller can wait for a fresh result before opening an editor.
-pub(crate) fn use_seed<T: 'static>(
-    mut read: Resource<Result<T, ApiError>>,
-    initial: impl FnOnce() -> Option<T>,
-) {
-    use_hook(|| {
-        if let Some(value) = initial() {
-            read.set(Some(Ok(value)));
-        }
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

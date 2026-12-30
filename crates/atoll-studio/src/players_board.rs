@@ -254,7 +254,7 @@ fn merge<'a>(
 /// changes to the individuals. The table still follows every live event.
 fn use_snapshot(
     entries: Resource<Result<Listing, ApiError>>,
-) -> impl Fn() -> Option<Listing> + 'static {
+) -> impl Fn() -> Option<Listing> + Copy + 'static {
     let ready = use_memo(move || matches!(&*entries.read(), Some(Ok(_))));
     move || {
         if !ready() {
@@ -277,23 +277,24 @@ fn Rows(prefix: String, server: String, sort: usize) -> Element {
     let allowed = crate::staff::use_allowed("player.list");
     let search = (prefix.clone(), server.clone());
     let unfiltered = prefix.is_empty() && server.is_empty();
+    let selection = use_memo(move || {
+        let cursor = cursors.read().last().cloned();
+        let query = (unfiltered && cursor.is_none() && allowed())
+            .then(|| {
+                let live = snapshot()?;
+                let players = &live.players;
+                let known: BTreeSet<_> = players.iter().map(|row| row.reference).collect();
+                let (limit, _) = page_request(known.len(), None);
+                Some(session.query(
+                    "player.list",
+                    json!({"prefix":"","limit":limit,"online":known}),
+                ))
+            })
+            .flatten();
+        (cursor, query)
+    });
     let (mut page, delay) = crate::live::reads::use_read(
-        move || {
-            let cursor = cursors.read().last().cloned();
-            let query = (unfiltered && cursor.is_none() && allowed())
-                .then(|| {
-                    let live = roster.entries.peek();
-                    let players = &live.as_ref()?.as_ref().ok()?.players;
-                    let known: BTreeSet<_> = players.iter().map(|row| row.reference).collect();
-                    let (limit, _) = page_request(known.len(), None);
-                    Some(session.query(
-                        "player.list",
-                        json!({"prefix":"","limit":limit,"online":known}),
-                    ))
-                })
-                .flatten();
-            (cursor, query)
-        },
+        move || selection(),
         |(_, query)| query.as_ref().map(|q| q.last()).unwrap_or_default(),
         move |(cursor, query)| {
             let cursor = cursor.clone();

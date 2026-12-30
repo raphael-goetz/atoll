@@ -70,20 +70,9 @@ impl<K: PartialEq, T: Clone> Last<K, T> {
 }
 
 pub(crate) fn use_kept<T: Clone + 'static, F: Future<Output = Result<T, ApiError>> + 'static>(
-    load: impl FnMut() -> F + 'static,
-) -> Read<T> {
-    use_kept_by(|| (), load)
-}
-
-pub(crate) fn use_kept_by<
-    K: PartialEq + 'static,
-    T: Clone + 'static,
-    F: Future<Output = Result<T, ApiError>> + 'static,
->(
-    key: impl Fn() -> K + 'static,
     mut load: impl FnMut() -> F + 'static,
 ) -> Read<T> {
-    use_read(key, |_| Kept::default(), move |_| load())
+    use_read(|| (), |_| Kept::default(), move |_| load())
 }
 
 /// Reuse a list on mount, including its age if the first refresh fails.
@@ -107,16 +96,14 @@ pub(crate) fn use_read<
     initial: impl FnOnce(&K) -> Kept<T>,
     mut load: impl FnMut(&K) -> F + 'static,
 ) -> Read<T> {
-    let mut last = use_signal(|| {
-        let key = key();
-        Last {
-            snapshot: initial(&key),
-            key: Some(key),
-            since: None,
-        }
+    let selected = key();
+    let mut last = use_signal(|| Last {
+        snapshot: Kept::default(),
+        key: None,
+        since: None,
     });
     let mut delay = use_signal(|| None);
-    let read = use_resource(move || {
+    let mut read = use_resource(move || {
         let key = key();
         let request = load(&key);
         async move {
@@ -129,13 +116,54 @@ pub(crate) fn use_read<
             visible
         }
     });
-    super::memory::use_seed(read, || last.peek().snapshot.value.clone());
+    // A changed filter must not relabel the old rows, even for one frame.
+    // Seeding the value leaves the resource pending for fresh-only callers.
+    if last.peek().key.as_ref() != Some(&selected) {
+        let snapshot = initial(&selected);
+        if snapshot.value.is_some() || read.peek().is_some() {
+            read.set(snapshot.value.clone().map(Ok));
+        }
+        if delay.peek().is_some() {
+            delay.set(None);
+        }
+        last.set(Last {
+            key: Some(selected),
+            snapshot,
+            since: None,
+        });
+    }
     (read, delay)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_new_filter_never_shows_the_last_filters_rows() {
+        fn probe() -> Element {
+            let mut selected = use_signal(|| 0u8);
+            let (read, _) = use_read(
+                move || selected(),
+                |key| Kept {
+                    value: ["first", "second"].get(usize::from(*key)).copied(),
+                    ..Kept::default()
+                },
+                |_| std::future::pending::<Result<&'static str, ApiError>>(),
+            );
+            let label = read().and_then(Result::ok).unwrap_or("empty");
+            rsx! { button { id:"choose",onclick:move |_| selected += 1,"{label}" } }
+        }
+        let mut dom = VirtualDom::new(probe);
+        dom.rebuild_in_place();
+        for expected in ["first", "second", "empty"] {
+            assert!(dioxus::ssr::render(&dom).contains(expected));
+            if expected != "empty" {
+                crate::route_tests::interact(&mut dom, "choose", None);
+            }
+        }
+    }
+
     #[tokio::test]
     async fn a_read_waits_for_a_busy_host_and_for_nothing_else() {
         let answer = |code, retryable| {
