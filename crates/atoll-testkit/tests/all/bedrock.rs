@@ -87,38 +87,38 @@ async fn join_chat_walk(server: &RunningEngine, address: SocketAddr) -> Result<(
         .await
         .context("Bedrock spawn column")?;
     bed.chat("hello from the water").await?;
-    java.wait_for(
-        |e| {
-            matches!(e,
-            BotEvent::Chat { text, .. } | BotEvent::SystemMessage(text)
-                if text.contains("hello from the water"))
-        },
-        WAIT,
-    )
-    .await
-    .context("Java receipt")?;
+    both_read(&mut java, &mut bed, "hello from the water").await?;
     java.chat("hello from the shore").await?;
-    bed.wait_for(
-        |e| matches!(e, bedrock::Event::Chat{text} if text.contains("hello from the shore")),
-        WAIT,
-    )
-    .await
-    .context("Bedrock receipt")?;
+    both_read(&mut java, &mut bed, "hello from the shore").await?;
     bed.command("me waves from the water").await?;
-    java.wait_for(
-        |event| {
-            matches!(event,
-            BotEvent::Chat { text, .. } | BotEvent::SystemMessage(text)
-                if text.contains("waves from the water"))
-        },
-        WAIT,
-    )
-    .await
-    .context("Bedrock command broadcast")?;
+    both_read(&mut java, &mut bed, "waves from the water").await?;
+    let record = server.chat_as(java.uuid(), "hello from the game")?;
+    ensure!(record.delivered == 2, "mixed chat delivery {record:?}");
+    both_read(&mut java, &mut bed, "hello from the game").await?;
     walk(&mut java, server).await.context("Java walk")?;
     walk(&mut bed, server).await.context("Bedrock walk")?;
     bed.disconnect().await?;
     java.disconnect().await?;
+    Ok(())
+}
+
+async fn both_read(java: &mut Bot, bed: &mut bedrock::Bot, body: &str) -> Result<()> {
+    let event = java
+        .wait_for(
+            |e| matches!(e, BotEvent::Chat { text, .. } if text.contains(body)),
+            WAIT,
+        )
+        .await
+        .with_context(|| format!("Java chat receipt for {body}"))?;
+    let BotEvent::Chat { text, .. } = event else {
+        unreachable!()
+    };
+    bed.wait_for(
+        |e| matches!(e, bedrock::Event::Chat { text: line } if line == &text),
+        WAIT,
+    )
+    .await
+    .with_context(|| format!("Bedrock chat receipt for {body}"))?;
     Ok(())
 }
 
