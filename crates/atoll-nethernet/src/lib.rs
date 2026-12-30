@@ -210,10 +210,14 @@ async fn serve(tcp: TcpListener, state: Arc<State>) {
         let Some(permit) = gate.admit(address.ip()) else {
             continue;
         };
+        let Ok(local) = stream.local_addr() else {
+            continue;
+        };
         let state = state.clone();
         tokio::spawn(async move {
-            let service =
-                service_fn(|request| handle(state.clone(), permit.clone(), address, request));
+            let service = service_fn(|request| {
+                handle(state.clone(), permit.clone(), address, local, request)
+            });
             let connection = http1::Builder::new()
                 .keep_alive(false)
                 .max_buf_size(16 * 1024)
@@ -242,6 +246,7 @@ async fn handle(
     state: Arc<State>,
     permit: Arc<Permit>,
     address: SocketAddr,
+    local: SocketAddr,
     request: Request<Incoming>,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
     let path = request.uri().path();
@@ -262,7 +267,7 @@ async fn handle(
             .strip_prefix("/v1/join/")
             .is_some_and(|id| !id.is_empty() && !id.contains('/'))
     {
-        match offer(state, permit, address, request.into_body()).await {
+        match offer(state, permit, address, local, request.into_body()).await {
             Ok(answer) => reply(StatusCode::OK, "application/sdp", answer),
             Err(error) => {
                 let status = match error {
@@ -296,6 +301,7 @@ async fn offer(
     state: Arc<State>,
     permit: Arc<Permit>,
     address: SocketAddr,
+    local: SocketAddr,
     body: Incoming,
 ) -> Result<String, OfferError> {
     let bytes = Limited::new(body, MAX_OFFER_BYTES)
@@ -312,7 +318,7 @@ async fn offer(
     })
     .await
     .map_err(|_| OfferError::Unavailable)??;
-    let (session, answer) = Box::pin(Session::negotiate(&state, description, key)).await?;
+    let (session, answer) = Box::pin(Session::negotiate(&state, local, description, key)).await?;
     let signer = state.clone();
     let budget = permit.clone();
     let signed = spawn_blocking(move || {

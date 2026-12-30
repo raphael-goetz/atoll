@@ -175,6 +175,7 @@ async fn two_peers_share_the_port_and_keep_playing_while_draining() {
         let listener = Listener::bind(config(&dir)).await.unwrap();
         let first = Client::new().await;
         let one = first.join(&listener).await;
+        assert_eq!(one.advertised_addr(), listener.local_addr());
         let second = Client::new().await;
         let two = second.join(&listener).await;
         listener.drain();
@@ -219,7 +220,7 @@ async fn an_answer_without_a_connection_releases_its_permit_and_peer() {
         let dir = tempfile::tempdir().unwrap();
         let listener = Listener::bind(config(&dir)).await.unwrap();
         let client = Client::new().await;
-        let (session, _) = Session::negotiate(&listener.state, client.offer.clone(), None).await.unwrap();
+        let (session, _) = Session::negotiate(&listener.state, listener.local_addr(), client.offer.clone(), None).await.unwrap();
         let finished = session.finished_for_test();
         let gate = Arc::new(Gate::default());
         let address = listener.local_addr();
