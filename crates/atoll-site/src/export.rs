@@ -52,13 +52,16 @@ fn stylesheet(root: &Path, files: &mut Files, issues: &mut Vec<String>) -> Resul
                 }
             }
             css.push_str("@font-face {");
-            // The headline is preloaded. Keep it hidden through the short
-            // initial exchange instead of painting a wider system face.
-            if url == page::HEADLINE_FONT {
-                css.push_str(&face.replace("font-display: swap", "font-display: block"));
+            // All fonts are preloaded. A pixel font stays hidden for the moment
+            // it may still need, instead of painting a wider system face. The
+            // text font is large. If it is late, this visit keeps the system
+            // face, because an exchange would move every line on the page.
+            let late = if url == page::TEXT_FONT {
+                "font-display: optional"
             } else {
-                css.push_str(face);
-            }
+                "font-display: block"
+            };
+            css.push_str(&face.replace("font-display: swap", late));
             css.push('}');
         }
         css.push_str(rest);
