@@ -84,7 +84,7 @@ fn use_game_access(session: Session) -> Memo<bool> {
 fn use_usage(session: Session) -> Signal<Usage> {
     use_signal(|| {
         let mut usage = session
-            .query("game.list", json!({}))
+            .query("game.list", json!({"projection":"map-usage"}))
             .last::<Usage>()
             .value
             .unwrap_or_default();
@@ -98,7 +98,7 @@ async fn usage(session: Session, mut index: Signal<Usage>, access: Memo<bool>) {
         index.set(Usage::default());
         return;
     }
-    let query = session.query("game.list", json!({}));
+    let query = session.query("game.list", json!({"projection":"map-usage"}));
     let previous = index.peek().clone();
     match query.run(usage_batch((session.client)(), previous)).await {
         Ok(next) => index.set(next),

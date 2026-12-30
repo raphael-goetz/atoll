@@ -102,7 +102,7 @@ pub(crate) fn use_display<T: Clone + 'static, F: Future<Output = Result<T, ApiEr
 }
 
 pub(crate) fn use_read<
-    K: PartialEq + 'static,
+    K: Clone + PartialEq + 'static,
     T: Clone + 'static,
     F: Future<Output = Result<T, ApiError>> + 'static,
 >(
@@ -116,7 +116,7 @@ pub(crate) fn use_read<
 /// A subscription can deny access between HTTP reads. Cancel the request
 /// and erase the private snapshot before exposing the failure or retry.
 pub(crate) fn use_revocable<
-    K: PartialEq + 'static,
+    K: Clone + PartialEq + 'static,
     T: Clone + 'static,
     F: Future<Output = Result<T, ApiError>> + 'static,
 >(
@@ -125,6 +125,7 @@ pub(crate) fn use_revocable<
     mut load: impl FnMut(&K) -> F + 'static,
 ) -> (Read<T>, Callback<ApiError>) {
     let selected = key();
+    let mut active = use_hook(|| CopyValue::new(selected.clone()));
     let mut last = use_signal(|| Last {
         snapshot: Kept::default(),
         key: None,
@@ -132,7 +133,7 @@ pub(crate) fn use_revocable<
     });
     let mut delay = use_signal(|| None);
     let mut read = use_resource(move || {
-        let key = key();
+        let key = active.read().clone();
         let request = load(&key);
         async move {
             let result = request.await;
@@ -147,6 +148,12 @@ pub(crate) fn use_revocable<
     // A changed filter must not relabel the old rows, even for one frame.
     // Seeding the value leaves the resource pending for fresh-only callers.
     if last.peek().key.as_ref() != Some(&selected) {
+        // A prop change need not fire a signal read inside the resource.
+        // Cancel its task synchronously before accepting the next filter.
+        if *active.read() != selected {
+            active.set(selected.clone());
+            read.restart();
+        }
         let snapshot = initial(&selected);
         if snapshot.value.is_some() || read.peek().is_some() {
             read.set(snapshot.value.clone().map(Ok));

@@ -41,35 +41,26 @@ struct Store {
     scope: u64,
     refused: Vec<Source>,
     generation: u64,
-    cleared: u64,
-    removed: VecDeque<(Key, u64)>,
+    pending: VecDeque<(Key, u64)>,
 }
 
 impl Store {
-    fn forget(&mut self, key: Option<&Key>) {
-        // A request from before the refusal must not restore a removed row.
+    // Only the most recently started request for a key may publish.
+    // Evict old tickets too, including any dropped with an unmounted page.
+    fn begin(&mut self, key: &Key) -> u64 {
         self.generation += 1;
-        if let Some(key) = key {
-            self.removed.retain(|(old, _)| old != key);
-            if self.removed.len() >= LIMIT
-                && let Some((_, version)) = self.removed.pop_front()
-            {
-                self.cleared = version;
-            }
-            self.removed.push_back((key.clone(), self.generation));
-        } else {
-            self.cleared = self.generation;
-            self.removed.clear();
+        self.pending.retain(|(old, _)| old != key);
+        if self.pending.len() >= LIMIT {
+            self.pending.pop_front();
         }
-        self.answers.retain(|a| key.is_some_and(|k| a.key != *k));
+        self.pending.push_back((key.clone(), self.generation));
+        self.generation
     }
 
-    fn accepts(&self, key: &Key, started: u64) -> bool {
-        started >= self.cleared
-            && !self
-                .removed
-                .iter()
-                .any(|(removed, at)| *at > started && removed == key)
+    fn forget(&mut self, key: Option<&Key>) {
+        self.pending
+            .retain(|(old, _)| key.is_some_and(|k| old != k));
+        self.answers.retain(|a| key.is_some_and(|k| a.key != *k));
     }
 
     fn prune(&mut self, now: Timestamp) {
@@ -99,11 +90,19 @@ impl Store {
         generation: u64,
         result: Result<T, ApiError>,
         now: Timestamp,
-    ) {
+    ) -> bool {
+        let Some(index) = self
+            .pending
+            .iter()
+            .position(|(active, id)| active == key && *id == generation)
+        else {
+            return false;
+        };
+        self.pending.remove(index);
         match result {
-            Ok(data) if self.accepts(key, generation) => {
+            Ok(data) => {
                 self.prune(now);
-                self.answers.retain(|a| a.key != *key || !a.data.is::<T>());
+                self.answers.retain(|a| a.key != *key);
                 if key.operation == "tiles.thumbnail"
                     && self
                         .answers
@@ -133,6 +132,7 @@ impl Store {
             Err(error) if error.code == ErrorCode::NotFound => self.forget(Some(key)),
             _ => {}
         }
+        true
     }
 }
 
@@ -265,14 +265,19 @@ impl Query {
         project: impl FnOnce(T) -> T,
     ) -> Result<T, ApiError> {
         let mut memory = self.memory;
-        let generation = memory.0.read().generation;
+        let generation = memory.0.write().begin(&self.key);
         let result = load.await;
-        memory.0.write().record(
+        if !memory.0.write().record(
             &self.key,
             generation,
             result.clone().map(project),
             Timestamp::now(),
-        );
+        ) {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "A newer read replaced this one.",
+            ));
+        }
         match &result {
             Err(error) if error.code == ErrorCode::Unauthorized => self.expired.call(()),
             Err(error) if error.code == ErrorCode::Forbidden => {
@@ -303,12 +308,22 @@ mod tests {
         }
     }
 
+    fn put<T: Clone + 'static>(
+        store: &mut Store,
+        key: &Key,
+        result: Result<T, ApiError>,
+        now: Timestamp,
+    ) {
+        let request = store.begin(key);
+        assert!(store.record(key, request, result, now));
+    }
+
     #[test]
     fn exact_scope_input_operation_age_and_capacity_bound_reuse() {
         let mut store = Store::default();
         let now = Timestamp::now();
         for n in 0..=LIMIT as u32 {
-            store.record(&key(n), 0, Ok(n), now);
+            put(&mut store, &key(n), Ok(n), now);
         }
         let get = |store: &mut Store, key: Key, at| store.get::<u32>(&key, at).value;
         assert_eq!(get(&mut store, key(0), now), None);
@@ -346,14 +361,14 @@ mod tests {
     fn thumbnails_share_the_session_limit_and_have_a_smaller_pixel_budget() {
         let mut store = Store::default();
         let now = Timestamp::now();
-        store.record(&key(0), 0, Ok(1u8), now);
+        put(&mut store, &key(0), Ok(1u8), now);
         for n in 0..=PICTURES as u32 {
-            store.record(
+            put(
+                &mut store,
                 &Key {
                     operation: "tiles.thumbnail",
                     ..key(n)
                 },
-                0,
                 Ok(n),
                 now,
             );
@@ -366,14 +381,16 @@ mod tests {
     fn an_absent_preview_does_not_discard_unrelated_in_flight_lists() {
         let now = Timestamp::now();
         let mut store = Store::default();
+        let request = store.begin(&key(2));
         store.forget(Some(&key(1)));
-        store.record(&key(2), 0, Ok(2u32), now);
+        assert!(store.record(&key(2), request, Ok(2u32), now));
         assert_eq!(store.get::<u32>(&key(2), now).value, Some(2));
-        for n in 0..=LIMIT as u32 {
-            store.forget(Some(&key(n)));
+        let first = store.begin(&key(0));
+        for n in 1..=LIMIT as u32 {
+            store.begin(&key(n));
         }
-        assert!(store.removed.len() <= LIMIT);
-        assert!(!store.accepts(&key(0), 0));
+        assert!(store.pending.len() <= LIMIT);
+        assert!(!store.record(&key(0), first, Ok(1u32), now));
     }
 
     #[test]
@@ -386,13 +403,14 @@ mod tests {
             let now = Timestamp::now();
             let mut store = Store::default();
             for n in 0..2 {
-                store.record(&key(n), 0, Ok(n), now);
+                put(&mut store, &key(n), Ok(n), now);
             }
             let fail = |code| Err::<u32, _>(ApiError::new(code, "Unavailable"));
-            store.record(&key(1), 0, fail(ErrorCode::Unavailable), now);
+            put(&mut store, &key(1), fail(ErrorCode::Unavailable), now);
             assert_eq!(store.get::<u32>(&key(1), now).value, Some(1));
-            store.record(&key(1), 0, fail(code), now);
-            store.record(&key(1), 0, Ok(1u32), now);
+            let late = store.begin(&key(1));
+            put(&mut store, &key(1), fail(code), now);
+            assert!(!store.record(&key(1), late, Ok(1u32), now));
             assert!(store.get::<u32>(&key(1), now).value.is_none());
             assert_eq!(
                 store.get::<u32>(&key(0), now).value.is_none(),

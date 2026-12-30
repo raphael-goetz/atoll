@@ -344,6 +344,35 @@ async fn a_revoked_player_directory_does_not_return_after_an_offline_retry() {
 }
 
 #[tokio::test]
+async fn late_reads_cannot_replace_the_newest_answer_or_a_different_page() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (client, host) = serve(&store, Limits::default()).await;
+    let id = sample_network(&client, &store).await;
+    let mut dom = mount(client, Route::groups(Some(id)));
+    loaded(&mut dom, "harbor").await;
+    let session = workspace(&dom).1;
+    let list = session.query("group.list", json!({"network_id":id, "page":1}));
+    let other = session.query("group.list", json!({"network_id":id, "page":2}));
+    let (send, receive) = tokio::sync::oneshot::channel::<()>();
+    let slow = list.run(async {
+        receive.await.unwrap();
+        Ok("old")
+    });
+    tokio::pin!(slow);
+    assert!(slow.as_mut().now_or_never().is_none());
+    visit(&mut dom, &Route::maps(Some(id)));
+    other.run(async { Ok("second") }).await.unwrap();
+    list.run(async { Ok("new") }).await.unwrap();
+    send.send(()).unwrap();
+    assert!(slow.await.is_err());
+    assert_eq!(list.last::<&str>().value, Some("new"));
+    assert_eq!(other.last::<&str>().value, Some("second"));
+    assert!(!page(&dioxus::ssr::render(&dom)).contains("harbor"));
+    host.abort();
+}
+
+#[tokio::test]
 async fn switching_networks_and_signing_out_drop_the_entire_workspace_memory() {
     let tmp = tempfile::tempdir().unwrap();
     let store = Store::open(tmp.path()).unwrap();
