@@ -31,7 +31,39 @@ impl BedrockClient {
 
     #[allow(clippy::too_many_lines, clippy::collapsible_if, clippy::unreachable)]
     pub fn handle_inventory_action(&self, player: &Arc<Player>, packet: SInventoryTransaction) {
-        tracing::debug!("handle_inventory_action: packet={:?}", packet);
+        // Forwarded clients use the server's stack-request path. Legacy
+        // changes are predictions, never instructions to create a stack.
+        let mut packet = packet;
+        let forwarded = self.forwarded_entity_id().is_some();
+        if forwarded {
+            if !packet.actions.is_empty() || !packet.legacy_set_item_slots.is_empty() {
+                packet.actions.clear();
+                packet.legacy_set_item_slots.clear();
+                player.sync_inventory_to_client();
+            }
+            let check = match &packet.transaction_data {
+                TransactionData::UseItem(data) => Some((data.hand, data.hot_bar_slot, &data.item_in_hand)),
+                TransactionData::UseItemOnEntity(data) => Some((data.hand, data.hot_bar_slot, &data.item_in_hand)),
+                TransactionData::ReleaseItem(data) => Some((data.hand, data.hot_bar_slot, &data.item_in_hand)),
+                _ => None,
+            };
+            if let Some((hand, slot, claimed)) = check {
+                let hand = match hand {
+                    HandSlot::Mainhand => Hand::Right,
+                    HandSlot::Offhand => Hand::Left,
+                };
+                let inv = player.inventory();
+                let actual = self.item_descriptor(&inv.get_stack_in_hand(hand));
+                if slot.0 != i32::from(inv.get_selected_slot())
+                    || claimed.id.0 != i32::from(actual.id)
+                    || claimed.stack_size != actual.stack_size
+                    || claimed.aux_value != actual.aux_value
+                {
+                    player.sync_inventory_to_client();
+                    return;
+                }
+            }
+        }
         let mut inventory_updated = false;
         let mut updates = Vec::new();
         let result = 0u8;
@@ -184,16 +216,38 @@ impl BedrockClient {
 
                 if data.action_type.0 == 0 {
                     // Click block
-                    let client_stack = descriptor_to_stack(&data.item_in_hand);
-
-                    // TODO: don't use the client's stack; it can name an item the player doesn't
-                    // hold. `used_hand_stack` keeps it out of the slot, but uses still run with it.
-                    let mut held_item = player.inventory().held_item();
-                    if !client_stack.is_empty()
-                        && (held_item.is_empty() || held_item.item.id != client_stack.item.id)
-                    {
-                        held_item = client_stack;
+                    let hand = match data.hand {
+                        HandSlot::Mainhand => Hand::Right,
+                        HandSlot::Offhand => Hand::Left,
+                    };
+                    if forwarded {
+                        if data.block_face > 5 || !player.can_interact_with_block_at(&data.block_position, 1.0) {
+                            return;
+                        }
+                        let event = PlayerInteractEvent::new(
+                            player, InteractAction::RightClickBlock, block,
+                            Some(data.block_position), Some(face), hand,
+                        );
+                        if server.plugin_manager.fire_blocking(&server, event).cancelled
+                            || !Arc::ptr_eq(&world, &player.world())
+                        {
+                            return;
+                        }
+                        let stack = player.inventory().get_stack_in_hand(hand);
+                        if !crate::item::hooks::allow(
+                            player, &crate::item::hooks::ItemAction::UseOnBlock(hand), &stack,
+                        ) || world.player_policy.get().is_some_and(|policy| {
+                            !policy.use_item(player, hand, &stack, Some(data.block_position), 0)
+                                || (!policy.may_place() && !stack.is_empty()
+                                    && pumpkin_data::Block::from_item_id(stack.item.id).is_some())
+                        }) || world.level.static_world.is_some() || hand == Hand::Left {
+                            player.sync_block_state(&world, data.block_position);
+                            player.sync_block_state(&world, data.block_position.offset(face.to_offset()));
+                            player.sync_inventory_to_client();
+                            return;
+                        }
                     }
+                    let mut held_item = player.inventory().held_item();
 
                     let before_use = held_item.clone();
                     let result = server.block_registry.use_with_item(
@@ -368,18 +422,18 @@ impl BedrockClient {
                     }
                 } else if data.action_type.0 == 1 {
                     // Click air / Use item
-                    let client_stack = descriptor_to_stack(&data.item_in_hand);
-
                     let hand = match data.hand {
                         HandSlot::Mainhand => Hand::Right,
                         HandSlot::Offhand => Hand::Left,
                     };
                     let mut held = player.inventory().get_stack_in_hand(hand);
-                    if !client_stack.is_empty()
-                        && (held.is_empty() || held.item.id != client_stack.item.id)
-                    {
-                        held = client_stack;
-                        player.inventory().set_stack_in_hand(hand, held.clone());
+                    if forwarded && (!crate::item::hooks::allow(
+                        player, &crate::item::hooks::ItemAction::Use(hand), &held,
+                    ) || world.player_policy.get().is_some_and(|policy| {
+                        !policy.use_item(player, hand, &held, None, 0)
+                    })) {
+                        player.sync_inventory_to_client();
+                        return;
                     }
                     if !held.is_empty() {
                         player.increment_stat(
@@ -398,6 +452,10 @@ impl BedrockClient {
                         hand,
                     );
 
+                    if forwarded && world.level.static_world.is_some() {
+                        server.plugin_manager.fire_blocking(&server, event);
+                        return;
+                    }
                     let stack_for_use = held.clone();
 
                     {
