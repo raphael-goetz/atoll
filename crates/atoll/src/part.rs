@@ -3,7 +3,7 @@
 mod catalogue;
 mod manage;
 
-pub(super) use manage::manage;
+pub(super) use manage::{manage, review};
 
 use std::{
     collections::BTreeSet,

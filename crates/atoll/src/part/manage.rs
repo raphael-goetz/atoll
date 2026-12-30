@@ -175,9 +175,67 @@ pub(crate) async fn manage(matches: &ArgMatches, parts: &ArgMatches) -> Result<V
     Ok(output)
 }
 
+/// The interactive review leads with consequences. Scripted plans retain
+/// the registry's exact JSON including the confirmation digest.
+pub(crate) fn review(name: &str, changes: &Value) -> Option<Vec<String>> {
+    let verb = match name {
+        "part.install" => "Install",
+        "part.update" => "Update",
+        "part.enable" => "Turn on",
+        "part.disable" => "Turn off",
+        "part.remove" => "Remove",
+        "part.replace" => "Change a recipe in",
+        _ => return None,
+    };
+    let part = &changes["part"];
+    let id = part["id"].as_str()?;
+    let version = part["version"].as_str()?;
+    let mut lines = vec![match changes["previous_version"].as_str() {
+        Some(old) if old != version => format!("{verb} {id} from {old} to {version}"),
+        _ => format!("{verb} {id} {version}"),
+    }];
+    if let Some(data) = changes["data"].as_str() {
+        lines.push(data.into());
+    }
+    for (field, label) in [
+        ("added", "Adds"),
+        ("changed", "Changes"),
+        ("removed", "Removes"),
+        ("rights", "Requested rights"),
+        ("denied", "You cannot grant"),
+        ("affected", "Affects"),
+        ("blocked", "Cannot continue"),
+    ] {
+        let items = changes[field].as_array()?;
+        if !items.is_empty() {
+            lines.push(label.into());
+            for item in items {
+                lines.push(format!("  {}", item.as_str()?));
+            }
+        }
+    }
+    Some(lines)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interactive_review_names_changes_and_explains_a_blocked_update() {
+        let plan = json!({
+            "part":{"id":"demo.rules","version":"2.0.0"},"previous_version":"1.0.0",
+            "added":["page demo.guide"],"removed":["type demo.rule"],"changed":[],
+            "rights":["content.read"],"denied":["content.read"],
+            "affected":["hub:entry"],"blocked":["Move hub:entry first"],"digest":"internal"
+        });
+        let lines = review("part.update", &plan).unwrap().join("\n");
+        assert!(lines.starts_with("Update demo.rules from 1.0.0 to 2.0.0"));
+        assert!(lines.contains("You cannot grant\n  content.read"));
+        assert!(lines.contains("Move hub:entry first"));
+        assert!(!lines.contains("internal"));
+        assert!(review("part.fetch", &plan).is_none());
+    }
 
     #[test]
     fn applying_a_plan_cannot_upload_or_fetch_another_copy() {

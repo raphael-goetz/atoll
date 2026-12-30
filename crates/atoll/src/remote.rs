@@ -703,8 +703,25 @@ fn confirm(name: &str, plan: &Plan) -> Result<(), ApiError> {
     let failed = |_| invalid("Unable to read or display the confirmation");
     let mut terminal = io::stderr().lock();
     writeln!(terminal, "Review {name}").map_err(failed)?;
-    serde_json::to_writer_pretty(&mut terminal, plan)
-        .map_err(|_| invalid("Cannot display plan"))?;
+    if let Some(lines) = crate::part::review(name, &plan.impact.changes) {
+        for line in lines {
+            writeln!(terminal, "{}", line.escape_debug()).map_err(failed)?;
+        }
+        for approval in &plan.impact.approvals {
+            writeln!(terminal, "Requires {}", approval.escape_debug()).map_err(failed)?;
+        }
+        if plan.impact.changes["blocked"]
+            .as_array()
+            .is_some_and(|v| !v.is_empty())
+        {
+            return Err(invalid(
+                "Resolve the issues above and review the part again",
+            ));
+        }
+    } else {
+        serde_json::to_writer_pretty(&mut terminal, plan)
+            .map_err(|_| invalid("Cannot display plan"))?;
+    }
     write!(terminal, "\nType apply to confirm this plan > ").map_err(failed)?;
     terminal.flush().map_err(failed)?;
     let mut answer = String::new();
