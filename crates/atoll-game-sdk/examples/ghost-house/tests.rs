@@ -353,6 +353,35 @@ fn a_reservation_expires_at_thirty_seconds_and_the_keys_stay_in_reach() {
 }
 
 #[test]
+fn a_reserved_ghost_survives_the_clock_but_an_expired_seat_does_not() {
+    for lights_on in [false, true] {
+        for (remaining, delay) in [(SECOND, 0), (SECOND, 30 * SECOND), (30 * SECOND, 0)] {
+            let mut g = if lights_on {
+                lights(2)
+            } else {
+                let mut g = with_options(2, &[]);
+                begin_hunt(&mut g);
+                g
+            };
+            let deadline = state(&g).deadline;
+            let ghost = state(&g).seats[0].id;
+            g.tick(deadline - remaining);
+            g.player_left(ghost);
+            g.tick(deadline + delay);
+            let verdict = if remaining == 30 * SECOND {
+                Verdict::GhostsDead
+            } else if lights_on {
+                Verdict::SlippedAway
+            } else {
+                Verdict::NightOver
+            };
+            assert_eq!(state(&g).verdict, Some(verdict));
+            assert_eq!(state(&g).turned() > 0, lights_on);
+        }
+    }
+}
+
+#[test]
 fn the_clock_never_accepts_a_late_turn_or_a_second_verdict() {
     let mut g = with_options(2, &[("keys", "1")]);
     begin_hunt(&mut g);

@@ -328,10 +328,18 @@ impl Round {
     }
 
     pub(super) fn expire(&mut self, now: u64) {
-        // A reservation can span the hiding countdown, never a verdict.
-        let closing = self.closing(now);
+        // Judge a timeout with the seats still reserved at the deadline,
+        // even if the next sample arrives after the reservation has expired.
+        self.retire_absent(if self.closing(now) {
+            self.deadline
+        } else {
+            now
+        });
+    }
+
+    fn retire_absent(&mut self, at: u64) {
         for s in &mut self.seats {
-            if s.life == Life::Alive && s.until.is_some_and(|end| closing || now >= end) {
+            if s.life == Life::Alive && s.until.is_some_and(|end| at >= end) {
                 s.retire(Life::Left);
             }
         }
@@ -372,7 +380,7 @@ impl Round {
     pub(super) fn abandon(&mut self, now: u64) {
         // A final blow can already have settled the contest in this batch.
         if self.phase != Phase::End && self.winner(now).is_none() {
-            self.expire(u64::MAX);
+            self.retire_absent(u64::MAX);
         }
         self.advance(now);
         self.deadline = now;
