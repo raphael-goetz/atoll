@@ -284,55 +284,6 @@ impl Cms {
     }
 }
 
-async fn environments(cms: Cms) -> Result<&'static [&'static str], atoll_types::ApiError> {
-    let rows = cms.pages("environment.list", json!({})).await?;
-    let mut names: Vec<_> = rows
-        .iter()
-        .filter_map(|row| row["name"].as_str().map(String::from))
-        .collect();
-    // Follow the order in which people promote, then the added names.
-    names.sort_by_key(|name| {
-        let place = DEFAULTS.iter().position(|known| known == name);
-        (place.unwrap_or(DEFAULTS.len()), name.clone())
-    });
-    Ok(known(&names))
-}
-
-pub(super) async fn prefetch(
-    session: Session,
-    network: NetworkId,
-    nav: Navigator,
-    environment: Option<String>,
-    library: bool,
-) {
-    let mut cms = Cms {
-        session,
-        network,
-        env: DEFAULTS[0],
-        envs: DEFAULTS,
-        nav,
-    };
-    if cms.can("environment.list") {
-        let read = session.query("kraken.environment.list", json!({}));
-        read.warm(environments(cms)).await;
-        let Some(names) = read.last::<&'static [&'static str]>().value else {
-            return;
-        };
-        cms.envs = names;
-    }
-    if library
-        && cms.can("schema.list")
-        && let Some(env) = cms
-            .envs
-            .iter()
-            .copied()
-            .find(|&env| env == environment.as_deref().unwrap_or("dev"))
-    {
-        cms.env = env;
-        explorer::prefetch(cms).await;
-    }
-}
-
 #[component]
 pub(super) fn Kraken(
     network: Option<String>,
@@ -362,7 +313,17 @@ pub(super) fn Kraken(
             if !can_list() {
                 return Ok(DEFAULTS);
             }
-            environments(cms).await
+            let rows = cms.pages("environment.list", json!({})).await?;
+            let mut names: Vec<_> = rows
+                .iter()
+                .filter_map(|row| row["name"].as_str().map(String::from))
+                .collect();
+            // Follow the order in which people promote, then the added names.
+            names.sort_by_key(|name| {
+                let place = DEFAULTS.iter().position(|known| known == name);
+                (place.unwrap_or(DEFAULTS.len()), name.clone())
+            });
+            Ok::<_, atoll_types::ApiError>(known(&names))
         }),
     );
     let Some(network) = session.network else {

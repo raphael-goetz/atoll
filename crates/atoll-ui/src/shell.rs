@@ -51,31 +51,6 @@ pub enum ShellAction {
 #[derive(Clone, Copy)]
 pub struct ShellNavigation(pub EventHandler<String>);
 
-/// Let the workspace prepare read-only content for a likely destination.
-#[derive(Clone, Copy)]
-pub struct ShellPrefetch(pub EventHandler<(String, Intent)>);
-
-/// A pointer may pass over several links on its way to one of them.
-#[derive(Clone, Copy)]
-pub enum Intent {
-    /// Wait for the pointer to rest on this link.
-    Hover,
-    /// Cancel a hover that has not started a read.
-    Leave,
-    /// Keyboard focus or touch starts the read immediately.
-    Direct,
-}
-
-pub(crate) fn use_intent(href: &str, current: bool) -> Callback<Intent> {
-    let prefetch = try_consume_context::<ShellPrefetch>();
-    let href = href.to_owned();
-    use_callback(move |intent| {
-        if !current && let Some(ShellPrefetch(start)) = prefetch {
-            start.call((href.clone(), intent));
-        }
-    })
-}
-
 pub(crate) mod frame;
 #[cfg(feature = "gallery")]
 mod gallery;
@@ -155,7 +130,6 @@ pub fn Breadcrumbs(
 fn NavLink(link: Destination, current: String, on_follow: EventHandler<()>) -> Element {
     let navigate = try_consume_context::<ShellNavigation>();
     let selected = current == link.href;
-    let intent = use_intent(&link.href, selected);
     let name = match &link.count {
         Some(count) => format!("{}, {count}", link.name),
         None => link.name.clone(),
@@ -163,10 +137,6 @@ fn NavLink(link: Destination, current: String, on_follow: EventHandler<()>) -> E
     rsx! {
         a { class: "ui-nav-link", href: link.href.clone(), aria_current: selected.then_some("page"),
             aria_label: name, title: link.name.clone(),
-            onpointerenter: move |_| intent.call(Intent::Hover),
-            onpointerleave: move |_| intent.call(Intent::Leave),
-            ontouchstart: move |_| intent.call(Intent::Direct),
-            onfocus: move |_| intent.call(Intent::Direct),
             onclick: move |event| {
                 if follow(event, &link.href, navigate) { on_follow.call(()); }
             },

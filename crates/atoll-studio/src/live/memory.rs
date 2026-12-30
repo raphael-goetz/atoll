@@ -4,10 +4,6 @@ use std::{any::Any, collections::VecDeque, rc::Rc, time::Duration};
 
 use atoll_types::{ApiError, ErrorCode, NetworkId, Timestamp};
 use dioxus::prelude::*;
-use futures_util::{
-    FutureExt,
-    future::{LocalBoxFuture, Shared},
-};
 use serde_json::Value;
 
 use super::Kept;
@@ -17,16 +13,6 @@ const LIMIT: usize = 96;
 // Decoded previews are at most 1024 × 1024 RGBA pixels each.
 const PICTURES: usize = 6;
 const MAX_AGE: Duration = Duration::from_secs(120);
-const HANDOFF: Duration = Duration::from_secs(5);
-
-type Request<T> = Shared<LocalBoxFuture<'static, Result<T, ApiError>>>;
-
-struct Ahead {
-    key: Key,
-    started: u64,
-    request: Box<dyn Any>,
-    claimed: bool,
-}
 
 #[derive(Clone, PartialEq)]
 struct Key {
@@ -39,13 +25,11 @@ struct Answer {
     key: Key,
     at: Timestamp,
     data: Rc<dyn Any>,
-    ahead: bool,
 }
 
 #[derive(Default)]
 struct Store {
     answers: VecDeque<Answer>,
-    ahead: Option<Ahead>,
     generation: u64,
     cleared: u64,
     removed: VecDeque<(Key, u64)>,
@@ -55,9 +39,6 @@ impl Store {
     fn forget(&mut self, key: Option<&Key>) {
         // A request from before the refusal must not restore a removed row.
         self.generation += 1;
-        if key.is_none_or(|key| self.ahead.as_ref().is_some_and(|job| job.key == *key)) {
-            self.ahead = None;
-        }
         if let Some(key) = key {
             self.removed.retain(|(old, _)| old != key);
             if self.removed.len() >= LIMIT
@@ -134,7 +115,6 @@ impl Store {
                     key: key.clone(),
                     at: now,
                     data: Rc::new(data),
-                    ahead: false,
                 });
             }
             Err(error) if error.code == ErrorCode::Unauthorized => self.forget(None),
@@ -191,55 +171,6 @@ impl Session {
 }
 
 impl Query {
-    /// Begin the destination's own read early. Only one speculative read
-    /// runs at a time. A mount during the request joins the same future.
-    pub(crate) async fn warm<T: Clone + 'static>(
-        &self,
-        load: impl Future<Output = Result<T, ApiError>> + 'static,
-    ) {
-        let mut memory = self.memory;
-        let query = self.clone();
-        let task = async move { query.run_projected(load, |t| t).await }
-            .boxed_local()
-            .shared();
-        let generation = {
-            let mut store = memory.0.write();
-            let now = Timestamp::now();
-            store.prune(now);
-            if store.ahead.is_some()
-                || store.answers.iter().any(|a| {
-                    a.key == self.key
-                        && a.data.is::<T>()
-                        && now.duration_since(a.at).is_some_and(|age| age < HANDOFF)
-                })
-            {
-                return;
-            }
-            store.ahead = Some(Ahead {
-                key: self.key.clone(),
-                started: store.generation,
-                request: Box::new(task.clone()),
-                claimed: false,
-            });
-            store.generation
-        };
-        let result = task.await;
-        let mut store = memory.0.write();
-        if let Some(ahead) = store
-            .ahead
-            .take_if(|job| job.started == generation && job.key == self.key)
-            && store.accepts(&self.key, generation)
-            && !ahead.claimed
-            && result.is_ok()
-            && let Some(answer) = store
-                .answers
-                .iter_mut()
-                .find(|a| a.key == self.key && a.data.is::<T>())
-        {
-            answer.ahead = true;
-        }
-    }
-
     pub(crate) fn forget(&self) {
         let mut memory = self.memory;
         memory.0.write().forget(Some(&self.key));
@@ -254,37 +185,7 @@ impl Query {
         &self,
         load: impl Future<Output = Result<T, ApiError>>,
     ) -> Result<T, ApiError> {
-        let mut memory = self.memory;
-        let shared = {
-            let mut store = memory.0.write();
-            if let Some(answer) = store
-                .answers
-                .iter_mut()
-                .find(|a| a.ahead && a.key == self.key && a.data.is::<T>())
-            {
-                answer.ahead = false;
-                if Timestamp::now()
-                    .duration_since(answer.at)
-                    .is_some_and(|age| age < HANDOFF)
-                    && let Some(value) = answer.data.downcast_ref::<T>()
-                {
-                    return Ok(value.clone());
-                }
-            }
-            store
-                .ahead
-                .as_mut()
-                .filter(|a| a.key == self.key)
-                .and_then(|a| {
-                    let request = a.request.downcast_ref::<Request<T>>()?.clone();
-                    a.claimed = true;
-                    Some(request)
-                })
-        };
-        match shared {
-            Some(request) => request.await,
-            None => self.run_projected(load, |value| value).await,
-        }
+        self.run_projected(load, |value| value).await
     }
 
     /// The caller receives the complete fresh answer. Only the display
@@ -317,57 +218,6 @@ impl Query {
 mod tests {
     use super::*;
     use serde_json::json;
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[tokio::test]
-    async fn focus_touch_and_mount_share_one_request_then_a_return_refreshes() {
-        fn probe() -> Element {
-            let memory = use_hook(Memory::new);
-            let expired = use_callback(|()| panic!("unexpected expiry"));
-            let mut done = use_signal(|| false);
-            use_future(move || async move {
-                let query = Query {
-                    memory,
-                    expired,
-                    key: key(0),
-                };
-                let mut started = false;
-                let first = query.warm(async move {
-                    std::future::poll_fn(move |cx| {
-                        if std::mem::replace(&mut started, true) {
-                            std::task::Poll::Ready(Ok(5u8))
-                        } else {
-                            cx.waker().wake_by_ref();
-                            std::task::Poll::Pending
-                        }
-                    })
-                    .await
-                });
-                let again = query.warm(async { Ok(6u8) });
-                let mounted = query.run(async { Ok(7u8) });
-                let (_, _, read) = futures_util::future::join3(first, again, mounted).await;
-                assert_eq!(read, Ok(5));
-                assert_eq!(query.last::<u8>().value, Some(5));
-                assert_eq!(query.run(async { Ok(8u8) }).await, Ok(8));
-                let next = Query {
-                    key: key(1),
-                    ..query
-                };
-                next.warm(async { Ok(9u8) }).await;
-                assert_eq!(next.last::<u8>().value, Some(9));
-                assert_eq!(next.run(async { Ok(10u8) }).await, Ok(9));
-                assert_eq!(next.run(async { Ok(11u8) }).await, Ok(11));
-                done.set(true);
-            });
-            rsx! { if done() { "done" } }
-        }
-        let mut dom = VirtualDom::new(probe);
-        dom.rebuild_in_place();
-        crate::route_tests::settle(&mut dom, "the display handoff", |html| {
-            html.contains("done")
-        })
-        .await;
-    }
 
     fn key(input: u32) -> Key {
         Key {

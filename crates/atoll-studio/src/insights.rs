@@ -187,23 +187,6 @@ fn group_choices(names: &[Group], history: &[GroupId], selected: Option<GroupId>
     options
 }
 
-pub(crate) async fn prefetch(session: Session, filters: Filters) {
-    let range = filters.period.peek().range;
-    if offers(&session.catalog.peek(), ACTIVITY) {
-        let input = json!({"range":range,"group":*filters.group.peek()});
-        session
-            .query(ACTIVITY, input.clone())
-            .warm(query::<Activity>(session, ACTIVITY, input))
-            .await;
-    } else if offers(&session.catalog.peek(), OVERSIGHT) {
-        let input = json!({"range":range});
-        session
-            .query(OVERSIGHT, input.clone())
-            .warm(query::<OversightReport>(session, OVERSIGHT, input))
-            .await;
-    }
-}
-
 async fn directory(
     session: Session,
     network: NetworkId,

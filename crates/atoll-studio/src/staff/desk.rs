@@ -265,18 +265,6 @@ fn directory_read(workspace: Workspace) -> live::memory::Query {
     workspace.query(DIRECTORY, json!({"limit":500}))
 }
 
-pub(crate) async fn prefetch(workspace: Workspace) {
-    if offers(&workspace.catalog.peek(), DIRECTORY) {
-        directory_read(workspace)
-            .warm(async move {
-                listing(&(workspace.client)(), "", "")
-                    .await
-                    .map(display_only)
-            })
-            .await;
-    }
-}
-
 pub(super) fn display_only(mut listing: Listing) -> Listing {
     for entry in &mut listing.players {
         entry.actions.clear();
@@ -299,7 +287,6 @@ fn use_roster(network: NetworkId, workspace: Workspace) -> Roster {
             offers(&catalog, "game.get"),
         )
     });
-    let mut preview = use_signal(|| false);
     let (mut entries, entries_delay) = live::reads::use_read(
         move || directory_read(workspace),
         live::memory::Query::last,
@@ -308,16 +295,9 @@ fn use_roster(network: NetworkId, workspace: Workspace) -> Roster {
                 return Ok(Listing::default());
             }
             live::wait_until_visible().await;
-            let mut active = None;
-            let visible = directory_read(workspace)
-                .run(async {
-                    let full = listing(&client(), "", "").await?;
-                    active = Some(full.clone());
-                    Ok(display_only(full))
-                })
-                .await?;
-            preview.set(active.is_none());
-            Ok(active.unwrap_or(visible))
+            directory_read(workspace)
+                .run_projected(listing(&client(), "", ""), display_only)
+                .await
         },
     );
     let mut titles = use_signal(GroupNames::new);
@@ -424,7 +404,7 @@ fn use_roster(network: NetworkId, workspace: Workspace) -> Roster {
     let names = player::use_names();
     let router = router();
     let address = use_memo(move || router.full_route_string());
-    let roster = use_context_provider(|| Roster {
+    use_context_provider(|| Roster {
         network,
         address,
         entries,
@@ -437,16 +417,7 @@ fn use_roster(network: NetworkId, workspace: Workspace) -> Roster {
         moved,
         names,
         waiting_for,
-    });
-    // A speculative directory has no action grants or session epochs. Get
-    // those from the host only when somebody opens a player's panel.
-    use_effect(move || {
-        if preview() && roster.selected().is_some() {
-            preview.set(false);
-            entries.restart();
-        }
-    });
-    roster
+    })
 }
 
 #[component]

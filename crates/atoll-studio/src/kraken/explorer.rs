@@ -114,13 +114,6 @@ fn library_read(cms: Cms, game_names: bool) -> Query {
     )
 }
 
-pub(super) async fn prefetch(cms: Cms) {
-    let games = crate::staff::offers(&cms.session.catalog.peek(), "game.list");
-    library_read(cms, games)
-        .warm(Catalog::load(cms, games))
-        .await;
-}
-
 fn portrait_read(cms: Cms, row: &Entry) -> Query {
     let operation = if row.draft.is_empty() {
         "kraken.entry.get"
@@ -141,11 +134,8 @@ pub(super) fn Explorer(
 ) -> Element {
     let cms = use_context::<Cms>();
     let game_names = crate::content::use_allowed(cms.session.catalog, &["game.list"]);
-    let mut checked = use_signal(|| false);
-    let (list, mut request) = use_listing(library_read(cms, game_names()), move || async move {
-        let result = Catalog::load(cms, game_names()).await;
-        checked.set(result.is_ok());
-        result
+    let (list, mut request) = use_listing(library_read(cms, game_names()), move || {
+        Catalog::load(cms, game_names())
     });
     let refresh = use_callback(move |()| request.restart());
     let mut registered = use_context::<Signal<Option<(String, u32)>>>();
@@ -165,8 +155,7 @@ pub(super) fn Explorer(
     });
     let snapshot = list.read();
     let stale = snapshot.stale_since();
-    let prepared = request.state().cloned() == UseResourceState::Ready && snapshot.error.is_none();
-    let verified = prepared && checked();
+    let verified = request.state().cloned() == UseResourceState::Ready && snapshot.error.is_none();
     let data = match (&snapshot.value, &snapshot.error) {
         (None, None) => {
             return rsx! {
@@ -228,7 +217,7 @@ pub(super) fn Explorer(
             p { role:"status",class:"ui-field-help", "{message}" }
         }
         if let Some(at)=stale { RefreshNotice {last_success:at,on_retry:refresh} }
-        Library { data, kinds, kind, initial_version, create, verified, prepared, requested:!selected.is_empty(), on_refresh: refresh }
+        Library { data, kinds, kind, initial_version, create, verified, requested:!selected.is_empty(), on_refresh: refresh }
     }
 }
 
@@ -348,7 +337,6 @@ fn Library(
     initial_version: u32,
     create: bool,
     verified: bool,
-    prepared: bool,
     requested: bool,
     on_refresh: EventHandler<()>,
 ) -> Element {
@@ -461,23 +449,16 @@ fn Library(
     let can_create = default_kind.is_some()
         && cms.can("draft.add")
         && (cms.can("draft.create") || !target.read().is_empty());
-    use_effect(use_reactive(
-        (&verified, &prepared, &kind),
-        move |(verified, prepared, kind)| {
-            if requested_new() && prepared {
-                if !verified {
-                    on_refresh.call(());
-                    return;
-                }
-                starter.set(Kind {
-                    version: initial_version,
-                    ..kind
-                });
-                requested_new.set(false);
-                creating.set(true);
-            }
-        },
-    ));
+    use_effect(use_reactive((&verified, &kind), move |(verified, kind)| {
+        if requested_new() && verified {
+            starter.set(Kind {
+                version: initial_version,
+                ..kind
+            });
+            requested_new.set(false);
+            creating.set(true);
+        }
+    }));
     let open_new = {
         let default_kind = default_kind.cloned();
         use_callback(move |()| {
