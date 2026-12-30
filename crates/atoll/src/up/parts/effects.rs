@@ -2,6 +2,8 @@
 //! while they still belong to exactly one invocation, never in the writer.
 use std::collections::{BTreeMap, BTreeSet};
 
+use atoll_control::settlement::publication::History;
+pub(super) use atoll_control::settlement::publication::{PUBLISHED, Published};
 use atoll_control::settlement::{Answer, DeliveryRequest, clock, ledger, records::State};
 use atoll_game_host::service as wit;
 use atoll_kraken::{
@@ -10,8 +12,7 @@ use atoll_kraken::{
 };
 use atoll_part::{ActivePart, Kind};
 use atoll_store::{Result, WriteTransaction, WriteTx};
-use atoll_types::{NetworkId, OperationId, Timestamp};
-use serde::{Deserialize, Serialize};
+use atoll_types::{OperationId, Timestamp};
 use serde_json::Value;
 
 use super::{
@@ -19,22 +20,8 @@ use super::{
     reads::{Handles, Inputs, Reads},
 };
 
-pub(super) const PUBLISHED: &str = "parts.event.published";
 // One budget per actual provider, even across nested and replaced steps.
 const MONEY_LIMIT: u64 = 10_000;
-
-/// The outbox supplies the cursor. Only schema-checked public fields cross
-/// this boundary. In particular no triggering evidence or caller is copied.
-#[derive(Deserialize, Serialize)]
-pub(super) struct Published {
-    pub network: NetworkId,
-    pub source: String,
-    pub id: OperationId,
-    pub occurred_at: u64,
-    pub kind: String,
-    pub version: u32,
-    pub body: Value,
-}
 
 struct Edit {
     state: State,
@@ -58,6 +45,7 @@ enum Action {
     Reverse(wit::Reversal),
     Wake(wit::Wake),
     Publish {
+        history: History,
         kind: String,
         version: u32,
         body: Value,
@@ -66,6 +54,7 @@ enum Action {
 
 #[derive(Default)]
 pub(super) struct Effects {
+    history: History,
     edited: BTreeSet<String>,
     edits: Vec<Edit>,
     actions: Vec<(String, Action)>,
@@ -102,6 +91,13 @@ pub(super) fn message(owner: &ActivePart, id: &str) -> Result<String> {
 }
 
 impl Effects {
+    pub(super) fn after(history: &History) -> Self {
+        Self {
+            history: history.clone(),
+            ..Default::default()
+        }
+    }
+
     pub(super) fn empty(&self) -> bool {
         self.edits.is_empty() && self.actions.is_empty() && self.messages.is_empty()
     }
@@ -211,6 +207,7 @@ impl Effects {
                     let body: Value = serde_json::from_str(&event.body)?;
                     validate(&schema.json_schema, &body)?;
                     Action::Publish {
+                        history: self.history.including(&event.kind)?,
                         kind: event.kind,
                         version: event.version,
                         body,
@@ -268,6 +265,7 @@ impl Effects {
                 Action::Reverse(r) => movements.push(ledger.reverse(tx, &r.name, &r.receipt)?),
                 Action::Wake(w) => clock::set(tx, network, part, &w.name, w.at, &w.body)?,
                 Action::Publish {
+                    history,
                     kind,
                     version,
                     body,
@@ -276,6 +274,8 @@ impl Effects {
                         PUBLISHED,
                         Published {
                             network,
+                            consumer: request.consumer.clone(),
+                            history: history.clone(),
                             source: part.clone(),
                             id: OperationId::generate(),
                             occurred_at: ms,

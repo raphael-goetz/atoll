@@ -150,5 +150,6 @@ pub mod clock;
 pub mod failures;
 pub mod interaction;
 pub mod ledger;
+pub mod publication;
 pub mod receipts;
 pub mod records;

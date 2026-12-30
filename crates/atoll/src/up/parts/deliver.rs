@@ -11,6 +11,7 @@ use atoll_control::{
     settlement::{
         Answer, Caller, DeliveryRequest, Pins, Trigger, clock, failures,
         interaction::{Interaction, Interactions},
+        publication::History,
         receipts, records,
     },
     verify_round,
@@ -96,11 +97,12 @@ impl Host {
         active: &ActiveSet,
         request: &DeliveryRequest,
         recipient: Option<PlayerId>,
+        history: &History,
         verify: impl Fn(&WriteTx) -> Result<()>,
     ) -> Result<Answer> {
         let until = Instant::now() + Duration::from_secs(5);
         loop {
-            let prepared = self.prepare_in(active, request)?;
+            let prepared = self.prepare_after(active, request, history)?;
             let result = self.store.write(|tx| {
                 verify(tx)?;
                 let first = receipts::replay(tx, request)?.is_none();
@@ -158,9 +160,13 @@ impl Host {
             let (owner, _) = active.contribution(&consumer).ok_or_else(invalid)?;
             let success = outcomes.entry(owner.manifest.id.clone()).or_insert(true);
             let request = input.request(self, &active, &consumer);
-            match self.settle(&active, &request, Some(click.recipient), |tx| {
-                Ok(click.recheck(tx)?)
-            }) {
+            match self.settle(
+                &active,
+                &request,
+                Some(click.recipient),
+                &History::default(),
+                |tx| click.recheck(tx).map_err(Into::into),
+            ) {
                 Ok(answer) => messages.extend(answer.messages),
                 Err(error) => {
                     *success = false;
@@ -254,6 +260,7 @@ impl Host {
                 active,
                 &occurrence.request(self, active, consumer),
                 Some(round.player),
+                &History::default(),
                 |tx| {
                     verify_round(tx, round)?;
                     if reference(tx, identity)? != subject {
@@ -287,7 +294,7 @@ impl Host {
                 .filter(|id| owner.documents.recipes.contains_key(id))
                 .collect::<Vec<_>>()
         };
-        let deliver = |trigger: &Trigger, pins: Option<&Pins>| -> Result<()> {
+        let deliver = |trigger: &Trigger, pins: Option<&Pins>, history: &History| -> Result<()> {
             for consumer in listeners(&trigger.kind, trigger.version) {
                 if let Some(kind) = family(active, &consumer)?
                     && pins.is_none_or(|p| p.family != kind)
@@ -304,6 +311,7 @@ impl Host {
                     active,
                     &occurrence.request(self, active, &consumer),
                     None,
+                    history,
                     |_| Ok(()),
                 )?;
             }
@@ -332,7 +340,7 @@ impl Host {
                     return Ok(());
                 }
                 for (event, pins) in entries::deliveries(&self.store, self.network, event)? {
-                    deliver(&event, Some(&pins))?;
+                    deliver(&event, Some(&pins), &History::default())?;
                 }
             }
             effects::PUBLISHED => {
@@ -363,7 +371,7 @@ impl Host {
                     body: published.body,
                     proof: None,
                 };
-                deliver(&trigger, None)?;
+                deliver(&trigger, None, &published.history)?;
             }
             _ => {}
         }

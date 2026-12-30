@@ -1,6 +1,7 @@
 //! Preparation owns no writer. The read transaction remains open across
 //! nested calls so even keys selected by an earlier result are frozen.
 use atoll_auth::AuditLog;
+use atoll_control::settlement::publication::History;
 use atoll_control::settlement::{Answer, DeliveryRequest, PreparedDelivery, receipts};
 use atoll_ops::{
     AuditSink, Context, PrincipalKind, Risk,
@@ -109,6 +110,15 @@ impl Host {
         active: &ActiveSet,
         request: &DeliveryRequest,
     ) -> Result<Box<dyn PreparedDelivery>> {
+        self.prepare_after(active, request, &History::default())
+    }
+
+    pub(super) fn prepare_after(
+        &self,
+        active: &ActiveSet,
+        request: &DeliveryRequest,
+        history: &History,
+    ) -> Result<Box<dyn PreparedDelivery>> {
         if request.network != self.network
             || request.generation != active.generation()
             || request.trigger.id.is_empty()
@@ -129,7 +139,7 @@ impl Host {
             access: Access::resolve(active, request)?,
             request: request.clone(),
             reads: Reads::default(),
-            effects: Effects::default(),
+            effects: Effects::after(history),
             output: Value::Null,
             read_only,
             replay: false,
