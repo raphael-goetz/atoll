@@ -3,7 +3,7 @@
 use std::{cell::Cell, rc::Rc};
 
 use wasm_bindgen::{JsCast, prelude::*};
-use web_sys::{Document, Element, Window};
+use web_sys::{Document, Element, Event, EventTarget, Window};
 
 pub(super) type Result<T> = std::result::Result<T, JsValue>;
 
@@ -30,6 +30,38 @@ pub(super) fn listen(
     element.add_event_listener_with_callback(event, handle.into_js_value().unchecked_ref())
 }
 
+/// Listen for the life of the page. Every event reaches the callback.
+pub(super) fn on(
+    target: &EventTarget,
+    events: &[&str],
+    callback: impl FnMut(Event) -> Result<()> + 'static,
+) -> Result<()> {
+    let handle = Closure::<dyn FnMut(Event) -> Result<()>>::new(callback).into_js_value();
+    for event in events {
+        target.add_event_listener_with_callback(event, handle.unchecked_ref())?;
+    }
+    Ok(())
+}
+
+/// The button or link that an event belongs to, also from an icon inside it.
+pub(super) fn closest(event: &Event, selector: &str) -> Result<Option<Element>> {
+    match event.target().and_then(|v| v.dyn_into::<Element>().ok()) {
+        Some(target) => target.closest(selector),
+        None => Ok(None),
+    }
+}
+
+/// An invisible line that screen readers read out whenever its text changes.
+pub(super) fn status(doc: &Document) -> Result<Element> {
+    let status = doc.create_element("span")?;
+    status.set_class_name("ui-sr-only");
+    status.set_attribute("role", "status")?;
+    status.set_attribute("aria-live", "polite")?;
+    status.set_attribute("aria-atomic", "true")?;
+    doc.body().ok_or("body")?.append_child(&status)?;
+    Ok(status)
+}
+
 fn select_command(source: &Element, status: &Element) {
     let selected = source
         .owner_document()
@@ -42,89 +74,73 @@ fn select_command(source: &Element, status: &Element) {
     }));
 }
 
-pub(super) fn copies(
-    window: &Window,
-    doc: &Document,
-    root: &Element,
-    code_card: bool,
-) -> Result<()> {
-    each(root, "button[data-copy]", |button| {
-        let Some(id) = button.get_attribute("data-copy") else {
+/// One listener serves all copy buttons, also those that arrive with another
+/// docs page. Code cards remove their message after two seconds.
+pub(super) fn copies(window: &Window, doc: &Document, code_card: bool) -> Result<()> {
+    let (window, page) = (window.clone(), doc.clone());
+    let message: Rc<Cell<Option<(i32, Element)>>> = Rc::default();
+    on(doc, &["click"], move |event| {
+        let Some(button) = closest(&event, "button[data-copy]")? else {
             return Ok(());
         };
-        let Some(source) = doc.get_element_by_id(&id) else {
+        let source = button
+            .get_attribute("data-copy")
+            .and_then(|id| page.get_element_by_id(&id));
+        let status = match button.parent_element() {
+            Some(bar) => bar.query_selector("[data-copy-status]")?,
+            None => None,
+        };
+        let (Some(source), Some(status)) = (source, status) else {
             return Ok(());
         };
         // Never offer to copy a heading from a stale or malformed code card.
-        if code_card && source.tag_name() != "CODE" {
+        // Wait for the browser's answer before a second clipboard write.
+        if (code_card && source.tag_name() != "CODE") || button.has_attribute("aria-busy") {
             return Ok(());
         }
-        let parent = button.parent_element().ok_or("command")?;
-        let status = if let Some(status) = parent.query_selector("[data-copy-status]")? {
-            status
+        if let Some((timer, old)) = message.take() {
+            window.clear_timeout_with_handle(timer);
+            old.set_text_content(None);
+        }
+        status.set_text_content(None);
+        let clipboard = window.navigator().clipboard();
+        if clipboard.is_undefined() || clipboard.is_null() {
+            select_command(&source, &status);
+            return Ok(());
+        }
+        let text = source.text_content().unwrap_or_default();
+        // Preserve indentation in code copied into an editor.
+        let text = if code_card {
+            text.trim_end_matches('\n')
         } else {
-            let status = doc.create_element("span")?;
-            status.set_attribute("data-copy-status", "")?;
-            parent.append_child(&status)?;
-            status
+            text.trim()
         };
-        status.set_attribute("role", "status")?;
-        status.set_attribute("aria-atomic", "true")?;
-        let window = window.clone();
-        // Keep one pair of callbacks for the life of each button. Wait for
-        // the browser's answer before accepting a second clipboard write.
-        let pending = Rc::new(Cell::new(false));
-        let timer = Rc::new(Cell::new(None));
-        let clear = status.clone();
-        let clear = Closure::<dyn FnMut()>::new(move || clear.set_text_content(None));
-        let (busy, done) = (pending.clone(), status.clone());
-        let (clock, handle) = (window.clone(), timer.clone());
-        let success = Closure::<dyn FnMut(JsValue)>::new(move |_| {
-            busy.set(false);
-            if code_card {
-                done.set_text_content(Some("Copied"));
-                handle.set(
-                    clock
-                        .set_timeout_with_callback_and_timeout_and_arguments_0(
-                            clear.as_ref().unchecked_ref(),
-                            2000,
-                        )
-                        .ok(),
-                );
-            } else {
-                done.set_text_content(Some("Copied."));
+        button.set_attribute("aria-busy", "true")?;
+        let (pressed, shown) = (button.clone(), status.clone());
+        let (window, message) = (window.clone(), message.clone());
+        let done = Closure::once(move |_: JsValue| {
+            let _ = pressed.remove_attribute("aria-busy");
+            if !code_card {
+                shown.set_text_content(Some("Copied."));
+                return;
+            }
+            shown.set_text_content(Some("Copied"));
+            let old = shown.clone();
+            let clear = Closure::once_into_js(move || old.set_text_content(None));
+            if let Ok(timer) = window
+                .set_timeout_with_callback_and_timeout_and_arguments_0(clear.unchecked_ref(), 2000)
+            {
+                message.set(Some((timer, shown)));
             }
         });
-        let (busy, command, rejected) = (pending.clone(), source.clone(), status.clone());
-        let failure = Closure::<dyn FnMut(JsValue)>::new(move |_| {
-            busy.set(false);
-            select_command(&command, &rejected);
+        let blocked = Closure::once(move |_: JsValue| {
+            let _ = button.remove_attribute("aria-busy");
+            select_command(&source, &status);
         });
-        listen(&button, "click", move || {
-            if pending.get() {
-                return Ok(());
-            }
-            let Some(text) = source.text_content() else {
-                return Ok(());
-            };
-            if let Some(id) = timer.take() {
-                window.clear_timeout_with_handle(id);
-            }
-            status.set_text_content(None);
-            let clipboard = window.navigator().clipboard();
-            if clipboard.is_undefined() || clipboard.is_null() {
-                select_command(&source, &status);
-            } else {
-                pending.set(true);
-                // Preserve indentation in code copied into an editor.
-                let text = if code_card {
-                    text.trim_end_matches('\n')
-                } else {
-                    text.trim()
-                };
-                let _ = clipboard.write_text(text).then2(&success, &failure);
-            }
-            Ok(())
-        })
+        let _ = clipboard.write_text(text).then2(&done, &blocked);
+        // The browser drops both together with the answer.
+        done.into_js_value();
+        blocked.into_js_value();
+        Ok(())
     })
 }

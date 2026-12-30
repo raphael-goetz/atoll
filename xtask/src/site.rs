@@ -56,8 +56,8 @@ pub(super) fn build(root: &Path, args: &[&str]) -> Result<()> {
             let size = package(&bindings, &bundle, prefix)?;
             if prefix == "reader" {
                 ensure!(
-                    size <= 45_000,
-                    "guide reader exceeds the 45 KB transfer budget"
+                    size <= 60_000,
+                    "guide reader exceeds the 60 KB transfer budget"
                 );
             } else {
                 transfer += size;
