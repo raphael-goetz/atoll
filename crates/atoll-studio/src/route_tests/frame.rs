@@ -1,5 +1,6 @@
 use super::*;
 mod addresses;
+mod keys;
 mod search;
 mod styles;
 
