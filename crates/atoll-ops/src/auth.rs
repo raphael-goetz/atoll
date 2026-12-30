@@ -295,7 +295,8 @@ pub struct StaffChoice {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ListRoles {
-    /// Omit to inspect every role.
+    /// Omit to inspect every role. Otherwise each role shows the rights that
+    /// it gives there.
     pub assignable: Option<RoleSelection>,
 }
 

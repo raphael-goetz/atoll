@@ -1410,6 +1410,29 @@ async fn role_choices_follow_the_giver_the_network_and_the_temporary_password() 
         &roles(&host.owner, invitation.clone()).await,
         "supporter"
     ));
+    // The list shows what a role gives there. The team, the audit log, backups
+    // and private addresses belong to the whole installation.
+    let rights = async |input: Value, name: &str| {
+        let list = roles(&host.owner, input).await;
+        let role = list.iter().find(|r| r["name"] == name).unwrap();
+        serde_json::from_value::<Vec<String>>(role["capabilities"].clone()).unwrap()
+    };
+    for name in ["admin", "owner"] {
+        let given = rights(invitation.clone(), name).await;
+        assert!(given.iter().any(|right| right == "network.write"));
+        for right in given {
+            let area = right.split('.').next().unwrap();
+            let elsewhere = ["auth", "audit", "backups"].contains(&area);
+            assert!(
+                !elsewhere && !right.ends_with(".private"),
+                "{name}: {right}"
+            );
+        }
+    }
+    let given = rights(json!({"assignable":{}}), "admin").await;
+    for right in ["auth.admin", "audit.read", "backups.run"] {
+        assert!(given.iter().any(|item| item == right), "{right}");
+    }
     let access = json!({"assignable":{"network":network,"account_id":helper}});
     assert!(!has(&roles(&host.owner, access.clone()).await, "supporter"));
 

@@ -216,7 +216,8 @@ containing `@` or matching `You` or the sign-in name appears as `Staff member`.
 
 For staff with installation-wide `auth.admin`, `role.list` with `{}` still
 lists every role. Pass `{"assignable":{"network":"<id>"}}` to see which
-roles you can give there. Omit `network` inside `assignable` for all networks.
+roles you can give there, each with the rights that it gives in that network.
+Omit `network` inside `assignable` for all networks.
 Include `account_id` inside `assignable` for an existing sign-in to exclude
 roles already held there and roles blocked by a temporary password.
 `role.assign` checks the rights again when planning and applying.
