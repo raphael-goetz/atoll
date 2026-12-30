@@ -321,10 +321,10 @@ impl Proxy {
         let refresh = async {
             loop {
                 tokio::time::sleep(Duration::from_secs(1)).await;
-                if let Some(listener) = &bedrock {
-                    if proxy.switches.draining() {
-                        listener.drain();
-                    }
+                if let Some(listener) = &bedrock
+                    && proxy.switches.draining()
+                {
+                    listener.drain();
                 }
                 proxy.waiters.refresh(&proxy).await;
                 proxy.switches.evacuate(&proxy.directory.snapshot());

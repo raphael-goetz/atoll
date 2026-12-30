@@ -153,7 +153,7 @@ pub(super) async fn listen(
             // Only a successful seat offer can reach this discriminator.
             let Ok(Ok(incoming)) = timeout(
                 Duration::from_secs(3),
-                bedrock::Incoming::read(stream, key, &seat),
+                bedrock::Incoming::read(stream, key, bedrock::Expected::from(&seat)),
             )
             .await
             else {
