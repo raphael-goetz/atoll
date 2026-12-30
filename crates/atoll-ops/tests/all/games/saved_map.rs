@@ -199,6 +199,81 @@ async fn changing_the_branch_or_its_policy_invalidates_a_plan_and_hides_the_map(
 }
 
 #[tokio::test]
+async fn editing_the_game_copy_and_the_source_does_not_prevent_a_seed_change() {
+    let f = Fixture::new().await;
+    let source = saved(&f);
+    let mut setup = house("night");
+    setup["map"] = source.clone();
+    f.change("game.scaffold", setup).await;
+    let copy = game_copy(&f, &source).await;
+    let edit = rename_marker(&f, copy.clone(), "A builder's edit").await;
+    rename_marker(&f, source.clone(), "A different source edit").await;
+    let mut change = house("night");
+    change["seed"] = json!(2);
+    let result = f.change("game.scaffold", change).await;
+    assert_eq!(result["manifest"]["world"], source["revision"]);
+    assert_eq!(result["source_map"], source);
+    let read = f
+        .read("map.metadata", json!({"map":copy["map"],"branch":"main"}))
+        .await;
+    assert_eq!(read["revision"], edit["revision"]);
+    assert_eq!(
+        f.read("map.list", json!({}))
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+}
+
+async fn game_copy(f: &Fixture, source: &Value) -> Value {
+    let maps = f.read("map.list", json!({})).await;
+    let copy = maps
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] != source["map"])
+        .unwrap();
+    json!({"map":copy["id"],"branch":"main","revision":copy["branches"]["main"]})
+}
+
+#[tokio::test]
+async fn a_seed_change_leaves_an_independent_review_publishable() {
+    let f = Fixture::new().await;
+    let source = saved(&f);
+    let mut setup = house("night");
+    setup["map"] = source.clone();
+    f.change("game.scaffold", setup).await;
+    let mut copy = game_copy(&f, &source).await;
+    f.change(
+        "map.branch",
+        json!({"map":copy["map"],"branch":"main","name":"east"}),
+    )
+    .await;
+    copy["branch"] = json!("east");
+    let edited = rename_marker(&f, copy, "A review").await;
+    let key = f.change("map.candidate.submit", edited).await["key"].clone();
+    let report = f.change("map.candidate.validate", key.clone()).await;
+    f.change(
+        "map.candidate.review",
+        json!({"key":key,"decision":"approve"}),
+    )
+    .await;
+    let mut change = house("night");
+    change["seed"] = json!(2);
+    f.change("game.scaffold", change).await;
+    let release = f
+        .change(
+            "map.release.publish",
+            json!({"key":key,"evidence":report["digest"]}),
+        )
+        .await;
+    assert_eq!(release["candidate"], key);
+    assert_eq!(release["approvals"][0]["key"], key);
+}
+
+#[tokio::test]
 async fn discarding_a_map_change_restores_the_published_selection_and_next_scaffold() {
     let f = Fixture::new().await;
     let key = json!({"key":"night"});

@@ -400,9 +400,14 @@ fn own_map(
         return Ok(None);
     };
     let (scope, who) = (&ctx.principal.scope, &ctx.principal.id);
-    let own = record.world == world
-        || (maps.may_replace(tx, scope, who, record.map, record.world)?
-            && !records(tx, super::network(ctx)?)?.values().any(|game| {
+    let own = maps.may_replace(tx, scope, who, record.map, record.world)?
+        && !maps
+            .release_index(tx, scope, who, record.map)?
+            .candidates
+            .values()
+            .any(|c| c.published.is_none())
+        && (record.world == world
+            || !records(tx, super::network(ctx)?)?.values().any(|game| {
                 game.source_map
                     .as_ref()
                     .is_some_and(|pin| pin.map == record.map)
@@ -437,12 +442,13 @@ fn planned_release(
     seed: u64,
 ) -> Result<Value, ApiError> {
     let maps = MapStore::new(ctx.service::<WriteServices>()?.store.clone());
-    let before = profile_before(tx, &maps, ctx, known, world)?;
+    let own = own_map(tx, &maps, ctx, known, world)?;
+    let before = profile_before(tx, &maps, ctx, known.filter(|_| own.is_some()), world)?;
     if before.is_some_and(|(_, before)| profile(ctx, component, seed).is_ok_and(|p| p == before)) {
         return Ok(Value::Null);
     }
     Ok(json!({
-        "map": own_map(tx, &maps, ctx, known, world)?,
+        "map": own,
         "world": world,
         "component": component,
         "effect": "Approves this world and publishes it as a map release",
@@ -464,9 +470,20 @@ pub(super) fn publish_world(
     let who = &ctx.principal.id;
     let own = own_map(tx, maps, ctx, known, world.id())?;
     let replaced = known.filter(|record| own.is_some() && record.world != world.id());
-    let map = match own {
-        Some(map) => map,
-        None => maps.create(tx, scope, name, Some("Games"), world)?.id,
+    let map = match (own, known) {
+        (Some(map), _) => map,
+        (None, Some(previous)) if previous.world == world.id() => {
+            maps.clone_release(
+                tx,
+                scope,
+                who,
+                (previous.map, previous.map_release),
+                name,
+                Some("Games"),
+            )?
+            .id
+        }
+        (None, _) => maps.create(tx, scope, name, Some("Games"), world)?.id,
     };
     if let Some(record) = replaced {
         maps.replace_world(tx, scope, who, map, record.world, world)?;
@@ -796,6 +813,14 @@ impl Mutation for Scaffold {
                 fields.remove("map");
             }
         }
+        let map_release = planned_release(
+            tx,
+            ctx,
+            staged.world.reusable(known),
+            manifest.world,
+            manifest.component,
+            input.seed,
+        )?;
         Ok(Preview {
             observed: json!({
                 "manifest": hash(manifest)?,
@@ -811,7 +836,7 @@ impl Mutation for Scaffold {
                 changes: json!({
                     "game": input.key,
                     "new": known.is_none(),
-                    "copy_map": staged.world.selection().is_some() && staged.world.reusable(known).is_none(),
+                    "copy_map": staged.world.selection().is_some() && !map_release.is_null() && map_release["map"].is_null(),
                     "dynamic_light": staged.values.dynamic_light,
                     "install_schemas": install,
                     "assets": assets,
@@ -825,14 +850,7 @@ impl Mutation for Scaffold {
                     // The manifest names the entry of the game only by its
                     // digest. This tells which of its fields change.
                     "entry": entry,
-                    "map_release": planned_release(
-                        tx,
-                        ctx,
-                        staged.world.reusable(known),
-                        manifest.world,
-                        manifest.component,
-                        input.seed,
-                    )?,
+                    "map_release": map_release,
                 }),
                 approvals: consent(ctx),
                 affected_players: Some(0),
@@ -888,16 +906,36 @@ impl Mutation for Scaffold {
                 publish_world(tx, &maps, ctx, previous, &input.name, &world, &profile)?
             }
             World::Saved(source) => {
-                let map = if let Some(game) = previous {
-                    game.map
+                let own = own_map(tx, &maps, ctx, previous, source.pin.revision)?;
+                let map = if let Some(id) = own {
+                    id
                 } else {
-                    let copy = ctx.service::<PreparedEdit>()?.commit(&maps, tx)?;
+                    let copy = if let Some(game) = previous {
+                        maps.clone_release(
+                            tx,
+                            &ctx.principal.scope,
+                            &ctx.principal.id,
+                            (game.map, game.map_release),
+                            &input.name,
+                            Some("Games"),
+                        )?
+                    } else {
+                        ctx.service::<PreparedEdit>()?.commit(&maps, tx)?
+                    };
                     if copy.revision("main")? != source.pin.revision {
                         return Err(conflict("The map changed. Review the game again."));
                     }
                     copy.id
                 };
-                publish_on(tx, &maps, ctx, previous, map, source.pin.revision, &profile)?
+                publish_on(
+                    tx,
+                    &maps,
+                    ctx,
+                    previous.filter(|_| own.is_some()),
+                    map,
+                    source.pin.revision,
+                    &profile,
+                )?
             }
         };
         let written = write_entries(
@@ -1315,6 +1353,7 @@ impl Mutation for Push {
         let (draft, entries) = save_rows(tx, &cms, attribution(ctx)?, batch, draft, changes)?;
         known.draft = draft;
         known.map_release = release.id;
+        known.map = release.candidate.map;
         let output = PushOutput {
             draft_id: known.draft,
             entries,

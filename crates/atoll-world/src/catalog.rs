@@ -310,6 +310,41 @@ impl MapStore {
         Ok(map)
     }
 
+    /// Fork an immutable publication, preserving its map policy even if a
+    /// builder has since moved the branch. A retained release is a collection
+    /// root and cannot lose its objects while the writer holds this snapshot.
+    pub fn clone_release(
+        &self,
+        tx: &mut WriteTx,
+        scope: &str,
+        actor: &str,
+        source: (MapId, crate::MapReleaseId),
+        name: &str,
+        category: Option<&str>,
+    ) -> Result<MapRecord> {
+        let (map, release) = source;
+        let saved = self.map_release(tx, scope, actor, map, release)?;
+        self.authorize_edit(
+            tx,
+            scope,
+            actor,
+            &MapEdit::CloneMap {
+                map,
+                branch: MAIN.into(),
+                name: name.into(),
+                category: category.map(str::to_owned),
+            },
+        )?;
+        let epoch = tx
+            .get(crate::snapshot::EPOCH, &())?
+            .ok_or(WorldError::Conflict)?
+            .value;
+        let world = self.prepared(saved.candidate.revision, epoch);
+        let copy = self.create(tx, scope, name, category, &world)?;
+        crate::access::inherit_policy(tx, scope, map, copy.id)?;
+        Ok(copy)
+    }
+
     /// Whether [`Self::replace_world`] would put another world on the main
     /// branch: it still has the `expected` one, nobody builds there at the
     /// moment and the actor may edit it.
