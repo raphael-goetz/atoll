@@ -39,7 +39,6 @@ type Queued = (Bytes, OwnedSemaphorePermit);
 /// One direct Bedrock connection, independent of any game server.
 /// Dropping the last handle also releases the peer's shared UDP registration.
 pub struct Session {
-    pub(super) attempt: super::Attempt,
     advertised: SocketAddr,
     channels: Arc<Channels>,
     incoming: Mutex<mpsc::Receiver<Queued>>,
@@ -49,6 +48,7 @@ pub struct Session {
 }
 
 struct Channels {
+    attempt: super::Attempt,
     reliable: OnceLock<Arc<dyn DataChannel>>,
     opened: AtomicU8,
     ready: CancellationToken,
@@ -65,7 +65,7 @@ struct Events {
 impl Session {
     /// Anonymous timings for this join, through the first confirmed seat.
     pub fn attempt(&self) -> &super::Attempt {
-        &self.attempt
+        &self.channels.attempt
     }
 
     pub(super) async fn negotiate(
@@ -73,12 +73,14 @@ impl Session {
         local: SocketAddr,
         description: String,
         peer_key: Option<Vec<u8>>,
+        attempt: super::Attempt,
     ) -> Result<(Self, String), OfferError> {
         use OfferError::Description;
 
         let offer = RTCSessionDescription::offer(description).map_err(|_| Description)?;
         let (sender, receiver) = mpsc::channel(128);
         let channels = Arc::new(Channels {
+            attempt,
             reliable: OnceLock::new(),
             opened: AtomicU8::new(0),
             ready: CancellationToken::new(),
@@ -110,7 +112,6 @@ impl Session {
         .await
         .map_err(|_| OfferError::Unavailable)?;
         let session = Self {
-            attempt: super::Attempt::default(),
             advertised: SocketAddr::new(
                 state
                     .config
@@ -265,6 +266,15 @@ impl PeerConnectionEventHandler for Events {
     }
 
     async fn on_connection_state_change(&self, state: RTCPeerConnectionState) {
+        if state == RTCPeerConnectionState::Connected
+            && let Some(channels) = self.channels.upgrade()
+            && channels.opened.load(Ordering::Acquire) == 0
+        {
+            channels.attempt.mark(
+                "connected",
+                "Minecraft connected but did not open the game channels.",
+            );
+        }
         if matches!(
             state,
             RTCPeerConnectionState::Failed
@@ -280,6 +290,9 @@ impl PeerConnectionEventHandler for Events {
         if let Some(channels) = self.channels.upgrade()
             && channels.attach(channel).await.is_none()
         {
+            channels
+                .attempt
+                .finish(Some("Minecraft opened an unsupported game channel."));
             channels.closed.cancel();
         }
     }
@@ -303,6 +316,15 @@ impl Channels {
             "UnreliableDataChannel" if !ordered && retry.is_none_or(|n| n == 0) => UNRELIABLE,
             _ => return None,
         };
+        // Record both channels before publishing readiness, even if their
+        // callbacks run on separate workers.
+        let stage = if bit == RELIABLE {
+            "reliable"
+        } else {
+            "unreliable"
+        };
+        self.attempt
+            .mark(stage, "Minecraft did not open the second game channel.");
         let previous = self.opened.fetch_or(bit, Ordering::AcqRel);
         if previous & bit != 0 {
             return None;

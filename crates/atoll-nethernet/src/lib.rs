@@ -399,8 +399,14 @@ async fn offer(
     .await
     .map_err(|_| OfferError::Unavailable)??;
     attempt.mark("offer", "The server did not finish answering the offer.");
-    let (mut session, answer) =
-        Box::pin(Session::negotiate(&state, local, description, key)).await?;
+    let (session, answer) = Box::pin(Session::negotiate(
+        &state,
+        local,
+        description,
+        key,
+        attempt.clone(),
+    ))
+    .await?;
     let signer = state.clone();
     let budget = permit.clone();
     let signed = spawn_blocking(move || {
@@ -413,7 +419,6 @@ async fn offer(
         "answer",
         "No connection followed the offer, so check UDP and the trust prompt.",
     );
-    session.attempt = attempt;
     tokio::spawn(wait_for_channels(
         state,
         Pending {
@@ -428,7 +433,7 @@ async fn offer(
 async fn wait_for_channels(state: Arc<State>, pending: Pending) {
     tokio::select! {
         () = state.drain.cancelled() => {
-            pending.session.attempt.finish(Some("Bedrock access closed during the connection."));
+            pending.session.attempt().finish(Some("Bedrock access closed during the connection."));
             return;
         }
         result = timeout(CHANNEL_DEADLINE, pending.session.ready()) => {
@@ -437,7 +442,7 @@ async fn wait_for_channels(state: Arc<State>, pending: Pending) {
             }
         }
     }
-    pending.session.attempt.mark(
+    pending.session.attempt().mark(
         "connection",
         "Minecraft did not send its network settings request.",
     );
