@@ -101,6 +101,8 @@ struct Index {
     fonts: BTreeMap<String, BTreeMap<char, char>>,
     #[serde(default)]
     sounds: BTreeMap<String, String>,
+    #[serde(default)]
+    sound_channels: BTreeMap<String, BTreeMap<String, String>>,
 }
 #[derive(Deserialize)]
 struct Entry {
@@ -131,6 +133,7 @@ pub struct Registry {
     icons: BTreeMap<String, String>,
     fonts: BTreeMap<String, BTreeMap<char, char>>,
     sounds: BTreeMap<String, String>,
+    sound_channels: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 impl Registry {
@@ -141,6 +144,7 @@ impl Registry {
             models: index.models,
             fonts: index.fonts,
             sounds: index.sounds,
+            sound_channels: index.sound_channels,
             ..Self::default()
         };
         let mut placed = BTreeMap::new();
@@ -242,8 +246,16 @@ impl Registry {
     }
 
     /// Translate a named sound to the identifier in sound_definitions.
-    pub fn sound(&self, key: &str) -> Option<&str> {
-        self.sounds.get(key).map(String::as_str)
+    pub fn sound(&self, key: &str, channel: &str) -> Option<&str> {
+        let base = self.sounds.get(key)?;
+        // Published packs from before channel-specific names use one event.
+        Some(
+            self.sound_channels
+                .get(base)
+                .and_then(|names| names.get(channel))
+                .unwrap_or(base)
+                .as_str(),
+        )
     }
 
     /// A shifted font has the same pictures as its base. Cursor shifts and

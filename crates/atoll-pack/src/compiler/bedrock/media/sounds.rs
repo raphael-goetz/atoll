@@ -49,29 +49,27 @@ fn channels(
     channels
 }
 
-fn category(
-    out: &mut Builder<'_>,
-    id: ContentId,
-    channels: &BTreeSet<SoundChannel>,
-) -> &'static str {
-    if channels.len() > 1 {
-        out.warn(
-            id,
-            "Bedrock uses one volume slider for this sound wherever it plays.",
-        );
-    }
-    if channels.contains(&SoundChannel::Music) {
-        return "music";
-    }
-    match channels.first().copied().unwrap_or(SoundChannel::Neutral) {
+const CHANNELS: [SoundChannel; 11] = [
+    SoundChannel::Master,
+    SoundChannel::Music,
+    SoundChannel::Records,
+    SoundChannel::Weather,
+    SoundChannel::Blocks,
+    SoundChannel::Hostile,
+    SoundChannel::Neutral,
+    SoundChannel::Players,
+    SoundChannel::Ambient,
+    SoundChannel::Voice,
+    SoundChannel::Ui,
+];
+
+fn category(channel: SoundChannel) -> &'static str {
+    match channel {
         SoundChannel::Records => "record",
         SoundChannel::Blocks => "block",
         SoundChannel::Players => "player",
-        SoundChannel::Ambient | SoundChannel::Master | SoundChannel::Voice => {
-            out.warn(id, "Bedrock plays this sound on the neutral volume slider.");
-            "neutral"
-        }
-        channel => channel.name(),
+        SoundChannel::Ambient | SoundChannel::Master | SoundChannel::Voice => "neutral",
+        other => other.name(),
     }
 }
 
@@ -232,7 +230,23 @@ pub(super) fn generate(out: &mut Builder<'_>, source: &Renderer<'_>) -> Result<(
                 continue;
             }
             let samples = flatten(out, id, event, &resolved, &mut remaining)?;
-            let channel = category(out, id, channels.get(&id).unwrap_or(&BTreeSet::new()));
+            let uses = channels.get(&id);
+            let default = if uses.is_some_and(|set| set.contains(&SoundChannel::Music)) {
+                SoundChannel::Music
+            } else {
+                uses.and_then(BTreeSet::first)
+                    .copied()
+                    .unwrap_or(SoundChannel::Neutral)
+            };
+            if uses.is_some_and(|set| {
+                set.iter()
+                    .any(|&c| c != SoundChannel::Neutral && category(c) == "neutral")
+            }) {
+                out.warn(
+                    id,
+                    "Bedrock uses the neutral slider for ambient, master and voice sounds.",
+                );
+            }
             let max = samples.iter().map(|s| s.range).max().ok_or_else(limit)?;
             if samples.iter().any(|s| s.range != max) {
                 out.warn(
@@ -260,19 +274,34 @@ pub(super) fn generate(out: &mut Builder<'_>, source: &Renderer<'_>) -> Result<(
                     };
                     out.put(path, bytes)?;
                 }
-                let spatial = !matches!(channel, "music" | "ui")
-                    && source.recordings[&asset.hash].channels == 1;
+                let spatial = source.recordings[&asset.hash].channels == 1;
                 sounds.push(json!({
                     "name": name, "stream": sample.stream, "is3D": spatial,
                     "volume": sample.volume, "pitch": sample.pitch, "weight": sample.weight
                 }));
             }
-            definitions.insert(
-                out.index.entries[&id].name.clone(),
-                json!({
-                    "category": channel, "max_distance": f64::from(max), "sounds": sounds
-                }),
-            );
+            // A game can choose a channel at runtime, even without an emitter.
+            // Only small definitions are repeated. All point at the same Oggs.
+            let entry = &out.index.entries[&id];
+            let mut names = BTreeMap::new();
+            for channel in CHANNELS {
+                let name = if channel == default {
+                    entry.name.clone()
+                } else {
+                    format!("atoll:s{}.{}", entry.number, channel.name())
+                };
+                let mut variants = sounds.clone();
+                if matches!(channel, SoundChannel::Music | SoundChannel::Ui) {
+                    for variant in &mut variants {
+                        variant["is3D"] = json!(false);
+                    }
+                }
+                definitions.insert(name.clone(), json!({
+                    "category": category(channel), "max_distance": f64::from(max), "sounds": variants
+                }));
+                names.insert(channel.name().to_owned(), name);
+            }
+            out.index.sound_channels.insert(entry.name.clone(), names);
             resolved.insert(id, samples);
         }
     }
