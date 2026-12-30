@@ -16,6 +16,36 @@ use crate::{
     Kraken, Result, RevisionMetadata, Schema, history, release::conflict, schema::invalid,
 };
 
+/// The complete pack contribution of one origin. An empty set removes that
+/// origin's files. Other origins always come from the release being edited.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct FileChange {
+    pub(crate) origin: String,
+    pub(crate) files: BTreeMap<String, atoll_store::BlobId>,
+}
+
+impl FileChange {
+    /// Apply only this draft's bindings to the previous release.
+    pub fn overlay(&self, files: &mut BTreeMap<String, atoll_store::BlobId>) -> Result<()> {
+        let prefix = format!("part/{}/", self.origin);
+        if self.origin.is_empty()
+            || self.origin.contains('/')
+            || self.files.keys().any(|key| !key.starts_with(&prefix))
+        {
+            return Err(invalid("The imported pack files belong to another part"));
+        }
+        files.retain(|name, _| !name.starts_with(&prefix));
+        files.extend(self.files.clone());
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Import {
+    pub(crate) retire: Vec<RevisionMetadata>,
+    pub(crate) files: Option<FileChange>,
+}
+
 // A retired family remains reserved so reinstalling a part cannot take
 // over a family someone else authored in the meantime.
 type Versions = BTreeMap<String, Option<u32>>;

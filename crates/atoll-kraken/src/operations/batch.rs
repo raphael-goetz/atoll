@@ -266,7 +266,7 @@ impl DraftBatch {
         who: Attribution,
         changes: BTreeMap<ContentId, (RevisionMetadata, Value)>,
     ) -> Result<Draft> {
-        self.save_changes(tx, cms, who, changes, false, Vec::new())
+        self.save_changes(tx, cms, who, changes, false, Default::default())
     }
 
     /// Like [Self::save], but leave the author an editable draft even if
@@ -278,7 +278,7 @@ impl DraftBatch {
         who: Attribution,
         changes: BTreeMap<ContentId, (RevisionMetadata, Value)>,
     ) -> Result<Draft> {
-        self.save_changes(tx, cms, who, changes, true, Vec::new())
+        self.save_changes(tx, cms, who, changes, true, Default::default())
     }
 
     pub(crate) fn save_changes(
@@ -288,7 +288,7 @@ impl DraftBatch {
         who: Attribution,
         changes: BTreeMap<ContentId, (RevisionMetadata, Value)>,
         open_empty: bool,
-        retire: Vec<RevisionMetadata>,
+        import: crate::parts::Import,
     ) -> Result<Draft> {
         let Subject::Account(author) = who.actor else {
             return Err(denied());
@@ -306,6 +306,7 @@ impl DraftBatch {
         }
         let n = self.network;
         let mut rows = self.pending.clone();
+        let crate::parts::Import { retire, files } = import;
         let retiring = !retire.is_empty();
         for mut row in retire {
             // A reinstalled part can use the original key again. Historical
@@ -355,7 +356,7 @@ impl DraftBatch {
         let before = match &self.draft {
             Some(item) => item.clone(),
             None => {
-                let item = draft::open(
+                let mut item = draft::open(
                     tx,
                     n,
                     "dev",
@@ -364,6 +365,12 @@ impl DraftBatch {
                     who.delegation,
                     ReleaseKind::Changes,
                 )?;
+                if let Some(change) = &files {
+                    for &digest in change.files.values() {
+                        storage::retain(tx, n, digest)?;
+                    }
+                }
+                item.part_files = files;
                 draft::insert(tx, n, &item)?;
                 if rows.is_empty() {
                     crate::history::record(

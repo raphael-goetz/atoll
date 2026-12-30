@@ -307,6 +307,7 @@ fn build_candidate(
     let (content, artifacts, bound, compatibility, digest) = match inputs {
         Inputs::Changes { content, restores } => {
             let Built { output, bound } = build(&ProposedRelease {
+                part_files: item.part_files.as_ref(),
                 content: &content,
                 parent: env.active,
                 restores,

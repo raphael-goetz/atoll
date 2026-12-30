@@ -388,8 +388,11 @@ impl PartTexts {
 
         // A superseded proposal must not publish after disable or update.
         // Leave any edits made by the network in the author's own draft.
+        let mut file_change = None;
         if let Some(row) = self.superseded(tx, files.is_some())? {
             let item = row.value;
+            // A text-only update can replace a not-yet-published pack import.
+            file_change.clone_from(&item.part_files);
             let id = item.id;
             let closed = draft::discard(&item, item.edit_version)?;
             tx.put(draft::DRAFTS, &(n, id), &closed, None)?;
@@ -417,7 +420,7 @@ impl PartTexts {
             .values()
             .map(|(row, _)| (row.key.clone(), row.id))
             .collect();
-        let pack_change = if let Some(files) = files {
+        if let Some(files) = files {
             let prefix = format!("part/{}/", self.origin);
             let active = crate::release::environment(tx, n, "dev")?
                 .active
@@ -432,14 +435,27 @@ impl PartTexts {
                 .iter()
                 .filter(|(path, _)| path.starts_with(&prefix))
                 .map(|(name, digest)| (name.as_str(), digest));
-            !old.eq(new)
-        } else {
-            false
-        };
-        let draft = if changes.is_empty() && retire.is_empty() && !pack_change {
+            file_change = (!old.eq(new.clone())).then(|| crate::parts::FileChange {
+                origin: self.origin.clone(),
+                files: new
+                    .map(|(name, digest)| (name.to_owned(), *digest))
+                    .collect(),
+            });
+        }
+        let draft = if changes.is_empty() && retire.is_empty() && file_change.is_none() {
             None
         } else {
-            Some(batch.save_changes(tx, cms, who, changes, pack_change, retire)?)
+            Some(batch.save_changes(
+                tx,
+                cms,
+                who,
+                changes,
+                file_change.is_some(),
+                crate::parts::Import {
+                    retire,
+                    files: file_change,
+                },
+            )?)
         };
         imports.requested = wanted;
         imports.draft = draft.as_ref().map(|d| (d.id, d.edit_version));

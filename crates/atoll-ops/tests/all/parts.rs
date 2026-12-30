@@ -58,6 +58,33 @@ impl Network {
         }
     }
 
+    async fn second_operator(&mut self, password: &str) -> Result<Context, ApiError> {
+        let auth = Authenticator::new(self.store.clone());
+        let session = auth.login("owner", password, "test")?;
+        let installation =
+            auth.context(auth.authenticate(&session.token, PrincipalKind::Staff, None)?);
+        let owner = std::mem::replace(&mut self.ctx, installation);
+        let password = OperationId::generate().to_string();
+        let id = self
+            .change(
+                "account.create",
+                json!({
+                    "handle":"operator", "display_name":"Operator", "password":password
+                }),
+            )
+            .await?;
+        let scope = Scope::Network(self.network);
+        self.change(
+            "role.assign",
+            json!({"account_id":id,"scope":scope,"role":"admin"}),
+        )
+        .await?;
+        self.ctx = owner;
+        auth.reset_password("operator", &password)?;
+        let session = auth.login("operator", &password, "test")?;
+        Ok(auth.context(auth.authenticate(&session.token, PrincipalKind::Staff, Some(scope))?))
+    }
+
     fn upload(&self, files: &Files) -> Value {
         let bytes = atoll_part::encode_folder(files).unwrap();
         let receipt = Uploads::default()
@@ -1653,6 +1680,64 @@ async fn a_joint_pack_update_keeps_the_other_parts_translation_review()
         live["part/test.labels/test/lang/en_us.json"],
         BlobId::digest(&files["label.json"])
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_pack_review_never_publishes_another_operators_pending_or_discarded_files()
+-> Result<(), Box<dyn std::error::Error>> {
+    let password = OperationId::generate().to_string();
+    let mut n = Network::provision(tempfile::tempdir()?, &password);
+    let operator = n.second_operator(&password).await?;
+    let first = n.change("part.install", n.upload(&labels())).await?;
+    let owner = std::mem::replace(&mut n.ctx, operator);
+    let mut other = labels();
+    let header = String::from_utf8(other.remove("part.toml").unwrap())?
+        .replace("test.labels", "test.signs")
+        .replace("test.caption", "test.sign")
+        .replace("en_us.json", "fr_fr.json");
+    other.insert("part.toml".into(), header.into_bytes());
+    other.insert("label.json".into(), br#"{"test.sign":"Bonjour"}"#.to_vec());
+    let second = n.change("part.install", n.upload(&other)).await?;
+    let operator = std::mem::replace(&mut n.ctx, owner);
+    let input = json!({"draft_id":first["draft_id"],"expected":0});
+    let review = "kraken.review.request";
+    let plan = n.plan(review, &input).await;
+    let files = json!(["Add test.labels/test/lang/en_us.json"]);
+    assert_eq!(plan.impact.changes["proposal"]["pack_files"], files);
+    let owner = std::mem::replace(&mut n.ctx, operator);
+    n.change(
+        "kraken.draft.discard",
+        json!({"draft_id":second["draft_id"],"expected":0}),
+    )
+    .await?;
+    n.ctx = owner;
+    let (ctx, call) = n.approve(&plan, input);
+    let reviewed = n.registry.dispatch(&ctx, review, call).await?;
+    n.change(
+        "kraken.release.publish",
+        json!({"draft_id":first["draft_id"],"candidate":reviewed["candidate"]}),
+    )
+    .await?;
+    let cms = atoll_kraken::Kraken::new(n.store.clone(), n.network);
+    let live = cms.active_release("dev")?.unwrap();
+    assert!(
+        live.artifacts
+            .contains_key("file:part/test.labels/test/lang/en_us.json")
+    );
+    assert!(!live.artifacts.keys().any(|key| key.contains("test.signs")));
+    // Ordinary editorial work must inherit only what was published.
+    let third = n
+        .change("part.install", n.upload(&words("greeting", "")))
+        .await?;
+    let draft = cms.draft(serde_json::from_value(third["draft_id"].clone())?)?;
+    let plan = n
+        .plan(
+            review,
+            &json!({"draft_id":draft.id,"expected":draft.edit_version}),
+        )
+        .await;
+    assert!(plan.impact.changes["proposal"]["pack_files"].is_null());
     Ok(())
 }
 
