@@ -229,7 +229,11 @@ fn resolve<'a>(
                             .and_then(|path| path.strip_prefix('#'))
                             .and_then(|path| root.pointer(path))
                             .unwrap_or(branch);
-                        if let Some(options) = target["enum"].as_array() {
+                        // The branch can allow fewer names than its type has.
+                        let options = [*branch, target]
+                            .into_iter()
+                            .find_map(|schema| schema["enum"].as_array());
+                        if let Some(options) = options {
                             return options.contains(value);
                         }
                         match target["type"].as_str() {
@@ -1632,23 +1636,28 @@ mod tests {
         assert!(validate(&def, &payload).contains_key("/width"));
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn a_kit_slot_accepts_both_inventory_numbers_and_named_equipment() {
+        let schema = atoll_kraken::builtin::BindingCatalog::default()
+            .schemas()
+            .into_iter()
+            .find(|s| s.id == "atoll.kit")
+            .unwrap()
+            .json_schema;
         let def = Definition {
-            schema: json!({"json_schema":{
-                "$defs":{"gear":{"type":"string","enum":["head","off_hand"]}},
-                "type":"object","properties":{"slot":{"anyOf":[
-                    {"type":"integer","minimum":0,"maximum":35},
-                    {"$ref":"#/$defs/gear"}
-                ]}}
-            }}),
+            schema: json!({"json_schema":schema}),
             ..Definition::default()
         };
+        let refused = |slot: &Value| {
+            validate(&def, &json!({"entries":[{"slot":slot}]})).contains_key("/entries/0/slot")
+        };
         for slot in [json!(0), json!(35), json!("head"), json!("off_hand")] {
-            assert!(validate(&def, &json!({"slot":slot})).is_empty());
+            assert!(!refused(&slot), "{slot}");
         }
-        for slot in [json!(36), json!("unknown")] {
-            assert!(validate(&def, &json!({"slot":slot})).contains_key("/slot"));
+        // The main hand holds what the chosen hotbar slot holds.
+        for slot in [json!(36), json!("main_hand"), json!("unknown")] {
+            assert!(refused(&slot), "{slot}");
         }
     }
 
