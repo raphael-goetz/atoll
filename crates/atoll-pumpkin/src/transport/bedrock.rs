@@ -25,7 +25,11 @@ use pumpkin_core::{
 };
 use pumpkin_protocol::bedrock::server::login::ClientData;
 use pumpkin_util::version::BedrockMinecraftVersion;
-use tokio::{net::TcpStream, sync::mpsc, time::timeout};
+use tokio::{
+    net::TcpStream,
+    sync::mpsc,
+    time::{Instant, timeout_at},
+};
 
 use super::{ManagedArrival, confirm};
 
@@ -94,7 +98,7 @@ impl Incoming {
             return Ok(Self::Java(socket));
         }
         socket.set_nodelay(true)?;
-        let (mut link, header) = Link::accept(socket, secret).await?;
+        let (link, header) = Link::accept(socket, secret).await?;
         if !header.matches(seat.player, seat.epoch, seat.expires_at, seat.spectator)
             || (header.verified && header.player != xbox_id(header.xuid))
         {
@@ -102,11 +106,6 @@ impl Incoming {
         }
         let data =
             serde_json::from_str(&header.client_data).map_err(|_| io::ErrorKind::InvalidData)?;
-        link.send_tables(TABLES).await?;
-        if !header.compatible_with(TABLES) {
-            // Do not create a player or acknowledge the provisional seat.
-            return Err(io::ErrorKind::InvalidData.into());
-        }
         Ok(Self::Bedrock(Box::new(Accepted {
             link,
             header,
@@ -131,7 +130,13 @@ impl Accepted {
         placement: Option<&crate::arena::Placement>,
         limit: Duration,
     ) {
-        let Self { link, header, data } = self;
+        let Self {
+            mut link,
+            header,
+            data,
+        } = self;
+        let deadline = Instant::now() + limit;
+        let compatible = header.compatible_with(TABLES);
         let (packets, outgoing) = mpsc::channel(8);
         let client = Arc::new(BedrockClient::new(
             id,
@@ -164,11 +169,26 @@ impl Accepted {
             profile_actions: None,
         };
         client.start_outgoing_packet_task();
-        let Some((player, world)) = server.add_player(
-            Arc::new(ClientPlatform::Bedrock(client.clone())),
-            profile,
-            Some(config),
-        ) else {
+        let admit = async {
+            // Even a signed table change must not send a player back to a
+            // destination that already knows it would refuse this account.
+            if !client.can_complete_login(&profile, server).await
+                || link.send_tables(TABLES).await.is_err()
+                || !compatible
+            {
+                return None;
+            }
+            server.add_player(
+                Arc::new(ClientPlatform::Bedrock(client.clone())),
+                profile,
+                Some(config),
+            )
+        };
+        let admitted = tokio::select! {
+            () = server.stop_token.cancelled() => None,
+            result = timeout_at(deadline, admit) => result.ok().flatten(),
+        };
+        let Some((player, world)) = admitted else {
             client.close().await;
             client.await_tasks().await;
             return;
@@ -182,7 +202,7 @@ impl Accepted {
                     world.spawn_bedrock_player(&server.basic_config, player.clone(), server);
                 tokio::pin!(spawn);
                 let mut spawning = true;
-                let proof = timeout(limit, confirm(server, seat, id, placement));
+                let proof = timeout_at(deadline, confirm(server, seat, id, placement));
                 tokio::pin!(proof);
                 let mut pending = true;
                 let pump = relay(link, &client, &player, outgoing, header.entity as u64);
@@ -331,5 +351,66 @@ mod tests {
         }
         drop(first);
         assert!(next.await.is_some());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_server_refusal_takes_priority_over_a_table_reload()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let engine = crate::Engine::start(crate::EngineConfig {
+            data_dir: directory.path().into(),
+            online_mode: false,
+            port: 0,
+            ..crate::Distro::Lobby.settings()
+        })
+        .await?;
+        let key: [u8; 32] = rand::random();
+        for restricted in [true, false] {
+            engine
+                .server
+                .white_list
+                .store(restricted, Ordering::Relaxed);
+            let seat = seat()?;
+            let (client, socket) = pair().await?;
+            let header = Header {
+                player: seat.player,
+                name: ".Visitor".into(),
+                verified: false,
+                xuid: 0,
+                address: client.local_addr()?,
+                client_data: serde_json::json!({
+                    "ClientRandomId": 1, "DeviceOS": 7, "DeviceId": "local",
+                    "GameVersion": "1.26.70", "LanguageCode": "en_US",
+                    "CurrentInputMode": 1, "DefaultInputMode": 1, "UIProfile": 0,
+                    "ServerAddress": "lobby.example", "MaxViewDistance": 4
+                })
+                .to_string(),
+                entity: 1 << 30,
+                epoch: seat.epoch,
+                expires_at: seat.expires_at,
+                spectator: false,
+                dimension: Some(0),
+                tables: atoll_wire::bedrock::link::Tables::new([1; 32], [2; 32]),
+            };
+            let (mut proxy, incoming) = tokio::try_join!(
+                Link::connect(client, &key, &header),
+                Incoming::read(socket, &key, &seat)
+            )?;
+            let Incoming::Bedrock(accepted) = incoming else {
+                return Err("expected Bedrock".into());
+            };
+            accepted
+                .serve(&engine.server, seat, 1, None, Duration::from_secs(5))
+                .await;
+            let response = proxy.receive_tables().await;
+            if restricted {
+                assert!(response.is_err());
+            } else {
+                assert!(response? == TABLES);
+            }
+            assert!(engine.online_players().is_empty());
+        }
+        engine.shutdown().await?;
+        Ok(())
     }
 }
