@@ -37,6 +37,7 @@ webrtc.workspace = true
 rustix = { workspace = true, features = ["thread", "time"] }
 
 [dev-dependencies]
+atoll-pumpkin = { path = "../atoll-pumpkin", default-features = false, features = ["bedrock-test"] }
 atoll-api.workspace = true
 atoll-auth.workspace = true
 atoll-content.workspace = true

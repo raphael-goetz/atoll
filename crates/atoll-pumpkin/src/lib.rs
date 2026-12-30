@@ -191,6 +191,14 @@ pub enum EngineError {
 pub struct Engine;
 
 impl Engine {
+    /// Expected primary and water layer IDs for a Java state in a mixed test.
+    /// The test client still reads both layers independently from the network.
+    #[cfg(feature = "bedrock-test")]
+    pub fn bedrock_test_layers(state: u16) -> Option<[u32; 2]> {
+        let state = pumpkin_data::BlockStateId::new(state)?;
+        let water = pumpkin_world::chunk::palette::bedrock_water_state(state);
+        Some([state, water].map(pumpkin_data::BlockState::to_be_network_id))
+    }
     /// Return after world loading and the first complete tick, before accepting joins.
     ///
     /// Run on a Tokio runtime with I/O and timers enabled. Use a separate writable
@@ -214,15 +222,57 @@ impl Engine {
     }
 
     async fn start_inner(
-        mut config: EngineConfig,
+        config: EngineConfig,
         gate: Option<Arc<AdmissionGate>>,
         build: Option<Arc<BuildAccess>>,
     ) -> Result<RunningEngine, EngineError> {
+        Self::start_listeners(config, gate, build, false)
+            .await
+            .map(|(engine, _)| engine)
+    }
+
+    /// Start a disposable offline test world with a second loopback listener.
+    /// Never available through server configuration or managed admission.
+    #[cfg(feature = "bedrock-test")]
+    pub async fn start_bedrock_test(
+        config: EngineConfig,
+    ) -> Result<(RunningEngine, SocketAddr), EngineError> {
+        if config.online_mode || config.forwarding.is_some() || !config.bind_address.is_loopback() {
+            return Err(EngineError::InvalidConfig(
+                "Bedrock tests require an offline loopback server without forwarding",
+            ));
+        }
+        let (engine, address) = Self::start_listeners(config, None, None, true).await?;
+        if let Some(address) = address {
+            return Ok((engine, address));
+        }
+        engine.shutdown().await?;
+        Err(EngineError::InvalidConfig(
+            "Bedrock test listener did not start",
+        ))
+    }
+
+    async fn start_listeners(
+        mut config: EngineConfig,
+        gate: Option<Arc<AdmissionGate>>,
+        build: Option<Arc<BuildAccess>>,
+        bedrock_test: bool,
+    ) -> Result<(RunningEngine, Option<SocketAddr>), EngineError> {
         config.normalize_legacy();
         config.validate()?;
         let chat = chat::Chat::prepare(&config)?;
         let applied = settings::Applied::new(config.clone());
         let (mut basic, mut advanced) = config.settings()?;
+        if bedrock_test {
+            let bedrock = &mut advanced.networking.bedrock;
+            bedrock.enabled = true;
+            bedrock.nethernet.enabled = true;
+            bedrock.nethernet.address = SocketAddr::from(([127, 0, 0, 1], 0));
+            bedrock.nethernet.identity_key = config.data_dir.join("test-nethernet.der");
+            bedrock.view_distance = advanced.networking.java.view_distance;
+            bedrock.simulation_distance = advanced.networking.java.simulation_distance;
+            bedrock.max_players = config.max_players;
+        }
         if build.is_some() {
             // Admission and interaction privileges come from the project.
             basic.spawn_protection = 0;
@@ -305,6 +355,10 @@ impl Engine {
         let mut pumpkin = PumpkinServer::bind(Arc::clone(&server), false)
             .await
             .map_err(setup_error)?;
+        let bedrock_address = pumpkin
+            .nethernet_listener
+            .as_ref()
+            .map(|listener| listener.local_addr());
         if let Some(chat) = &chat {
             chat.install(&server);
         } else if trusted_proxies.is_some() {
@@ -408,7 +462,7 @@ impl Engine {
                 "server stopped before readiness",
             )));
         }
-        Ok(engine)
+        Ok((engine, bedrock_address))
     }
 }
 
