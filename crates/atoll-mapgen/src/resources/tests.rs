@@ -65,7 +65,7 @@ fn translucent_bindings_do_not_change_shared_cutout_sprites() {
                 },
                 "elements":[{"from":[0,0,0],"to":[16,16,16],"faces":{
                     "north":{"texture":"#pane"},
-                    "south":{"texture":"#leaf","tintindex":0}
+                    "south":{"texture":"leaf","tintindex":0}
                 }}]
             }),
         ),

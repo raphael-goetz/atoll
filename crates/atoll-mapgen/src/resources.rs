@@ -663,7 +663,13 @@ impl<'a> Builder<'a> {
                 let mut slot = face.texture.as_str();
                 let mut translucent = false;
                 let mut depth = 0;
-                while let Some(alias) = slot.strip_prefix('#') {
+                // Some client models use a bare key on the face. Only the
+                // first lookup is implicit. Binding values are sprite paths
+                // unless they explicitly refer to another binding.
+                while let Some(alias) = slot
+                    .strip_prefix('#')
+                    .or_else(|| (depth == 0 && model.textures.contains_key(slot)).then_some(slot))
+                {
                     depth += 1;
                     if depth > 64 {
                         return Err(Fault::Missing(label(slot)));
