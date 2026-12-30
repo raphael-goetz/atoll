@@ -254,6 +254,44 @@ impl PartTypes {
         Ok(())
     }
 
+    /// Automatic recovery must reproduce the exact baseline, even when the
+    /// active canary no longer contains any entries from this part. Check
+    /// only a complete proposed set here, never a single disabled folder.
+    pub fn check_recovery(&self, tx: &impl ReadTransaction, network: NetworkId) -> Result<()> {
+        let current = versions(tx, network)?;
+        if current
+            .iter()
+            .all(|(name, version)| self.versions.get(name).copied().flatten() == *version)
+        {
+            return Ok(());
+        }
+        for name in crate::release::environments(tx, network)?.keys() {
+            let policy = crate::distribution::rollout::Policy::load(tx, &(network, name.clone()))?;
+            let Some(recovery) = policy
+                .rollout
+                .and_then(|gate| gate.recovery)
+                .filter(|recovery| recovery.restored.is_none())
+            else {
+                continue;
+            };
+            let baseline = crate::release::release(tx, network, recovery.baseline)?;
+            for row in baseline.content.values() {
+                if current.contains_key(&row.schema)
+                    && self.versions.get(&row.schema) != Some(&Some(row.schema_version))
+                {
+                    return Err(ApiError::new(
+                        ErrorCode::Conflict,
+                        format!(
+                            "Finish the guarded rollout in {name} first. Automatic recovery needs {} version {}",
+                            row.schema, row.schema_version
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Install this complete set under the installer's generation check and
     /// attribution. Abort the transaction on error. Keep historic schemas so
     /// an existing match or enrolment can still read its own release.
@@ -264,6 +302,7 @@ impl PartTypes {
         who: history::Attribution,
     ) -> Result<()> {
         let network = cms.network;
+        self.check_recovery(tx, network)?;
         self.check_install(tx, network, true)?;
         let before = versions(tx, network)?;
         let mut after = self.versions.clone();

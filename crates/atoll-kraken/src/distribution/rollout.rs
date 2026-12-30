@@ -211,6 +211,7 @@ impl Policy {
             .ok_or_else(|| invalid("automatic recovery needs a published baseline"))?;
         let baseline = release(tx, n, id)?;
         env.check(&baseline.compatibility)?;
+        crate::parts::check_versions(tx, n, &baseline.content)?;
         crate::restore::compatible(tx, n, &baseline, &proposal.manifest)?;
         self.schedule(
             env.generation,

@@ -721,6 +721,84 @@ fn rules() -> Files {
     ])
 }
 
+fn trial() -> atoll_kraken::distribution::Rollout {
+    atoll_kraken::distribution::Rollout {
+        generation: 2,
+        groups: ["canary".to_owned()].into(),
+        start_at: None,
+        reject_at: std::num::NonZeroU32::new(1).unwrap(),
+    }
+}
+
+#[tokio::test]
+async fn a_canary_cannot_lose_the_part_needed_to_recover_its_parent()
+-> Result<(), Box<dyn std::error::Error>> {
+    use atoll_kraken::{
+        DraftEdit, Kraken,
+        distribution::{
+            Acknowledgement, ClientMessage, ConsumerKind, Grant, Hub, Phase, ServerMessage,
+        },
+    };
+    use atoll_types::AccountId;
+    let n = Network::new();
+    let mut files = rules();
+    n.change("part.install", n.upload(&files)).await?;
+    let cms = Kraken::new(n.store.clone(), n.network);
+    let author = AccountId::generate();
+    let entry = cms.create("test:first".parse()?, "demo.rule", 1, json!({}))?;
+    let candidate = |edit| {
+        let draft = cms.create_draft("dev", "Trial", author)?;
+        let draft = cms.save_draft(draft.id, 0, &[edit])?;
+        cms.submit_draft(draft.id, draft.edit_version)
+    };
+    let first = candidate(DraftEdit::Pin(entry.reference()))?;
+    let baseline = cms.publish(first.draft, first.digest, author)?;
+    let next = candidate(DraftEdit::Remove(entry.id))?;
+    let hub = Hub::new(cms.clone(), "dev", 8)?;
+    hub.schedule_guarded(trial(), next.digest, author)?;
+    cms.publish(next.draft, next.digest, author)?;
+    cms.delete(entry.id, entry.revision)?;
+    version(&mut files, "1.1.0");
+    files.insert(
+        "rule.json".into(),
+        br#"{"version":2,"migrations":{"1":"demo.expand"},"json_schema":{"type":"object"}}"#
+            .to_vec(),
+    );
+    for (op, input) in [
+        ("part.remove", json!({"id":"demo.rules","data":"keep"})),
+        ("part.disable", json!({"id":"demo.rules"})),
+        (
+            "part.update",
+            json!({"id":"demo.rules","upload":n.upload(&files)["upload"]}),
+        ),
+    ] {
+        let err = n.refused_plan(op, input).await;
+        assert!(
+            err.message.contains("Automatic recovery needs demo.rule"),
+            "{err}"
+        );
+    }
+    let grant = Grant::new("trial", ConsumerKind::Server, "dev")
+        .allow_schema("demo.rule")
+        .group("canary");
+    let hello = grant.hello();
+    let mut session = hub.subscribe(grant, hello).await?;
+    assert!(matches!(session.next().await?, ServerMessage::Snapshot(_)));
+    session
+        .receive(ClientMessage::Ack(Acknowledgement::new(
+            "trial",
+            2,
+            Phase::Rejected(ApiError::new(ErrorCode::InvalidInput, "activation refused")),
+        )))
+        .await?;
+    let recovered = cms.active_release("dev")?.unwrap();
+    assert_eq!(recovered.generation, 3);
+    assert_eq!(recovered.digest, baseline.digest);
+    assert_eq!(recovered.content, baseline.content);
+    assert_eq!(n.generation(), 1);
+    Ok(())
+}
+
 #[tokio::test]
 async fn installing_an_identical_type_cannot_claim_a_network_family()
 -> Result<(), Box<dyn std::error::Error>> {

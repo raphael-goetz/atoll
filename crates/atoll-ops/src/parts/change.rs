@@ -564,6 +564,7 @@ impl Proposal {
             changes.dependents(tx, &cms, family, self.can_read, turning_off)?;
         }
         if let Some(content) = &self.content {
+            content.types.check_recovery(tx, self.network)?;
             content
                 .types
                 .check_install(tx, self.network, self.can_read)?;
