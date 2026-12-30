@@ -51,6 +51,7 @@ pub(super) struct Invitation {
 /// Why a verified account may not come in.
 pub struct Refusal {
     /// The reference of an account that was here before, to look for a ban.
+    /// After an erasure only a restriction that still applies has one.
     pub known: Option<PlayerRef>,
     /// The door that refused.
     pub door: Door,
@@ -190,12 +191,13 @@ impl Authenticator {
     /// decides again. Ask before a login changes anything else.
     pub fn door_refusal(&self, subject: Subject, name: &str) -> Result<Option<Refusal>, ApiError> {
         Ok(self.store.read(|tx| {
+            let now = Timestamp::now();
             let setting = setting::load(tx, subject.network)?;
-            let door = setting.at(Timestamp::now());
+            let door = setting.at(now);
             if may_join(tx, subject, name, door.access)? {
                 return Ok(None);
             }
-            refusal(tx, subject, door)
+            refusal(tx, subject, door, now)
         })?)
     }
 
@@ -208,7 +210,7 @@ impl Authenticator {
                 return Ok(None);
             }
             let setting = setting::load(tx, subject.network)?;
-            refusal(tx, subject, setting.at(now))
+            refusal(tx, subject, setting.at(now), now)
         })?)
     }
 
@@ -247,9 +249,16 @@ fn refusal(
     tx: &impl ReadTransaction,
     subject: Subject,
     door: &Door,
+    now: Timestamp,
 ) -> atoll_store::Result<Option<Refusal>> {
+    let known = match tx.get(PROFILES, &subject)? {
+        Some(row) => Some(row.value.reference),
+        None => {
+            atoll_moderation::privacy::held_reference(tx, subject.network, subject.player, now)?
+        }
+    };
     Ok(Some(Refusal {
-        known: tx.get(PROFILES, &subject)?.map(|row| row.value.reference),
+        known,
         door: door.clone(),
     }))
 }

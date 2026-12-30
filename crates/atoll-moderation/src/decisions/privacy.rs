@@ -92,6 +92,20 @@ fn binding(network: NetworkId, player: PlayerId) -> (NetworkId, BlobId) {
     (network, BlobId::digest(&scoped))
 }
 
+/// The reference of an erased player while a restriction remains in force.
+/// Asking does not hand it over, so a refused login can ask every time.
+pub fn held_reference(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    player: PlayerId,
+    now: Timestamp,
+) -> Result<Option<PlayerRef>, ApiError> {
+    let Some(row) = tx.get(BINDINGS, &binding(network, player))? else {
+        return Ok(None);
+    };
+    Ok(feed::privacy::has_restriction(tx, network, row.value, now)?.then_some(row.value))
+}
+
 /// Claim a held reference only for a verified new profile and only while a
 /// restriction remains in force. A failed login rolls back this handoff.
 pub fn resume_reference(
