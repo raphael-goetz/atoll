@@ -61,16 +61,16 @@ fn player() -> Image {
 
 pub(super) fn write(dir: &Path) -> Result<()> {
     let png = |key: &str, img: &Image| save(&dir.join(format!("{key}.png")), &img.png()?);
-    let mut sheet = Image::draw(1216, 1248, |_, y| match y {
+    let mut sheet = Image::draw(1408, 1248, |_, y| match y {
         284..=555 | 750..=885 => PANEL,
         _ => DARK,
     });
     let figure = ghost::figure();
-    for (x, yaw) in [(212, 0.), (476, 90.), (740, 180.)] {
+    for (x, yaw) in [(278, 0.), (562, 90.), (846, 180.)] {
         sheet.stamp(&view::worn(&figure, 240, yaw, 6., false), x, 136, 1);
     }
-    sheet.stamp(&player(), 1004, 136, 6);
-    sheet.label(476, 250, "ghost");
+    sheet.stamp(&player(), 1130, 136, 6);
+    sheet.label(562, 250, "ghost");
     png("ghost-night", &view::distances(&figure))?;
 
     let mut textures: Vec<_> = figure.textures().into_values().collect();
@@ -91,7 +91,7 @@ pub(super) fn write(dir: &Path) -> Result<()> {
             rgb(0x303a51)
         }
     });
-    for ((key, model), x) in gear().into_iter().zip([264, 608, 952]) {
+    for ((key, model), x) in gear().into_iter().zip([296, 704, 1112]) {
         textures.extend(model.textures().into_values());
         let img = view::item(&model, 240, 20., 12., 12.);
         sheet.stamp(&img, x, 408, 1);
@@ -113,26 +113,31 @@ pub(super) fn write(dir: &Path) -> Result<()> {
     png("hands", &hands)?;
     for (i, (_, _, tile)) in POWERS.iter().enumerate() {
         let icon = tile.image();
-        let x = 104 + i as i32 * 144;
+        let x = 137 + i as i32 * 162;
         sheet.stamp(&icon, x, 636, 8);
         sheet.label(x, 714, tile.name);
         slots.push(icon);
         textures.push(tile);
     }
-    let mut row = Image::draw(slots.len() as i32 * 20, 20, |x, y| {
-        if (1..19).contains(&(x % 20)) && (1..19).contains(&y) {
-            DARK
-        } else {
-            rgb(0x394659)
+    for (x, background, frame) in [
+        (360, DARK, rgb(0x394659)),
+        (1048, rgb(0xc0c6ce), rgb(0x858f9e)),
+    ] {
+        let mut row = Image::draw(slots.len() as i32 * 20, 20, |x, y| {
+            if (1..19).contains(&(x % 20)) && (1..19).contains(&y) {
+                background
+            } else {
+                frame
+            }
+        });
+        for (i, item) in slots.iter().enumerate() {
+            row.stamp(item, i as i32 * 20 + 10, 10, 1);
         }
-    });
-    for (i, item) in slots.iter().enumerate() {
-        row.stamp(item, i as i32 * 20 + 10, 10, 1);
+        sheet.stamp(&row, x, 776, 1);
+        sheet.stamp(&row, x, 836, 3);
     }
-    sheet.stamp(&row, 608, 780, 1);
-    sheet.stamp(&row, 608, 836, 3);
-    sheet.stamp(&CAUGHT.image(), 608, 1050, 17);
-    sheet.label(608, 1206, "caught");
+    sheet.stamp(&CAUGHT.image(), 704, 1050, 17);
+    sheet.label(704, 1206, "caught");
     png("look", &sheet)?;
 
     textures.push(&CAUGHT);
