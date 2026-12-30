@@ -121,6 +121,10 @@ pub struct BakedElement {
     pub from: [f64; 3],
     /// Opposite item-space corner.
     pub to: [f64; 3],
+    /// Minimum light on these faces, omitted when ambient light alone applies.
+    #[serde(default, skip_serializing_if = "crate::geometry::unlit")]
+    #[schemars(range(max = 15))]
+    pub light_emission: u8,
     /// Omitted for unrotated elements and display-carried rotations.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rotation: Option<ElementRotation>,
@@ -354,6 +358,12 @@ fn display(
         .collect();
     let mut elements = Vec::with_capacity(cubes.len());
     for (cube, path) in cubes {
+        if cube.light_emission > 15 {
+            return Err(invalid(
+                format!("{path}/light_emission"),
+                "expected a light level from 0 to 15",
+            ));
+        }
         let offset = if split { cube.origin } else { [0.; 3] };
         let rescale = if split && cube.rescale {
             split_rescale(cube.rotation)
@@ -374,6 +384,7 @@ fn display(
         elements.push(BakedElement {
             from,
             to,
+            light_emission: cube.light_emission,
             faces: bake_faces(model, cube, path, &slots, diagnostics)?,
             rotation: None,
         });
@@ -496,7 +507,7 @@ fn bake_faces(
 // Mojang/Minecraft 26.4.1 net/minecraft/client/resources/model/cuboid/
 // CuboidRotation.computeRescale, each factor is the reciprocal of the largest
 // absolute component of that rotated local unit axis (columns of Rz Ry Rx).
-fn split_rescale(rotation: [f64; 3]) -> [f64; 3] {
+pub(crate) fn split_rescale(rotation: [f64; 3]) -> [f64; 3] {
     let [(sx, cx), (sy, cy), (sz, cz)] = rotation.map(sin_cos_degrees);
     [
         [cz * cy, sz * cy, -sy],
