@@ -1,4 +1,7 @@
 //! A valid branch may collide with another branch at installation time.
+
+#![cfg(test)]
+
 use std::fs;
 
 use atoll_part::{check, check_with};

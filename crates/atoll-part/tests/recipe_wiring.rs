@@ -1,5 +1,7 @@
 //! A caller supplies values for a step's declared signature.
 
+#![cfg(test)]
+
 use atoll_part::recipe::{Execution, Ports, Recipe, Signature, Step};
 use serde_json::{Value, json};
 

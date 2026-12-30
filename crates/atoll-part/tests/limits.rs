@@ -1,5 +1,7 @@
 //! A small recipe must not allocate a huge connection graph while failing.
 
+#![cfg(test)]
+
 use atoll_part::recipe::{Execution, Ports, Recipe, Signature};
 use serde_json::json;
 

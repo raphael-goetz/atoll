@@ -1,4 +1,7 @@
 //! Offline checks use the same public names as the running host.
+
+#![cfg(test)]
+
 use atoll_part::{parse, resolve};
 
 fn check(body: &str) -> Result<atoll_part::Resolution, Vec<atoll_part::Problem>> {
