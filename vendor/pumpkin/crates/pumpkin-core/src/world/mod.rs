@@ -5924,7 +5924,7 @@ impl World {
             return;
         }
 
-        let (player_list, mut add_player) = subject.bedrock_spawn_packets();
+        let mut spawn = None;
         let remove = CRemoveActor::new(VarLong(subject.entity_id().into()));
 
         let Some(tracked) = self.entity_tracker.get_tracked_entity(subject.entity_id()) else {
@@ -5933,11 +5933,14 @@ impl World {
         for recipient in self.players.load().iter() {
             if tracked.is_seen_by(&recipient.gameprofile.id)
                 && let ClientPlatform::Bedrock(client) = recipient.client.as_ref()
+                && !client.is_closed()
             {
+                let (player_list, add_player) =
+                    spawn.get_or_insert_with(|| subject.bedrock_spawn_packets());
                 add_player.carried_item = client.item_descriptor(&subject.inventory.held_item());
                 client.send_packet(&remove).await;
-                client.send_packet(&player_list).await;
-                client.send_packet(&add_player).await;
+                client.send_packet(&*player_list).await;
+                client.send_packet(&*add_player).await;
                 if !subject.tab_list_listed.load(Ordering::Relaxed)
                     && let Ok(data) =
                         client.serialize_packet(&subject.bedrock_player_list_removal())
@@ -7085,9 +7088,9 @@ impl World {
             Self::broadcast_java_players(&java, recipients.clone());
             Self::send_bedrock_tab_list_visibility(&server, player, recipients);
         } else {
-            Self::broadcast_editioned_to(
+            Self::broadcast_list_to(
                 &java,
-                &player.bedrock_tab_list_update(),
+                || player.bedrock_tab_list_update(),
                 self.players
                     .load()
                     .iter()
@@ -7109,7 +7112,12 @@ impl World {
                 player,
                 server.audience_for(player).iter(),
             );
-        } else {
+        } else if self
+            .players
+            .load()
+            .iter()
+            .any(|p| p.client.bedrock().is_some_and(|c| !c.is_closed()))
+        {
             self.broadcast_bedrock_all(&player.bedrock_tab_list_update());
         }
     }
@@ -7119,9 +7127,28 @@ impl World {
         player: &Player,
         recipients: impl Iterator<Item = &'a Arc<Player>>,
     ) {
-        let packet = player.bedrock_tab_list_update();
-        for client in recipients.filter_map(|recipient| recipient.client.bedrock()) {
-            Self::enqueue_bedrock_player_list_entry(server, client, player, &packet);
+        let mut packet = None;
+        for client in recipients
+            .filter_map(|p| p.client.bedrock())
+            .filter(|c| !c.is_closed())
+        {
+            let entry = packet.get_or_insert_with(|| player.bedrock_tab_list_update());
+            Self::enqueue_bedrock_player_list_entry(server, client, player, entry);
+        }
+    }
+
+    fn broadcast_list_to<'a, J: ClientPacket>(
+        java: &J,
+        packet: impl FnOnce() -> CPlayerList,
+        recipients: impl Iterator<Item = &'a Arc<Player>> + Clone,
+    ) {
+        Self::broadcast_java_players(java, recipients.clone());
+        let mut clients = recipients
+            .filter_map(|p| p.client.bedrock())
+            .filter(|c| !c.is_closed())
+            .peekable();
+        if clients.peek().is_some() {
+            Self::broadcast_bedrock_grouped(&packet(), clients);
         }
     }
 
@@ -7444,7 +7471,7 @@ impl World {
         }
         let ids = [player.gameprofile.id];
         let java = CRemovePlayerInfo::new(&ids);
-        let bedrock = player.bedrock_player_list_removal();
+        let bedrock = || player.bedrock_player_list_removal();
         if let Some(server) = server {
             let recipients = server.audience_for(player);
             if recipients
@@ -7453,13 +7480,20 @@ impl World {
             {
                 return;
             }
-            Self::broadcast_editioned_to(
+            Self::broadcast_list_to(
                 &java,
-                &bedrock,
+                bedrock,
                 recipients.iter().filter(|p| p.gameprofile.id != ids[0]),
             );
         } else {
-            self.broadcast_packet_except_editioned(&ids, &java, &bedrock);
+            Self::broadcast_list_to(
+                &java,
+                bedrock,
+                self.players
+                    .load()
+                    .iter()
+                    .filter(|p| p.gameprofile.id != ids[0]),
+            );
         }
     }
 
@@ -11824,8 +11858,10 @@ mod tests {
         let client = joining.client.java().ok_or("missing Java client")?;
         let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
 
+        assert!(departing.bedrock_skin.get().is_none());
         let snapshot = [departing.clone(), remaining.clone()];
         assert!(world.remove_player(&departing, true).await.is_some());
+        assert!(departing.bedrock_skin.get().is_none());
         World::enqueue_java_player_list_snapshot(&server, client, &snapshot, false);
         let marker = 1234;
         assert!(client.try_send_packet(&CKeepAlive::new(marker)));
@@ -11978,6 +12014,7 @@ mod tests {
         };
 
         let snapshot = departing.bedrock_player_list();
+        assert!(departing.bedrock_skin.get().is_some());
         World::enqueue_bedrock_player_list_entry(&server, client, departing, &snapshot);
         assert_eq!(
             list_actions(test_packets(client).await),
