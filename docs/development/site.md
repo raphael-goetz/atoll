@@ -152,7 +152,9 @@ once more. To take the pages offline, use **Settings → Pages** and set
    Check that the email address is readable there and in the press kit.
 6. The home page loads its controls and, when motion is enabled, the renderer.
    Guide pages load only the reader from `voyage/`. Press `/` to focus search
-   and check that the browser requests the guide index only then. Check that
+   and check that the browser requests the guide index only then. Press a page
+   in the list beside the text. Only the text changes, and the browser requests
+   that one page. Go back and check that you are where you were reading. Check that
    the host added no other scripts. Turn scripts off and confirm the text,
    pictures and links still work.
 7. Open the browser’s developer tools and check that the site has set no cookie.
@@ -169,8 +171,21 @@ The example creates no Studio draft.
 
 `cargo xtask site` checks the browser modules and their bindings against
 separate transfer budgets. The home page allows 1,600,000 bytes for the
-renderer and controls together. The guide reader allows 45,000 bytes.
+renderer and controls together. The guide reader allows 60,000 bytes. It
+also exchanges docs pages in place, so a visitor loads it once and then only
+the text of each page.
 The search index loads separately when the search field receives focus.
+
+**Moving between docs pages.** A plain press on a link to another docs page
+gets that page in the background. The
+[reader](../../crates/atoll-voyage/src/web/reader/exchange.rs) then exchanges
+the article, **On this page**, next and previous, the title, the description
+and the canonical address. The header, the search field and the list of all
+pages stay. A pointer, a finger or the keyboard focus on a link gets its page
+early unless the browser saves data. The browser loads the address the normal
+way if the page cannot be read, takes longer than three seconds, or needs
+another program or style sheet than the open one. **Learn Atoll** has another
+layout and always loads normally.
 
 **Scenes.** The site draws still pictures with [Voyage](../../crates/atoll-voyage/README.md)
 and [Tide](../../crates/atoll-tide/README.md). The browser uses the same Rust
