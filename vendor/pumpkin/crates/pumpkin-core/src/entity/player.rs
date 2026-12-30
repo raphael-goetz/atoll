@@ -4628,7 +4628,7 @@ impl Player {
             ClientPlatform::Bedrock(client) => {
                 client.try_enqueue_client_packet(&CUpdateBlock::new(
                     position,
-                    BlockState::to_be_network_id(state_id),
+                    world.bedrock_block_id(client, &position, state_id),
                 ));
             }
             ClientPlatform::SimulatedPlayer(_) => {}

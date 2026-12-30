@@ -479,6 +479,13 @@ pub trait BlockWriteGuard: Send + Sync {
 /// Read under the section lock. Return only host-owned cells with the
 /// physical state expected at the time of the logical write.
 pub trait BedrockBlockView: Send + Sync {
+    fn block(
+        &self,
+        client: &crate::net::bedrock::BedrockClient,
+        position: &BlockPos,
+        state: BlockStateId,
+    ) -> Option<u32>;
+
     fn chunk(
         &self,
         client: &crate::net::bedrock::BedrockClient,
@@ -3434,10 +3441,23 @@ impl World {
                     },
                     &mut before_enqueue,
                 );
-                self.broadcast_to_chunk_bedrock(
-                    chunk_pos,
-                    &pumpkin_protocol::bedrock::client::CUpdateBlock::new(block_pos, be_block_id),
-                );
+                if self.bedrock_blocks.get().is_none() {
+                    self.broadcast_to_chunk_bedrock(
+                        chunk_pos,
+                        &pumpkin_protocol::bedrock::client::CUpdateBlock::new(block_pos, be_block_id),
+                    );
+                } else {
+                    for p in self.players.load().iter() {
+                        if let Some(client) = p.client.bedrock()
+                            && p.watched_section.load().is_within_distance(chunk_pos.x, chunk_pos.y)
+                        {
+                            let id = self.bedrock_block_id(client, &block_pos, block_state_id);
+                            client.try_enqueue_client_packet(
+                                &pumpkin_protocol::bedrock::client::CUpdateBlock::new(block_pos, id),
+                            );
+                        }
+                    }
+                }
                 if let Some(block_entity) = self.get_block_entity(&block_pos)
                     && let Some(nbt) = block_entity.update_packet_nbt()
                 {
@@ -3468,15 +3488,10 @@ impl World {
 
                 let mut bedrock_packets = Vec::new();
                 for (block_pos, block_state_id) in &updates {
-                    let be_block_id = BlockState::to_be_network_id(*block_state_id);
-                    let update_packet = pumpkin_protocol::bedrock::client::CUpdateBlock::new(
-                        *block_pos,
-                        be_block_id,
-                    );
                     let actor_packet = self
                         .bedrock_block_entity_data(*block_state_id, *block_pos)
                         .map(|data| CBlockActorData::new(*block_pos, data));
-                    bedrock_packets.push((update_packet, actor_packet));
+                    bedrock_packets.push((*block_pos, *block_state_id, actor_packet));
                 }
 
                 let mut bedrock_recipients = Vec::new();
@@ -3487,8 +3502,10 @@ impl World {
                 }
 
                 for be_client in bedrock_recipients {
-                    for (update_packet, actor_packet) in &bedrock_packets {
-                        if let Ok(data) = be_client.serialize_packet(update_packet) {
+                    for (pos, state, actor_packet) in &bedrock_packets {
+                        let id = self.bedrock_block_id(be_client, pos, *state);
+                        let update_packet = pumpkin_protocol::bedrock::client::CUpdateBlock::new(*pos, id);
+                        if let Ok(data) = be_client.serialize_packet(&update_packet) {
                             be_client.try_enqueue_packet(data);
                         }
                         if let Some(actor_packet) = actor_packet
@@ -10741,6 +10758,18 @@ impl World {
         });
 
         Self::broadcast_java_players(packet, recipients);
+    }
+
+    pub(crate) fn bedrock_block_id(
+        &self,
+        client: &crate::net::bedrock::BedrockClient,
+        position: &BlockPos,
+        state: BlockStateId,
+    ) -> u32 {
+        self.bedrock_blocks
+            .get()
+            .and_then(|view| view.block(client, position, state))
+            .unwrap_or_else(|| BlockState::to_be_network_id(state))
     }
 
     pub fn broadcast_to_chunk_bedrock<P: BClientPacket>(
