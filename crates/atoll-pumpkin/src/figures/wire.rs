@@ -1,6 +1,9 @@
-//! Packets of NPCs, holograms and dialogues for the pinned Java client.
+//! Project one set of figures, captions and conversations for each viewer.
+
+mod bedrock;
 
 use bytes::Bytes;
+use pumpkin_core::entity::player::Player;
 use pumpkin_data::{
     entity::EntityType,
     packet::CURRENT_MC_VERSION,
@@ -19,8 +22,105 @@ use pumpkin_util::{math::vector3::Vector3, text::TextComponent, version::JavaMin
 use serde_json::Value as Json;
 use uuid::Uuid;
 
-use super::{Body, Dialogue, FigureError, FigureSpec};
+use super::{Body, Dialogue, DialogueToken, FigureError, FigureSpec, Open, PREFIX, Session, Shown};
 use crate::actors::{Entries, encode};
+
+pub(super) fn connected(player: &Player) -> bool {
+    if let Some(client) = player.client.bedrock() {
+        return !client.is_closed()
+            && client
+                .ever_loaded
+                .load(std::sync::atomic::Ordering::Relaxed);
+    }
+    crate::scenes::connected(player)
+}
+
+pub(super) fn send(player: &Player, packets: impl IntoIterator<Item = Bytes>) {
+    if let Some(client) = player.client.bedrock() {
+        for packet in packets {
+            if !client.try_enqueue_packet_data(packet) {
+                break;
+            }
+        }
+    } else {
+        super::send(player, packets);
+    }
+}
+
+pub(super) fn enter(queue: &mut Vec<Bytes>, shown: &Shown, session: &Session) {
+    if session.player.client.bedrock().is_some() {
+        bedrock::spawn(queue, shown);
+        return;
+    }
+    queue.extend(spawn(shown.entity, shown.uuid, &shown.spec, session.pack));
+    if let Some((entity, uuid, volume)) = &shown.child {
+        queue.extend(
+            crate::actors::interaction(*entity, *uuid, volume)
+                .into_iter()
+                .flatten(),
+        );
+    }
+}
+
+pub(super) fn leave(shown: &Shown, session: &Session) -> Option<Bytes> {
+    if session.player.client.bedrock().is_some() {
+        bedrock::remove(shown)
+    } else {
+        crate::actors::remove(&shown.entities())
+    }
+}
+
+pub(super) fn turn(player: &Player, entity: i32, yaw: u8) -> Option<Bytes> {
+    if player.client.bedrock().is_some() {
+        bedrock::head(entity, yaw)
+    } else {
+        head(entity, yaw)
+    }
+}
+
+pub(super) fn caption(player: &Player, shown: &Shown, value: &Json) -> Result<Bytes, FigureError> {
+    if player.client.bedrock().is_some() {
+        bedrock::text(player, shown, value)
+    } else {
+        text(shown.entity, &shown.spec.body, value)
+    }
+}
+
+pub(super) fn open(
+    player: &Player,
+    talk: &Dialogue,
+    token: DialogueToken,
+    previous: Option<&Open>,
+) -> Result<Option<u32>, FigureError> {
+    if let Some(client) = player.client.bedrock() {
+        let (packet, id) = bedrock::dialogue(player, client, talk)?;
+        // A busy client would dismiss the replacement. Clear just our
+        // previous screen if no other sender used the form stack since.
+        let clear = previous
+            .filter(|open| open.viewer == super::viewer_id(player))
+            .and_then(|open| open.form)
+            .filter(|old| old.wrapping_add(1) == id)
+            .and_then(|_| bedrock::clear(client, id));
+        send(player, clear.into_iter().chain([packet]));
+        Ok(Some(id))
+    } else {
+        let packet = dialogue(talk, |choice| {
+            format!("{PREFIX}{}/{choice}", token.0.simple())
+        })?;
+        send(player, [packet]);
+        Ok(None)
+    }
+}
+
+pub(super) fn close(player: &Player, open: &Open) -> Option<Bytes> {
+    if open.viewer != super::viewer_id(player) {
+        return None;
+    }
+    match open.form {
+        Some(id) => bedrock::clear(player.client.bedrock()?, id),
+        None => clear(),
+    }
+}
 
 /// All overlay layers of a skin.
 const LAYERS: i8 = 0x7f;
@@ -126,7 +226,9 @@ pub(super) fn head(entity: i32, yaw: u8) -> Option<Bytes> {
 }
 
 /// Change the look of an NPC.
-pub(super) fn skin(entity: i32, skin: Option<&str>, slim: bool) -> Option<Bytes> {
+pub(super) fn skin(player: &Player, entity: i32, skin: Option<&str>, slim: bool) -> Option<Bytes> {
+    // Bedrock receives its skin in the temporary spawn profile.
+    player.client.java()?;
     let mut entries = Entries::new();
     entries.put(mannequin::DATA_PROFILE, Look { skin, slim })?;
     entries.finish(entity)
