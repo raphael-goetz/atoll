@@ -1373,7 +1373,6 @@ impl BedrockClient {
     }
 
     pub async fn close(&self) {
-        let already_cancelled = self.close_token.is_cancelled();
         self.close_token.cancel();
         if self.parent.is_some() {
             // Always detach the slot even when `try_kick()` already cancelled the token.
@@ -1392,13 +1391,15 @@ impl BedrockClient {
         for sub in active_subs {
             sub.close_token.cancel();
         }
-        if already_cancelled {
-            return;
-        }
+        // A kick or a peer disconnect cancels the reader before teardown.
+        // The session has its own close guard. Only remove our own visit.
         if let BedrockLink::NetherNet(session) = &self.session {
             session.close().await;
         }
-        self.be_clients.lock().await.remove(&self.address);
+        let mut clients = self.be_clients.lock().await;
+        if clients.get(&self.address).is_some_and(|c| std::ptr::eq(c.as_ref(), self)) {
+            clients.remove(&self.address);
+        }
     }
 
     pub async fn await_tasks(&self) {

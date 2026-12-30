@@ -97,7 +97,16 @@ async fn join_chat_walk(server: &RunningEngine, address: SocketAddr) -> Result<(
     both_read(&mut java, &mut bed, "hello from the game").await?;
     walk(&mut java, server).await.context("Java walk")?;
     walk(&mut bed, server).await.context("Bedrock walk")?;
+    let leaving = bed.uuid();
     bed.disconnect().await?;
+    timeout(WAIT, async {
+        while server.online_players().iter().any(|p| p.uuid == leaving) {
+            server.commands().try_enqueue(|_| ())?.wait().await?;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("Bedrock disconnect did not release the player")??;
     java.disconnect().await?;
     Ok(())
 }
