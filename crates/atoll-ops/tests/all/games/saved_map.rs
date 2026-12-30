@@ -1,0 +1,294 @@
+use atoll_world::{MapStore, manor};
+
+use super::*;
+
+fn house(key: &str) -> Value {
+    json!({"template":"ghost-house", "name":"Lantern House", "key":key})
+}
+
+// Keep playable terrain and trim optional props on older template worlds.
+fn saved(f: &Fixture) -> Value {
+    let maps = MapStore::new(f.store.clone());
+    let mut platform = manor::generate(1);
+    let allowed = |key: &str| {
+        !key.rsplit_once('_').is_some_and(|(kind, index)| {
+            matches!(kind, "candle" | "door") && index.parse::<usize>().is_ok_and(|n| n > 24)
+        })
+    };
+    let meta = &mut platform.metadata;
+    meta.objectives.retain(|key, _| allowed(key));
+    meta.markers.retain(|key, _| allowed(key));
+    meta.markers.get_mut("lock_1").unwrap().label = "In the study".into();
+    meta.players.max = 8;
+    let world = maps.stage_platform(&platform).unwrap();
+    let map = f
+        .store
+        .write(|tx| Ok(maps.create(tx, &f.ctx.principal.scope, "Study", None, &world)?))
+        .unwrap();
+    json!({"map":map.id, "branch":"main", "revision":world.id()})
+}
+
+async fn rename_marker(f: &Fixture, mut branch: Value, label: &str) -> Value {
+    let reference = json!({"map":branch["map"], "branch":branch["branch"]});
+    let current = f.read("map.metadata", reference).await;
+    branch["metadata"] = current["metadata"].clone();
+    branch["metadata"]["markers"]["lock_1"]["label"] = json!(label);
+    let next = f.change("map.metadata.update", branch.clone()).await;
+    json!({"map":branch["map"], "branch":branch["branch"], "revision":next["revision"]})
+}
+
+#[tokio::test]
+async fn two_games_pin_a_branch_and_only_an_explicit_choice_follows_a_save() {
+    let f = Fixture::new().await;
+    let main = saved(&f);
+    f.change(
+        "map.branch",
+        json!({"map":main["map"], "branch":"main", "name":"west"}),
+    )
+    .await;
+    let mut branch = main.clone();
+    branch["branch"] = json!("west");
+    let first = rename_marker(&f, branch, "West wing").await;
+    let mut chosen = house("night");
+    chosen["map"] = json!({"map":main["map"], "branch":"west"});
+    let one = f.change("game.scaffold", chosen.clone()).await;
+    assert_eq!(one["manifest"]["world"], first["revision"]);
+    assert_eq!(one["source_map"], first);
+    let key = json!({"key":"night"});
+    let game = f.read("game.get", key.clone()).await;
+    assert_eq!(game["values"]["players"], 8);
+    assert_eq!(game["source_map"]["newer"], false);
+    assert_eq!(game["source_map"]["branch"], "west");
+    assert_eq!(game["candidate"]["world"], first["revision"]);
+    let before = f.test("night").await;
+    assert_eq!(before["passed"], true, "{before}");
+    let deploy = f.call("game.deploy", Mode::DryRun, &key).await.unwrap();
+    assert_eq!(deploy["changes"]["world"], first["revision"]);
+    f.change("game.publish", key.clone()).await;
+
+    let mut second = house("day");
+    second["map"] = first.clone();
+    let two = f.change("game.scaffold", second).await;
+    assert_eq!(two["manifest"]["world"], first["revision"]);
+    let copies = f.read("map.list", json!({})).await;
+    assert_eq!(copies.as_array().unwrap().len(), 3);
+    let newer = rename_marker(&f, first.clone(), "Library").await;
+    let game = f.read("game.get", key.clone()).await;
+    assert_eq!(game["source_map"]["newer"], true);
+    assert_eq!(game["candidate"], before["report"]["candidate"]);
+    let repeated = f.change("game.scaffold", house("night")).await;
+    assert_eq!(repeated["manifest"], one["manifest"]);
+    assert_eq!(repeated["entries"], json!([]));
+    let updated = f.change("game.scaffold", chosen).await;
+    assert_eq!(updated["manifest"]["world"], newer["revision"]);
+    let game = f.read("game.get", key).await;
+    assert_eq!(game["source_map"]["newer"], false);
+    assert_eq!(game["releasable"], false);
+    let other = f.read("game.get", json!({"key":"day"})).await;
+    assert_eq!(other["candidate"]["world"], first["revision"]);
+    let mut reset = house("night");
+    reset["map"] = json!("template");
+    let built = f.change("game.scaffold", reset).await;
+    assert_ne!(built["manifest"]["world"], newer["revision"]);
+    assert!(f.read("game.get", json!({"key":"night"})).await["source_map"].is_null());
+    let original = f
+        .read("map.list", json!({}))
+        .await
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|map| map["id"] == main["map"])
+        .unwrap()
+        .clone();
+    assert_eq!(original["branches"]["main"], main["revision"]);
+    assert_eq!(original["branches"]["west"], newer["revision"]);
+    let index = f.read("map.release.list", json!({"map":main["map"]})).await;
+    assert!(index["profile"].is_null(), "{index}");
+
+    // The old report still refers to the first world after a template reset.
+    let other = f.agent();
+    f.change("map.access.set", json!({"map":main["map"], "version":0,
+        "policy":{"world":{(f.ctx.principal.id.clone()):["read","edit","admin","release","review"]}}
+    })).await;
+    let hidden = other.read("game.get", json!({"key":"night"})).await;
+    assert_eq!(hidden["reports"], json!([]));
+    let denied = other
+        .call(
+            "game.report",
+            Mode::default(),
+            &json!({"key":"night","id":before["report"]["id"]}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(denied.code, ErrorCode::Forbidden);
+    assert_eq!(f.read("game.report", json!({"key":"night"})).await, before);
+}
+
+#[tokio::test]
+async fn changing_the_branch_or_its_policy_invalidates_a_plan_and_hides_the_map() {
+    let f = Fixture::new().await;
+    let mut game = house("night");
+    let first = saved(&f);
+    game["map"] = json!({"map":first["map"],"branch":"main"});
+    let apply = async |plan: Plan| {
+        f.ops
+            .dispatch(
+                &f.ctx.fresh(),
+                "game.scaffold",
+                Call {
+                    mode: Mode::Apply,
+                    input: game.clone(),
+                    plan_id: Some(plan.plan_id),
+                },
+            )
+            .await
+            .unwrap_err()
+    };
+    let plan = async || {
+        serde_json::from_value::<Plan>(f.call("game.scaffold", Mode::Plan, &game).await.unwrap())
+            .unwrap()
+    };
+    let stale = plan().await;
+    let changes = &stale.impact.changes;
+    assert!(changes["manifest"]["guest"].is_null());
+    assert!(changes["manifest"]["scenario"].is_null());
+    assert!(changes["entry"]["map"].is_null());
+    assert_eq!(changes["manifest"]["world"], first["revision"]);
+    rename_marker(&f, first.clone(), "The cellar").await;
+    assert_eq!(apply(stale).await.code, ErrorCode::Conflict);
+    let mut old = game.clone();
+    old["map"] = first.clone();
+    assert_eq!(
+        f.refused("game.scaffold", old).await.code,
+        ErrorCode::Conflict
+    );
+    assert_eq!(
+        f.read("map.list", json!({}))
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    f.change("game.scaffold", game.clone()).await;
+    let stale = plan().await;
+    let other = f.agent();
+    f.change("map.access.set", json!({"map":first["map"], "version":0,
+        "policy":{"world":{(f.ctx.principal.id.clone()):["read","edit","admin","release","review"]}}
+    })).await;
+    assert_eq!(apply(stale).await.code, ErrorCode::Conflict);
+    for (name, input) in [
+        ("game.scaffold", game.clone()),
+        ("game.scaffold", house("night")),
+        ("game.get", json!({"key":"night"})),
+        ("game.report", json!({"key":"night"})),
+        ("game.test", json!({"key":"night"})),
+    ] {
+        let error = other.call(name, Mode::DryRun, &input).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::Forbidden, "{name}: {error}");
+        assert!(!error.message.contains("lock_"));
+    }
+    assert_eq!(other.read("game.list", json!({})).await, json!([]));
+    let mut new_game = house("other");
+    new_game["map"] = game["map"].clone();
+    let denied = other
+        .call("game.scaffold", Mode::DryRun, &new_game)
+        .await
+        .unwrap_err();
+    assert_eq!(denied.code, ErrorCode::Forbidden);
+}
+
+#[tokio::test]
+async fn rolling_back_a_development_build_restores_the_pinned_world_and_checks_its_access() {
+    let f = Fixture::new().await;
+    let node = f.servers(false).await;
+    let key = json!({"key":"night"});
+    let mut setup = house("night");
+    let map = saved(&f);
+    setup["map"] = map.clone();
+    f.change("game.scaffold", setup.clone()).await;
+    let tested = f.test("night").await;
+    let first = f.change("game.deploy", key.clone()).await;
+    assert_eq!(tested["report"]["candidate"]["world"], map["revision"]);
+    assert_eq!(first["candidate"], tested["report"]["digest"]);
+    let game = f.read("game.get", key.clone()).await;
+    f.stop(node, &game["group_id"]).await;
+
+    rename_marker(&f, map.clone(), "An edit after deployment").await;
+    setup["map"] = json!("template");
+    f.change("game.scaffold", setup).await;
+    f.test("night").await;
+    let second = f.change("game.deploy", key.clone()).await;
+    assert_ne!(second["candidate"], first["candidate"]);
+    f.change("map.access.set", json!({"map":map["map"], "version":0,
+        "policy":{"world":{(f.ctx.principal.id.clone()):["read","edit","admin","release","review"]}}
+    })).await;
+    let denied = f.agent().refused("game.rollback", key.clone()).await;
+    assert_eq!(denied.code, ErrorCode::Forbidden, "{denied}");
+    let restored = f.change("game.rollback", key).await;
+    assert_eq!(restored["revision"], first["revision"]);
+    assert_eq!(restored["candidate"], first["candidate"]);
+}
+
+#[tokio::test]
+async fn a_denied_release_rolls_back_the_copy_and_the_game_together() {
+    let f = Fixture::new().await;
+    let mut game = house("restricted");
+    let branch = saved(&f);
+    game["map"] = branch.clone();
+    let policy = |version: u64, actions: &[&str]| {
+        json!({"map":branch["map"], "version":version,
+            "policy":{"world":{(f.ctx.principal.id.clone()):actions}}})
+    };
+    // The creator may copy the map. The copy inherits the same restrictions,
+    // so the subsequent release must fail inside the writer.
+    let restricted = f
+        .change("map.access.set", policy(0, &["read", "admin"]))
+        .await;
+    let before = f.read("map.list", json!({})).await;
+    let error = f.refused("game.scaffold", game.clone()).await;
+    assert_eq!(error.code, ErrorCode::Forbidden, "{error}");
+    assert_eq!(f.read("map.list", json!({})).await, before);
+    assert_eq!(f.read("game.list", json!({})).await, json!([]));
+
+    f.change(
+        "map.access.set",
+        policy(
+            restricted["version"].as_u64().unwrap(),
+            &["read", "edit", "admin", "release", "review"],
+        ),
+    )
+    .await;
+    let written = f.change("game.scaffold", game).await;
+    assert_eq!(written["source_map"], branch);
+    let maps = f.read("map.list", json!({})).await;
+    assert_eq!(maps.as_array().unwrap().len(), 2);
+    assert_eq!(f.agent().read("map.list", json!({})).await, json!([]));
+}
+
+#[tokio::test]
+async fn a_builder_gets_one_message_for_all_missing_places() {
+    let f = Fixture::new().await;
+    let map = f
+        .change("map.create", json!({"name":"Empty","generator":"void"}))
+        .await;
+    let mut game = house("night");
+    game["map"] = json!({"map":map["id"], "branch":"main"});
+    let error = f.refused("game.scaffold", game.clone()).await;
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+    for text in [
+        "4 haunted starts",
+        "3 ghost starts",
+        "12 key blocks",
+        "1 lamp",
+        "lock_",
+        "lamp_",
+    ] {
+        assert!(error.message.contains(text), "{error}");
+    }
+    assert_eq!(error.details["path"], "/map");
+    game["template"] = json!("parkour");
+    let error = f.refused("game.scaffold", game).await;
+    assert!(error.message.contains("only the map it builds"), "{error}");
+    assert_eq!(f.read("game.list", json!({})).await, json!([]));
+}

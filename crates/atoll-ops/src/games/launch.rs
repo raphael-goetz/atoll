@@ -18,7 +18,9 @@ use atoll_kraken::{
     operations::{GetRelease, Query as _},
 };
 use atoll_store::{ReadTransaction, Storage, WriteTx};
-use atoll_types::{ApiError, ErrorCode, GroupId, NetworkId, ReleaseId, Timestamp};
+use atoll_types::{
+    ApiError, ErrorCode, GroupId, NetworkId, ReleaseId, Timestamp, game::MAX_PLACES,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -33,9 +35,6 @@ use crate::{
     Context, Impact, Mutation, Operation, Preview, RegistrationError, Registry, Risk,
     WriteServices, control::boundary, kraken,
 };
-
-/// Most players of a managed waiting room.
-const MAX_PLACES: u32 = 16;
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -133,6 +132,9 @@ pub(super) fn publication<'a>(
         .or_else(|| known.published.iter().find(|p| p.definition == digest))
         .filter(|p| p.definition == digest)
         .ok_or_else(unpublished)?;
+    if let Some(pin) = &published.source_map {
+        pin.authorize(ctx, tx)?;
+    }
     Ok((published, rows))
 }
 
@@ -410,7 +412,7 @@ impl Mutation for Launch {
         ctx.principal.authorize("maps.release", None)?;
         let network_id = super::network(ctx)?;
         let scope = boundary(ctx)?;
-        let known = record(tx, network_id, &input.key)?;
+        let known = record(ctx, tx, network_id, &input.key)?;
         let (release, game, trial) = tested_release(ctx, tx, &known, input)?;
         deploy::authorize_map(ctx, tx, &game)?;
         deploy::check_secrets(&input.secrets, &game)?;
@@ -689,7 +691,7 @@ impl Mutation for Launch {
             .preview(tx, store, scope, time)?
             .commit(tx)?;
         }
-        let mut known = record(tx, network_id, &input.key)?;
+        let mut known = record(ctx, tx, network_id, &input.key)?;
         known.live = Some(Servers {
             template_id,
             group_id: group.id,

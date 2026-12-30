@@ -27,6 +27,7 @@ if a server stays offline.
 
 ### For everybody
 
+- **Ghost House** can [use a saved map](make-a-game.md#use-a-map-of-your-own). Choose when to take a newer version.
 - **Back up before updating.** Atoll builds a list of who can answer
   conversations or moderate in each network. Older versions cannot open
   the updated store. To go back, [restore a compatible backup](../architecture/store-versions.md)

@@ -19,6 +19,7 @@ use super::{
     lab,
     operations::{current, drafted, open_draft},
     record, save,
+    saved_map::Pin,
 };
 use crate::{
     Context, Impact, Operation, Preview, ReadOperation, RegistrationError, Registry, Risk,
@@ -101,6 +102,8 @@ impl Report {
 
 #[derive(Serialize, Deserialize)]
 struct Run {
+    #[serde(default)]
+    source_map: Option<Pin>,
     id: OperationId,
     suite: SuiteBy,
     candidate: Candidate,
@@ -166,28 +169,32 @@ fn definition(
 ) -> Result<Result<(Definition, bool), Vec<Issue>>, ApiError> {
     let network = super::network(ctx)?;
     let cms = kraken::service(ctx)?;
-    let known = record(tx, network, key)?;
+    let known = record(ctx, tx, network, key)?;
     let rows = match draft_id {
         Some(draft) => drafted(ctx, tx, &cms, key, *draft)?,
         None => current(ctx, tx, &cms, key, &known)?,
     };
     let runtime = lab(ctx)?.runtime();
-    Ok(
-        resolve(tx, store(ctx)?, &cms, &known, key, &rows, runtime)?.map(|now| {
-            let pinned = match draft_id {
-                // A restore may name an earlier build.
-                Some(_) => known.knows(now.candidate.component),
-                None => now.candidate.component == known.component,
-            };
-            (now, pinned)
-        }),
-    )
+    let state = resolve(tx, store(ctx)?, &cms, &known, key, &rows, runtime)?;
+    if let Ok(now) = &state
+        && let Some(pin) = &now.source_map
+    {
+        pin.authorize(ctx, tx)?;
+    }
+    Ok(state.map(|now| {
+        let pinned = match draft_id {
+            // A restore may name an earlier build.
+            Some(_) => known.knows(now.candidate.component),
+            None => now.candidate.component == known.component,
+        };
+        (now, pinned)
+    }))
 }
 
 /// The draft that a test is about, with its edit version now.
 fn tested(ctx: &Context, input: &TestInput) -> Result<Option<(DraftId, u64)>, ApiError> {
     let network = super::network(ctx)?;
-    let known = store(ctx)?.read(|tx| Ok(record(tx, network, &input.key)?))?;
+    let known = store(ctx)?.read(|tx| Ok(record(ctx, tx, network, &input.key)?))?;
     drafted_now(ctx, input, &known)
 }
 
@@ -235,6 +242,8 @@ fn outdated() -> Check {
 /// A report on its way into the store, with the draft version that it is about.
 #[derive(Serialize, Deserialize)]
 struct Finished {
+    #[serde(default)]
+    source_map: Option<Pin>,
     report: Report,
     draft: Option<(DraftId, u64)>,
 }
@@ -379,6 +388,7 @@ impl JobOperation for Test {
         };
         let passed = report.releasable();
         let ready = crate::encode(&Finished {
+            source_map: run.source_map,
             report,
             draft: run.draft,
         })?;
@@ -406,7 +416,13 @@ impl JobOperation for Test {
         let finished: Finished = serde_json::from_value(ready)
             .map_err(|_| ApiError::new(ErrorCode::Internal, "Invalid test report"))?;
         let network = super::network(ctx)?;
-        let mut known = record(tx, network, &input.key)?;
+        let mut known = record(ctx, tx, network, &input.key)?;
+        if let Some(pin) = &finished.source_map {
+            pin.authorize(ctx, tx)?;
+            known
+                .candidate_sources
+                .insert(finished.report.digest.to_string(), pin.clone());
+        }
         // Nobody else can save while this transaction holds the writer.
         let report = finished.settle(drafted_now(ctx, input, &known)?);
         // A later failure must still veto a launch after this report ages
@@ -461,7 +477,7 @@ fn begin(ctx: &Context, input: &TestInput) -> Result<Step, ApiError> {
         Ok(now) => now,
         Err(problems) => {
             let network = super::network(ctx)?;
-            let known = store(ctx)?.read(|tx| Ok(record(tx, network, &input.key)?))?;
+            let known = store(ctx)?.read(|tx| Ok(record(ctx, tx, network, &input.key)?))?;
             let skipped = |name| level(name, Check::fail("did not run"));
             let report = Report {
                 id,
@@ -483,7 +499,11 @@ fn begin(ctx: &Context, input: &TestInput) -> Result<Step, ApiError> {
                 finished_at: Timestamp::now(),
                 timeline: put(ctx, &Vec::<Moment>::new())?,
             };
-            return Ok(Step::Ready(crate::encode(&Finished { report, draft })?));
+            return Ok(Step::Ready(crate::encode(&Finished {
+                report,
+                draft,
+                source_map: known.source_map,
+            })?));
         }
     };
     let component = now.candidate.component;
@@ -504,6 +524,7 @@ fn begin(ctx: &Context, input: &TestInput) -> Result<Step, ApiError> {
         scenario: now.scenario,
     };
     let run = Run {
+        source_map: now.source_map,
         id,
         suite: now.suite,
         candidate: now.candidate,
@@ -533,6 +554,8 @@ struct ReportRef {
 /// A report with its timeline.
 #[derive(Debug, Serialize, JsonSchema)]
 struct ReportView {
+    #[serde(skip)]
+    source_map: Option<Pin>,
     /// Result by level, and what it is evidence for.
     report: Report,
     /// Whether every level passed.
@@ -555,19 +578,35 @@ impl Operation for GetReport {
 }
 
 impl ReadOperation for GetReport {
+    fn read_check(output: &ReportView) -> Option<crate::ReadCheck> {
+        let pin = output.source_map.clone()?;
+        Some(Arc::new(move |ctx, tx| pin.authorize(ctx, tx)))
+    }
+
     async fn execute(&self, ctx: &Context, input: ReportRef) -> Result<ReportView, ApiError> {
         let ctx = ctx.clone();
         tokio::task::spawn_blocking(move || {
             let network = super::network(&ctx)?;
-            let known = store(&ctx)?.read(|tx| Ok(record(tx, network, &input.key)?))?;
-            let report = known
-                .reports
-                .into_iter()
-                .find(|report| input.id.is_none_or(|id| report.id == id))
-                .ok_or_else(|| {
-                    conflict("No such report").with_guidance("Start one with game.test.")
-                })?;
+            let (report, source_map) = store(&ctx)?.read(|tx| {
+                let known = record(&ctx, tx, network, &input.key)?;
+                let report = known
+                    .reports
+                    .into_iter()
+                    .find(|report| input.id.is_none_or(|id| report.id == id))
+                    .ok_or_else(|| {
+                        conflict("No such report").with_guidance("Start one with game.test.")
+                    })?;
+                let source = known
+                    .candidate_sources
+                    .get(&report.digest.to_string())
+                    .cloned();
+                if let Some(pin) = &source {
+                    pin.authorize(&ctx, tx)?;
+                }
+                Ok((report, source))
+            })?;
             Ok(ReportView {
+                source_map,
                 passed: report.passed(),
                 timeline: load(&ctx, report.timeline)?,
                 report,
@@ -618,7 +657,12 @@ mod tests {
                 timeline: BlobId::digest(b"timeline"),
             };
             let draft = Some((draft, 3));
-            let ready = crate::encode(&Finished { report, draft }).unwrap();
+            let ready = crate::encode(&Finished {
+                report,
+                draft,
+                source_map: None,
+            })
+            .unwrap();
             let finished: Finished = serde_json::from_value(ready).unwrap();
             finished.settle(now)
         };

@@ -3,6 +3,7 @@
 #![cfg(test)]
 
 mod launch;
+mod saved_map;
 
 use std::{
     collections::HashMap,

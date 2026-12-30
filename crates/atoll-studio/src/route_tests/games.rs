@@ -391,3 +391,223 @@ async fn the_gallery_leads_to_three_decisions_and_keeps_the_name_when_going_back
     assert_eq!(html.matches("Use a whole number").count(), 1);
     server.abort();
 }
+
+#[tokio::test]
+async fn new_game_checks_the_chosen_branch_in_a_narrow_keyboard_form() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let (client, server) = with_templates(&store).await;
+    let network = change(
+        &client,
+        "network.create",
+        json!({
+            "name":"pier", "budget":{"cpu_millis":1000,"memory_mib":1024}
+        }),
+    )
+    .await;
+    let network: NetworkId = serde_json::from_value(network["id"].clone()).unwrap();
+    let scoped = client.clone().with_scope(Scope::Network(network));
+    let map = change(
+        &scoped,
+        "map.create",
+        json!({"generator":"void","name":"Night hall"}),
+    )
+    .await;
+    change(
+        &scoped,
+        "map.branch",
+        json!({"map":map["id"],"branch":"main","name":"unfinished"}),
+    )
+    .await;
+    let branch = json!({"map":map["id"],"branch":"main"});
+    let mut edit = scoped
+        .read::<Value>("map.metadata", &branch)
+        .await
+        .unwrap()
+        .output;
+    edit["map"] = map["id"].clone();
+    edit["branch"] = json!("main");
+    let metadata = &mut edit["metadata"];
+    metadata["players"]["max"] = json!(5);
+    let point = |x: i32, z: i32| json!({"dimension":"minecraft:overworld","xyz":[x,64,z]});
+    for (group, count, z) in [("haunted", 4, 1), ("ghost", 3, 20)] {
+        for i in 1..=count {
+            metadata["spawns"][format!("{group}_{i}")] =
+                json!({"position":point(i,z),"purpose":"start","yaw":0,"pitch":0});
+        }
+    }
+    for i in 1..=12 {
+        let id = format!("lock_{i}");
+        metadata["objectives"][&id] = json!({"position":point(i,4),"kind":"lock"});
+        metadata["markers"][&id] =
+            json!({"position":point(i,3),"label":"Stand here","public":false});
+    }
+    metadata["objectives"]["lamp_1"] = json!({"position":point(1,8),"kind":"lamp"});
+    change(&scoped, "map.metadata.update", edit).await;
+
+    let path = Route::games(Some(network), None).to_string();
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&path));
+    let mut dom = VirtualDom::new(|| rsx! { div { width:"390px", App {} } })
+        .with_root_context(history)
+        .with_root_context(client);
+    dom.rebuild_in_place();
+    settle(&mut dom, "the template catalog", |html| {
+        html.split('<')
+            .any(|tag| tag.contains("id=\"game-new\"") && !tag.contains("disabled"))
+    })
+    .await;
+    interact(&mut dom, "game-new", None);
+    press(&mut dom, "Next: name it");
+    assert!(!dioxus::ssr::render(&dom).contains("Which map?"));
+    press(&mut dom, "Back");
+    press(&mut dom, "Ghost House");
+    press(&mut dom, "Next: name it");
+    let html = dioxus::ssr::render(&dom);
+    let picker = html.split_once("Which map?").unwrap().1;
+    assert!(picker.contains("games-choices") && picker.contains("Template map"));
+    // Enter and Space activate a native button through its click event.
+    let buttons: Vec<_> = picker
+        .split("<button ")
+        .skip(1)
+        .take(2)
+        .map(|s| s.split_once('>').unwrap().0)
+        .collect();
+    assert_eq!(buttons.len(), 2);
+    for button in &buttons {
+        assert!(button.contains("type=\"button\"") && !button.contains("disabled"));
+    }
+    assert!(buttons[0].contains("aria-pressed=\"true\""));
+    assert!(buttons[1].contains("aria-pressed=\"false\""));
+    press(&mut dom, "One of my maps");
+    let html = settle(&mut dom, "both map previews", |html| {
+        html.contains("Places complete") && html.contains("Places incomplete")
+    })
+    .await;
+    assert_eq!(html.matches("map-thumb-").count(), 2);
+    press(&mut dom, "Night hall · unfinished");
+    let html = dioxus::ssr::render(&dom);
+    assert!(html.contains("12 key blocks") && html.contains("1 lamp"));
+    press(&mut dom, "Night hall");
+    press(&mut dom, "Next: who plays");
+    let html = dioxus::ssr::render(&dom);
+    assert!(html.contains("Night hall") && html.contains("Up to 5"));
+    press(&mut dom, "Back");
+    press(&mut dom, "Template map");
+    press(&mut dom, "Next: who plays");
+    let html = dioxus::ssr::render(&dom);
+    assert!(!html.contains("Night hall") && html.contains("Up to 16"));
+    press(&mut dom, "Back");
+    press_key(&mut dom, "game-name", Key::Escape);
+    assert!(!dioxus::ssr::render(&dom).contains("Which map?"));
+    server.abort();
+}
+
+#[tokio::test]
+async fn the_rules_offer_a_newer_map_and_wait_for_an_explicit_save() {
+    use atoll_world::{MapStore, manor};
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let (client, server) = with_templates(&store).await;
+    let network = change(
+        &client,
+        "network.create",
+        json!({
+            "name":"pier", "budget":{"cpu_millis":1000,"memory_mib":1024}
+        }),
+    )
+    .await;
+    let network: NetworkId = serde_json::from_value(network["id"].clone()).unwrap();
+    let scoped = client.clone().with_scope(Scope::Network(network));
+    let maps = MapStore::new(store.clone());
+    let mut platform = manor::generate(1);
+    for place in Template::GhostHouse.map_places() {
+        let prefix = format!("{}_", place.name);
+        let keep = |id: &str| {
+            !id.strip_prefix(&prefix)
+                .and_then(|n| n.parse::<usize>().ok())
+                .is_some_and(|n| n > place.max)
+        };
+        platform.metadata.objectives.retain(|id, _| keep(id));
+        platform.metadata.markers.retain(|id, _| keep(id));
+    }
+    let world = maps.stage_platform(&platform).unwrap();
+    let map = store
+        .write(|tx| {
+            Ok(maps.create(
+                tx,
+                &format!("network:{network}"),
+                "Lantern wing",
+                None,
+                &world,
+            )?)
+        })
+        .unwrap();
+    let key = json!({"key":"lantern"});
+    change(
+        &scoped,
+        "game.scaffold",
+        json!({"key":"lantern","name":"Lantern","template":"ghost-house",
+        "map":{"map":map.id,"branch":"main"}}),
+    )
+    .await;
+    platform.metadata.markers.get_mut("lock_1").unwrap().label = "Study".into();
+    let newer = change(
+        &scoped,
+        "map.metadata.update",
+        json!({
+            "map":map.id,"branch":"main","revision":world.id(),"metadata":platform.metadata
+        }),
+    )
+    .await;
+    let path = Route::Game {
+        network: Some(network.to_string()),
+        game_key: "lantern".parse().unwrap(),
+        tab: Some("rules".into()),
+    }
+    .to_string();
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(path));
+    let mut dom = VirtualDom::new(|| rsx! {div {width:"390px",App {}}})
+        .with_root_context(history)
+        .with_root_context(client);
+    dom.rebuild_in_place();
+    let html = settle_within(60, &mut dom, "the newer map", |html| {
+        html.contains("Use newer version")
+    })
+    .await;
+    assert!(!html.contains("Unsaved changes"));
+    press(&mut dom, "Lantern wing");
+    let html = dioxus::ssr::render(&dom);
+    assert!(html.contains("Unsaved changes"));
+    press(&mut dom, "Keep the saved version");
+    assert!(!dioxus::ssr::render(&dom).contains("Unsaved changes"));
+    press(&mut dom, "Template map");
+    assert!(dioxus::ssr::render(&dom).contains("Unsaved changes"));
+    interact(&mut dom, "game-reset", None);
+    settle_within(60, &mut dom, "the original selection", |html| {
+        html.contains("Use newer version")
+    })
+    .await;
+    let saved = scoped.read::<Value>("game.get", &key).await.unwrap().output;
+    assert_eq!(saved["source_map"]["revision"], json!(world.id()));
+    press(&mut dom, "Lantern wing");
+    loop {
+        interact(&mut dom, "game-save", None);
+        if !dioxus::ssr::render(&dom).contains("Reconnect and check") {
+            break;
+        }
+        timeout(Duration::from_secs(60), dom.wait_for_work())
+            .await
+            .unwrap();
+        dom.render_immediate(&mut NoOpMutations);
+    }
+    settle_within(90, &mut dom, "the chosen version", |html| {
+        html.contains("Lantern wing")
+            && !html.contains("Unsaved changes")
+            && !html.contains("Use newer version")
+    })
+    .await;
+    let saved = scoped.read::<Value>("game.get", &key).await.unwrap().output;
+    assert_eq!(saved["source_map"]["revision"], newer["revision"]);
+    assert_eq!(saved["source_map"]["newer"], false);
+    server.abort();
+}
