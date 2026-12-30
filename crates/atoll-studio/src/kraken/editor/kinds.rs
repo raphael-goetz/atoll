@@ -473,6 +473,10 @@ mod tests {
                         let hud: atoll_content::Hud = serde_json::from_value(payload).unwrap();
                         assert!(hud.analyze().1.is_empty());
                     }
+                    "atoll.scene" => {
+                        let scene: atoll_content::Scene = serde_json::from_value(payload).unwrap();
+                        assert!(scene.analyze().1.is_empty());
+                    }
                     "atoll.message" | "atoll.sidebar" | "atoll.tab_list" => {
                         BindingCatalog::default()
                             .compile(&schema.id, &payload)
