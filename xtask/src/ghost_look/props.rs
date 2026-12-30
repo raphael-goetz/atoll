@@ -1,175 +1,220 @@
-//! Cast keys and the three implements from the scullery.
-use super::{
-    art::*,
-    model::{Axis::Z, Cuboid, Model},
-};
+//! The metalwork is laid out in front elevation. A bar's coordinates are
+//! measured from the top left of the hotbar slot, before display transforms.
 use serde_json::{Value, json};
 
-const STEEL: usize = 0;
-const EDGE: usize = 1;
-const OAK: usize = 2;
-const WRAP: usize = 3;
-const BRASS: usize = 4;
-const GREEN: usize = 5;
-const PIT: usize = 6;
-const EMBER: usize = 7;
+use super::{
+    art::Tile,
+    model::{Cuboid, Model, Patch, Side::*},
+};
 
-pub(super) fn atlas() -> Image {
-    Image::draw(64, 64, |x, y| {
-        let i = (x / 16 + 4 * (y / 16)) as usize;
-        let (u, v) = (x % 16, y % 16);
-        let speck = grain(x, y);
-        let bevel = if u == 0 || v == 0 {
-            0.24
-        } else if u == 15 || v == 15 {
-            -0.21
-        } else {
-            0.
-        };
-        let gleam = if (u + v * 2).rem_euclid(21) < 3 {
-            0.20
-        } else {
-            0.
-        };
-        let value = 0.8 - f64::from(u + v) / 51. + speck * 0.17 + bevel + gleam;
-        match i {
-            STEEL => mix(SOOT, rgb(0xb9c7bc), value * 0.78),
-            EDGE => mix(rgb(0x566564), BONE, value),
-            OAK => mix(
-                rgb(0x362129),
-                rgb(0xb57947),
-                0.57 + grain(u, v / 8) * 0.44 + speck * 0.11 + bevel,
-            ),
-            WRAP => mix(
-                SOOT,
-                RUST,
-                value - if (u + v * 3) % 10 < 2 { 0.34 } else { 0. },
-            ),
-            BRASS => mix(rgb(0x59322b), CANDLE, value),
-            GREEN => mix(rgb(0x1e363b), PATINA, value),
-            PIT => mix(SOOT, rgb(0x524953), value),
-            EMBER => mix(RUST, CANDLE, value),
-            8..=11 => {
-                let colour = [rgb(0xf04839), rgb(0x499ff5), rgb(0xffc326), rgb(0x50c96d)][i - 8];
-                if u + v < 6 {
-                    BONE
-                } else {
-                    mix(SOOT, colour, value + 0.19)
-                }
-            }
-            _ => mix(rgb(0x2a2126), BONE, 0.28 + speck * 0.09 + bevel),
-        }
-    })
+const BRASS: &[u32] = &[0x623029, 0x9e5429, 0xd98932, 0xffc653, 0xfff3a5];
+
+static KEY: Tile = Tile {
+    name: "key",
+    palette: BRASS,
+    rows: [
+        b".....344433.....",
+        b".....432221.....",
+        b"....43....32....",
+        b"....42....21....",
+        b"....32....21....",
+        b"....31....31....",
+        b".....322232.....",
+        b".....123321.....",
+        b".......21.......",
+        b".......43.......",
+        b".......31.......",
+        b".......32332....",
+        b".......31111....",
+        b".......31.......",
+        b".......424332...",
+        b".......211111...",
+    ],
+};
+
+static SICKLE: Tile = Tile {
+    name: "sickle",
+    // Blue iron with a bone-white ground edge, walnut and a brass pin.
+    palette: &[
+        0x293449, 0x52667c, 0x829eaa, 0xc0d6d4, 0xfffae3, 0x48232a, 0x86412d, 0xc36d37, 0xf6ac5a,
+        0xffda73,
+    ],
+    rows: [
+        b"33221.33321.2321",
+        b"22212.32212.2211",
+        b"43443.24443.3443",
+        b"................",
+        b"23.321.23443....",
+        b"23.321..........",
+        b"14.421....2321..",
+        b"14.421....1920..",
+        b"13........0110..",
+        b"...........85...",
+        b"...........76...",
+        b"...........76...",
+        b"...........65...",
+        b"...........87...",
+        b"...........76...",
+        b"...........65...",
+    ],
+};
+
+static CANDLE: Tile = Tile {
+    name: "candlestick",
+    // The top left square is the inside of the drip pan. The wax and
+    // tongues of fire occupy the strip to its right.
+    palette: &[
+        BRASS[0], BRASS[1], BRASS[2], BRASS[3], BRASS[4], 0xb26942, 0xe29f5c, 0xffdf94, 0xfff6c6,
+        0xff772c, 0xffc23b, 0xfffcd3,
+    ],
+    rows: [
+        b"34444433328877..",
+        b"43333333228776..",
+        b"43222222218765..",
+        b"43211112218765..",
+        b"4321111221......",
+        b"3321111221.A....",
+        b"3321111221BA....",
+        b"3322222221A9....",
+        b"2222222111......",
+        b"2111111110......",
+        b"34433223324331..",
+        b"12211111213221..",
+        b"443322321042....",
+        b"122211110031....",
+        b"..........31....",
+        b"..........42....",
+    ],
+};
+
+fn bar(model: &mut Model, [x, y, w, h, depth]: [i32; 5], patch: Patch) -> &mut Cuboid {
+    model.add(
+        "Metalwork",
+        [
+            f64::from(16 - x - w),
+            f64::from(16 - y - h),
+            8. - f64::from(depth) * 0.5,
+        ],
+        [w, h, depth],
+        patch,
+    )
 }
 
-// A smith's elevation. Each piece is centred through the thickness of the tool.
-impl Model {
-    fn bar(&mut self, tile: usize, x: f64, y: f64, w: f64, h: f64, depth: f64) -> &mut Cuboid {
-        self.add(
-            "ironwork",
-            [x, y, 8. - depth / 2.],
-            [x + w, y + h, 8. + depth / 2.],
-            tile,
-        )
+pub(super) fn key() -> Model {
+    let mut model = Model::default();
+    for rect @ [x, y, ..] in [
+        [5, 0, 6, 2, 2],
+        [4, 2, 2, 4, 2],
+        [10, 2, 2, 4, 2],
+        [5, 6, 6, 2, 2],
+        [7, 8, 2, 8, 2],
+        [9, 11, 3, 2, 2],
+        [9, 14, 4, 2, 2],
+    ] {
+        bar(&mut model, rect, KEY.at(x, y)).light = 6;
     }
+    model
 }
 
-pub(super) fn key(colour: usize) -> Model {
-    let mut m = Model::default();
-    m.bar(BRASS, 7.44, 0.8, 1.12, 9.8, 1.1);
-    m.bar(GREEN, 7., 7.6, 2., 0.74, 1.48);
-    m.bar(BRASS, 6.8, 8.35, 2.4, 0.43, 1.7);
-    m.bar(BRASS, 7., 1.4, 4., 0.83, 1.24);
-    for tooth in 0..=colour {
-        m.bar(STEEL, 8.4 + tooth as f64 * 0.72, 2.2, 0.56, 1.19, 1.);
+pub(super) fn sickle() -> Model {
+    let mut model = Model::default();
+    bar(&mut model, [11, 9, 2, 7, 2], SICKLE.at(11, 9));
+    bar(&mut model, [10, 6, 4, 3, 3], SICKLE.at(10, 6));
+    // Alternate thickness at the bends. The joints overlap without putting
+    // two iron faces in the same plane. The bright edge follows the inside.
+    for ([x, y], [w, h, d], angle, u, v) in [
+        ([11.75, 4.5], [3, 4, 2], -22.5, 3, 4),
+        ([10.5, 2.25], [4, 3, 1], 22.5, 12, 0),
+        ([6.75, 1.5], [5, 3, 2], 0., 0, 0),
+        ([3.5, 2.75], [5, 3, 1], -22.5, 6, 0),
+        ([2., 5.75], [2, 5, 2], 0., 0, 4),
+        ([3.75, 8.5], [5, 1, 1], 22.5, 7, 4),
+    ] {
+        let centre = [16. - x, 16. - y, 8.];
+        let size = [w, h, d];
+        let from = std::array::from_fn(|i| centre[i] - f64::from(size[i]) * 0.5);
+        model.add("Blade", from, size, SICKLE.at(u, v)).angle = angle;
     }
-    // Apertures and teeth work even in an unlit room or in greyscale.
-    let bow = match colour {
-        0 => [
-            "#######", "#.....#", "#.....#", "#.....#", "#.....#", "#.....#", "#######",
-        ],
-        1 => [
-            "...#...", "..###..", ".##.##.", "##...##", ".##.##.", "..###..", "...#...",
-        ],
-        2 => [
-            "...#...", ".#####.", ".#...#.", "##...##", ".#...#.", ".#####.", "...#...",
-        ],
-        _ => [
-            "..###..", "..#.#..", "###.###", "#.....#", "###.###", "..#.#..", "..###..",
-        ],
+    model
+}
+
+pub(super) fn candlestick() -> Model {
+    let mut model = Model::default();
+    for (y, width, height, u, v) in [
+        (14, 8, 2, 0, 12),
+        (13, 4, 1, 10, 11),
+        (9, 2, 4, 10, 12),
+        (8, 4, 1, 10, 10),
+        (6, 10, 2, 0, 10),
+    ] {
+        let part = bar(
+            &mut model,
+            [8 - width / 2, y, width, height, width],
+            CANDLE.at(u, v),
+        );
+        part.paint(Up, CANDLE.at(0, 0));
+        part.paint(Down, CANDLE.at(0, 0));
+    }
+    bar(&mut model, [6, 3, 4, 3, 4], CANDLE.at(10, 0));
+    bar(&mut model, [7, 1, 2, 2, 2], CANDLE.at(10, 6)).light = 15;
+    bar(&mut model, [8, 0, 1, 1, 1], CANDLE.at(11, 5)).light = 15;
+    model
+}
+
+// Grip in model coordinates, with the rotations as seen after the client
+// applies its left-hand convention. The sickle handle is off centre.
+pub(super) struct Grip {
+    pub(super) pivot: [f64; 3],
+    pub(super) scale: f64,
+    pub(super) yaw: f64,
+    pub(super) roll: f64,
+}
+
+pub(super) fn grip(key: &str, first: bool, left: bool) -> Grip {
+    let (pivot, size, roll) = match key {
+        "key" => ([8., 6., 8.], 0.72, 18.),
+        "sickle" => ([4., 3.5, 8.], 1.1, 12.),
+        _ => ([8., 5., 8.], 1., 0.),
     };
-    for (row, line) in bow.iter().enumerate() {
-        for (col, pixel) in line.bytes().enumerate() {
-            if pixel == b'#' {
-                m.bar(
-                    8 + colour,
-                    4.5 + col as f64,
-                    14.4 - row as f64,
-                    1.,
-                    1.,
-                    1.29,
-                );
-            }
-        }
+    Grip {
+        pivot,
+        scale: if first { size * 0.82 } else { size },
+        yaw: match (first, left) {
+            (false, _) => -90.,
+            (true, true) => 68.,
+            (true, false) => -68.,
+        },
+        roll,
     }
-    m.bar(BRASS, 7.15, 8.4, 1.7, 1.21, 1.52);
-    m.bar(8 + colour, 7.56, 8.59, 0.88, 0.84, 1.72);
-    m
 }
 
-pub(super) fn implement(index: usize) -> Model {
-    let mut m = Model::default();
-    let x = if index == 0 { 8. } else { 6. };
-    let shaft = if index == 0 { STEEL } else { OAK };
-    m.bar(shaft, x - 0.64, 0.6, 1.28, 13.4, 1.28);
-    m.bar(WRAP, x - 0.78, 1.1, 1.56, 4.6, 1.65);
-    for y in [0.56, 5.55, 10.7] {
-        m.bar(BRASS, x - 0.98, y, 1.96, 0.54, 1.85);
-    }
-    match index {
-        0 => {
-            m.bar(PIT, 7.17, 11.3, 1.66, 2., 1.6);
-            m.bar(EMBER, 7.6, 13.95, 0.8, 1.72, 0.8);
-            m.bar(STEEL, 9.17, 10.32, 0.93, 3.8, 0.96).tilt(Z, 45.);
-            m.bar(EMBER, 10.40, 9.96, 0.58, 1.45, 0.65);
-        }
-        1 => {
-            m.bar(STEEL, 3.5, 11.46, 6.3, 3., 2.8);
-            m.bar(PIT, 3., 11.25, 1.31, 3.45, 2.99);
-            m.bar(GREEN, 5., 11.52, 2., 2.93, 2.93);
-            m.bar(BRASS, 5.5, 12.36, 1., 1., 3.12);
-            m.bar(STEEL, 9.47, 10.5, 4.27, 4.03, 2.4);
-            m.bar(STEEL, 8.52, 9.97, 5.43, 2.15, 2.13).tilt(Z, -22.5);
-            m.bar(STEEL, 9.38, 13.49, 4.38, 1.32, 1.83).tilt(Z, 22.5);
-            m.bar(EDGE, 13.47, 9.05, 1., 6.38, 1.57);
-            m.bar(WRAP, 13.84, 9.01, 0.69, 1.34, 1.65);
-            m.bar(WRAP, 13.48, 10.59, 0.59, 0.46, 1.68);
-        }
-        _ => {
-            m.bar(GREEN, 4.95, 11.3, 2.1, 2.93, 2.);
-            m.bar(STEEL, 5.21, 13.88, 6.42, 1.75, 1.3);
-            m.bar(EDGE, 7.09, 13.68, 4.12, 0.56, 1.36);
-            m.bar(STEEL, 10.42, 12.95, 4.39, 1.55, 1.16).tilt(Z, -45.);
-            m.bar(EDGE, 10.35, 12.75, 3.61, 0.59, 1.23).tilt(Z, -45.);
-            m.bar(STEEL, 13.08, 9.68, 1.52, 3.49, 1.02);
-            m.bar(EDGE, 12.91, 10., 0.49, 2.52, 1.13);
-            m.bar(STEEL, 11.05, 8.41, 3.62, 1.16, 0.87).tilt(Z, 45.);
-            m.bar(EDGE, 10.82, 9., 3.02, 0.48, 0.93).tilt(Z, 45.);
-            m.bar(EDGE, 9.53, 7.38, 2.73, 0.61, 0.6).tilt(Z, 22.5);
-        }
-    }
-    m
+fn hand(key: &str, first: bool, left: bool) -> Value {
+    let Grip {
+        pivot,
+        scale,
+        yaw,
+        roll,
+    } = grip(key, first, left);
+    // Rotate about the grip instead of the centre of the inventory slot.
+    let [x, y, _] = pivot.map(|n| (n - 8.) * scale);
+    let (s, c) = roll.to_radians().sin_cos();
+    let (dx, dy) = (x * c - y * s, x * s + y * c);
+    let (sin, cos) = yaw.to_radians().sin_cos();
+    let sign = if left { -1. } else { 1. };
+    let pixel = |n: f64| (n * 100.).round() / 100.;
+    json!({"rotation":[0,sign*yaw,sign*roll],
+        "translation":[pixel(-sign*dx*cos),pixel(-dy),pixel(dx*sin)],
+        "scale":[scale,scale,scale]})
 }
 
-pub(super) fn display(key: bool) -> Value {
-    let scale = if key { 0.64 } else { 1.19 };
-    let held = json!({"rotation":[0,-90,26],"translation":[0,3,1],"scale":[scale,scale,scale]});
+pub(super) fn display(key: &str) -> Value {
     json!({
-        "gui":{"rotation":[8,167,-26],"scale":[0.91,0.91,0.91]},
-        "ground":{"translation":[0,3,0],"scale":[0.47,0.47,0.47]},
+        "gui":{"rotation":[0,180,0]},
+        "ground":{"rotation":[0,180,0],"translation":[0,4,0],"scale":[0.5,0.5,0.5]},
         "fixed":{"rotation":[0,180,0]},
-        "thirdperson_righthand":held,"thirdperson_lefthand":held,
-        "firstperson_righthand":{"rotation":[0,-76,18],"translation":[1,3,1],"scale":[0.82,0.82,0.82]},
-        "firstperson_lefthand":{"rotation":[0,-76,18],"translation":[1,3,1],"scale":[0.82,0.82,0.82]}
+        "thirdperson_righthand":hand(key,false,false),
+        "thirdperson_lefthand":hand(key,false,true),
+        "firstperson_righthand":hand(key,true,false),
+        "firstperson_lefthand":hand(key,true,true)
     })
 }
