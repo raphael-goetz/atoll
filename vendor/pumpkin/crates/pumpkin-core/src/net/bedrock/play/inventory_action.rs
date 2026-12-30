@@ -586,6 +586,18 @@ impl BedrockClient {
                     return;
                 };
 
+                use crate::net::java::play::attack::is_invalid_attack_target;
+                if forwarded && action == ActionType::Attack
+                    && (data.hand != HandSlot::Mainhand
+                        || is_invalid_attack_target(player, target.as_ref())
+                        || !crate::item::hooks::allow(
+                            player,
+                            &crate::item::hooks::ItemAction::Attack(target_runtime_id),
+                            &player.inventory().held_item(),
+                        ))
+                {
+                    return;
+                }
                 let mut event = PlayerInteractEntityEvent::new(
                     player,
                     target.clone(),
@@ -690,7 +702,23 @@ impl BedrockClient {
                             player.inventory().set_stack_in_hand(hand, stack);
                         }
                     }
-                    ActionType::Attack => player.attack(&event.target),
+                    ActionType::Attack => {
+                        if forwarded {
+                            let pvp = &server.advanced_config.pvp;
+                            if action != ActionType::Attack || !pvp.enabled
+                                || is_invalid_attack_target(player, event.target.as_ref())
+                                || world.get_player_by_id(event.target.get_entity().entity_id)
+                                    .is_some_and(|victim| {
+                                        victim.living_entity.health.load() <= 0.0
+                                            || (pvp.protect_creative
+                                                && victim.gamemode.load() == GameMode::Creative)
+                                    })
+                            {
+                                return;
+                            }
+                        }
+                        player.attack(&event.target);
+                    }
                 }
             }
             TransactionData::ReleaseItem(_data) => {
