@@ -1711,9 +1711,11 @@ impl Play<'_> {
                         server.send(packet).await?;
                     }
                 } else if let Some(waiting) = &mut self.waiting
-                    && let Some(reply) = world::latency_reply(&packet)
+                    && let Some((timestamp, from_server)) = world::latency(&packet)
+                    && waiting.echo_probe(timestamp, from_server)?
+                    && let Peer::Bedrock(client) = &self.client.link
                 {
-                    waiting.reply(reply as i64)?;
+                    client.send(&packet).await?;
                 }
                 return Ok(());
             }

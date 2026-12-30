@@ -272,6 +272,21 @@ impl<'a> Waiting<'a> {
         self.next_attempt = Instant::now() + self.delay;
     }
 
+    /// Only our outstanding token proves readiness. Other client probes
+    /// need an echo without consuming the challenge.
+    pub(super) fn echo_probe(
+        &mut self,
+        timestamp: u64,
+        from_server: bool,
+    ) -> Result<bool, ProxyError> {
+        let token = timestamp as i64;
+        if self.challenge == Some(token) {
+            self.reply(token)?;
+            return Ok(false);
+        }
+        Ok(!from_server)
+    }
+
     pub(super) fn reply(&mut self, id: i64) -> Result<(), ProxyError> {
         if self.challenge.take() != Some(id) {
             return Err(WireError::Invalid("unexpected limbo keepalive").into());
@@ -760,7 +775,10 @@ mod tests {
         let key = lobby_place.0;
         waiting.position = Some(lobby_place.1.clone());
         waiting.attach(lobby_place);
-        waiting.reply(42)?;
+        assert!(waiting.echo_probe(43, false)?);
+        assert!(!waiting.echo_probe(44, true)?);
+        assert_eq!(waiting.challenge, Some(42));
+        assert!(!waiting.echo_probe(42, true)?);
         assert!(proxy.waiters.lock()[&key].ready);
         assert_eq!(proxy.waiters.lock().len(), 1);
         let mut lobby_route = route();

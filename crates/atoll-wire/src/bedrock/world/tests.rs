@@ -187,12 +187,12 @@ fn live_dimension_changes_update_the_starting_point_of_the_next_move() -> io::Re
 fn waiting_room_accepts_only_complete_client_echoes() -> io::Result<()> {
     let token = 0xfeab_0123_4567_89ab;
     let mut challenge = keep_alive(token)?;
-    assert_eq!(latency_reply(&challenge), None);
+    assert_eq!(latency(&challenge), Some((token, true)));
     *challenge.last_mut().unwrap() = 0;
-    assert_eq!(latency_reply(&challenge), Some(token));
+    assert_eq!(latency(&challenge), Some((token, false)));
     challenge.push(0);
-    assert_eq!(latency_reply(&challenge), None);
-    assert_eq!(latency_reply(&initialize(123)?), None);
+    assert_eq!(latency(&challenge), None);
+    assert_eq!(latency(&initialize(123)?), None);
     Ok(())
 }
 

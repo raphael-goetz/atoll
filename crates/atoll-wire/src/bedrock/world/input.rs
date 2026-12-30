@@ -149,11 +149,13 @@ pub fn transfer(host: &str, port: u16) -> io::Result<Vec<u8>> {
     encode(&CTransfer::new(host.to_owned(), port, true))
 }
 
-/// A client reply echoes the waiting room's challenge without requesting a reply.
-pub fn latency_reply(packet: &[u8]) -> Option<u64> {
+/// Read a latency timestamp and its origin flag. Clients can echo the original
+/// server flag or send an independent probe of their own.
+pub fn latency(packet: &[u8]) -> Option<(u64, bool)> {
     let (NetworkStackLatency::PACKET_ID, mut data) = split(packet).ok()? else {
         return None;
     };
     let response = NetworkStackLatency::read(&mut data).ok()?;
-    (!response.from_server && data.is_empty()).then_some(response.timestamp)
+    data.is_empty()
+        .then_some((response.timestamp, response.from_server))
 }

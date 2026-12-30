@@ -33,8 +33,8 @@ mod input;
 mod limbo;
 
 pub use input::{
-    command, disconnected, initialize, initialized, keep_alive, latency_reply, message,
-    pack_response, play_input, radius, request_radius, spawned, transfer,
+    command, disconnected, initialize, initialized, keep_alive, latency, message, pack_response,
+    play_input, radius, request_radius, spawned, transfer,
 };
 pub use limbo::{limbo, limbo_chunks, limbo_spawn, login, pack_stack};
 
