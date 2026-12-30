@@ -125,7 +125,11 @@ async fn returning_to_each_place_and_a_game_draws_real_rows_in_the_first_render(
             blue(&cold, id);
         }
         assert!(!cold.contains("Loading content…"));
-        assert!(!cold.contains(">Published<"));
+        // The game overview always labels a station “Published”. Only
+        // the status on a list card depends on the population read.
+        if route == &games {
+            assert!(!cold.contains(">Published<"));
+        }
         loaded(&mut dom, label).await;
     }
     for (route, action, label) in [
