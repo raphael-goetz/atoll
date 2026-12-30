@@ -13,6 +13,16 @@ mod chat;
 const GET: &str = "network.bedrock.get";
 const SET: &str = "network.bedrock.set";
 
+pub(super) async fn enable(staff: &Client) -> Result<SocketAddr> {
+    let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let address = udp.local_addr()?;
+    drop(TcpListener::bind(address).await?);
+    drop(udp);
+    change(staff, SET, json!({"enabled":true, "port":address.port()})).await?;
+    observe(staff, |v| v.listening).await?;
+    Ok(address)
+}
+
 async fn observe(owner: &Client, until: impl Fn(&BedrockView) -> bool) -> Result<BedrockView> {
     timeout(WAIT, async {
         loop {

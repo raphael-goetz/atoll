@@ -117,15 +117,24 @@ impl Weather {
             self.thunder_level = (self.thunder_level - WEATHER_TRANSITION_SPEED).max(0.0);
         }
 
+        self.send_levels(world, false);
+    }
+
+    /// Send both intensities after replacing the weather without a transition.
+    pub fn broadcast_levels(&self, world: &World) {
+        self.send_levels(world, true);
+    }
+
+    fn send_levels(&self, world: &World, force: bool) {
         // Even a tiny final step to zero must send the stop event.
-        if self.old_rain_level.to_bits() != self.rain_level.to_bits() {
+        if force || self.old_rain_level.to_bits() != self.rain_level.to_bits() {
             world.broadcast_editioned(
                 &CGameEvent::new(GameEvent::RainLevelChange, self.rain_level),
                 &weather_event(self.rain_level, 3001, 3003),
             );
         }
 
-        if self.old_thunder_level.to_bits() != self.thunder_level.to_bits() {
+        if force || self.old_thunder_level.to_bits() != self.thunder_level.to_bits() {
             world.broadcast_editioned(
                 &CGameEvent::new(GameEvent::ThunderLevelChange, self.thunder_level),
                 &weather_event(self.thunder_level, 3002, 3004),

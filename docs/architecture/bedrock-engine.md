@@ -52,12 +52,31 @@ The [mixed match scene](../../crates/atoll-testkit/tests/all/bedrock/things/hous
 uses the game host directly. It checks kits, invisibility, hiding a player
 and their gear, moving head props, a private item and five block states.
 The model and match tests install small test indexes after direct login.
-They do not load a retail pack or run a complete Ghost House round.
+The [storm and picture tests](../../crates/atoll-testkit/tests/all/bedrock/screens/game.rs)
+check the two sockets for lightning, rain, thunder, dust, a title picture
+and a heartbeat that stops.
 
 [Ghost House](../../crates/atoll-game-sdk/examples/ghost-house/) uses
 vanilla vaults. They change from inactive to unlocking to ejecting. At
 the configured quota (75% by default, rounded up), the game starts a
 three-second wave of lamp changes. Maps can choose the lit block state.
+
+Run `cargo test -p atoll --test games bedrock::` for the
+[mixed rounds](../../crates/atoll/tests/games/bedrock.rs). These run
+the guest components on small courses. The clients hold the hill in
+Capture, leave the Ring, cross a Parkour checkpoint and land a sword hit
+in Skirmish. Skirmish needs the `events` grant for live hits. The
+[two Ghost House draws](../../crates/atoll/tests/games/bedrock/house.rs)
+give each edition a turn as the ghost. The tests read the drawn vaults,
+turn three of four keys, check the lamp and inspect the saved result.
+
+The [public gate test](../../crates/atoll/tests/up/ghost_house/mixed.rs)
+uses the published pack, the caretaker, the queue and a generated manor.
+It follows whichever side each visitor draws. The route assumes a new
+arena's first generation and first match. Run it with
+`cargo test -p atoll --test up bedrock_and_java_play_ghost_house_from_the_gate_to_the_result`.
+These tests inspect packets and results. They cannot verify how a retail
+client renders a model, lights a texture or plays a sound.
 
 ## Differences
 
@@ -71,8 +90,11 @@ Patch numbers refer to the [engine patch log](../../vendor/PATCHES.md).
 | Java resolves a mannequin texture from the pack. Bedrock needs pixels in a temporary player profile. Older builds and visitors without the pack get a default look. | `entity/player.rs`, [figure packets](../../crates/atoll-pumpkin/src/figures/wire/bedrock.rs) | Changed in P279 and the release compiler |
 | Bedrock signs use a stationary nameplate. It faces the viewer even for a fixed Java display. Line wrapping and text height can differ. | [Figure packets](../../crates/atoll-pumpkin/src/figures/wire/bedrock.rs) | Open visual difference |
 | Match props were sent only to Java. Bedrock now receives worn models on invisible stands and fixed items as non-pickup item actors. | [Game props](../../crates/atoll-pumpkin/src/arena/presentation/props.rs), `net/bedrock/play/mod.rs` | Changed in P281 and the host |
-| Fixed items can bob or turn. Bedrock chooses interpolation and lighting, including for the shroud and eyes. A Java display can force full brightness. | [Actor packets](../../crates/atoll-pumpkin/src/actors/bedrock.rs) | Open visual difference |
-| A private outline around a player, such as a ghost during a reveal, reaches only Java. | `world/entity_tracker.rs` | Open |
+| Equipment changes could be lost after a player or creature appeared. The tracker checks that the correct spawn reached the viewer's queue. | `world/entity_tracker.rs` | Changed in P282 |
+| A private reveal marks the player for the selected viewer. A packed head model gets bright edges. Other viewers keep the ordinary model. Bedrock can obscure these edges behind a wall. | `world/entity_tracker.rs`, [wearable models](../../crates/atoll-pack/src/compiler/bedrock/items.rs) | Changed in P283 and the pack compiler. Wall visibility remains open |
+| The shroud switches between ordinary and bright textures. Its eyes stay bright. Fixed items can still bob or turn. | [Actor packets](../../crates/atoll-pumpkin/src/actors/bedrock.rs) | Changed for worn props. Fixed item motion remains open |
+| A match can replace the sky immediately, draw a dust trail and flash a temporary lightning bolt without striking a block. Bedrock gets one event per dust sample. | `world/weather.rs`, [match presentation](../../crates/atoll-pumpkin/src/arena/presentation.rs) | Changed in P284 and the host |
+| The two editions use different vanilla event names. Play and stop resolve the pack first, then use the Bedrock names for the manor cues. | [Sound delivery](../../crates/atoll-pumpkin/src/sounds.rs), [Bedrock event names](https://github.com/Mojang/bedrock-samples/blob/main/resource_pack/sounds/sound_definitions.json) | Changed for these cues |
 | The standalone chat pipeline used to skip Bedrock recipients. Both editions now receive the same approved text. | [Atoll chat delivery](../../crates/atoll-pumpkin/src/chat.rs) | Changed |
 | A whole-block landing could round above the floor when converting eye height to feet. Restore a sixteenth-block surface only if it encodes to the same eye coordinate. | `net/bedrock/play/player_auth_input.rs` | Changed in P271 |
 | Bedrock attacks had separate target and permission checks and always used full charge. Both editions now share target resolution, cooldowns and sweep eligibility. | `entity/combat.rs`, `entity/player.rs`, `net/bedrock/play/inventory_action.rs` | Changed in P268 and P269 |

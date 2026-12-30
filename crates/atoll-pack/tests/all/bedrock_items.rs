@@ -149,6 +149,26 @@ fn the_held_and_worn_item_uses_the_same_composite_as_its_inventory_icon() {
     let held = read(&bedrock.zip, &format!("attachables/{stem}.json"));
     let desc = &held["minecraft:attachable"]["description"];
     assert_eq!(desc["identifier"], "atoll:token");
+    assert_eq!(desc["materials"]["lit"], "entity_emissive_alpha");
+    assert!(
+        desc["render_controllers"][2]["controller.render.atoll.outline"]
+            .as_str()
+            .unwrap()
+            .contains("mark_variant) == 2")
+    );
+    let bright = bytes(&bedrock.zip, &format!("textures/items/{stem}_lit.png"));
+    let mut decoder = png::Decoder::new(Cursor::new(bright)).read_info().unwrap();
+    let mut pixel = [0; 4];
+    decoder.next_frame(&mut pixel).unwrap();
+    assert_eq!(pixel, [0, 128, 127, 1]);
+    let edge = read(
+        &bedrock.zip,
+        &format!("models/entity/{stem}_outline.geo.json"),
+    );
+    assert_eq!(
+        edge["minecraft:geometry"][0]["description"]["identifier"],
+        desc["geometry"]["outline"]
+    );
     let held_path = desc["textures"]["default"].as_str().unwrap();
     for path in [icon_path, held_path] {
         let data = bytes(&bedrock.zip, &format!("{path}.png"));

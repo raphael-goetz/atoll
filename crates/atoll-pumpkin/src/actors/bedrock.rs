@@ -130,6 +130,16 @@ impl Model {
     }
 }
 
+pub(crate) fn lightning(entity: i32, at: [f64; 3]) -> Option<Bytes> {
+    let model = Model {
+        entity,
+        at,
+        yaw: 0.,
+        pitch: 0.,
+    };
+    model.spawn("minecraft:lightning_bolt", &[], None)
+}
+
 pub(crate) fn remove(entity: i32) -> Option<Bytes> {
     encode(&CRemoveActor::new(VarLong(i64::from(entity))))
 }
@@ -183,6 +193,9 @@ pub(crate) fn prop(
         PropTransform::Head => {
             if !refresh {
                 data.set_actor_flag(flag::INVISIBLE, true);
+                if body.full_bright {
+                    data.set(key::MARK_VARIANT, Value::Int(1));
+                }
                 packets.push(model.add("minecraft:armor_stand", data)?);
             }
             packets.push(encode(&CMobArmorEquipment {

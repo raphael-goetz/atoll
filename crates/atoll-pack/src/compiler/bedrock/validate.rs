@@ -170,7 +170,17 @@ impl Catalog {
             return None;
         }
         for controller in controllers {
-            let rule = self.controllers.get(controller.as_str()?)?;
+            let name = if let Some(name) = controller.as_str() {
+                name
+            } else {
+                let conditions = controller.as_object()?;
+                let (name, condition) = conditions.iter().next()?;
+                if conditions.len() != 1 || condition.as_str()?.is_empty() {
+                    return None;
+                }
+                name.as_str()
+            };
+            let rule = self.controllers.get(name)?;
             geometry.get(&alias(&rule["geometry"], "geometry.")?)?;
             for texture in rule["textures"].as_array()? {
                 textures.get(&alias(texture, "texture.")?)?;
