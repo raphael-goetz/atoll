@@ -79,7 +79,9 @@ impl Builder<'_> {
     }
 
     fn json(&mut self, name: String, value: &Value) -> Result<(), Diagnostic> {
-        self.put(name, canonical_json(value)?)
+        let bytes = canonical_json(value)?;
+        validate::check_size(value, bytes.len())?;
+        self.put(name, bytes)
     }
 
     fn warn(&mut self, id: ContentId, message: impl Into<String>) {

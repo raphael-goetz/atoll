@@ -21,14 +21,44 @@ fn invalid(path: &str) -> Diagnostic {
     )
 }
 
-fn document(path: &str, bytes: &[u8]) -> Result<Value, Diagnostic> {
-    // Generated per-face UVs can be larger than their source model. Bound
-    // parsing one document at a time, including duplicate fields and depth.
-    let limits = assets::Limits {
+// Generated per-face UVs can be larger than the source model. Apply the
+// reader's limits while writing too, so capacity is reported at pack.check.
+fn limits() -> assets::Limits {
+    assets::Limits {
         max_json_nodes: 1_000_000,
         max_json_bytes: 32 * 1024 * 1024,
         ..Default::default()
-    };
+    }
+}
+
+fn fits(value: &Value, nodes: &mut usize, depth: usize) -> bool {
+    if *nodes == 0 {
+        return false;
+    }
+    *nodes -= 1;
+    match value {
+        Value::Array(values) => depth > 0 && values.iter().all(|v| fits(v, nodes, depth - 1)),
+        Value::Object(values) => depth > 0 && values.values().all(|v| fits(v, nodes, depth - 1)),
+        _ => true,
+    }
+}
+
+pub(super) fn check_size(value: &Value, bytes: usize) -> Result<(), Diagnostic> {
+    let mut limits = limits();
+    if bytes > limits.max_json_bytes
+        || !fits(value, &mut limits.max_json_nodes, limits.max_json_depth)
+    {
+        return Err(Diagnostic::error(
+            DiagnosticCode::LimitExceeded,
+            "/bedrock/files",
+            "A generated Bedrock file exceeds 32 MiB or the JSON complexity limit.",
+        ));
+    }
+    Ok(())
+}
+
+fn document(path: &str, bytes: &[u8]) -> Result<Value, Diagnostic> {
+    let limits = limits();
     assets::json::parse(bytes, &limits, limits.max_json_nodes).map_err(|_| invalid(path))
 }
 
@@ -420,6 +450,15 @@ mod tests {
     use super::*;
     use crate::compiler::bedrock::{BedrockEntry, EntityDefinition};
     use serde_json::json;
+
+    #[test]
+    fn generated_documents_must_fit_the_readers_budget() {
+        let value = json!({"a":[1,2]});
+        assert!(fits(&value, &mut 4, 2));
+        assert!(!fits(&value, &mut 3, 2));
+        assert!(!fits(&value, &mut 4, 1));
+        assert!(check_size(&value, limits().max_json_bytes + 1).is_err());
+    }
 
     fn localized() -> Files {
         Files::from([

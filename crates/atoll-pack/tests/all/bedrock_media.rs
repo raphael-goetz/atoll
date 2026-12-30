@@ -322,6 +322,7 @@ fn no_free_picture_slot_refuses_only_the_companion_and_keeps_all_reservations() 
     assert_eq!(pack.manifest.bedrock_allocations(), Some(&previous));
     assert!(pack.warnings.iter().any(|d| d.severity == Severity::Warning
         && d.path.starts_with("/entries/0")
-        && d.message.contains("5,888")));
+        && d.message.contains("5,888")
+        && d.message.ends_with("no Bedrock pack.")));
     pack.verify().unwrap();
 }

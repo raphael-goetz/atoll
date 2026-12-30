@@ -397,7 +397,10 @@ fn compile_targets(
                 ) =>
             {
                 warning.severity = Severity::Warning;
-                warning.message = format!("Bedrock pack omitted. {}", warning.message);
+                warning.message = format!(
+                    "{}, so this release has no Bedrock pack.",
+                    warning.message.trim_end_matches('.')
+                );
                 pack.warnings.push(warning.clone());
                 pack.manifest.bedrock_omission = Some(bedrock::BedrockOmission {
                     allocations: last.clone(),
