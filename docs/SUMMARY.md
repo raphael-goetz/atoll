@@ -82,6 +82,7 @@
 
 - [Overview](architecture/overview.md)
 - [Crate map](architecture/crate-map.md)
+- [Bedrock on an Atoll network](architecture/bedrock.md)
 - [The operation registry](architecture/operations.md)
 - [Connect an agent](architecture/ai.md)
 - [Server distros](architecture/distros.md)
@@ -124,6 +125,7 @@
   - [Licensing](adr/0012-licensing.md)
   - [Security and privacy](adr/0013-security-and-privacy.md)
   - [Observability](adr/0014-observability.md)
+  - [Native Bedrock connections](adr/0015-native-bedrock.md)
 
 # Requirements
 
