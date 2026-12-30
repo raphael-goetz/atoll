@@ -15,7 +15,7 @@ use super::{bootstrap, invalid};
 const JAVA: u16 = 25565;
 const PACKS: u16 = 8081;
 
-/// Only emit fixed, copyable commands. Never paste argv[0] or a build path
+/// Only emit fixed, copyable commands. Never paste `argv[0]` or a build path
 /// into Studio. Cargo may put the debug executable outside the workspace.
 fn restart_command(program: &Path, cwd: Option<&Path>, manifest: Option<&Path>) -> &'static str {
     if program == Path::new("./atoll") {
