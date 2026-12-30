@@ -128,12 +128,42 @@ fn a_wall_stops_the_glide_and_a_blocked_launch_costs_nothing() {
         damage: 4.,
     }));
     assert_eq!(state(&g).seats[1].hp.current, 16.);
-    g.tick(now + 2);
+    g.tick(now + 3);
     assert!(
         g.mock()
             .take()
             .contains(&Action::Push(ghost, Vec3 { x: 0., ..EAST }))
     );
+}
+
+#[test]
+fn a_dash_moves_for_each_interval_before_the_stop_reaches_the_engine() {
+    for (distance, steps) in [(1.75, 1), (2., 1), (10., 5)] {
+        let (mut g, now) = start(Kind::Dash, Kind::Leap, 2.);
+        let ghost = state(&g).seats[0].id;
+        g.mock().destination = Some(Vec3 {
+            x: HALL.x + distance,
+            ..HALL
+        });
+        click(&mut g, 0, Kind::Dash.item(), 1);
+        // The server drains effects only after both the input and tick.
+        for elapsed in 1..=steps + 1 {
+            g.tick(now + elapsed);
+            let pushes: Vec<_> = g
+                .mock()
+                .take()
+                .into_iter()
+                .filter(|a| matches!(a, Action::Push(id, _) if *id == ghost))
+                .collect();
+            let x = if elapsed <= steps {
+                distance / steps as f64
+            } else {
+                0.
+            };
+            assert_eq!(pushes, [Action::Push(ghost, Vec3 { x, ..EAST })]);
+        }
+        assert_eq!(state(&g).seats[0].power.ready, now + 14 * SECOND);
+    }
 }
 
 #[test]
