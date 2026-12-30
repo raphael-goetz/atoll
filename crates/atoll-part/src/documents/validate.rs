@@ -1,3 +1,4 @@
+mod events;
 mod references;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -126,11 +127,7 @@ pub(crate) fn documents(
                 if !schema(&t.json_schema) {
                     report("json_schema", "Provide a valid, self-contained JSON Schema");
                 }
-                if matches!(item.kind, Kind::Event { .. })
-                    && (t.json_schema["type"] != "object"
-                        || t.json_schema["additionalProperties"] != false
-                        || !t.references.is_empty())
-                {
+                if matches!(item.kind, Kind::Event { .. }) && !t.closed_event() {
                     report(
                         "json_schema",
                         "List public event fields explicitly, close the object and omit private references",

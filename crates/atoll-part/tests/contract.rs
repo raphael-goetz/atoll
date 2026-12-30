@@ -408,7 +408,7 @@ file = "finished.json"
     .unwrap();
     fs::write(
         source.path().join("finished.json"),
-        r#"{"version":2,"json_schema":{"type":"object","additionalProperties":false}}"#,
+        r#"{"version":2,"json_schema":{"type":"object","properties":{},"additionalProperties":false}}"#,
     )
     .unwrap();
     let checked = [check(source.path()).unwrap()];
