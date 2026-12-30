@@ -1,7 +1,7 @@
 //! Group and copy routes share one surface. Keys isolate network, selected
 //! server and generation so a draft command cannot follow a replacement.
 use atoll_client::Client;
-use atoll_types::{ApiError, ErrorCode, GroupId, InstanceId, NetworkId, Timestamp};
+use atoll_types::{ApiError, GroupId, InstanceId, NetworkId, Timestamp};
 use atoll_ui::{
     Button, Choice, DropdownMenu, MenuItem, Scope, Select,
     page::{BackLink, PageHead, PageTab, PageTabs, StateText, Trouble, Waiting},
@@ -152,24 +152,19 @@ fn Server(
 ) -> Element {
     let session = use_context::<Session>();
     let client = session.client;
-    let expired = session.expired;
-    let mut state = use_signal(live::Kept::default);
-    let mut refresh = use_future(move || async move {
-        let mut titles = Titles::default();
-        loop {
-            live::wait_until_visible().await;
-            let result = load(&client(), network, group, estimate, games, &mut titles).await;
-            let unauthorized = matches!(&result, Err(e) if e.code==ErrorCode::Unauthorized);
-            state.write().update(result);
-            if unauthorized {
-                expired.call(());
-                return;
-            }
-            live::interval().await;
-        }
-    });
+    let (state, mut refresh, verified) = super::polling::use_list(
+        session.query(
+            "group.get",
+            json!({"network_id":network,"group_id":group,"estimate":estimate,"games":games}),
+        ),
+        15_000,
+        async move |client, titles: &mut Titles| {
+            load(&client, network, group, estimate, games, titles).await
+        },
+    );
     let mut change = use_signal(|| None::<(Proposal, Option<GroupInfo>)>);
     let mut modal = use_signal(|| None::<Action>);
+    let mut requested = use_signal(|| None::<Action>);
     let snapshot = state.read();
     let permissions = Rights::for_session(&session);
     let restart = use_callback(move |()| modal.set(Some(Action::Restart)));
@@ -216,6 +211,32 @@ fn Server(
         }
     }
     crate::actions::use_actions(actions);
+    // Resolve a press against this visit's copy lifetime. A replacement
+    // process with the same ID must not inherit the earlier intent.
+    use_effect(move || {
+        if !verified() {
+            return;
+        }
+        let Some(intent) = requested() else { return };
+        requested.set(None);
+        match intent {
+            Action::Stop(id, generation) | Action::Drain(id, generation) => {
+                let current = state.peek();
+                if current.error.is_none()
+                    && let Some(row) = &current.value
+                    && let Some(copy) = row
+                        .replicas
+                        .iter()
+                        .find(|r| r.base.id == id && r.generation == generation && r.active())
+                {
+                    let request = shutdown(network, row, copy, matches!(intent, Action::Stop(..)));
+                    change.set(Some((request, None)));
+                }
+            }
+            Action::Rules => count.call(()),
+            other => modal.set(Some(other)),
+        }
+    });
     let Some(row) = &snapshot.value else {
         return match &snapshot.error {
             None => rsx! { Waiting { what:"Server" } },
@@ -236,24 +257,8 @@ fn Server(
     let earlier = selection.tab.as_deref() == Some("history");
     let close = overview.clone();
     let fresh = snapshot.error.is_none();
-    let connected = fresh && session.connected();
-    let action = move |intent| match intent {
-        Action::Stop(id, generation) | Action::Drain(id, generation) => {
-            let current = state.peek();
-            if current.error.is_none()
-                && let Some(row) = &current.value
-                && let Some(copy) = row
-                    .replicas
-                    .iter()
-                    .find(|r| r.base.id == id && r.generation == generation && r.active())
-            {
-                let request = shutdown(network, row, copy, matches!(intent, Action::Stop(..)));
-                change.set(Some((request, None)));
-            }
-        }
-        Action::Rules => count.call(()),
-        other => modal.set(Some(other)),
-    };
+    let connected = verified() && fresh && session.connected();
+    let action = move |intent| requested.set(Some(intent));
     rsx! {
         ServerHead { network, row: row.clone(), selection: selection.clone(), permissions,
             enabled: fresh, on_action: action }
@@ -275,7 +280,7 @@ fn Server(
                         Overview { network, row:row.clone(), copy:selection.copy, earlier, editing,
                             editable:rules || permissions.scale, on_count:count }
                     }
-                    if editing {
+                    if editing && verified() {
                         Settings { network, row: row.clone(), copy: selection.copy, enabled: connected,
                             on_close:move |_| {navigator.replace(close.clone());},
                             on_review: {
@@ -286,7 +291,7 @@ fn Server(
                 }
             },
         }
-        match modal() {
+        match modal().filter(|_| verified()) {
             Some(Action::Count) if permissions.scale => rsx! {
                 ScaleDialog { network, row: row.clone(), enabled:connected, scope: scope(network, row, None),
                     on_dismiss: move |_| modal.set(None), on_review: move |proposal| { modal.set(None); change.set(Some((proposal, None))); } }
@@ -298,7 +303,7 @@ fn Server(
             },
             _ => rsx! {},
         }
-        if let Some((proposal, base)) = change() && allowed(&session, proposal.operation) {
+        if verified() && let Some((proposal, base)) = change() && allowed(&session, proposal.operation) {
             ChangeDialog { client, proposal, connected, base, on_close: move |_| change.set(None), on_applied: move |_| {
                 if editing { navigator.replace(overview.clone()); }
                 refresh.restart();

@@ -389,23 +389,35 @@ fn Monitor(
     directory: bool,
     rules: Signal<bool>,
 ) -> Element {
-    let Session {
-        client, expired, ..
-    } = use_context::<Session>();
-    let mut feed = use_signal(live::Kept::<Snapshot>::default);
+    let session = use_context::<Session>();
+    let client = session.client;
+    let query = move || {
+        session.query(
+            "queue.inspect",
+            json!({"network_id":network,"names":&*names.peek(),"settings":settings}),
+        )
+    };
+    let mut feed = use_signal(|| query().last::<std::rc::Rc<Snapshot>>());
+    let mut verified = use_signal(|| false);
     let mut open = rules;
     let mut polling = use_future(move || async move {
         loop {
             live::wait_until_visible().await;
             let current = names.peek().clone();
-            let result = inspect(&client(), network, current, settings).await;
+            let result = query()
+                .run(async move {
+                    inspect(&client(), network, current, settings)
+                        .await
+                        .map(std::rc::Rc::new)
+                })
+                .await;
+            if result.is_ok() && !*verified.peek() {
+                verified.set(true);
+            }
             let denied = result.as_ref().err().map(|error| error.code);
             feed.write().update(result);
             if matches!(denied, Some(ErrorCode::Unauthorized | ErrorCode::Forbidden)) {
                 open.set(false);
-                if denied == Some(ErrorCode::Unauthorized) {
-                    expired.call(());
-                }
                 return;
             }
             let busy = feed.peek().value.as_ref().is_some_and(|s| s.queued > 0);
@@ -463,7 +475,7 @@ fn Monitor(
                         } else if asked { p { class:"servers-note", "Nobody is waiting." } }
                         {snapshot.render(network)}
                     }
-                    if open() && let Some(data) = &snapshot.settings {
+                    if open() && verified() && let Some(data) = &snapshot.settings {
                         settings::Panel { network, settings: data.clone(), names: snapshot.names.clone(), busy: snapshot.busy.clone(), edit,
                             stale: view.error.is_some(), on_close: move |_| open.set(false),
                             on_applied: move |_| {
