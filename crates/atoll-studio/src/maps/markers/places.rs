@@ -177,6 +177,14 @@ mod tests {
 
     const WORLD: &str = "minecraft:overworld";
 
+    #[component]
+    fn ChecklistFixture(map: Value) -> Element {
+        rsx! {
+            Checklist { places:Template::GhostHouse.map_places(), dimension:WORLD.to_owned(),
+                picked:None, map, on_add:move |_| {} }
+        }
+    }
+
     #[test]
     fn the_checklist_stages_a_complete_minimal_house_without_typing_an_id() {
         let rules = Template::GhostHouse.map_places();
@@ -228,7 +236,7 @@ mod tests {
             assert!(summary.iter().any(|change| change == expected));
         }
         let html = dioxus::ssr::render_element(rsx! {
-            Checklist { places:rules, dimension:WORLD.to_owned(), picked:None, map:json!(layers),on_add:move |_| {} }
+            ChecklistFixture { map:json!(layers) }
         });
         for part in [
             "Places complete",
