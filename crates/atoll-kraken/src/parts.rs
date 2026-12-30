@@ -219,17 +219,20 @@ impl PartTypes {
         }
         // A byte-identical version still belongs to the network. Accepting
         // it would silently reserve all of the family's other versions.
-        if let Some(catalog) = tx.get(crate::operations::CATALOG, &network)? {
-            for (id, _) in catalog.value {
-                if self.versions.contains_key(&id) && !before.contains_key(&id) {
+        // Networks predating the optional search index may have no catalogue
+        // or a partial one. Only the first claim needs a scan of immutable keys.
+        if self.versions.keys().any(|id| !before.contains_key(id)) {
+            tx.visit(crate::storage::SCHEMAS, |(owner, id, _), _| {
+                if owner == network && self.versions.contains_key(&id) && !before.contains_key(&id) {
                     return Err(ApiError::new(
                         ErrorCode::Conflict,
                         format!(
                             "Rename the part type {id} because the network already has its own type with that name."
                         ),
-                    ));
+                    ).into());
                 }
-            }
+                Ok(())
+            })?;
         }
         for schema in &self.schemas {
             let key = (network, schema.id.clone(), schema.version);
@@ -441,6 +444,45 @@ mod tests {
     use crate::DraftEdit;
     use atoll_store::{Storage, Store};
     use atoll_types::AccountId;
+
+    #[test]
+    fn a_partial_catalogue_cannot_hide_a_network_family_from_the_installer()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let network = NetworkId::generate();
+        let cms = Kraken::new(store.clone(), network);
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/parts/beacon-quests");
+        let part = atoll_part::check(&folder).unwrap();
+        let mut types = PartTypes::prepare([(&part.manifest, &part.documents)])?;
+        let schema = types
+            .schemas
+            .iter()
+            .find(|s| s.id == "trail.place")
+            .unwrap();
+        cms.register_schema(schema.clone())?;
+        store.write(|tx| tx.delete(crate::operations::CATALOG, &network, None))?;
+        cms.register_schema(Schema::new("other.name", 1, json!({"type":"object"})))?;
+        for version in [1, 2] {
+            types.versions.insert("trail.place".into(), Some(version));
+            types
+                .schemas
+                .iter_mut()
+                .find(|s| s.id == "trail.place")
+                .unwrap()
+                .version = version;
+            let error = store
+                .read(|tx| Ok(types.check_install(tx, network, true)))?
+                .unwrap_err();
+            assert_eq!(error.code, ErrorCode::Conflict);
+            assert!(
+                error.message.contains("Rename the part type trail.place"),
+                "{error:?}"
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn upgrading_after_review_requires_the_named_migration_even_for_inherited_entries()
