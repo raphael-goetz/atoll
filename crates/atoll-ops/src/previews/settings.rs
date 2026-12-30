@@ -276,14 +276,26 @@ impl ReadOperation for Inspect {
 // after the archive has moved. The registry checks a prior receipt first.
 struct Staged(Result<Stored, ApiError>);
 
-fn change(tx: &impl ReadTransaction, next: &Stored) -> Result<(State, State), ApiError> {
+fn change(
+    ctx: &Context,
+    tx: &impl ReadTransaction,
+    next: &Stored,
+) -> Result<(State, State), ApiError> {
     let current = tx.get(SETTINGS, &())?;
     let generation = current.as_ref().map_or(0, |row| row.version);
     let setting = current.as_ref().map(|row| &row.value);
     let before = State::new(generation, setting);
     // Saving the same choice must not put every existing map back on the queue.
-    let changed =
-        setting.map(crate::mutation::digest).transpose()? != Some(crate::mutation::digest(next)?);
+    let changed = match setting {
+        Some(current) => crate::mutation::digest(current)? != crate::mutation::digest(next)?,
+        None => !matches!(
+            (
+                &super::RenderService::from_context(ctx).config.vanilla,
+                &next.source
+            ),
+            (VanillaSource::Disabled, VanillaSource::Disabled)
+        ),
+    };
     let revision = generation
         .checked_add(u64::from(changed))
         .ok_or_else(super::unavailable)?;
@@ -316,7 +328,7 @@ impl Mutation for Configure {
             // Plan and dry-run run on a read snapshot.
             Err(_) => input.resolve()?,
         };
-        let (before, after) = change(tx, &next)?;
+        let (before, after) = change(ctx, tx, &next)?;
         if input
             .expected_generation
             .is_some_and(|generation| generation != before.generation)
@@ -355,7 +367,7 @@ impl Mutation for Configure {
             .0
             .as_ref()
             .map_err(ApiError::clone)?;
-        let (before, mut after) = change(tx, next)?;
+        let (before, mut after) = change(ctx, tx, next)?;
         if before.generation != after.generation {
             after.generation = tx.put(SETTINGS, &(), next, Some(before.generation))?;
         }
@@ -515,6 +527,15 @@ mod tests {
         let store = Store::open(dir.path()).unwrap();
         let registry = Registry::standard().unwrap();
         let staff = actor(&store, PrincipalKind::Staff);
+        // Turning off a stock installation is a no-op, including for maps
+        // published before the setting existed.
+        let off = json!({"source":"disabled"});
+        let disable = proposal(&registry, &staff, off.clone()).await.unwrap();
+        let result = registry
+            .dispatch(&staff.fresh(), Configure::NAME, disable)
+            .await
+            .unwrap();
+        assert_eq!(result["generation"], 0);
         let mojang = json!({"source":"mojang","accept_minecraft_eula":true});
         let enable = proposal(&registry, &staff, mojang.clone()).await.unwrap();
         let stale = proposal(&registry, &staff, mojang).await.unwrap();
@@ -523,7 +544,6 @@ mod tests {
             .dispatch(&staff.fresh(), Configure::NAME, enable)
             .await
             .unwrap();
-        let off = json!({"source":"disabled"});
         for _ in 0..2 {
             let disable = proposal(&registry, &staff, off.clone()).await.unwrap();
             let state = registry
