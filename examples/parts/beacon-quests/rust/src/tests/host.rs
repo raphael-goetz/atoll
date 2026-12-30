@@ -73,3 +73,24 @@ fn replayed_win_does_not_count_for_a_second_step_on_the_same_map() {
     );
     assert_eq!(live.state, retry.state);
 }
+
+#[test]
+fn a_current_write_cannot_reuse_a_stale_qualification() {
+    let mut live = two_wins();
+    let condition = live.clone();
+    let concurrent = advance(&condition, &condition);
+    apply(&mut live, &concurrent);
+    let action = live.clone();
+    let proposal = advance(&condition, &action);
+    assert_eq!(proposal.changes[0].expected, live.state[0].version);
+    assert_eq!(
+        Host::default().commit(
+            &mut live,
+            "trail.advance",
+            &[&condition, &action],
+            &proposal
+        ),
+        Err("stale read")
+    );
+    assert_eq!(live.state, action.state);
+}
