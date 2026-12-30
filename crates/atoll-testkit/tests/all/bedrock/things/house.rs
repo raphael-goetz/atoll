@@ -10,7 +10,7 @@ use atoll_pumpkin::{
 use atoll_testkit::{Bot, BotEvent, BotOptions, bedrock};
 use atoll_types::{
     PlayerId,
-    play::{PlayerAction, Presentation, PropBody, PropChange, PropTransform, Status},
+    play::{MatchInput, PlayerAction, Presentation, PropBody, PropChange, PropTransform, Status},
 };
 use serde_json::json;
 use tokio::time::timeout;
@@ -341,8 +341,52 @@ async fn house(server: &RunningEngine, address: SocketAddr) -> Result<()> {
         WAIT,
     )
     .await?;
+    use_and_return_kit(server, id, &bed).await?;
     bed.disconnect().await?;
     java.disconnect().await?;
+    Ok(())
+}
+
+// The haunted player changes to the weapon in slot one. End the round only
+// after the guest's input queue has observed this exact hand and item.
+async fn use_and_return_kit(server: &RunningEngine, id: MatchId, bed: &bedrock::Bot) -> Result<()> {
+    let expected = MatchInput::ItemUsed {
+        player: bed.uuid(),
+        item: items::id(1)?.to_string(),
+        slot: 1,
+    };
+    bed.select_hotbar(1).await?;
+    bed.use_item(0, 1).await?;
+    timeout(WAIT, async {
+        loop {
+            let (_, inputs) = server
+                .commands()
+                .try_enqueue(move |ctx| ctx.game_actions(id).map(|game| game.tick(Some((1, 1)))))?
+                .wait()
+                .await?;
+            if inputs.context("lost match")?.contains(&expected) {
+                return Ok::<_, anyhow::Error>(());
+            }
+        }
+    })
+    .await
+    .context("match use of the held weapon")??;
+    server
+        .commands()
+        .try_enqueue(move |ctx| {
+            ctx.game_actions(id)?.end_round();
+            Some(())
+        })?
+        .wait()
+        .await?
+        .1
+        .context("round end")?;
+    bed.wait_until(
+        |s| s.selected == 0 && s.inventory().iter().all(|i| i.id != HAND),
+        WAIT,
+    )
+    .await
+    .context("original slot and inventory after the round")?;
     Ok(())
 }
 
