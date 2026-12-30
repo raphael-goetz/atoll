@@ -10,13 +10,13 @@ use atoll_control::{
     PublishMapTemplate, PublishTemplate, Query, RegisterNode, Report, Resources, RuntimeOutcome,
     RuntimePhase, RuntimeReport, ScaleGroup, affected_groups,
 };
-use atoll_store::{BlobId, Storage, Store};
+use atoll_store::{BlobId, ReadTransaction, Storage, Store, Table, WriteTransaction};
 use atoll_types::{
     ApiError, ErrorCode, GroupId, Impact, NetworkId, NodeId, TemplateId, Timestamp, TokenId,
 };
 use atoll_world::{
-    ChannelChange, Decision, MapId, MapReleaseId, MapSelector, MapSource, MapStore, MemoryRuntime,
-    Roster, ValidationProfile,
+    ChannelChange, Decision, MapId, MapRelease, MapReleaseId, MapSelector, MapSource, MapStore,
+    MemoryRuntime, Roster, ValidationProfile,
 };
 use serde_json::json;
 
@@ -644,15 +644,27 @@ fn map_template_plans_check_the_node_spawn_limit_before_switching_a_channel() {
             .spawns
             .insert(format!("spectator{i}"), spectator.clone());
     }
-    let next = s
+    let crowded = s
         .maps
         .update_metadata("local", s.map, "main", s.second, &metadata)
         .unwrap();
-    let release = publish(&s.store, s.map, next);
+    // A new publication is refused before this point. Only a release from
+    // before that check can still have too many starts.
+    const RELEASES: Table<(String, MapId, MapReleaseId), MapRelease> =
+        Table::new("world.releases", 1);
+    s.store
+        .write(|tx| {
+            let key = ("local".to_owned(), s.map, s.next);
+            let mut old = tx.get(RELEASES, &key)?.unwrap();
+            old.value.candidate.revision = crowded;
+            old.value.profile.profile.suite_version = "map-release-v1".into();
+            tx.put(RELEASES, &key, &old.value, Some(old.version))
+        })
+        .unwrap();
     let change = ChannelChange {
         map: s.map,
         channel: "live".into(),
-        release,
+        release: s.next,
         expected_generation: 1,
     };
     let error = s
