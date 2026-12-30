@@ -458,7 +458,10 @@ impl Mutation for Configure {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(super) use tests::check_again;
+
+#[cfg(test)]
+mod tests {
     use super::*;
     use crate::{AuditEvent, AuditSink, Authority, Call, Mode, Principal, audit};
     use atoll_store::Store;

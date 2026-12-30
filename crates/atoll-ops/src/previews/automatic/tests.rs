@@ -428,7 +428,7 @@ async fn picture_retry_requeues_only_missing_pictures_and_versions_stamp_both_pr
         })
         .unwrap();
     assert_eq!(next(), None);
-    settings::tests::check_again(&registry, &store).await;
+    settings::check_again(&registry, &store).await;
     assert_eq!(next(), Some(failed.clone()));
     let old = Stamp::Versioned {
         game: "previous".into(),
