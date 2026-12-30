@@ -554,6 +554,9 @@ impl BedrockClient {
                 }
             }
             TransactionData::UseItemOnEntity(data) => {
+                if forwarded && player.gamemode.load() == GameMode::Spectator {
+                    return;
+                }
                 let action = match data.action_type.0 {
                     // Bedrock does not distinguish an entity hit position here. ItemInteract is
                     // therefore exposed as the general Interact action rather than InteractAt.
@@ -597,13 +600,63 @@ impl BedrockClient {
 
                 match event.action {
                     ActionType::Interact | ActionType::InteractAt => {
-                        let mut stack = player.inventory().held_item();
+                        let hand = if forwarded && data.hand == HandSlot::Offhand {
+                            Hand::Left
+                        } else {
+                            Hand::Right
+                        };
+                        if forwarded {
+                            use crate::plugin::player::player_interact_at_entity::PlayerInteractAtEntityEvent;
+                            let pos = data.click_position;
+                            if !pos.x.is_finite() || !pos.y.is_finite() || !pos.z.is_finite() {
+                                return;
+                            }
+                            let hit = PlayerInteractAtEntityEvent::new(
+                                player.clone(),
+                                event.target.get_entity().entity_id,
+                                f64::from(pos.x),
+                                f64::from(pos.y),
+                                f64::from(pos.z),
+                                u8::from(hand == Hand::Left),
+                            );
+                            if server.plugin_manager.fire_blocking(&server, hit).cancelled
+                                || event.target.get_entity().is_removed()
+                                || !Arc::ptr_eq(&world, &player.world())
+                            {
+                                return;
+                            }
+                        }
+                        let mut stack = player.inventory().get_stack_in_hand(hand);
+                        if forwarded {
+                            use pumpkin_data::entity::EntityType;
+                            let kind = event.target.get_entity().entity_type;
+                            let slot = if hand == Hand::Right {
+                                usize::from(player.inventory().get_selected_slot())
+                            } else {
+                                PlayerInventory::OFF_HAND_SLOT
+                            };
+                            let restricted = world.player_policy.get().is_some_and(|policy| {
+                                (kind == &EntityType::ITEM_FRAME
+                                    || kind == &EntityType::GLOW_ITEM_FRAME
+                                    || kind == &EntityType::ARMOR_STAND)
+                                    && (!policy.may_place()
+                                        || (kind == &EntityType::ARMOR_STAND && !policy.may_break())
+                                        || policy.locked_slots(player) & (1 << slot) != 0)
+                            });
+                            let group = stack.get_use_cooldown()
+                                .and_then(|c| c.cooldown_group.clone())
+                                .unwrap_or_else(|| stack.item.registry_key.to_string());
+                            if restricted || player.is_on_cooldown(&group) {
+                                player.sync_hand_slot(slot, stack);
+                                return;
+                            }
+                        }
                         let item_id = stack.item.id;
                         let before = stack.clone();
                         let native_interaction = event.target.interact_with_hand(
                             player,
                             &mut stack,
-                            pumpkin_util::Hand::Right,
+                            hand,
                         );
                         if !native_interaction
                             .unwrap_or_else(|| event.target.interact(player, &mut stack))
@@ -627,14 +680,15 @@ impl BedrockClient {
                                 player.world().send_entity_status(
                                     player.get_entity(),
                                     crate::entity::equipment_break_status(
-                                        &EquipmentSlot::MAIN_HAND,
+                                        &crate::entity::hand_equipment_slot(hand),
                                     ),
                                     ActorEventID::None,
                                 );
                             }
                         }
-                        // TODO: interaction and statistic listeners may change the hand, this write-back overwrites it
-                        player.inventory().set_held_item(stack);
+                        if !forwarded || player.inventory().get_stack_in_hand(hand).are_equal(&before) {
+                            player.inventory().set_stack_in_hand(hand, stack);
+                        }
                     }
                     ActionType::Attack => player.attack(&event.target),
                 }
