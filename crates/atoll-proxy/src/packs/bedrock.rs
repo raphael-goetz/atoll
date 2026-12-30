@@ -283,6 +283,12 @@ impl Proxy {
         }
         report(response);
         if matches!(session.gate(), Gate::Held { .. }) {
+            client.attempt().finish(Some(match response {
+                Response::Declined => "The player declined the required resource pack.",
+                Response::Timeout => "Minecraft took too long to apply the required resource pack.",
+                Response::FailedReload => "Minecraft could not apply the required resource pack.",
+                _ => "Minecraft could not download the required resource pack.",
+            }));
             return Err(ProxyError::Refused(atoll_wire::packs::disconnect_text(
                 response == Response::Declined,
                 client.locale(),
@@ -290,6 +296,10 @@ impl Proxy {
         }
         if !session.fully_applied() {
             client.send(&world::pack_stack()?).await?;
+            client.attempt().mark(
+                "pack_skipped",
+                "Minecraft did not confirm it could play without the optional pack.",
+            );
             loop {
                 let packet = client.receive().await?;
                 match packs::reply(&packet)? {
@@ -299,6 +309,9 @@ impl Proxy {
                 }
             }
         }
+        client
+            .attempt()
+            .mark("pack_confirmed", "The game server did not send the world.");
         client.install_pack(Decision {
             pack: resources,
             session: session.fully_applied().then_some(push.session),
@@ -317,6 +330,10 @@ async fn exchange(
     for packet in resource.login()? {
         client.send(&packet).await?;
     }
+    client.attempt().mark(
+        "pack_offer",
+        "Minecraft did not answer the resource pack offer.",
+    );
     let offer = resources.transfer.offer();
     let bare = offer.uuid.to_string();
     let full = format!("{bare}_{}", offer.version);
@@ -341,6 +358,10 @@ async fn exchange(
                 if download.is_none() && !stacked && (id == bare || id == full) =>
             {
                 report(Response::Accepted);
+                client.attempt().mark(
+                    "pack_accepted",
+                    "Minecraft did not finish downloading the resource pack.",
+                );
                 download = Some(id.to_owned());
                 client
                     .send(&resource.info(id, offer.chunk_size, offer.chunk_count, offer.sha256)?)
@@ -369,6 +390,10 @@ async fn exchange(
             Some(Reply::Ready) if !stacked => {
                 report(Response::Downloaded);
                 client.send(&resource.stack()?).await?;
+                client.attempt().mark(
+                    "pack_response",
+                    "Minecraft did not confirm the resource pack stack.",
+                );
                 stacked = true;
             }
             Some(Reply::Applied) if stacked => return Ok(Response::Loaded),
