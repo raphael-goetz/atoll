@@ -204,7 +204,9 @@ impl Client {
             server.send(packet).await?;
         }
         let mut exchange = Exchange::default();
-        self.offer_packs(server, gate).await?;
+        timeout_at(deadline, self.offer_packs(server, gate))
+            .await
+            .map_err(|_| ProxyError::Backend)??;
         let mut finish = None;
         loop {
             let waiting = self.packs.as_deref().is_some_and(Viewer::waiting);

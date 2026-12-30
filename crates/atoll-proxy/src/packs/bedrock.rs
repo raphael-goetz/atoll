@@ -86,18 +86,19 @@ impl Companion {
 }
 
 impl PackConfig {
-    async fn companion(
+    pub(super) async fn companion(
         self: &Arc<Self>,
         release: ReleaseId,
     ) -> Result<Option<Arc<Companion>>, ProxyError> {
-        let Some(entry) = self.published(release).await? else {
-            return Ok(None);
-        };
+        let entry = self.entry(release);
         let companion = entry
             .companion
             .get_or_try_init(|| async {
                 let config = self.clone();
                 read_pack(&BEDROCK_READS, move || {
+                    if config.publication(release)?.is_none() {
+                        return Ok(None);
+                    }
                     match config.host.bedrock_transfer(&config.scope, release, None) {
                         Ok(transfer) => {
                             let data = config
