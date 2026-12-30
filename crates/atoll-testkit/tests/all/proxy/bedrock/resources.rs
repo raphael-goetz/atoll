@@ -444,7 +444,7 @@ async fn moved_items_keep_their_identity_and_both_clients_use_the_same_item() ->
         assert!(uses.try_recv().is_err());
         assert!(!engine.inventory(pair.player)?.contains_key(&1));
         pair.bed.select_hotbar(2).await?;
-        pair.bed.use_item(0, 1).await?;
+        pair.bed.tap_in_input().await?;
         pair.java.use_item(0, 1).await?;
         let mut players = std::collections::BTreeSet::new();
         for _ in 0..2 {

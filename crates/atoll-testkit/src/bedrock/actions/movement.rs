@@ -36,6 +36,10 @@ impl Input {
     }
 
     fn encode(&self, tick: u64) -> Vec<u8> {
+        self.encode_with_use(tick, None)
+    }
+
+    fn encode_with_use(&self, tick: u64, hand: Option<&super::State>) -> Vec<u8> {
         let mut packet = Vec::with_capacity(96);
         let (sin_yaw, cos_yaw) = self.yaw.to_radians().sin_cos();
         let (sin_pitch, cos_pitch) = self.pitch.to_radians().sin_cos();
@@ -70,7 +74,20 @@ impl Input {
         packet.extend(self.yaw.to_le_bytes());
         packet.long(tick);
         packet.vec3(self.delta);
-        packet.extend([0; 5]); // No transaction, stack request, mining or mount.
+        packet.push(u8::from(hand.is_some()));
+        if let Some(state) = hand {
+            packet.extend([0; 3]); // No legacy request, slots or actions.
+            packet.signed(1); // Use in air.
+            packet.push(1); // Player input.
+            packet.extend([0; 4]); // No target or face.
+            packet.signed(i32::from(state.selected));
+            // Embedded transactions omit the standalone hand selector.
+            packet.extend(state.held(state.selected));
+            packet.vec3(eyes(state.position));
+            packet.vec3([0.; 3]);
+            packet.extend([0; 3]); // Block, prediction and cooldown.
+        }
+        packet.extend([0; 4]); // No stack request, mining or mount.
         packet.extend(axes);
         packet.vec3([-sin_yaw * cos_pitch, -sin_pitch, cos_yaw * cos_pitch]);
         packet.extend(axes);
@@ -90,6 +107,16 @@ pub(in super::super) fn teleport_ack(
 }
 
 impl Bot {
+    /// Tap the selected item in the air as part of a movement tick.
+    pub async fn tap_in_input(&self) -> Result<()> {
+        let packet = {
+            let state = self.state();
+            Input::ground(state.position, state.yaw, state.pitch)
+                .encode_with_use(self.next_tick(), Some(&state))
+        };
+        self.send(144, packet).await
+    }
+
     fn facing(&self) -> (f32, f32) {
         let state = self.state();
         (state.yaw, state.pitch)
