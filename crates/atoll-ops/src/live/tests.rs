@@ -386,3 +386,27 @@ async fn public_event_resume_uses_the_committed_cursor_and_the_live_right() {
     );
     assert!(event.check(&host.ctx).is_err());
 }
+
+#[tokio::test]
+async fn restoring_the_same_operation_does_not_restore_an_old_approval() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let host = Host::new(&store);
+    host.install(&store).await;
+    host.service.member.store(true, Ordering::SeqCst);
+    let (ctx, call) = host.plan(CHANGE, json!({"quest":"beacon"})).await;
+    for op in ["part.disable", "part.enable"] {
+        host.change(op, json!({"id":"trail.beacon_quests"})).await;
+    }
+    assert!(host.visible(CHANGE));
+    let failure = host
+        .registry
+        .dispatch_with_input(&ctx, CHANGE, call, |_, _| {
+            panic!("a new service must never interpret an old plan")
+        })
+        .await
+        .unwrap_err();
+    assert!(crate::is_stale_plan(&failure));
+    assert!(failure.message.contains("active parts changed"));
+    assert!(store.read(|tx| tx.get(EFFECT, &())).unwrap().is_none());
+}

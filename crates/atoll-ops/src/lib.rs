@@ -574,7 +574,10 @@ impl Registry {
             None
         };
         let contributed = live::entry(&index, name);
-        let selected = builtin.or(contributed.as_ref());
+        let selected: Option<&Entry<'_>> = match &contributed {
+            Some(part) => Some(part),
+            None => builtin,
+        };
         let target = sanctions::audit_target(name, &call.input)
             .or_else(|| chat::audit_target(name, &call.input))
             .or_else(|| cases::audit_target(name, &call.input))
@@ -619,6 +622,9 @@ impl Registry {
                 .authorize(entry.descriptor.capability, None)
                 .map_err(|error| scope_advice(error, &ctx.principal, &entry.descriptor))?;
             ctx.check_deadline()?;
+            if call.mode == Mode::Apply && let Some(id) = call.plan_id {
+                mutation::check_plan_generation(ctx, id)?;
+            }
             resolve(&entry.descriptor, &mut call.input)?;
             if contributed.is_none() {
                 repeat = mutation::repeated_input(name, &call.input);

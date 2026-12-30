@@ -813,6 +813,22 @@ impl Pending {
     }
 }
 
+// A replacement may change the input schema, service binding or even the
+// operation's risk. Explain the stale review before parsing old arguments
+// against the new contract. Apply repeats the fence in its own writer.
+pub(super) fn check_plan_generation(ctx: &Context, id: PlanId) -> Result<(), ApiError> {
+    if !ctx.principal.scope.starts_with("network:") {
+        return Ok(());
+    }
+    ctx.service::<WriteServices>()?.store.read(|tx| {
+        if let Some(row) = tx.get(PLANS, &id)? {
+            row.value.check_parts(ctx, tx)?;
+        }
+        Ok(())
+    })?;
+    Ok(())
+}
+
 const STALE_PLAN: &str = "Plan missing, changed or expired. Create a new plan";
 
 fn conflict() -> ApiError {
@@ -967,7 +983,7 @@ impl WriteServices {
             .write(|tx| {
                 ctx.check_deadline()?;
                 ctx.principal.authorize(identity.capability, Some(tx))?;
-        op.authorize(ctx, &input, tx)?;
+                op.authorize(ctx, &input, tx)?;
                 if let Some(receipt) = tx.get(RECEIPTS, &key)? {
                     if receipt.value.request == request && receipt.value.plan_id == plan_id {
                         check_token(ctx, receipt.value.approval.as_deref(), plan_id, &request)?;
