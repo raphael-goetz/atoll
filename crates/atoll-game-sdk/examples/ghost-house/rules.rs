@@ -1,8 +1,6 @@
 //! The round has no host calls. All players' changes for one tick are
 //! recorded before choosing a winner or testing the lock quota.
 
-use std::collections::BTreeMap;
-
 use super::{
     Manor,
     abilities::{Kind, Power},
@@ -154,39 +152,6 @@ impl Seat {
         true
     }
 }
-// Players who waited another round gain another ticket. The history lasts
-// exactly as long as this match instance, including through a reconnect.
-pub(super) type History = BTreeMap<String, u64>;
-
-fn draw_ghosts(
-    roster: &mut [(PlayerId, String)],
-    history: &mut History,
-    count: usize,
-    rng: &mut Rng,
-) {
-    history.retain(|name, _| roster.iter().any(|(_, n)| n == name));
-    for (_, name) in roster.iter() {
-        let weight = history.entry(name.clone()).or_default();
-        *weight = weight.saturating_add(1).min(1_000_000);
-    }
-    for i in 0..count {
-        let end = roster.len();
-        let sum = roster[i..end].iter().map(|(_, n)| history[n]).sum();
-        let mut ticket = rng.below(sum);
-        for j in i..end {
-            let weight = history[&roster[j].1];
-            if ticket < weight {
-                roster.swap(i, j);
-                break;
-            }
-            ticket -= weight;
-        }
-    }
-    for (_, name) in &roster[..count] {
-        history.insert(name.clone(), 0);
-    }
-    rng.shuffle(&mut roster[count..]);
-}
 
 pub(super) struct Round {
     pub(super) seats: Vec<Seat>,
@@ -207,12 +172,7 @@ pub(super) struct Round {
 }
 
 impl Round {
-    pub(super) fn start(
-        ctx: &Ctx,
-        settings: Settings,
-        manor: &Manor,
-        history: &mut History,
-    ) -> Self {
+    pub(super) fn start(ctx: &Ctx, settings: Settings, manor: &Manor) -> Self {
         let mut roster: Vec<_> = ctx
             .players()
             .filter_map(|id| Some((id, ctx.name(id)?.to_owned())))
@@ -241,7 +201,7 @@ impl Round {
                 Vault::new(at, manor.face(at).unwrap_or([0., -1.]))
             })
             .collect();
-        draw_ghosts(&mut roster, history, ghosts, &mut rng);
+        rng.shuffle(&mut roster);
         let seats = roster
             .into_iter()
             .enumerate()

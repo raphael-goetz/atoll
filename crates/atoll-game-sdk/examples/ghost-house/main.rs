@@ -23,13 +23,12 @@ use atoll_game_sdk::{Ctx, Game, HostError, InputEvent, PlayerId, RoundOutcome, e
 use gear::Gear;
 use haunting::{Haunting, Presence};
 use manor::Manor;
-use rules::{History, Life, Phase, Round, SECOND, Seat, Settings};
+use rules::{Life, Phase, Round, SECOND, Seat, Settings};
 
 struct House {
     settings: Settings,
     manor: Manor,
     gear: Gear,
-    history: History,
     round: Option<Round>,
     haunting: Option<Haunting>,
     body: body::Body,
@@ -112,7 +111,6 @@ impl Game for House {
             settings: Settings::read(ctx),
             manor: Manor::read(ctx)?,
             gear: Gear::read(ctx)?,
-            history: History::default(),
             round: None,
             haunting: None,
             body: body::Body::default(),
@@ -155,7 +153,7 @@ impl Game for House {
             return;
         }
         self.waiting = false;
-        let r = Round::start(ctx, self.settings, &self.manor, &mut self.history);
+        let r = Round::start(ctx, self.settings, &self.manor);
         self.gear.prepared = false;
         self.haunting = Some(Haunting::new(ctx, &self.manor));
         combat::begin(ctx);

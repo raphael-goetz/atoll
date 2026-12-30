@@ -524,21 +524,6 @@ fn ghosts_ignore_other_ghosts_and_the_dark_house_protects_them_from_falls() {
 }
 
 #[test]
-fn the_draw_gives_more_tickets_to_players_who_waited_longer() {
-    let mut draws = [0; 2];
-    for seed in 0..200 {
-        let mut game = create(2, seed, &[]);
-        let previous = state(&game).seats[0].name.clone();
-        let other = state(&game).seats[1].name.clone();
-        assert_eq!(game.game().history[&previous], 0);
-        assert_eq!(game.game().history[&other], 1);
-        game.round_started(2);
-        draws[usize::from(state(&game).seats[0].name == other)] += 1;
-    }
-    assert!(draws[0] > 0 && draws[1] > draws[0], "{draws:?}");
-}
-
-#[test]
 fn several_piles_are_private_and_reappear_for_a_returning_player() {
     let mut g = with_options(5, &[]);
     begin_hunt(&mut g);
