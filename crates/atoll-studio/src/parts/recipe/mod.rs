@@ -2,19 +2,22 @@
 mod model;
 mod ports;
 
-use std::rc::Rc;
+use std::{collections::BTreeMap, rc::Rc};
 
 use atoll_part::recipe::Recipe;
 use atoll_ui::{
     Button, ButtonVariant, Choice, Select,
-    page::{ConnectedStep, PageHead, StepList},
+    page::{ConnectedStep, PageHead, PageLink, StepList},
 };
 use dioxus::prelude::*;
 use serde_json::{Value, json};
 
+use super::index::{Directory, Target};
 use super::review::{REPLACE, Request, Review, SAVE};
 use crate::workspace::Session;
 use model::{File, replace, step};
+
+type Recipes = BTreeMap<String, (String, String)>;
 
 #[derive(Clone)]
 struct Draft {
@@ -131,6 +134,23 @@ pub(super) fn render(
 #[component]
 fn Editor(title: String, name: String, generation: u64, file: Rc<File>, stale: bool) -> Element {
     let session = use_context::<Session>();
+    let directory = use_context::<Directory>();
+    let mut recipes = Recipes::new();
+    if let Some(network) = session.network
+        && let Some(index) = &directory.data.read().value
+    {
+        for item in &index.items {
+            if let Target::Recipe { recipe } = &item.target
+                && recipe != &name
+            {
+                recipes.insert(
+                    recipe.clone(),
+                    (item.title.clone(), item.route(network).to_string()),
+                );
+            }
+        }
+    }
+    let recipes = Rc::new(recipes);
     let mut draft = use_signal(|| Draft::open(generation, file.clone()));
     let mut request = use_signal(|| None::<Request>);
     let mut saved = use_signal(|| false);
@@ -195,6 +215,15 @@ fn Editor(title: String, name: String, generation: u64, file: Rc<File>, stale: b
         } }
         if let Some(message) = reason { p { role:"alert", "{message}" } }
         if !can_edit { p { class:"ui-caption", "You can view this recipe but can’t change it." } }
+        if !recipes.is_empty() {
+            details { class:"ui-page-details", summary { "Choose another recipe" }
+                nav { class:"ui-stack", aria_label:"Other recipes",
+                    for (id,(label,href)) in recipes.iter() {
+                        PageLink { key:"{id}", href:href.clone(), "{label}" }
+                    }
+                }
+            }
+        }
         StepList { label:"Recipe steps",
             if let Some(event) = &doc.on {
                 ConnectedStep { number:1, sentence:state.file.labels.get(&event.event).cloned()
@@ -202,7 +231,7 @@ fn Editor(title: String, name: String, generation: u64, file: Rc<File>, stale: b
             }
             for (position, item) in doc.steps.iter().enumerate() {
                 StepEditor { key:"{item.id}", id:item.id.clone(), number:position+offset+1,
-                    draft, disabled, whole }
+                    draft, disabled, whole, recipes:recipes.clone(), outer:name.clone() }
             }
         }
         for id in removed {
@@ -263,6 +292,8 @@ fn StepEditor(
     mut draft: Signal<Draft>,
     disabled: bool,
     whole: bool,
+    recipes: Option<Rc<Recipes>>,
+    #[props(default)] outer: String,
 ) -> Element {
     let state = draft.read();
     let file = &state.file;
@@ -287,7 +318,24 @@ fn StepEditor(
     });
     let options = file
         .choices(name)
-        .map(|name| Choice::new(name, file.label(name)))
+        .filter(|candidate| {
+            candidate.as_str() != outer
+                && (whole
+                    || candidate.as_str() == name
+                    || base == Some(candidate.as_str())
+                    || recipes
+                        .as_ref()
+                        .is_some_and(|all| all.contains_key(*candidate)))
+        })
+        .map(|name| {
+            Choice::new(
+                name,
+                recipes
+                    .as_ref()
+                    .and_then(|all| all.get(name))
+                    .map_or_else(|| file.label(name), |(label, _)| label.clone()),
+            )
+        })
         .collect::<Vec<_>>();
     let choose = id.clone();
     let remove = id.clone();
@@ -298,6 +346,9 @@ fn StepEditor(
         .map(|base| format!("The part uses {}.", file.label(base)));
     rsx! {
         ConnectedStep { number, sentence, detail, status:changed.then(|| "Changed here".to_owned()),
+            if let Some((label,href)) = recipes.as_ref().and_then(|all|all.get(name)) {
+                PageLink { href:href.clone(), "Open recipe · {label}" }
+            }
             if options.len() > 1 {
                 Select { id:format!("step-{id}-kind"), label:"Use this step", value:name.to_owned(), options, disabled,
                     on_select:move |next| replace(&mut draft.write().value, &choose, next) }

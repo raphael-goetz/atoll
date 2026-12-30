@@ -113,7 +113,8 @@ impl Navigation {
         };
         let selected = index.find(route);
         let active = selected.map_or_else(|| Place::of(route), |item| place(&item.target));
-        let mut tabs = Vec::new();
+        let mut tabs = Vec::<PageTab>::new();
+        let mut recipes = None::<usize>;
         let mut current = String::new();
         for item in &index.items {
             let parent = place(&item.target);
@@ -162,11 +163,28 @@ impl Navigation {
                         .clone_from(first.as_ref().map_or(&entry.href, |dest| &dest.href));
                     current.clone_from(&entry.href);
                 }
-                tabs.push(PageTab {
-                    label: entry.name.clone(),
-                    href: entry.href.clone(),
-                    waiting: 0,
-                });
+                if matches!(item.target, Target::Recipe { .. }) {
+                    // Keep the content menu small. Every recipe still has
+                    // its own search result and its own address.
+                    if let Some(position) = recipes {
+                        if item.selected(route) {
+                            tabs[position].href.clone_from(&entry.href);
+                        }
+                    } else {
+                        recipes = Some(tabs.len());
+                        tabs.push(PageTab {
+                            label: "Recipes".into(),
+                            href: entry.href.clone(),
+                            waiting: 0,
+                        });
+                    }
+                } else {
+                    tabs.push(PageTab {
+                        label: entry.name.clone(),
+                        href: entry.href.clone(),
+                        waiting: 0,
+                    });
+                }
             }
             self.pages.push(entry);
         }
@@ -498,6 +516,40 @@ pub(super) fn commands(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn recipes_share_one_content_tab_but_keep_their_search_results() {
+        fn menu() -> Element {
+            let network = NetworkId::generate();
+            let index:crate::parts::Index=serde_json::from_value(serde_json::json!({
+                "generation":2,"items":[
+                    {"kind":"page","address":"islands","title":"Islands","operations":["island.list"]},
+                    {"kind":"recipe","recipe":"island.arrive","title":"Arrival"},
+                    {"kind":"recipe","recipe":"island.leave","title":"Departure"}
+                ]
+            })).unwrap();
+            let route = index.items[2].route(network);
+            let mut nav = destinations(Some(network), &[], &route, 0, 0);
+            let menu = nav.include(&index, network, &route);
+            assert_eq!(
+                nav.links
+                    .iter()
+                    .filter(|link| link.name == "Content")
+                    .count(),
+                1
+            );
+            let results = commands(nav.pages, Some(network), &[], &route);
+            assert!(results.iter().any(|item| item.label == "Arrival"));
+            assert!(results.iter().any(|item| item.label == "Departure"));
+            menu
+        }
+        let mut dom = VirtualDom::new(menu);
+        dom.rebuild_in_place();
+        let html = dioxus::ssr::render(&dom);
+        assert_eq!(html.matches("Recipes").count(), 1);
+        assert!(html.contains("/recipes/island.leave") && !html.contains("/recipes/island.arrive"));
+    }
 
     #[test]
     fn a_contribution_joins_its_place_and_search_without_an_extra_rail_entry() {
