@@ -3,6 +3,10 @@
 use std::collections::BTreeSet;
 
 use atoll_content::Kind;
+use atoll_kraken::{
+    Kraken,
+    builtin::{KIT, Kit},
+};
 use atoll_ops::games::Template;
 use atoll_pack::{
     compiler::{Target, release_mobs, release_sound_registry},
@@ -34,26 +38,44 @@ async fn ghost_house_and_its_lobby_share_items_sounds_and_the_caught_picture() {
             .collect::<BTreeSet<_>>()
     };
     let mut models = bundled("atoll.item");
-    // Both starting kits use the same sword. The scaffold registers each
-    // distinct vanilla material once, in addition to the bundled models.
-    let mut kit = BTreeSet::from([
-        "iron_sword",
-        "amethyst_shard",
-        "prismarine_crystals",
-        "blaze_powder",
-        "phantom_membrane",
-        "bow",
-        "arrow",
-    ]);
+    // The pinned kit revisions, not a second list of starting equipment,
+    // decide which vanilla items the scaffold must have registered.
+    let cms = Kraken::new(
+        f.store.clone(),
+        serde_json::from_value(f.network()).unwrap(),
+    );
+    let release = cms.release(first).unwrap();
+    let mut kit = BTreeSet::new();
+    for pin in release
+        .content
+        .values()
+        .filter(|pin| pin.schema == KIT && pin.key.as_str().starts_with("games:manor/kit/"))
+    {
+        let row = cms.get(pin.id, Some(pin.revision)).unwrap().unwrap();
+        let definition: Kit = serde_json::from_value(row.payload).unwrap();
+        kit.extend(definition.entries.into_iter().map(|stack| stack.item));
+    }
+    assert!(!kit.is_empty());
+    let mut materials = BTreeSet::new();
+    for id in &kit {
+        let entry = items.get(*id).unwrap();
+        assert!(house.items.contains_key(id), "{}", entry.key);
+        materials.insert(entry.item.material.as_str());
+    }
+    let mut weapons = Vec::new();
     assert_eq!(items.iter().count(), house.items.len());
     for item in items.iter() {
         assert_eq!(house.entries[&item.id].key, item.key);
         let icon = &house.items[&item.id]["minecraft:icon"]["textures"]["default"];
-        if let Some(material) = item.key.as_str().strip_prefix("games:manor/item/") {
-            assert!(kit.remove(material), "{}", item.key);
-            assert_eq!(icon, material, "{}", item.key);
+        let equipped = kit.remove(&item.id);
+        if item.key.as_str().starts_with("games:manor/item/") {
+            assert!(equipped, "{}", item.key);
+            assert_eq!(icon, item.item.material.path(), "{}", item.key);
         } else {
             assert!(models.remove(item.key.as_str()), "{}", item.key);
+            if item.patch.equippable.is_none() && materials.contains(item.item.material.as_str()) {
+                weapons.push(item.id);
+            }
             assert!(
                 icon.as_str().is_some_and(|key| key.starts_with("atoll_")),
                 "{}",
@@ -152,7 +174,8 @@ async fn ghost_house_and_its_lobby_share_items_sounds_and_the_caught_picture() {
         }
     }
 
-    // Both team templates can equip the published head and carry the poker.
+    // Team templates equip the head and the bundled versions of the
+    // starting weapons, identified by their vanilla stand-ins.
     let item = |name| {
         items
             .iter()
@@ -161,14 +184,19 @@ async fn ghost_house_and_its_lobby_share_items_sounds_and_the_caught_picture() {
             .id
     };
     let head = item("ghost_house:ghost");
-    let poker = item("ghost_house:poker");
+    assert!(!weapons.is_empty());
     assert_eq!(
         lobby.items[&head]["minecraft:wearable"]["slot"],
         "slot.armor.head"
     );
     for template in Template::ALL.into_iter().filter(|t| t.has_teams()) {
         let key = template.name();
-        let kit = json!([{"item":poker, "slot":0}, {"item":head, "slot":39}]);
+        let mut kit: Vec<_> = weapons
+            .iter()
+            .enumerate()
+            .map(|(slot, weapon)| json!({"item":weapon, "slot":slot}))
+            .collect();
+        kit.push(json!({"item":head, "slot":39}));
         f.change(
             "game.scaffold",
             json!({
