@@ -10,9 +10,17 @@ pub(crate) const CSS: &str = r#"
 .site .ui-section-content { gap:56px }
 .site :where(section,#load,#main,#status) { scroll-margin-block-start:var(--layout-bar) }
 .site .voyage>.ui-section { scroll-margin-block-start:calc(var(--layout-bar) + 32px - var(--section-space)) }
+/* From page to page the content fades shortly. The bar is the same on all of
+   them and stays. */
+html { scrollbar-gutter:stable }
 @media (prefers-reduced-motion:no-preference) {
+  @view-transition { navigation:auto }
   html:has(a:focus) { scroll-behavior:smooth }
 }
+::view-transition { pointer-events:none }
+::view-transition-group(*) { animation-duration:.14s }
+::view-transition-old(site-bar) { display:none }
+::view-transition-group(site-bar),::view-transition-new(site-bar) { animation:none }
 .site .ui-skip:focus { position:fixed; z-index:12; left:12px; top:12px; padding:12px; background:var(--canvas) }
 .site :where(h1,h2,h3,.ui-footer-heading,.ui-stats-band dd) { font:400 3.125rem/1 var(--font-display); color:var(--text); text-wrap:balance }
 .site h1 { font-size:5rem; line-height:.9 }
@@ -40,22 +48,29 @@ pub(crate) const CSS: &str = r#"
 .site details[open]>summary span:first-child,.site details:not([open])>summary span+span { display:none }
 .site img { display:block; width:100%; height:auto }
 .site pre { white-space:pre-wrap; overflow-wrap:anywhere }
-.site :is(.live,.tool) { display:none }
-[data-tools=on] .site .tool { display:flex }
-@media screen and (prefers-reduced-motion:no-preference) {
-  [data-world=on] .site .static { display:none }
-  [data-world=on] .site .live { display:flex }
-  [data-world=on] [data-view=map] { touch-action:pan-y pinch-zoom; cursor:grab }
-  [data-world=on] [data-view=map]:active { cursor:grabbing }
+/* What a program works has its place in the first paint, so that nothing moves
+   when it arrives. Search and Copy show at once. The controls of the demos
+   show when the demos run, and until then the words of the still page. */
+.site :is(.live,.tool) { display:flex }
+.swap { display:grid }
+.swap>* { grid-area:1/1 }
+@media screen {
+  html:not([data-world=on]) .site .live,[data-world=on] .site .static { visibility:hidden }
+  html:not([data-world=on]) .captions .live,[data-world=on] .captions .static { display:none }
 }
+@media (prefers-reduced-motion:reduce),(scripting:none) { .site .live { display:none } }
+[data-world=on] [data-view=map] { touch-action:pan-y pinch-zoom; cursor:grab }
+[data-world=on] [data-view=map]:active { cursor:grabbing }
 
-/* Keep navigation centred independently of button width. */
+/* Keep navigation centred independently of button width. The bar has the same
+   width on every page, wherever the content below begins. */
 .brand { display:flex; gap:8px; align-items:center; width:fit-content; color:var(--text) }
-.topbar { position:sticky; top:0; z-index:10; background:var(--canvas); container-type:inline-size; container-type:inline-size scroll-state }
+.topbar { view-transition-name:site-bar; position:sticky; top:0; z-index:10; background:var(--canvas); container-type:inline-size; container-type:inline-size scroll-state }
 @container scroll-state(stuck:top) {
   .topbar .wide::after { content:""; position:absolute; inset:auto 0 0; border-bottom:1px solid var(--border) }
 }
 .topbar .wide { display:grid; grid-template-columns:1fr auto 1fr; min-height:72px; align-items:center; gap:16px }
+.site .topbar .wide { inline-size:min(1280px,100% - 48px) }
 .topbar .ui-btn { justify-self:end }
 .topbar .links { display:flex; gap:28px }
 .topbar .links a { font:600 .875rem/1.4 var(--font-body); color:var(--muted); min-height:44px; text-decoration:none }
@@ -155,7 +170,6 @@ pub(crate) const CSS: &str = r#"
   .pair .view { position:absolute; inset:0; aspect-ratio:auto }
   .easel { display:flex; flex-direction:column }
   .easel .scene { flex:1 }
-  .site .held { min-height:44px }
 }
 .site .ui-section-header { gap:16px }
 .site .ui-section-lead { margin-top:4px }
@@ -193,10 +207,11 @@ pub(crate) const CSS: &str = r#"
 .site .template .ui-btn { position:absolute; inset:0; width:100%; height:100%; z-index:-1 }
 .site .template:has([aria-pressed=true]) .ui-btn { background:var(--raised); border-color:var(--text) }
 .template span { pointer-events:none }
+.demo { flex-direction:column; gap:16px }
 .site .rule { display:none; justify-content:space-between }
-[data-world=on] .game:has([data-say="arena:game=0"][aria-pressed=true]) .target,
-[data-world=on] .game:has([data-say="arena:game=1"][aria-pressed=true]) .rounds,
-[data-world=on] .game:has([data-say="arena:game=2"][aria-pressed=true]) .runs { display:flex }
+.game:has([data-say="arena:game=0"][aria-pressed=true]) .target,
+.game:has([data-say="arena:game=1"][aria-pressed=true]) .rounds,
+.game:has([data-say="arena:game=2"][aria-pressed=true]) .runs { display:flex }
 .rule .ui-field { width:100%; flex-flow:row wrap; gap:12px; align-items:center; justify-content:space-between }
 .rule .ui-number { flex-wrap:nowrap; width:176px }
 .rule input { text-align:center }
@@ -217,7 +232,7 @@ pub(crate) const CSS: &str = r#"
 .key-help { display:none }
 .easel:has([data-paint]:focus-visible) .key-help { display:block }
 .site [data-paint] { position:absolute; z-index:2; touch-action:none; cursor:crosshair; background:transparent; min-width:0; min-height:0 }
-.site .held { justify-content:center; text-align:center; margin:12px auto 0; align-items:center; flex-wrap:wrap; gap:4px 12px; font-size:.875rem }
+.site .held { justify-content:center; text-align:center; min-height:44px; margin:12px auto 0; align-items:center; flex-wrap:wrap; gap:4px 12px; font-size:.875rem }
 .held strong { color:var(--text) }
 .paintbox .swatches { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:4px }
 .swatches label { display:grid; place-items:center; background:var(--paint); position:relative; height:44px; border:1px solid var(--card-edge) }
@@ -279,6 +294,13 @@ pub(crate) const CSS: &str = r#"
 .site .studio-shot .ui-media-frame { aspect-ratio:1440/476 }
 .studio-shot a { width:100% }
 .studio-shot a:hover { outline:1px solid var(--card-edge-hover) }
+/* The same picture, large. A phone moves it sideways. */
+html:has(.shot[open]) { overflow:hidden }
+.shot { width:1476px; margin:auto; padding:16px; border:2px solid var(--card-edge); background:var(--card); color:var(--text) }
+.shot::backdrop { background:var(--scrim) }
+.shot>:first-child { display:flex; align-items:center; justify-content:space-between; gap:16px; margin-bottom:16px }
+.shot>:last-child { overflow:auto; overscroll-behavior:contain }
+.shot img { min-width:960px }
 .site .chat strong { display:block; color:var(--text) }
 .chat .ask { text-align:right; align-self:end }
 .chat .plan { display:flex; align-items:center; gap:16px; padding:16px; background:var(--raised) }
@@ -298,9 +320,9 @@ pub(crate) const CSS: &str = r#"
 .legend { display:grid; gap:24px; grid-template-columns:repeat(3,minmax(0,1fr)) }
 .legend ul { margin:0; padding-left:16px; list-style:square }
 .legend li,.legend button { font:var(--type-body); color:var(--muted) }
-.legend button { align-items:center; white-space:normal; overflow-wrap:anywhere; text-align:left }
+.legend button { position:absolute; inset:4px 0; align-items:center; white-space:normal; overflow-wrap:anywhere; text-align:left }
 .legend button:is(:hover,:focus-visible) { text-decoration:underline; color:var(--text) }
-.legend li { padding-block:4px }
+.legend li { position:relative; padding-block:4px }
 .site #chart .note { margin-bottom:-36px }
 .legend .view { height:100%; aspect-ratio:13/11; width:100% }
 
@@ -327,22 +349,21 @@ pub(crate) const CSS: &str = r#"
 .site .sea-still { position:absolute; inset:auto 0 0; object-fit:cover; object-position:bottom; height:240%; z-index:-1; image-rendering:pixelated;
   filter:brightness(.15); mask-image:linear-gradient(transparent 86%,var(--canvas)) }
 .legal-links { display:grid }
+.legal-links a { gap:.26em }
 .ui-footer-legal,.legal-links a { color:var(--muted) }
 .site .notice h2 { margin-bottom:20px }
 .site .wrap { color:var(--muted); font:400 1.0625rem/1.647 var(--font-body); padding-top:56px }
 .site .wrap p { max-width:46ch }
 .site :is(.notice,.press) p+p { margin-top:16px }
 .site .wrap a { color:var(--text) }
-.mast { position:relative; isolation:isolate; overflow:hidden; display:flex; flex-direction:column-reverse }
-.mast .wide { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; min-height:72px }
-.site .mast img { width:min(1120px,100%); margin:auto; aspect-ratio:16/5; object-fit:cover; object-position:50% 36%; image-rendering:pixelated; mask-image:linear-gradient(transparent,var(--canvas) 12% 84%,transparent) }
+.site .scenery { width:min(1120px,100%); margin:auto; aspect-ratio:16/5; object-fit:cover; object-position:50% 36%; image-rendering:pixelated; mask-image:linear-gradient(transparent,var(--canvas) 12% 84%,transparent) }
 /* With scripting disabled, browsers fetch even offscreen lazy images.
    Save the body-font request there. The offline handout embeds the font. */
 @media (scripting:none) {
   @font-face { font-family:"Local Noto Sans"; src:local("Noto Sans") }
   html:has(link[rel=stylesheet]) { --font-body:"Local Noto Sans",system-ui,sans-serif }
+  .site .tool { display:none }
 }
-
 
 @media (width < 64rem) {
   .site .pair { --row-gap:32px }
@@ -350,6 +371,7 @@ pub(crate) const CSS: &str = r#"
   .site .legend { grid-template-columns:repeat(2,minmax(0,1fr)) }
   .legend .scene { grid-column:1/-1; width:min(440px,100%); margin:auto }
   .topbar .links { gap:16px }
+  .topbar :is(.brand,.links a) { min-width:44px; min-height:44px; justify-content:center }
   .site h1 { font-size:4.375rem }
 }
 /* The skiff sails beside the belt on small laptops and above it on the
@@ -379,7 +401,7 @@ pub(crate) const CSS: &str = r#"
   .intro-copy { order:-2 }
   .pair>.scene,.pair>.easel { order:-1 }
   .site .legend .scene,.site #chart .live { display:none }
-  .site #chart .static { display:inline }
+  .site #chart .static { visibility:visible }
 }
 /* Text zoom can leave a wide viewport with space for only one window. */
 @container ui-section (width <= 48em) {
@@ -411,8 +433,8 @@ pub(crate) const CSS: &str = r#"
   .swatches label:last-child { grid-column:span 3 }
   .site .ui-feature-grid { grid-template-columns:minmax(0,1fr) }
   .site .ui-stats-band dl { gap:16px; grid-template-columns:minmax(0,1fr) }
-  :is(.mast,.topbar) .brand svg:first-child { display:none }
-  :is(.mast,.topbar) .ui-btn { min-height:44px; padding-inline:6px }
+  .topbar .brand svg:first-child { display:none }
+  .topbar .ui-btn { min-height:44px; padding-inline:6px }
 }
 @media (width < 23.75rem) {
   .site .intro h1 { font-size:1.875rem }
@@ -428,7 +450,6 @@ pub(crate) const CSS: &str = r#"
   .site,.site * { background:Canvas!important; color:CanvasText!important }
   .site :is(.topbar,.live,.tool,.belt,.figure,.ui-skip,.playback,canvas,.sea-still) { display:none!important }
   .site [data-live] .still { visibility:visible }
-  .site .static { display:inline }
   .site { --section-space:24px }
   .site .meter span { background:currentColor!important; print-color-adjust:exact }
   .site details::details-content { content-visibility:visible }

@@ -73,7 +73,7 @@ CMS can change them without a new build.
   out of the rankings and team score. Update any existing copy of the
   template and rebuild the component to get this behaviour. A missing
   winner in an older result cannot be recovered from empty placements.
-  `crates/atoll-server/tests/games.rs` plays it in an
+  [The server test](../atoll-server/tests/all/games.rs) plays it in an
   arena with bots and checks the real inventories;
   `crates/atoll-server/tests/managed_games.rs` plays a full round on a
   managed arena launched by the node agent and reads the durable result back

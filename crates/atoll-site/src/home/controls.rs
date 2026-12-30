@@ -24,8 +24,10 @@ pub(super) fn Arena() -> Element {
             div { class: "pair flip",
                 div { class: "story",
                     SectionHeader { eyebrow: "Games", tone: TagTone::Red, title: "Make a game without code" }
-                    p { class: "static intro-copy", "In Studio you can change the rules of these three games." }
-                    p { class: "live intro-copy", "Try a rule here. Bots play this demo on the page." }
+                    div { class: "swap intro-copy",
+                        p { class: "static", "In Studio you can change the rules of these three games." }
+                        p { class: "live", "Try a rule here. Bots play this demo on the page." }
+                    }
                     div { class: "game ui-bento-card",
                         div { class: "choices", role: "group", aria_label: "Game", "data-one": "",
                             for (n, (name, picture)) in templates.into_iter().enumerate() {
@@ -38,32 +40,36 @@ pub(super) fn Arena() -> Element {
                                 }
                             }
                         }
-                        for (title, field, max, initial) in rules {
-                            div { class: "rule {field}",
-                                NumberField {
-                                    id: field, label: title, value: "{initial}", min: 1, max,
-                                    size: ControlSize::Large, on_edit: |_| {},
+                        div { class: "swap",
+                            div { class: "live demo",
+                                for (title, field, max, initial) in rules {
+                                    div { class: "rule {field}",
+                                        NumberField {
+                                            id: field, label: title, value: "{initial}", min: 1, max,
+                                            size: ControlSize::Large, on_edit: |_| {},
+                                        }
+                                    }
                                 }
-                            }
-                        }
-                        div { class: "live score",
-                            b { "Live match" }
-                            strong { "data-tell": "arena:score", "Red 0 · Blue 0" }
-                            span { "data-tell": "arena:state", "First to 3" }
-                        }
-                        div { class: "live publish",
-                            button { class: "ui-btn", "data-variant": "primary", "data-size": "lg", "data-say": "arena:update=1", "Update for players" }
-                            span { "data-bot-status": "", role: "status", aria_live: "polite", aria_atomic: "true" }
-                            div {
-                                b { "Bot test" }
-                                ul { "data-tell-class": "arena:checks", aria_hidden: "true",
-                                    for step in ["Bots joined", "Round played", "Ready for players"] {
-                                        li { Icon { glyph: Glyph::Check } "{step}" }
+                                div { class: "score",
+                                    b { "Live match" }
+                                    strong { "data-tell": "arena:score", "Red 0 · Blue 0" }
+                                    span { "data-tell": "arena:state", "First to 3" }
+                                }
+                                div { class: "publish",
+                                    button { class: "ui-btn", "data-variant": "primary", "data-size": "lg", "data-say": "arena:update=1", "Update for players" }
+                                    span { "data-bot-status": "", role: "status", aria_live: "polite", aria_atomic: "true" }
+                                    div {
+                                        b { "Bot test" }
+                                        ul { "data-tell-class": "arena:checks", aria_hidden: "true",
+                                            for step in ["Bots joined", "Round played", "Ready for players"] {
+                                                li { Icon { glyph: Glyph::Check } "{step}" }
+                                            }
+                                        }
                                     }
                                 }
                             }
+                            p { class: "static note", "In Capture, two teams race to hold a hill. In Ring, push the other team out. In Parkour, the fastest run wins." }
                         }
-                        p { class: "static note", "In Capture, two teams race to hold a hill. In Ring, push the other team out. In Parkour, the fastest run wins." }
                     }
                 }
                 {view("arena", "half", "0.5")}
@@ -157,8 +163,10 @@ pub(super) fn Map() -> Element {
                         Icon { glyph: Glyph::ArrowRight, size: 20 }
                     }
                 }
-                p { class: "live note", role: "status", aria_atomic: "true", "data-map-status": "", "Drag the island to turn it." }
-                p { class: "static note", {atoll_voyage::scenes::map::cut_label(0)} }
+                div { class: "swap",
+                    p { class: "live note", role: "status", aria_atomic: "true", "data-map-status": "", "Drag the island to turn it." }
+                    p { class: "static note", {atoll_voyage::scenes::map::cut_label(0)} }
+                }
             }
             {view("map", "half", "0.5")}
             }

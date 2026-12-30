@@ -54,6 +54,8 @@ Press Ctrl-C to stop. Atoll keeps the network in `~/.atoll/control`.
 Only this computer can connect by default. Before opening the game to
 [friends](docs/guide/friends.md), choose [who can join](docs/guide/who-can-join.md).
 
+[Take the code tour](docs/guide/code-tour.md) to find where to change a message or add a game template.
+
 ## What works today
 
 - [Make a game](docs/guide/make-a-game.md) from a template, change its rules
