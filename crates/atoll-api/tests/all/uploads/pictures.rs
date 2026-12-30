@@ -84,12 +84,6 @@ async fn real_picture_links_require_staff_map_access_and_a_live_opt_in() {
     assert_eq!(current["source"], "disabled");
     let path = host._dir.path().join("test.jar");
     game(&path, &current["version"]);
-    change(
-        &owner,
-        "map.pictures.configure",
-        json!({"source":"local","path":path}),
-    )
-    .await;
     let receipt: Value = staff
         .upload(
             "world",
@@ -120,12 +114,55 @@ async fn real_picture_links_require_staff_map_access_and_a_live_opt_in() {
     .await;
     finish(&host, &staff, job).await;
     let mut selection = json!({"map":map,"revision":revision});
+    let palette = staff
+        .read::<Value>("tiles.status", &selection)
+        .await
+        .unwrap()
+        .output;
+    let previous = staff
+        .read::<Value>("tiles.thumbnail", &selection)
+        .await
+        .unwrap()
+        .output;
+    assert!(palette["atlas"].is_null());
+    change(
+        &owner,
+        "map.pictures.configure",
+        json!({"source":"local","path":path}),
+    )
+    .await;
+    let job = change(
+        &staff,
+        "map.render",
+        json!({"map":map,"revision":revision,"branch":"main"}),
+    )
+    .await;
+    let waiting = staff
+        .read::<Value>("tiles.status", &selection)
+        .await
+        .unwrap()
+        .output;
+    assert_eq!(waiting["report"], palette["report"]);
+    assert_eq!(waiting["refresh"], "working");
+    assert_eq!(
+        staff
+            .read::<Value>("tiles.thumbnail", &selection)
+            .await
+            .unwrap()
+            .output,
+        previous
+    );
+    finish(&host, &staff, job).await;
     let status = staff
         .read::<Value>("tiles.status", &selection)
         .await
         .unwrap()
         .output;
     let report = status["report"].as_str().unwrap();
+    assert_ne!(palette["report"], report);
+    assert!(status["refresh"].is_null());
+    let old = json!({"map":map,"revision":revision,"report":palette["report"]});
+    assert!(staff.read::<Value>("tiles.thumbnail", &old).await.is_err());
     selection["report"] = report.into();
     let atlas = format!("atlas/{report}");
     let http = reqwest::Client::new();

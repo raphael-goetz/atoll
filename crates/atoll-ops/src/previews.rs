@@ -147,6 +147,12 @@ fn missing() -> ApiError {
     ApiError::new(ErrorCode::NotFound, "Map preview not found")
 }
 
+fn pending(state: &str) -> ApiError {
+    let mut error = missing();
+    error.details = serde_json::json!({"preview": state});
+    error
+}
+
 fn conflict() -> ApiError {
     ApiError::new(ErrorCode::Conflict, "Map revision or render policy changed")
 }
@@ -368,6 +374,9 @@ struct TileInput {
 struct Status {
     #[schemars(with = "String")]
     report: BlobId,
+    /// While enabling real blocks, the palette stays available until publication.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    refresh: Option<&'static str>,
     #[serde(flatten)]
     data: RenderReport,
 }
@@ -409,7 +418,8 @@ async fn read<T: Send + 'static>(
         ctx.principal.kind() == crate::PrincipalKind::Staff && ctx.agent_surface().is_none();
     tokio::task::spawn_blocking(move || {
         let key = (scope, selection.map, selection.revision);
-        let (builds, real) = store.read(|tx| {
+        let maps = MapStore::new(store.clone());
+        let (builds, real, refresh) = store.read(|tx| {
             let builds = tx.get(BUILDS, &key)?;
             if builds.is_none()
                 && (selection.report.is_some()
@@ -419,7 +429,7 @@ async fn read<T: Send + 'static>(
                 return Err(missing().into());
             }
             // A historical preview is still subject to the live access policy.
-            MapStore::new(store.clone()).authorize_map(
+            maps.authorize_map(
                 tx,
                 &key.0,
                 selection.map,
@@ -428,12 +438,6 @@ async fn read<T: Send + 'static>(
                 selection.revision,
             )?;
             let policy = settings::policy(tx)?;
-            if !current(tx, &key, policy.generation)? {
-                if selection.report.is_some() {
-                    return Err(missing().into());
-                }
-                return Err(automatic::pending(tx, &key, &MapStore::new(store.clone()))?.into());
-            }
             let real = matches!(
                 policy.source,
                 Some(
@@ -442,6 +446,19 @@ async fn read<T: Send + 'static>(
                         | VanillaSource::Mojang { .. }
                 )
             );
+            let current = current(tx, &key, policy.generation)?;
+            let refresh = if !current || builds.is_none() {
+                if selection.report.is_some() && (!real || !staff) {
+                    return Err(missing().into());
+                }
+                let state = automatic::state(tx, &key, &maps)?;
+                if builds.is_none() || !real || !staff {
+                    return Err(pending(state).into());
+                }
+                Some(state)
+            } else {
+                None
+            };
             if real && !staff {
                 return Err(ApiError::new(
                     ErrorCode::Forbidden,
@@ -449,10 +466,7 @@ async fn read<T: Send + 'static>(
                 )
                 .into());
             }
-            match builds {
-                Some(builds) => Ok((builds.value, real)),
-                None => Err(automatic::pending(tx, &key, &MapStore::new(store.clone()))?.into()),
-            }
+            Ok((builds.ok_or_else(missing)?.value, real, refresh))
         })?;
         let report = match selection.report {
             Some(id) if builds.contains(&id) => id,
@@ -469,7 +483,25 @@ async fn read<T: Send + 'static>(
         if data.atlas.is_some() && (!real || !staff) {
             return Err(missing());
         }
-        consume(&store, Status { report, data })
+        // Only a palette report is safe across settings generations. Never
+        // revive private pixels when someone switches off and back on.
+        if let Some(state) = refresh
+            && data.atlas.is_some()
+        {
+            return Err(if selection.report.is_some() {
+                missing()
+            } else {
+                pending(state)
+            });
+        }
+        consume(
+            &store,
+            Status {
+                report,
+                refresh,
+                data,
+            },
+        )
     })
     .await
     .map_err(|_| unavailable())?

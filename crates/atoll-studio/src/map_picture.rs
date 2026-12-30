@@ -25,7 +25,12 @@ pub(crate) enum Picture {
 
 impl Picture {
     pub(crate) fn missing(error: &ApiError) -> Self {
-        match error.details["preview"].as_str() {
+        Self::refresh(Some(error.details["preview"].as_str().unwrap_or("manual")))
+    }
+
+    pub(crate) fn refresh(state: Option<&str>) -> Self {
+        match state {
+            None => Self::Ready,
             Some("large") => Self::Large,
             Some("working") => Self::Working,
             Some("failed") => Self::Failed,
@@ -40,6 +45,8 @@ struct Previews {
     revision: String,
     isometric: Option<String>,
     thumbnail: Option<String>,
+    #[cfg(target_arch = "wasm32")]
+    refresh: Option<String>,
 }
 
 #[cfg(any(target_arch = "wasm32", test))]
@@ -194,22 +201,32 @@ async fn load(
     id: &str,
     overhead: bool,
     session: Session,
+    mut loaded: Signal<Option<(&'static str, String)>>,
 ) -> Result<(&'static str, String), Picture> {
     let input = json!({"map":map,"revision":revision});
     let mut delay = 4_000;
     loop {
         live::wait_until_visible().await;
         match read::<Previews>(&(session.client)(), "tiles.status", &input).await {
+            Ok(status)
+                if status.refresh.as_deref() == Some("working") && loaded.peek().is_some() => {}
             Ok(status) => {
+                let refreshing = status.refresh.as_deref() == Some("working");
                 for preset in status
                     .presets(revision)
                     .filter(|p| !overhead || *p == "overhead")
                 {
                     if let Some(ground) = draw(map, revision, id, preset, session).await {
+                        if refreshing {
+                            loaded.set(Some((preset, ground)));
+                            break;
+                        }
                         return Ok((preset, ground));
                     }
                 }
-                return Err(Picture::Unavailable);
+                if !refreshing {
+                    return Err(Picture::Unavailable);
+                }
             }
             Err(error) if error.code == ErrorCode::Unauthorized => {
                 session.expired.call(());
@@ -297,7 +314,7 @@ fn Canvas(
                     let mut loaded=loaded;
                     let (map,revision,id)=(map.clone(),revision.clone(),id.clone());
                     spawn(async move {
-                        let outcome=load(&map,&revision,&id,overhead,session).await;
+                        let outcome=load(&map,&revision,&id,overhead,session,loaded).await;
                         if let Some(mut state)=state {
                             state.set(outcome.as_ref().map_or_else(|e|*e, |_| Picture::Ready));
                         }

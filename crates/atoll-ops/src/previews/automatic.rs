@@ -88,11 +88,11 @@ pub(super) fn admit(
 }
 
 // The caller has already checked the live main head and the reader's access.
-pub(super) fn pending(
+pub(super) fn state(
     tx: &impl ReadTransaction,
     key: &Target,
     maps: &MapStore,
-) -> Result<ApiError, ApiError> {
+) -> Result<&'static str, ApiError> {
     let attempt = if attempted(tx, key, settings::policy(tx)?.generation)? {
         tx.get(ATTEMPTS, key)?
     } else {
@@ -104,9 +104,7 @@ pub(super) fn pending(
         None if !small(maps, key.2)? => "large",
         None => "working",
     };
-    let mut error = missing();
-    error.details = serde_json::json!({"preview": state});
-    Ok(error)
+    Ok(state)
 }
 
 fn small(maps: &MapStore, revision: BlobId) -> Result<bool, ApiError> {

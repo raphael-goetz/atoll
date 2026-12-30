@@ -203,6 +203,7 @@ struct Report {
     revision: String,
     report: String,
     atlas: Option<String>,
+    refresh: Option<String>,
     tiles: Vec<Source>,
     diagnostics: Vec<Diagnostic>,
 }
@@ -295,7 +296,8 @@ impl Page {
                         "Unsupported or mismatched map preview.",
                     ));
                 }
-                (Some(Rc::new(data)), Picture::Ready)
+                let picture = Picture::refresh(data.refresh.as_deref());
+                (Some(Rc::new(data)), picture)
             }
             Err(e) if e.code == ErrorCode::NotFound && self.metadata.is_some() => {
                 (None, Picture::missing(&e))
