@@ -96,7 +96,11 @@ impl PlaceRequirement {
             let Some(number) = id.strip_prefix(&prefix) else {
                 continue;
             };
-            if number.starts_with('0') || number.parse::<usize>().is_err() {
+            if number.is_empty()
+                || number.starts_with('0')
+                || !number.bytes().all(|n| n.is_ascii_digit())
+                || number.parse::<u32>().is_err()
+            {
                 problems.push(format!("rename {id} using {prefix}1, {prefix}2 and so on"));
                 continue;
             }
@@ -104,8 +108,26 @@ impl PlaceRequirement {
                 problems.push(bounds(id));
                 continue;
             };
+            if self.kind == PlaceKind::Spawn
+                && (!matches!(entry["purpose"].as_str(), Some("player" | "start"))
+                    || !entry["team"].is_null())
+            {
+                problems.push(format!("make {id} a player start without a team"));
+                continue;
+            }
             if self.kind == PlaceKind::Objective && entry["kind"] != self.name {
                 problems.push(format!("set the kind of {id} to {}", self.name));
+                continue;
+            }
+            if self.kind == PlaceKind::Objective
+                && self.name == "lamp"
+                && let Some(on) = entry["fields"].get("on")
+                && (on["type"] != "text"
+                    || on["value"].as_str().is_none_or(|s| s.trim().is_empty()))
+            {
+                problems.push(format!(
+                    "set the on field of {id} to a block state as text or remove it"
+                ));
                 continue;
             }
             if self.paired {
@@ -195,6 +217,43 @@ pub fn check_places(places: &[PlaceRequirement], metadata: &Value) -> Result<(),
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn unusable_starts_and_lights_share_one_message() {
+        let spawn = PlaceRequirement {
+            name: "haunted".into(),
+            label: "haunted start".into(),
+            description: String::new(),
+            kind: PlaceKind::Spawn,
+            min: 2,
+            max: 4,
+            paired: false,
+        };
+        let lamp = PlaceRequirement {
+            name: "lamp".into(),
+            label: "lamp".into(),
+            kind: PlaceKind::Objective,
+            min: 1,
+            ..spawn.clone()
+        };
+        let pos = json!({"dimension":"minecraft:overworld","xyz":[1,64,0]});
+        let map = json!({
+            "spawns":{"haunted_1":{"position":pos,"purpose":"start"},
+                      "haunted_2":{"position":pos,"purpose":"spectator"},
+                      "haunted_0":{"position":pos,"purpose":"start"}},
+            "objectives":{"lamp_1":{"position":pos,"kind":"lamp","fields":{"on":{"type":"boolean","value":true}}}}
+        });
+        let message = check_places(&[spawn, lamp], &map).unwrap_err().to_string();
+        for part in [
+            "1 more haunted start",
+            "1 lamp",
+            "haunted_0",
+            "haunted_2",
+            "lamp_1",
+        ] {
+            assert!(message.contains(part), "{message}");
+        }
+    }
 
     #[test]
     fn pairs_need_a_free_name_and_an_adjacent_standing_point() {
