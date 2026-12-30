@@ -312,6 +312,26 @@ pub fn compile(
     blobs: &dyn AssetSource,
     options: CompileOptions<'_>,
 ) -> Result<CompiledPack, CompileError> {
+    compile_targets(content, blobs, options, None)
+}
+
+/// Build both editions in one pass over the same validated snapshot.
+/// Pass the last [bedrock::BedrockManifest::allocations] on subsequent builds.
+pub fn compile_release(
+    content: &ContentSet,
+    blobs: &dyn AssetSource,
+    options: CompileOptions<'_>,
+    previous: &bedrock::BedrockAllocations,
+) -> Result<CompiledPack, CompileError> {
+    compile_targets(content, blobs, options, Some(previous))
+}
+
+fn compile_targets(
+    content: &ContentSet,
+    blobs: &dyn AssetSource,
+    options: CompileOptions<'_>,
+    previous: Option<&bedrock::BedrockAllocations>,
+) -> Result<CompiledPack, CompileError> {
     let profile = options.target.profile();
     let mut warnings = Vec::new();
     let selected = layers::select(options.layers, options.target, &mut warnings)?;
@@ -357,5 +377,14 @@ pub fn compile(
     }
     output.merge(options.overlays)?;
     warnings.append(&mut output.warnings);
-    archive::package(output, &options, &selected, warnings).map_err(Into::into)
+    let companion = previous
+        .map(|last| bedrock::generate(&output, last))
+        .transpose()?;
+    let mut pack = archive::package(output, &options, &selected, warnings)?;
+    if let Some((resources, meta)) = companion {
+        pack.warnings.extend(meta.diagnostics(content));
+        pack.bedrock = Some(resources);
+        pack.manifest.bedrock = Some(meta);
+    }
+    Ok(pack)
 }

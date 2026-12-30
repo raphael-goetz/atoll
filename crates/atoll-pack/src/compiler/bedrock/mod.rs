@@ -10,3 +10,96 @@ mod index;
 pub use index::{
     BedrockAllocations, BedrockEntry, BedrockIndex, BlockDefinition, EntityDefinition, Picture,
 };
+
+mod pack;
+mod validate;
+
+use std::collections::BTreeMap;
+
+use atoll_content::{ContentId, ContentSet, Severity};
+use serde_json::Value;
+
+use super::{Diagnostic, DiagnosticCode, Files, TargetProfile, canonical_json, render::Renderer};
+pub use pack::{BedrockManifest, BedrockPack, VERSION};
+
+struct Builder<'a> {
+    index: BedrockIndex,
+    files: Files,
+    profile: &'a TargetProfile,
+    size: u64,
+    warnings: BTreeMap<ContentId, Vec<String>>,
+}
+
+impl Builder<'_> {
+    fn put(&mut self, name: String, bytes: Vec<u8>) -> Result<(), Diagnostic> {
+        if !pack::safe(&name) {
+            return Err(Diagnostic::error(
+                DiagnosticCode::OutputConflict,
+                "/bedrock/files",
+                "A Bedrock file name is unsafe or longer than 80 characters.",
+            ));
+        }
+        super::render::put(
+            &mut self.files,
+            &mut self.size,
+            self.profile,
+            name,
+            bytes,
+            "/bedrock/files",
+        )
+    }
+
+    fn json(&mut self, name: String, value: &Value) -> Result<(), Diagnostic> {
+        self.put(name, canonical_json(value)?)
+    }
+
+    fn warn(&mut self, id: ContentId, message: impl Into<String>) {
+        let messages = self.warnings.entry(id).or_default();
+        let message = message.into();
+        if !messages.contains(&message) {
+            messages.push(message);
+        }
+    }
+}
+
+impl BedrockManifest {
+    /// Resolve saved findings against the caller's entry order.
+    pub fn diagnostics(&self, content: &ContentSet) -> Vec<Diagnostic> {
+        let mut findings = Vec::new();
+        for (i, entry) in content.entries.iter().enumerate() {
+            if let Some(messages) = self.warnings.get(&entry.id) {
+                for message in messages {
+                    findings.push(Diagnostic {
+                        severity: Severity::Warning,
+                        code: DiagnosticCode::UnsupportedFeature,
+                        path: format!("/entries/{i}/definition/data"),
+                        message: message.clone(),
+                    });
+                }
+            }
+        }
+        findings
+    }
+}
+
+pub(super) fn generate(
+    source: &Renderer<'_>,
+    previous: &BedrockAllocations,
+) -> Result<(BedrockPack, BedrockManifest), Diagnostic> {
+    let (allocations, index) = previous.plan(source.content)?;
+    let mut out = Builder {
+        index,
+        files: Files::new(),
+        profile: source.profile,
+        size: 0,
+        warnings: BTreeMap::new(),
+    };
+    media::generate(&mut out, source)?;
+    hud::check(&mut out, source.content);
+    out.finish(allocations)
+}
+
+mod hud;
+mod media;
+
+pub use hud::{BedrockHud, BedrockLine};
