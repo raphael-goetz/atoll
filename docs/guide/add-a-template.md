@@ -117,7 +117,7 @@ through every checkpoint. Change what happens on the second try.
 
 ```rust
 Self::Sprint => {
-    let mut race = Self::Parkour.scenario_for(settings, seed);
+    let mut race = Self::Parkour.scenario_for(settings, seed, map)?;
     let walk = || all(Act::Walk { to: place("checkpoint.1") });
     let hear = |s: &str| all(Act::Hear { text: s.into() });
     race.failure = vec![
