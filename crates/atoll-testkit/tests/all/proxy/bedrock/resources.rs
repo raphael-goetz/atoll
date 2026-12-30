@@ -339,9 +339,7 @@ async fn the_opening_world_registers_the_same_release_for_both_players() -> Resu
 struct Uses(mpsc::UnboundedSender<ItemEvent>);
 impl ItemListener for Uses {
     fn on_item(&self, event: &ItemEvent) {
-        if event.action == ItemActionKind::Use {
-            let _ = self.0.send(event.clone());
-        }
+        let _ = self.0.send(event.clone());
     }
 }
 
@@ -451,16 +449,28 @@ async fn moved_items_keep_their_identity_and_both_clients_use_the_same_item() ->
         pair.bed.select_hotbar(2).await?;
         pair.bed.tap_in_input().await?;
         pair.java.use_item(0, 1).await?;
-        let mut players = std::collections::BTreeSet::new();
-        for _ in 0..2 {
-            let event = timeout(WAIT, uses.recv()).await?.context("no item use")?;
-            assert_eq!(event.item, token);
-            assert_eq!(event.refused, None);
-            players.insert(event.player);
-        }
+        let mut both = async |action| {
+            let mut players = std::collections::BTreeSet::from([pair.player, pair.java.uuid()]);
+            while !players.is_empty() {
+                let event = timeout(WAIT, uses.recv()).await?.context("no item event")?;
+                assert_eq!(event.item, token);
+                assert_eq!(event.action, action);
+                assert_eq!(event.refused, None);
+                assert!(players.remove(&event.player), "duplicate item action");
+            }
+            Result::Ok(())
+        };
+        both(ItemActionKind::Use).await?;
+        pair.bed.interact(pair.java.entity_id()).await?;
+        pair.java.interact(pair.entity).await?;
+        both(ItemActionKind::Use).await?;
+        pair.bed.attack(pair.java.entity_id()).await?;
+        pair.java.attack(pair.entity).await?;
+        both(ItemActionKind::Hit).await?;
+        assert_eq!(engine.inventory(pair.player)?, moved);
         assert_eq!(
-            players,
-            std::collections::BTreeSet::from([pair.player, pair.java.uuid()])
+            engine.inventory(pair.java.uuid())?.get(&0),
+            Some(&java.stack)
         );
         Ok(())
     })
