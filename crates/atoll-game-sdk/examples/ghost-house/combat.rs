@@ -1,13 +1,16 @@
-//! The engine decides ordinary hits. Lethal hits become Down notifications.
-//! The guest records one death and puts the victim into spectator mode.
+//! Pumpkin checks sides before applying attacks and knockback. The guest
+//! keeps round health in points, independent of the weapon carrier and charge.
 
-use super::{Life, Phase, Round, Seat, assets, check, gear::Gear};
-use atoll_game_sdk::{Ctx, DownInfo, PlayerId, Restrictions, Status, Weather, progress::Outcome};
+use super::{Life, Phase, Round, SECOND, Seat, abilities, check, gear::Gear};
+use atoll_game_sdk::{
+    Ctx, DownInfo, HitInfo, PlayerId, Restrictions, Status, Weather, progress::Outcome,
+};
 
 const GHOST: u8 = 1;
 const HAUNTED: u8 = 2;
+const MIST: u8 = 3;
 
-pub(super) fn protect(ctx: &Ctx) {
+pub(super) fn begin(ctx: &Ctx) {
     check(
         ctx,
         ctx.restrict(Restrictions {
@@ -18,320 +21,231 @@ pub(super) fn protect(ctx: &Ctx) {
             no_placing: true,
         }),
     );
-}
-
-pub(super) fn begin(ctx: &Ctx) {
-    protect(ctx);
     check(ctx, ctx.sky(18_000, Weather::Thunder));
     check(ctx, ctx.intercept(true));
-    for from in [GHOST, HAUNTED] {
-        for to in [GHOST, HAUNTED] {
+    // Include late arrivals on the default side, even while a watch request waits.
+    for from in 0..=HAUNTED {
+        for to in 0..=HAUNTED {
             check(ctx, ctx.allow_damage(from, to, false));
         }
     }
 }
 
-// These changes outlive a callback. Keep only refused requests, and
-// discard player-specific ones when the host releases the old session.
-#[derive(Clone, Copy)]
-enum Change {
-    Free(PlayerId),
-    Reveal(PlayerId, PlayerId),
-    Light(PlayerId),
-    Damage(u8, u8, bool),
+pub(super) fn night(ctx: &Ctx, r: &mut Round, gear: &Gear) {
+    for from in 0..=MIST {
+        check(ctx, ctx.allow_damage(from, MIST, false));
+        check(ctx, ctx.allow_damage(MIST, from, false));
+    }
+    for s in &mut r.seats {
+        if s.kind.is_none() {
+            s.kind = Some(abilities::Kind::random(s.ghost, &mut r.rng));
+            if s.active() {
+                s.equipped = gear.equip(ctx, s, r.phase);
+            }
+        }
+        if s.ghost && s.active() {
+            check(ctx, ctx.hold(s.id, false));
+            check(ctx, ctx.effect(s.id, Status::Blindness, 0, 1));
+            vision(ctx, s, false);
+        }
+    }
+    check(ctx, ctx.allow_damage(GHOST, HAUNTED, true));
 }
 
-impl Change {
-    fn apply(self, ctx: &Ctx) -> bool {
-        match self {
-            Self::Free(id) => ctx.hold(id, false),
-            Self::Reveal(id, viewer) => ctx.hide(id, Some(viewer), false),
-            Self::Light(id) => ctx.effect(id, Status::Darkness, 0, 1),
-            Self::Damage(from, to, enabled) => ctx.allow_damage(from, to, enabled),
+pub(super) fn lights(ctx: &Ctx, r: &mut Round, gear: &Gear) {
+    check(ctx, ctx.allow_damage(HAUNTED, GHOST, true));
+    for s in r.seats.iter_mut().filter(|s| s.active()) {
+        if !s.ghost {
+            check(ctx, ctx.effect(s.id, Status::Darkness, 0, 1));
+            s.equipped = gear.equip(ctx, s, r.phase);
         }
-        .is_ok()
-    }
-}
-
-#[derive(Default)]
-pub(super) struct Changes(Vec<Change>);
-
-impl Changes {
-    fn request(&mut self, ctx: &Ctx, change: Change) {
-        if !change.apply(ctx) {
-            self.0.push(change);
+        if s.ghost || ctx.health(s.id).is_ok_and(|hp| hp.current != s.hp.current) {
+            check(ctx, ctx.set_health(s.id, s.hp));
         }
     }
-
-    pub(super) fn leave(&mut self, id: PlayerId) {
-        self.0.retain(|c| match *c {
-            Change::Free(p) | Change::Light(p) => p != id,
-            Change::Reveal(p, viewer) => p != id && viewer != id,
-            Change::Damage(..) => true,
-        });
-    }
-
-    pub(super) fn retry(&mut self, ctx: &Ctx) {
-        let mut left = 4;
-        self.0.retain(|c| {
-            if left == 0 {
-                return true;
-            }
-            left -= 1;
-            !c.apply(ctx)
-        });
-    }
-
-    pub(super) fn phase(&mut self, ctx: &Ctx, round: &Round) {
-        match round.phase {
-            Phase::Hiding => {}
-            Phase::Hunt => {
-                for ghost in round.seats.iter().filter(|s| s.ghost && s.until.is_none()) {
-                    self.request(ctx, Change::Free(ghost.id));
-                    // Blindness also expires on its own at this boundary.
-                    check(ctx, ctx.effect(ghost.id, Status::Blindness, 0, 1));
-                    for other in round.seats.iter().filter(|s| !s.ghost && s.until.is_none()) {
-                        self.request(ctx, Change::Reveal(other.id, ghost.id));
-                    }
-                }
-                self.request(ctx, Change::Damage(GHOST, HAUNTED, true));
-            }
-            Phase::Escape => {
-                self.request(ctx, Change::Damage(HAUNTED, GHOST, true));
-                for seat in round.seats.iter().filter(|s| !s.ghost && s.active()) {
-                    self.request(ctx, Change::Light(seat.id));
-                }
-            }
-            Phase::End => {
-                self.0.retain(|c| !matches!(c, Change::Damage(..)));
-                self.request(ctx, Change::Damage(GHOST, HAUNTED, false));
-                self.request(ctx, Change::Damage(HAUNTED, GHOST, false));
-            }
-        }
+    if r.seats.len() <= 8 {
+        outlines(ctx, r, 14);
     }
 }
 
-pub(super) fn spawn(ctx: &Ctx, s: &Seat, round: &Round) {
-    let id = s.id;
-    check(ctx, ctx.side(id, if s.ghost { GHOST } else { HAUNTED }));
-    check(ctx, ctx.teleport(id, s.pos));
+pub(super) fn end(ctx: &Ctx) {
+    check(ctx, ctx.allow_damage(HAUNTED, GHOST, false));
+    check(ctx, ctx.allow_damage(GHOST, HAUNTED, false));
+}
+
+pub(super) fn vision(ctx: &Ctx, s: &Seat, dark: bool) {
     if s.ghost {
-        check(ctx, ctx.set_health(id, s.hp));
-        if round.phase == Phase::Hiding {
-            check(ctx, ctx.hold(id, true));
-            check(
-                ctx,
-                ctx.effect(
-                    id,
-                    Status::Blindness,
-                    round.deadline.saturating_sub(ctx.tick()) as u32,
-                    1,
-                ),
-            );
-        }
-    } else if round.hunter.is_some() {
-        if ctx.tick() < s.dark_until {
-            check(
-                ctx,
-                ctx.effect(id, Status::Darkness, (s.dark_until - ctx.tick()) as u32, 1),
-            );
-        }
-    } else if matches!(round.phase, Phase::Hiding | Phase::Hunt) {
-        check(ctx, ctx.effect(id, Status::Darkness, 72_000, 1));
+        check(ctx, ctx.effect(s.id, Status::NightVision, 1200, 1));
+    } else if dark {
+        check(ctx, ctx.effect(s.id, Status::Darkness, 1200, 1));
     }
 }
 
-pub(super) fn watch(ctx: &Ctx, id: PlayerId) -> bool {
-    // Spectators are already invisible to anyone still playing.
-    ctx.watch(id, true).is_ok()
-}
-
-pub(super) fn watch_late(ctx: &Ctx, id: PlayerId) -> bool {
-    if !watch(ctx, id) {
-        return false;
-    }
-    check(ctx, ctx.send(id, "The round has started. You can watch."));
-    true
-}
-
-fn watching(ctx: &Ctx, round: &Round, i: usize) {
-    let seat = &round.seats[i];
-    if round.phase == Phase::End
-        || !round
-            .seats
-            .iter()
-            .any(|s| s.ghost == seat.ghost && s.life == Life::Alive)
-    {
-        return;
-    }
-    let message = if seat.ghost {
-        "Your hunt is over. You can watch."
-    } else if seat.life == Life::Escaped {
-        "Escaped · Look straight down for one second to knock."
+pub(super) fn spawn(ctx: &Ctx, s: &Seat, r: &Round) {
+    check(ctx, ctx.side(s.id, if s.ghost { GHOST } else { HAUNTED }));
+    check(ctx, ctx.teleport(s.id, s.pos));
+    if s.ghost && r.phase == Phase::Hiding {
+        check(ctx, ctx.hold(s.id, true));
+        check(
+            ctx,
+            ctx.effect(
+                s.id,
+                Status::Blindness,
+                r.deadline.saturating_sub(ctx.tick()) as u32,
+                1,
+            ),
+        );
     } else {
-        "Lost soul · Look straight down for one second to knock."
-    };
-    check(ctx, ctx.send(seat.id, message));
+        vision(ctx, s, !r.lights && r.settings.darkness);
+        if r.lights && !s.ghost {
+            check(ctx, ctx.effect(s.id, Status::Darkness, 0, 1));
+        }
+    }
 }
 
-fn awaiting_click(ctx: &Ctx, id: PlayerId) -> bool {
-    ctx.health(id).is_ok_and(|hp| hp.current <= 0.0)
-}
-
-// Never ask the engine to watch or revive a dead body. An intercepted
-// hit, in contrast, leaves one point of health and gets an immediate
-// answer. Retry a refused transition without counting another death.
-pub(super) fn resume(ctx: &Ctx, round: &mut Round, gear: &Gear) {
-    // A watch costs eight packets per roster member.
-    // Six such changes leave a quarter of the 1,024-recipient budget
-    // for the clock and cues, even when sixteen people finish together.
-    let mut remaining = 6;
-    for i in 0..round.seats.len() {
-        let s = &mut round.seats[i];
-        if !s.pending_body || s.until.is_some() || awaiting_click(ctx, s.id) {
+// Only human ghosts have player outlines. A large roster can need 39
+// viewer changes. Keep unsent differences for the following tick.
+pub(super) fn outlines(ctx: &Ctx, r: &mut Round, mut budget: usize) {
+    let elapsed = ctx.tick() - r.since;
+    let pulse =
+        r.phase == Phase::Lights && (elapsed < 3 * SECOND || elapsed % (15 * SECOND) < SECOND);
+    for i in 0..r.seats.len() {
+        let ghost = &r.seats[i];
+        if !ghost.ghost || ghost.until.is_some() {
             continue;
         }
-        if s.life == Life::Escaped {
-            if remaining == 0 {
+        let show = pulse && ghost.active() && !abilities::immune(ghost, ctx.tick());
+        let mut sent = ghost.glow;
+        for (j, viewer) in r.seats.iter().enumerate() {
+            if budget == 0 {
                 break;
             }
-            remaining -= 1;
-            // Escaping keeps the current kit and needs no lost-soul reset.
-            if watch(ctx, s.id) {
-                s.pending_body = false;
-                watching(ctx, round, i);
+            if viewer.ghost || viewer.until.is_some() {
+                continue;
             }
-            continue;
-        }
-        if remaining < 2 {
-            break;
-        }
-        remaining -= 2;
-        if s.life != Life::Alive || round.phase == Phase::End {
-            if watch(ctx, s.id) {
-                s.pending_body = false;
-                gear.equip(ctx, s, round.phase);
-                check(ctx, ctx.effect(s.id, Status::Darkness, 0, 1));
-                watching(ctx, round, i);
+            let mask = 1 << j;
+            if (sent & mask != 0) != show {
+                budget -= 1;
+                if ctx.glow(ghost.id, viewer.id, show).is_ok() {
+                    sent ^= mask;
+                }
             }
-            continue;
         }
-        if let Err(error) = ctx.revive(s.id, s.pos) {
-            check(ctx, Err(error));
-            continue;
-        }
-        s.pending_body = false;
-        s.resume_at = ctx.tick() + 1;
-        s.previous = s.pos;
-        s.swings = None;
-        s.hp.current = s.hp.maximum;
-        gear.enter(ctx, s, round.phase);
-        spawn(ctx, &round.seats[i], round);
-        if round.phase == Phase::Hiding {
-            conceal(ctx, round, i);
-        }
+        r.seats[i].glow = sent;
     }
 }
 
-// Blindness alone leaves a small clear radius. Conceal nearby players too,
-// including either end of a pair restored after a disconnect.
-pub(super) fn conceal(ctx: &Ctx, round: &Round, i: usize) {
-    let s = &round.seats[i];
-    for other in round
-        .seats
-        .iter()
-        .filter(|o| o.active() && o.ghost != s.ghost)
-    {
-        let (subject, viewer) = if s.ghost { (other, s) } else { (s, other) };
-        check(ctx, ctx.hide(subject.id, Some(viewer.id), true));
-    }
+fn protected(r: &Round, i: usize, attacker: Option<PlayerId>, now: u64) -> bool {
+    let s = &r.seats[i];
+    !matches!(r.phase, Phase::Night | Phase::Lights)
+        || (s.ghost && !r.lights)
+        || abilities::immune(s, now)
+        || match attacker {
+            Some(id) => r.seat(id).is_none_or(|j| {
+                let a = &r.seats[j];
+                !a.active() || s.ghost == a.ghost || abilities::immune(a, now)
+            }),
+            None => abilities::leaping(s, now),
+        }
 }
 
-pub(super) fn catch(ctx: &Ctx, round: &mut Round, gear: &Gear, down: DownInfo, face: bool) {
-    let player = down.player;
-    if eliminate(ctx, round, gear, down) && face {
-        super::haunting::caught(ctx, player, gear.released());
+pub(super) fn hit(ctx: &Ctx, r: &mut Round, gear: &Gear, hit: HitInfo) {
+    let Some(i) = r.seat(hit.player) else { return };
+    if !r.seats[i].active() {
+        return;
     }
-}
-
-fn eliminate(ctx: &Ctx, round: &mut Round, gear: &Gear, down: DownInfo) -> bool {
-    let Some(i) = round.seat(down.player) else {
-        return false;
+    let now = ctx.tick();
+    if protected(r, i, hit.attacker, now) {
+        check(ctx, ctx.set_health(hit.player, r.seats[i].hp));
+        return;
+    }
+    let damage = if let Some(j) = hit.attacker.and_then(|id| r.seat(id)) {
+        let attacker = &mut r.seats[j];
+        abilities::reveal(ctx, attacker);
+        if attacker.ghost {
+            abilities::hit_slow(ctx, attacker);
+            abilities::hit_speed(ctx, &mut r.seats[i]);
+            r.settings.damage
+        } else {
+            6.
+        }
+    } else {
+        hit.damage
     };
-    let ghost = round.seats[i].ghost;
-    if !round.seats[i].active() {
-        return false;
-    }
-    if !matches!(round.phase, Phase::Hunt | Phase::Escape)
-        || (ghost && round.phase != Phase::Escape)
-    {
-        // Fall damage can still reach a player during a protected phase.
-        let s = &mut round.seats[i];
-        s.opening = None;
-        s.pending_body =
-            awaiting_click(ctx, down.player) || ctx.revive(down.player, s.pos).is_err();
-        return false;
-    }
-    if let Some(attacker) = down.attacker.and_then(|id| round.seat(id)) {
-        let killer = &mut round.seats[attacker];
-        if killer.ghost != ghost && killer.life != Life::Left {
-            killer.kills += 1;
-            score(ctx, killer.id, Score::Kills, killer.kills as i32);
-            stat(ctx, killer.id, "kills", 1);
-        }
-    }
-    let s = &mut round.seats[i];
-    s.life = Life::Dead;
+    let s = &mut r.seats[i];
     s.opening = None;
-    score(ctx, s.id, Score::Deaths, 1);
+    if damage >= s.hp.current {
+        catch(
+            ctx,
+            r,
+            gear,
+            DownInfo {
+                player: hit.player,
+                attacker: hit.attacker,
+            },
+        );
+    } else {
+        s.hp.current -= damage;
+        s.corrected_hit = Some(now);
+        check(ctx, ctx.set_health(s.id, s.hp));
+    }
+}
+
+// A vanilla critical blow may have reached zero when the normalized hit
+// did not. Release interception in that case, never for a retired seat.
+pub(super) fn down(ctx: &Ctx, r: &mut Round, gear: &Gear, down: DownInfo) {
+    let Some(i) = r.seat(down.player) else { return };
+    if !r.seats[i].active() {
+        return;
+    }
+    if protected(r, i, down.attacker, ctx.tick()) || r.seats[i].corrected_hit == Some(ctx.tick()) {
+        let s = &mut r.seats[i];
+        s.pending_body = true;
+        resume(ctx, s, gear, r.phase);
+    } else {
+        catch(ctx, r, gear, down);
+    }
+}
+
+pub(super) fn catch(ctx: &Ctx, r: &mut Round, gear: &Gear, down: DownInfo) {
+    let Some(i) = r.seat(down.player) else { return };
+    if !r.seats[i].active() {
+        return;
+    }
+    let killer = if let Some(j) = down.attacker.and_then(|id| r.seat(id)) {
+        let a = &r.seats[j];
+        stat(ctx, a.id, "kills", 1);
+        Some(a.name.clone())
+    } else {
+        r.hunter.as_ref().map(|_| "The house".to_owned())
+    };
+    let s = &mut r.seats[i];
+    s.sample_position(ctx);
+    s.caught_by = killer;
+    s.retire(Life::Dead);
+    s.pending_body = true;
     stat(ctx, s.id, "deaths", 1);
-    s.pending_body = awaiting_click(ctx, s.id) || !watch(ctx, s.id);
-    if !s.pending_body {
-        gear.equip(ctx, s, round.phase);
-        check(ctx, ctx.effect(s.id, Status::Darkness, 0, 1));
-        watching(ctx, round, i);
+    resume(ctx, s, gear, r.phase);
+    if !s.ghost {
+        super::haunting::caught(ctx, s.id, gear.released());
     }
-    !ghost
 }
 
-pub(super) enum Score {
-    Keys,
-    Locks,
-    Escapes,
-    Kills,
-    Deaths,
-}
-
-pub(super) fn check_scoreboard(ctx: &Ctx) -> Result<(), String> {
-    if let Some(setting) = ctx.setting("scoreboard") {
-        let names: Vec<_> = setting.split_whitespace().collect();
-        if names.len() != assets::SCOREBOARD.len()
-            || names.iter().enumerate().any(|(i, name)| {
-                name.len() > 16
-                    || names[..i].contains(name)
-                    || !name
-                        .bytes()
-                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-            })
-        {
-            return Err("Choose five different scoreboard names of 1 to 16 lowercase letters, digits or underscores.".into());
+pub(super) fn resume(ctx: &Ctx, s: &mut Seat, gear: &Gear, phase: Phase) {
+    if ctx.health(s.id).is_ok_and(|hp| hp.current <= 0.) {
+        return;
+    }
+    if s.life == Life::Alive {
+        if ctx.revive(s.id, s.pos).is_ok() {
+            s.pending_body = false;
+            check(ctx, ctx.set_health(s.id, s.hp));
         }
+    } else if ctx.watch(s.id, true).is_ok() {
+        s.pending_body = false;
+        gear.equip(ctx, s, phase);
+        check(ctx, ctx.effect(s.id, Status::Darkness, 0, 1));
+        check(ctx, ctx.send(s.id, "You can watch the rest of the round."));
     }
-    Ok(())
-}
-
-// Stats and scores are raw imported WIT functions. The SDK's native player
-// mock records equipment and results, but has no durable progress store.
-pub(super) fn score(ctx: &Ctx, id: PlayerId, objective: Score, value: i32) {
-    let i = objective as usize;
-    let name = ctx
-        .setting("scoreboard")
-        .and_then(|s| s.split_whitespace().nth(i))
-        .unwrap_or(assets::SCOREBOARD[i]);
-    #[cfg(target_arch = "wasm32")]
-    check(ctx, atoll_game_sdk::scores::set_score(name, id, value));
-    #[cfg(not(target_arch = "wasm32"))]
-    let _ = (name, id, value);
 }
 
 #[cfg(target_arch = "wasm32")]
