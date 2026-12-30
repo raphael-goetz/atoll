@@ -106,6 +106,7 @@ pub struct Authenticator {
     clicks: Arc<players::menus::Clicks>,
     routes: Arc<players::play::Routes>,
     reads: Arc<RecentReads>,
+    parts: Arc<dyn atoll_control::settlement::Service>,
 }
 
 struct Source(String);
@@ -130,6 +131,7 @@ impl Authenticator {
             clicks: Arc::default(),
             routes: Arc::default(),
             reads: Arc::default(),
+            parts: Arc::new(atoll_control::settlement::Unavailable),
         }
     }
 
@@ -139,11 +141,19 @@ impl Authenticator {
         self
     }
 
+    /// Attach the network service host to authenticated operation contexts.
+    /// Hosts without a worker reject part reads and preparations.
+    pub fn with_part_service(mut self, parts: Arc<dyn atoll_control::settlement::Service>) -> Self {
+        self.parts = parts;
+        self
+    }
+
     /// Build a request with the shared services. Use a principal returned by
     /// [Self::authenticate]. Never construct capabilities from request JSON.
     pub fn context(&self, principal: Principal) -> Context {
         Context::new(principal)
             .with_service(Service(self.clone()))
+            .with_service(self.parts.clone())
             .with_service(Arc::new(self.clone()) as Arc<dyn atoll_ops::ReviewerAuthority>)
             .with_service(Arc::new(self.clone()) as Arc<dyn auth::PartAuthority>)
             .with_service(Arc::new(self.clone()) as Arc<dyn atoll_ops::social::PlayerReferences>)
