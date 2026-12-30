@@ -25,7 +25,7 @@ pub(super) struct Controls<'a> {
 }
 
 impl Controls<'_> {
-    pub fn render(&self, label: &str) -> Element {
+    pub(super) fn render(&self, label: &str) -> Element {
         rsx! {
             section { class:"ui-stack", h2 { "{label}" }
                 if let Some(message) = &self.form.problem { p { role:"alert", "{message}" } }

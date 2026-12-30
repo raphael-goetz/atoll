@@ -72,13 +72,13 @@ pub(super) struct Window {
 }
 
 impl Window {
-    pub fn previous(&self) -> bool {
+    pub(super) fn previous(&self) -> bool {
         !self.history.is_empty()
     }
-    pub fn more(&self) -> bool {
+    pub(super) fn more(&self) -> bool {
         self.next.is_some()
     }
-    pub fn turn(&mut self, forward: bool) {
+    pub(super) fn turn(&mut self, forward: bool) {
         if forward {
             if let Some(next) = self.next.take() {
                 self.history.push(next);
@@ -123,7 +123,7 @@ impl Window {
 }
 
 impl Snapshot {
-    pub fn from_route(route: &Route) -> Self {
+    pub(super) fn from_route(route: &Route) -> Self {
         let mut snapshot = Self::default();
         if let Route::PartPage {
             environment,
@@ -162,14 +162,14 @@ impl Snapshot {
         snapshot
     }
 
-    pub fn put(&mut self, name: &str, value: Value) {
+    pub(super) fn put(&mut self, name: &str, value: Value) {
         self.sources
             .entry(name.to_owned())
             .or_default()
             .update(Ok(Rc::new(value)));
     }
 
-    pub fn value(&self, path: &str) -> Result<&Value, ApiError> {
+    pub(super) fn value(&self, path: &str) -> Result<&Value, ApiError> {
         let (root, rest) = path
             .split_once('.')
             .map_or((path, None), |(root, tail)| (root, Some(tail)));
@@ -197,7 +197,7 @@ impl Snapshot {
         }
     }
 
-    pub fn input(&self, call: &Call, op: &OperationDescriptor) -> Result<Value, ApiError> {
+    pub(super) fn input(&self, call: &Call, op: &OperationDescriptor) -> Result<Value, ApiError> {
         let properties = &op.input_schema["properties"];
         let required = op.input_schema["required"].as_array();
         let needed =
@@ -255,13 +255,13 @@ impl Snapshot {
         answer.update(result.map(Rc::new));
     }
 
-    pub fn stale(&self) -> Option<Timestamp> {
+    pub(super) fn stale(&self) -> Option<Timestamp> {
         self.sources.values().filter_map(Kept::stale_since).min()
     }
 
     /// The page contract bounds this graph to sixteen reads. Run each once
     /// after its dependencies. One bad call only affects its dependents.
-    pub async fn refresh(&mut self, page: &Page, catalog: &Catalog, session: Session) {
+    pub(super) async fn refresh(&mut self, page: &Page, catalog: &Catalog, session: Session) {
         let mut pending = page
             .reads
             .keys()

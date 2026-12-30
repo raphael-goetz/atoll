@@ -50,7 +50,7 @@ fn segment(name: &str) -> bool {
 }
 
 impl Listing {
-    pub fn route(&self, network: NetworkId) -> Route {
+    pub(crate) fn route(&self, network: NetworkId) -> Route {
         let network = Some(network.to_string());
         match &self.target {
             Target::Page { address, .. } => Route::PartPage {
@@ -69,7 +69,7 @@ impl Listing {
         }
     }
 
-    pub fn selected(&self, route: &Route) -> bool {
+    pub(crate) fn selected(&self, route: &Route) -> bool {
         match (&self.target, route) {
             (Target::Page { address, .. }, Route::PartPage { address: name, .. }) => {
                 address == &name.0
@@ -81,7 +81,7 @@ impl Listing {
         }
     }
 
-    pub fn request(&self, generation: u64) -> Value {
+    pub(crate) fn request(&self, generation: u64) -> Value {
         match &self.target {
             Target::Page { address, .. } => json!({"generation":generation, "address":address}),
             Target::Recipe { recipe } => json!({"generation":generation, "recipe":recipe}),
@@ -90,7 +90,7 @@ impl Listing {
 }
 
 impl Index {
-    pub fn find(&self, route: &Route) -> Option<&Listing> {
+    pub(crate) fn find(&self, route: &Route) -> Option<&Listing> {
         self.items.iter().find(|item| item.selected(route))
     }
 

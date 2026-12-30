@@ -17,14 +17,14 @@ pub(super) struct File {
 }
 
 impl File {
-    pub fn choices(&self, current: &str) -> impl Iterator<Item = &String> {
+    pub(super) fn choices(&self, current: &str) -> impl Iterator<Item = &String> {
         let expected = self.signatures.get(current);
         self.signatures
             .iter()
             .filter_map(move |(name, signature)| (Some(signature) == expected).then_some(name))
     }
 
-    pub fn check(&self, document: &Value) -> Result<Recipe, String> {
+    pub(super) fn check(&self, document: &Value) -> Result<Recipe, String> {
         let recipe: Recipe = serde_json::from_value(document.clone())
             .map_err(|_| "This recipe has an unreadable step or connection.".to_owned())?;
         let mut first = None;
@@ -39,7 +39,7 @@ impl File {
 
     /// Replay only the user's edits on a newer generation. Recheck even
     /// unchanged names, as the implementation behind them may have changed.
-    pub fn rebase(&self, base: &File, local: &Value) -> Result<Value, String> {
+    pub(super) fn rebase(&self, base: &File, local: &Value) -> Result<Value, String> {
         if self.owner != base.owner {
             return Err("Another part now supplies this recipe.".into());
         }

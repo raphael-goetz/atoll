@@ -124,7 +124,7 @@ pub(super) struct Edit {
 }
 
 impl Edit {
-    pub fn modify_list(&mut self, path: &str, change: impl FnOnce(&mut Vec<Value>)) {
+    pub(super) fn modify_list(&mut self, path: &str, change: impl FnOnce(&mut Vec<Value>)) {
         let mut list = self
             .drafts
             .peek()
@@ -138,7 +138,7 @@ impl Edit {
         self.set(path, Value::Array(list));
     }
 
-    pub fn set(&mut self, path: &str, value: Value) {
+    pub(super) fn set(&mut self, path: &str, value: Value) {
         let mut drafts = self.drafts.write();
         let draft = drafts.entry(self.id.clone()).or_insert_with(|| Draft {
             base: self.base.clone(),
