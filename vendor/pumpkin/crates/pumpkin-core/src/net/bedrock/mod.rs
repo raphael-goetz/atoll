@@ -96,6 +96,8 @@ use pumpkin_util::version::BedrockMinecraftVersion;
 use pumpkin_world::{CURRENT_BEDROCK_MC_PROTOCOL, level::SyncChunk};
 pub use versions::BedrockVersions;
 
+const MAX_PENDING_INPUTS: usize = 4096;
+
 tokio::task_local! {
     static PACKET_WRITER: u64;
 }
@@ -632,7 +634,7 @@ impl BedrockClient {
         if !matches!(self.session, BedrockLink::Forwarded { .. })
             || id > 0x3ff
             || !self.packet_limiter.check_packet()
-            || player.inbound_packets.len() >= 4096
+            || player.inbound_packets.len() >= MAX_PENDING_INPUTS
         {
             return Err(Error::other("Bedrock input refused"));
         }
@@ -1853,6 +1855,10 @@ impl BedrockClient {
 
     pub async fn progress_player_packets(self: &Arc<Self>, player: &Arc<Player>) {
         while let Some(packet) = self.get_packet().await {
+            if player.inbound_packets.len() >= MAX_PENDING_INPUTS {
+                self.try_kick(DisconnectReason::BadPacket, "Too many pending packets".into());
+                break;
+            }
             player.inbound_packets.push(packet);
         }
     }
