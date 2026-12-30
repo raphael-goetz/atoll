@@ -1,5 +1,6 @@
 //! Native page controls that also work when motion is disabled.
 
+mod picture;
 mod sections;
 
 use super::page::{Result, copies, each, listen, status};
@@ -44,6 +45,7 @@ pub(super) fn install(window: &Window, doc: &Document) -> Result<()> {
             Ok(())
         })?;
         let status = root.query_selector("[data-search-status]")?;
+        let field = input.clone();
         listen(&el, "input", move || {
             let query = input.value().trim().to_lowercase();
             let mut found = 0;
@@ -68,12 +70,17 @@ pub(super) fn install(window: &Window, doc: &Document) -> Result<()> {
                 status.set_text_content(Some(&message));
             }
             Ok(())
-        })
+        })?;
+        // The field was there before this program. Take over what is typed.
+        if !field.value().is_empty() {
+            field.dispatch_event(&Event::new("input")?)?;
+        }
+        Ok(())
     })?;
     demos(doc, &root)?;
+    picture::install(doc, &root)?;
     stage_keys(doc, &root)?;
-    sections::install(window, &root)?;
-    root.set_attribute("data-tools", "on")
+    sections::install(window, &root)
 }
 
 /// Details keep their native no-script behaviour. A single persistent
