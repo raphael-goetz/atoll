@@ -204,6 +204,7 @@ async fn track_world(server: &RunningEngine, address: SocketAddr) -> Result<()> 
         .context("Java sees the jump and landing")?;
     for (pos, name) in [
         ([1, 70, 1], "chest"),
+        ([6, 70, 1], "chest"),
         ([2, 70, 2], "stone"),
         ([2, 70, 1], "ladder"),
         ([-3, 70, -3], "water"),
@@ -214,12 +215,19 @@ async fn track_world(server: &RunningEngine, address: SocketAddr) -> Result<()> 
             .await?;
         pair.block(pos, name).await?;
     }
-    pair.bed.use_item_on([1, 70, 1], 1).await?;
-    pair.bed
-        .wait_until(|s| s.window.is_some_and(|w| w.position == [1, 70, 1]), WAIT)
+    // At x=0.5 the far chest is just beyond survival reach including the
+    // server's one-block tolerance. The first open must be the nearby chest.
+    pair.bed.use_item_on([6, 70, 1], 1).await?;
+    pair.bed.use_item_on([1, 70, 1], 2).await?;
+    let first = pair
+        .bed
+        .wait_for(|e| matches!(e, bedrock::Event::Window(Some(_))), WAIT)
         .await
         .context("chest open")?;
-    let window = pair.bed.state().window.context("chest")?;
+    let bedrock::Event::Window(Some(window)) = first else {
+        unreachable!()
+    };
+    ensure!(window.position == [1, 70, 1], "opened {window:?}");
     pair.bed.close_window(i32::from(window.id)).await?;
     pair.bed
         .wait_until(|s| s.window.is_none(), WAIT)

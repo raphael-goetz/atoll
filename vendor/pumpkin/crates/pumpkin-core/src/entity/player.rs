@@ -6870,14 +6870,8 @@ impl Player {
     }
 
     pub fn block_interaction_range(&self) -> f64 {
-        let is_bedrock = matches!(self.client.as_ref(), ClientPlatform::Bedrock(_));
         if self.gamemode.load() == GameMode::Creative {
             5.0
-        } else if is_bedrock {
-            let attr = self
-                .living_entity
-                .get_attribute_value(&Attributes::BLOCK_INTERACTION_RANGE);
-            attr.max(5.0)
         } else {
             self.living_entity
                 .get_attribute_value(&Attributes::BLOCK_INTERACTION_RANGE)
@@ -6885,15 +6879,8 @@ impl Player {
     }
 
     pub fn entity_interaction_range(&self) -> f64 {
-        let is_bedrock = matches!(self.client.as_ref(), ClientPlatform::Bedrock(_));
         if self.gamemode.load() == GameMode::Creative {
             5.0
-        } else if is_bedrock {
-            let attr = self
-                .living_entity
-                .get_attribute_value(&Attributes::ENTITY_INTERACTION_RANGE);
-            // Bedrock players have a slightly longer interaction/attack reach (~3.0 in Java vs ~3.5 in Bedrock)
-            attr.max(3.5)
         } else {
             self.living_entity
                 .get_attribute_value(&Attributes::ENTITY_INTERACTION_RANGE)
