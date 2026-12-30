@@ -156,19 +156,20 @@ once more. To take the pages offline, use **Settings → Pages** and set
    Guide pages load only the reader from `voyage/`. Press `/` to focus search
    and check that the browser requests the guide index only then. Press a page
    in the list beside the text. Only the text changes, and the browser requests
-   that one page. Go back and check that you are where you were reading. Go to the
-   home page and the press kit. The header stays where it is. Press the picture
-   of Studio Home. It opens large on the page and closes with **Close**, with
-   Escape or with a press beside it. Check that
-   the host added no other scripts. Turn scripts off and confirm the text,
-   pictures and links still work.
+   that one page. Go back and check that you are where you were reading. Go to
+   the press kit and the home page. The header stays where it is. On the home
+   page, press the picture of Studio Home. It opens large on the page and closes
+   with **Close**, with Escape or with a press beside it. Check that the host
+   added no other scripts. Turn scripts off and confirm the text, pictures and
+   links still work.
 7. Open the browser’s developer tools and check that the site has set no cookie.
    If your host reads `_headers`, check there too that the response has them.
 8. Try a narrow screen, keyboard navigation and reduced motion. Check that
    the source link opens the public repository.
 
 On hosts that respect `_headers`, browsers can reuse a cached page for five
-minutes. The browser modules get new filenames when their contents change.
+minutes. The browser modules get new filenames when their contents change, and
+the style sheets get a new version in their address.
 The home page’s **Reset example** can replay Tern’s approval animation.
 The example creates no Studio draft.
 
