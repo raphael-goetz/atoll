@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "json_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["outcome"],
+    "properties": {"outcome": {"const": "completed"}}
+  }
+}

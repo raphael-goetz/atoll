@@ -1,0 +1,74 @@
+{
+  "version": 1,
+  "address": "quests",
+  "title": "Beacon quests",
+  "area": "content",
+  "reads": {
+    "entries": {"operation": "kraken.entry.search", "constants": {"schema": "trail.quest"}},
+    "drafts": {"operation": "kraken.draft.list", "arguments": {"environment": "context.environment"}},
+    "published": {"operation": "kraken.entry.get", "arguments": {"id": "selection.id", "revision": "selection.revision"}},
+    "proposed": {"operation": "kraken.draft.entry", "arguments": {"id": "selection.id", "draft_id": "selection.draft_id"}},
+    "progress": {"operation": "trail.participation", "arguments": {"quest": "selection.id"}},
+    "delivery": {"operation": "kraken.consumer.list", "arguments": {"environment": "context.environment"}},
+    "candidate": {"operation": "kraken.draft.validate", "arguments": {"draft_id": "selection.draft_id", "expected": "selection.edit_version"}}
+  },
+  "states": {
+    "loading": "Reading quest versions…", "empty": "Create a quest to start.",
+    "stale": "Showing the last report. Refresh to see who is live.",
+    "error": "Could not load quest activity. Try again."
+  },
+  "blocks": [
+    {"id": "versions", "label": "Selected quest", "widget": {"kind": "section", "children": [
+      {"id": "released", "label": "Published revision", "widget": {"kind": "figure", "read": "published", "field": "revision"}},
+      {"id": "proposed", "label": "Draft revision", "widget": {"kind": "figure", "read": "proposed", "field": "revision"}}
+    ]}},
+    {"id": "published", "label": "Live and retired quests", "widget": {
+      "kind": "table", "read": "entries", "rows": "items",
+      "columns": [
+        {"id": "title", "field": "key", "label": "Quest"},
+        {"id": "live", "field": "revision", "label": "Published revision"},
+        {"id": "retired", "field": "tombstone", "label": "Retired"}
+      ]
+    }},
+    {"id": "proposals", "label": "Drafts and quests awaiting review", "widget": {
+      "kind": "table", "read": "drafts", "rows": "items",
+      "columns": [
+        {"id": "title", "field": "name", "label": "Draft"},
+        {"id": "draft", "field": "edit_version", "label": "Edit version"},
+        {"id": "stage", "field": "status", "label": "Review stage"}
+      ]
+    }},
+    {"id": "participation", "label": "Participation", "widget": {"kind": "section", "children": [
+      {"id": "active", "label": "Playing", "widget": {"kind": "figure", "read": "progress", "field": "active"}},
+      {"id": "completed", "label": "Finished", "widget": {"kind": "figure", "read": "progress", "field": "completed"}},
+      {"id": "stuck", "label": "Where players stopped", "widget": {
+        "kind": "table", "read": "progress", "rows": "steps",
+        "columns": [
+          {"id": "step", "field": "step", "label": "Step"},
+          {"id": "waiting", "field": "waiting", "label": "Still on this step"},
+          {"id": "abandoned", "field": "abandoned", "label": "Left the quest here"}
+        ]
+      }}
+    ]}},
+    {"id": "servers", "label": "Server activation and failed deliveries", "widget": {
+      "kind": "table", "read": "delivery", "rows": "items",
+      "columns": [
+        {"id": "server", "field": "consumer", "label": "Server"},
+        {"id": "desired", "field": "desired", "label": "Published"},
+        {"id": "active", "field": "active", "label": "In use"},
+        {"id": "failure", "field": "reason", "label": "Rejection"},
+        {"id": "blocked", "field": "blocked_reason", "label": "Blocked delivery"}
+      ]
+    }},
+    {"id": "review", "label": "Request review", "widget": {
+      "kind": "action", "primary": true,
+      "call": {"operation": "kraken.review.request", "arguments": {"draft_id": "selection.draft_id", "expected": "selection.edit_version"}}
+    }},
+    {"id": "approve", "label": "Approve reviewed candidate", "widget": {
+      "kind": "action", "call": {"operation": "kraken.review.approve", "arguments": {"draft_id": "selection.draft_id", "candidate": "candidate.digest"}}
+    }},
+    {"id": "publish", "label": "Publish approved quest", "widget": {
+      "kind": "action", "call": {"operation": "kraken.release.publish", "arguments": {"draft_id": "selection.draft_id", "candidate": "candidate.digest"}}
+    }}
+  ]
+}

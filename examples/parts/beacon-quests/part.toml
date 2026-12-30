@@ -1,0 +1,101 @@
+format = 1
+id = "trail.beacon-quests"
+version = "1.0.0"
+host = "^1"
+rights = [
+    "content.read", "cms.write", "cms.review", "content.publish",
+    "trail.progress.read", "trail.progress.write", "trail.completed.read",
+    "rewards.settle", "events.publish", "messages.send"
+]
+
+[[provide]]
+kind = "type"
+id = "trail.quest"
+file = "types/quest.json"
+
+[[provide]]
+kind = "type"
+id = "trail.place"
+file = "types/place.json"
+
+[[provide]]
+kind = "state"
+id = "trail.progress"
+scope = "player"
+per_enrolment = "trail.quest"
+retention_days = 180
+file = "types/progress.json"
+
+[[provide]]
+kind = "event"
+id = "trail.completed"
+right = "trail.completed.read"
+file = "types/completed.json"
+
+[[provide]]
+kind = "service"
+id = "trail.quests"
+file = "components/quests.wasm"
+definitions = ["trail.quest", "trail.place", "atoll.map", "atoll.reward"]
+state = ["trail.progress"]
+
+[[provide]]
+kind = "operation"
+id = "trail.participation"
+file = "types/participation.json"
+
+[[provide]]
+kind = "recipe"
+id = "trail.accept"
+file = "recipes/accept.json"
+
+[[provide]]
+kind = "recipe"
+id = "trail.abandon"
+file = "recipes/abandon.json"
+
+[[provide]]
+kind = "recipe"
+id = "trail.advance"
+file = "recipes/advance.json"
+
+[[provide]]
+kind = "recipe"
+id = "trail.qualify"
+file = "recipes/qualify.json"
+
+[[provide]]
+kind = "recipe"
+id = "trail.turn-in"
+file = "recipes/turn-in.json"
+
+[[provide]]
+kind = "page"
+id = "trail.quest-form"
+file = "studio/quest-form.json"
+
+[[provide]]
+kind = "page"
+id = "trail.quests-page"
+file = "studio/quests-page.json"
+
+[[provide]]
+kind = "texts"
+id = "trail.messages"
+file = "texts/en.json"
+
+[[provide]]
+kind = "pack"
+id = "trail.beacon-label"
+target = "trail/lang/en_us.json"
+file = "pack/en_us.json"
+
+[[provide]]
+kind = "test"
+id = "trail.lighthouse"
+file = "tests/lighthouse.json"
+
+[[provide]]
+kind = "test"
+id = "trail.reorder"
+file = "upgrades/reordered.json"

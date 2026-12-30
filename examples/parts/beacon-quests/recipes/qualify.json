@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "inputs": {"event": "atoll.delivery"},
+  "outputs": {"eligible": "atoll.boolean"},
+  "steps": [
+    {
+      "id": "map-win", "concept": "condition", "uses": "trail.quests", "function": "qualify",
+      "inputs": {"event": "atoll.delivery"}, "outputs": {"eligible": "atoll.boolean"}
+    }
+  ],
+  "connections": [
+    {"id": "proof", "from": "input.event", "to": "map-win.event"},
+    {"id": "decision", "from": "map-win.eligible", "to": "output.eligible"}
+  ]
+}

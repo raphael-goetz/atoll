@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "summary": "Count active and completed enrolments and show where players left the selected quest.",
+  "service": "trail.quests",
+  "right": "trail.progress.read",
+  "risk": "read",
+  "input": {
+    "type": "object", "additionalProperties": false,
+    "required": ["quest"],
+    "properties": {"quest": {"type": "string"}}
+  },
+  "output": {
+    "type": "object", "additionalProperties": false,
+    "required": ["active", "completed", "steps"],
+    "properties": {
+      "active": {"type": "integer", "minimum": 0},
+      "completed": {"type": "integer", "minimum": 0},
+      "steps": {
+        "type": "array",
+        "items": {
+          "type": "object", "additionalProperties": false,
+          "required": ["step", "waiting", "abandoned"],
+          "properties": {
+            "step": {"type": "string"},
+            "waiting": {"type": "integer", "minimum": 0},
+            "abandoned": {"type": "integer", "minimum": 0}
+          }
+        }
+      }
+    }
+  }
+}
