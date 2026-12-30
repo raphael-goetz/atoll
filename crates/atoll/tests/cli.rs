@@ -1559,7 +1559,7 @@ fn beacon_quests_reports_exactly_what_is_still_missing() {
     let result = run(&["part", "check", folder]);
     assert!(result.status.success(), "{result:?}");
     let report: Value = serde_json::from_slice(&result.stdout).unwrap();
-    assert_eq!(report["id"], "trail.beacon-quests");
+    assert_eq!(report["id"], "trail.beacon_quests");
     assert_eq!(
         report["available"],
         json!([
@@ -1575,12 +1575,13 @@ fn beacon_quests_reports_exactly_what_is_still_missing() {
         report["pending"],
         json!([
             "Deliver custom types and nested references to servers and games",
+            "Evaluate facts from permitted records",
             "Install, update and remove parts",
             "Load texts and pack files from parts",
             "Open contributed pages and forms in Studio",
             "Publish and replay events from parts",
+            "Read records in bounded pages",
             "Register operations from parts",
-            "Run part fixtures on the host",
             "Run recipes",
             "Run services on network events",
             "Store progress and settle rewards once per enrolment"
