@@ -52,6 +52,15 @@ fn installed(client: &BedrockClient) -> Option<&Installed> {
     resources.downcast_ref::<Installed>()
 }
 
+/// Use the recipient's locale and page assignments at the last possible step.
+pub(super) fn line(player: &pumpkin_core::entity::player::Player, text: &TextComponent) -> String {
+    if let Some(resources) = player.client.bedrock().and_then(|client| installed(client)) {
+        return resources.line(text);
+    }
+    let locale = player.config.load().locale.parse().unwrap_or(Locale::EnUs);
+    text.0.to_bedrock_legacy(locale)
+}
+
 pub(super) fn gate(client: &BedrockClient) -> Option<Arc<crate::PackGate>> {
     Some(installed(client)?.gate.clone())
 }

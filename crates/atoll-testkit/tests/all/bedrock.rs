@@ -7,6 +7,7 @@ use atoll_pumpkin::{Engine, EngineConfig, RunningEngine, WorldKind};
 use atoll_testkit::{Bot, BotEvent, BotOptions, TestPlayer, bedrock};
 use tokio::time::timeout;
 
+mod screens;
 mod world;
 
 const WAIT: Duration = Duration::from_secs(30);

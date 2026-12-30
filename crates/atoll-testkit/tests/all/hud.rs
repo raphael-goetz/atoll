@@ -28,10 +28,10 @@ fn id(n: usize) -> ContentId {
 
 const FONT: usize = 1;
 pub(crate) const ACTION: usize = 2;
-const BOSS: usize = 3;
+pub(super) const BOSS: usize = 3;
 pub(super) const TITLE: usize = 4;
-const SUBTITLE: usize = 5;
-const SIDEBAR: usize = 6;
+pub(super) const SUBTITLE: usize = 5;
+pub(super) const SIDEBAR: usize = 6;
 const NOTICE: usize = 7;
 
 /// One coin icon and a localized line per surface. The notice lasts a second.
