@@ -106,8 +106,13 @@ pub(crate) fn PartsSettings(network: Option<String>, part: Option<String>) -> El
 fn Installed() -> Element {
     let session = use_context::<Session>();
     let client = session.client;
-    let (mut data, since) =
-        use_kept(move || async move { read::<List>(&client(), "part.list", &json!({})).await });
+    let (mut data, since) = crate::live::reads::use_display(
+        move || session.query("part.list", json!({})),
+        move || async move {
+            crate::live::wait_until_visible().await;
+            read::<List>(&client(), "part.list", &json!({})).await
+        },
+    );
     let link = |id| route(session.network, Some(id)).to_string();
     let result = data.read();
     rsx! {
@@ -260,6 +265,7 @@ fn Review(request: Signal<Option<Change>>, on_changed: EventHandler<()>) -> Elem
     rsx! {
         Save { client:session.client, scope:session.scope(), request,
             on_saved:move |_| {
+                session.query("part.list", json!({})).forget();
                 session.refresh.restart();
                 if matches!(op, "part.install" | "part.remove") {
                     nav.replace(route(session.network, None));
