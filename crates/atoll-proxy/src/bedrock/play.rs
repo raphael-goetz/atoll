@@ -100,6 +100,7 @@ pub(crate) struct Client {
     world: world::World,
     radius: i32,
     resumed: bool,
+    cancel_requested: bool,
     pub(crate) dismissed: bool,
     interval: Instant,
     packets: usize,
@@ -115,6 +116,7 @@ impl Client {
             world: world::World::default(),
             radius: 8,
             resumed: false,
+            cancel_requested: false,
             dismissed: false,
             interval: Instant::now(),
             packets: 0,
@@ -124,6 +126,20 @@ impl Client {
 
     pub(crate) fn playing(&self) -> bool {
         self.world.spawn().is_some()
+    }
+
+    pub(crate) fn take_cancel(&mut self) -> bool {
+        std::mem::take(&mut self.cancel_requested)
+    }
+
+    // Discard input intended for the previous world, except a cancellation
+    // addressed to the queue that still owns this player's place.
+    async fn transition_input(&mut self) -> Result<Vec<u8>, ProxyError> {
+        let packet = self.receive().await?;
+        if matches!(world::command(&packet)?, Some("/cancel" | "cancel")) {
+            self.cancel_requested = true;
+        }
+        Ok(packet)
     }
 
     pub(crate) fn locale(&self) -> &str {
@@ -220,7 +236,7 @@ impl Client {
             self.send(&packet).await?;
         }
         while self.world.switching() {
-            let reply = self.receive().await?;
+            let reply = self.transition_input().await?;
             for packet in self.world.acknowledge(&reply)? {
                 self.send(&packet).await?;
             }
@@ -256,7 +272,7 @@ impl Client {
                         spawned = true;
                     }
                 }
-                packet = self.receive() => {
+                packet = self.transition_input() => {
                     let packet = packet?;
                     if spawned && world::initialized(&packet, entity) {
                         return game.send(&packet).await;

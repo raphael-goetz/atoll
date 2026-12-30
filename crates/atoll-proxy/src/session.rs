@@ -1389,7 +1389,16 @@ impl Play<'_> {
         if let Some(server) = self.target.server.as_mut() {
             server.assignment.seat.entering();
         }
-        match self.client.configure(&mut self.target, registration).await {
+        let configured = self.client.configure(&mut self.target, registration).await;
+        if let Peer::Bedrock(client) = &mut self.client.link
+            && client.take_cancel()
+            && let Some(waiting) = &mut self.waiting
+            && waiting.cancel_during_move()
+            && configured.is_ok()
+        {
+            return Err(ProxyError::Backend);
+        }
+        match configured {
             Err(ProxyError::Restricted(reason)) => return self.refuse(&reason).await,
             Err(ProxyError::PackUnavailable) => {
                 return self
