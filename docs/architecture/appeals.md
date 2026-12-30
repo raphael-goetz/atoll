@@ -152,6 +152,7 @@ is registered as the `appeals` source of the
 | Ban code | Nonce, keyed hash, filing count and reverse index until expiry or end of lift receipt | Both indexes removed on the next sanctions sweep or on erasure, even under a hold |
 | Pending appeal | Until decision or appellant erasure | Closed by a decision or settled by erasure |
 | Decided appeal with statement and response | `audit` days from the decision | Deleted with its index entry |
+| How a deleted appeal was sent: in the game, from a linked session or by code | As long as its sanction | Deleted with the sanction |
 
 Routine cleanup keeps the sanction while the appeal can still be decided
 and through the retention period for its verdict. A separate revocation

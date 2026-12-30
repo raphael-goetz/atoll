@@ -9,7 +9,7 @@ use atoll_types::PlayerId;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::appeals::web;
+use crate::appeals::{APPEALED, web};
 use crate::feed::privacy::mandatory;
 
 /// A network-local player and, when independently verified, a staff account.
@@ -295,6 +295,7 @@ fn purge(
     }
     for &id in &cleanup.removed {
         web::forget(tx, (network, id))?;
+        tx.delete(APPEALED, &(network, id), None)?;
         tx.delete(RECORDS, &(network, id), None)?;
     }
     for &subject in &cleanup.forgotten {

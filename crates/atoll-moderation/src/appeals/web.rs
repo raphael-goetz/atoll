@@ -13,7 +13,7 @@ use atoll_types::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{Appeal, Outcome, Via, for_sanction, invalid, missing, record_filing};
+use super::{APPEALED, Appeal, Outcome, Via, for_sanction, invalid, missing, record_filing};
 use crate::{decisions, policy};
 
 type Key = (NetworkId, SanctionId);
@@ -261,7 +261,11 @@ impl Issuer {
             return Err(missing());
         }
         let mut appeals = for_sanction(tx, self.network, id)?;
-        let first = ticket.value.filings == 0 && appeals.is_empty();
+        // An appeal in the game or from a linked session counts as well, also
+        // after its text is gone.
+        let first = ticket.value.filings == 0
+            && appeals.is_empty()
+            && tx.get(APPEALED, &(self.network, id))?.is_none();
         let last = appeals.pop().filter(|a| {
             ticket.value.filings != 0 && a.via == Via::Code && a.settled_by_erasure.is_none()
         });

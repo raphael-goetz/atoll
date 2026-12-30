@@ -39,6 +39,10 @@ pub(crate) const APPEALS: Table<(NetworkId, AppealId), Appeal> =
 // Appeals per sanction in filing order.
 const BY_SANCTION: Table<(NetworkId, SanctionId), Vec<AppealId>> =
     Table::new("moderation.appeals.sanction", 1);
+// How a sanction was appealed whose appeal is deleted. Without this it would
+// look as if nobody had appealed it yet. The row goes with the sanction.
+pub(crate) const APPEALED: Table<(NetworkId, SanctionId), Via> =
+    Table::new("moderation.appeals.past", 1);
 
 /// Maximum statement length in characters.
 pub const MAX_STATEMENT: usize = 1024;

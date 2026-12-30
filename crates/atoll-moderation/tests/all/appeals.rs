@@ -981,6 +981,7 @@ fn erasure_settles_a_held_appeal_without_deciding_the_sanction() {
 mod web {
     use super::*;
     use atoll_moderation::appeals::web::{self as codes, Issuer};
+    use atoll_store::{ReadTransaction, Table};
     use atoll_types::AppealId;
 
     fn issuer(net: &Net) -> Issuer {
@@ -1224,6 +1225,55 @@ mod web {
         assert_eq!(code(status(&net, &token, late)), Some(ErrorCode::NotFound));
         let expired = net.store.read(|tx| Ok(codes::preview(tx, late)?)).unwrap();
         assert_eq!(expired, 1);
+    }
+
+    #[test]
+    fn an_earlier_appeal_in_another_way_still_counts_after_its_sweep() {
+        let past: Table<(NetworkId, SanctionId), Via> = Table::new("moderation.appeals.past", 1);
+        let ordinary = |_| Ok(privacy::Protection::Ordinary);
+        let net = Net::new();
+        let player = PlayerRef::generate();
+        let case = CaseId::generate();
+        let ban = net.sanction(player, SanctionKind::Ban, case);
+        let token = issue(&net, player, ban);
+        let earlier = net.file(player, ban, net.now).unwrap();
+        assert!(!status(&net, &token, net.now).unwrap().can_file);
+        net.claim(case, net.reviewer, net.now).unwrap();
+        let staff = net.reviewer;
+        net.decide(earlier, staff, staff, Outcome::Uphold, net.now)
+            .unwrap();
+        net.store
+            .write(|tx| {
+                assert_eq!(privacy::retain(tx, net.now, ordinary)?.len(), 1);
+                assert_eq!(tx.scan(past)?.len(), 1);
+                Ok(())
+            })
+            .unwrap();
+        assert!(!status(&net, &token, net.now).unwrap().can_file);
+        assert_eq!(
+            code(file(&net, &token, "Please check", 1)),
+            Some(ErrorCode::Conflict)
+        );
+        // What remains goes with the ban, and an appeal that outlives the ban
+        // leaves nothing behind.
+        let ended = after(net.now, 365 * 24 * 3600);
+        let later = after(net.now, COOLDOWN.as_secs());
+        let kept = net.file(player, ban, later).unwrap();
+        net.claim(case, staff, later).unwrap();
+        net.decide(kept, staff, staff, Outcome::Uphold, later)
+            .unwrap();
+        net.store
+            .write(|tx| {
+                let sanctions = atoll_moderation::privacy::retain(tx, ended, ended, |_| {
+                    Ok(privacy::Protection::Ordinary)
+                })?;
+                assert_eq!(sanctions, [(net.network, ban)]);
+                assert!(tx.scan(past)?.is_empty());
+                assert_eq!(privacy::retain(tx, ended, ordinary)?.len(), 1);
+                assert!(tx.scan(past)?.is_empty());
+                Ok(())
+            })
+            .unwrap();
     }
 
     #[test]
