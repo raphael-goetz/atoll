@@ -112,15 +112,64 @@ async fn beacon_quests_mcp_and_staff_share_one_reviewed_set() -> Result<()> {
     let id = "trail.beacon_quests";
     let installed = agent.edit("part_install", json!({"upload":upload})).await?;
     ensure!(installed["id"] == id && installed["enabled"] == true);
+    // This consumer pins an exact quest version, so neither folder can
+    // move ahead of the other. The staff review has to cover both.
+    let client = "trail.journal";
+    let journal = |version: &str| {
+        let manifest = format!(
+            r#"
+format = 1
+id = "{client}"
+version = "{version}"
+host = "^1"
+require = [{{id="{id}",version="={version}"}}]
+provide = [{{id="trail.journal_text",kind="texts",file="en.json"}}]
+"#
+        );
+        stage(&std::collections::BTreeMap::from([
+            ("part.toml".into(), manifest.into_bytes()),
+            ("en.json".into(), br#"{"heading":"Journal"}"#.to_vec()),
+        ]))
+    };
+    let upload = agent.upload(journal("1.0.0")?).await?;
+    let dependent = agent.edit("part_install", json!({"upload":upload})).await?;
+    let generation = dependent["generation"]
+        .as_u64()
+        .context("missing generation")?;
     files.remove("part.lock");
     let header = std::str::from_utf8(&files["part.toml"])?.replacen("1.0.0", "1.1.0", 1);
     files.insert("part.toml".into(), header.into_bytes());
     let upload = agent.upload(stage(&files)?).await?;
-    agent
-        .edit("part_update", json!({"upload":upload,"id":id}))
+    let blocked = agent
+        .call(
+            "part_update",
+            json!({"mode":"plan","upload":upload,"id":id}),
+        )
         .await?;
+    ensure!(
+        blocked["impact"]["changes"]["blocked"]
+            .to_string()
+            .contains(id)
+    );
+    let companion = agent.upload(journal("1.1.0")?).await?;
+    let switched = agent
+        .edit(
+            "part_update",
+            json!({"upload":upload,"id":id,"together":[companion]}),
+        )
+        .await?;
+    ensure!(switched["generation"] == generation + 1);
+    let joined = agent
+        .staff
+        .read::<Value>("part.inspect", &json!({"id":client}))
+        .await?
+        .output;
+    ensure!(joined["enabled"] == true && joined["version"] == "1.1.0");
     let detail = agent.call("part_inspect", json!({"id":id})).await?;
     ensure!(detail["version"] == "1.1.0");
+    agent
+        .edit("part_remove", json!({"id":client,"data":"keep"}))
+        .await?;
     agent.edit("part_disable", json!({"id":id})).await?;
     let list = agent
         .staff
