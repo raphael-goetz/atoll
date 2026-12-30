@@ -311,7 +311,7 @@ mod tests {
     use atoll_world::{MapStore, manor};
 
     #[test]
-    fn only_reachable_drawn_vaults_count_towards_the_quota() {
+    fn a_winnable_walk_does_not_certify_an_unreachable_fourth_vault() {
         let mut map = manor::generate(1).metadata;
         map.dimensions
             .get_mut("minecraft:overworld")
@@ -327,12 +327,16 @@ mod tests {
             map.objectives.get_mut(&id).unwrap().position.xyz = [x, 65., 1.5];
         }
         let settings = Settings::from([("origin".into(), "0 0 0".into())]);
-        let plan = |end| {
-            on_map(&settings, 1, &map, |[x, y, z]| {
+        let floor = |end| {
+            move |[x, y, z]: Tile| {
                 (y == 63 && z == 0 && (300..=end).contains(&x)).then_some("minecraft:stone")
-            })
+            }
         };
+        let plan = |end| on_map(&settings, 1, &map, floor(end));
         let script = plan(303).unwrap();
+        let issue = check_vaults(&map, floor(303)).unwrap_err();
+        assert_eq!(issue.message, "The bots cannot reach lock_4.");
+        check_vaults(&map, floor(304)).unwrap();
         let actual: BTreeSet<_> = script
             .steps
             .iter()
@@ -359,6 +363,8 @@ mod tests {
             let platform = manor::generate(seed);
             let world = maps.stage_platform(&platform).unwrap();
             let blocks = pinned_blocks(&store, world.id()).unwrap();
+            check_vaults(&platform.metadata, |at| blocks.get(&at))
+                .unwrap_or_else(|issue| panic!("seed {seed}: {}", issue.message));
             for (house, keys, quota, required) in [
                 ("0", "1", "75", 1),
                 ("1", "0", "75", 3),
