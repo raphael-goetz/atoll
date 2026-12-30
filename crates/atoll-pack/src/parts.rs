@@ -42,6 +42,27 @@ fn check_target(origin: &str, target: &str) -> Result<(), ApiError> {
 }
 
 impl PartAssets {
+    /// Bind the prospective file names and bytes without publishing them.
+    #[cfg(unix)]
+    pub fn planned<'a>(
+        checked: impl IntoIterator<Item = (&'a atoll_part::Manifest, &'a atoll_part::Lock)>,
+    ) -> Result<BTreeMap<String, BlobId>, ApiError> {
+        let mut files = Files::new();
+        for (manifest, lock) in checked {
+            for (_, item) in &manifest.provide {
+                if let atoll_part::Kind::Pack { target } = &item.kind {
+                    let digest = lock
+                        .files
+                        .get(&item.file)
+                        .and_then(|pin| pin.parse().ok())
+                        .ok_or_else(|| invalid("Missing pack file digest"))?;
+                    files.insert(format!("{PREFIX}{}/{target}", manifest.id), digest);
+                }
+            }
+        }
+        Ok(files)
+    }
+
     /// Stage only declared pack files from the complete, authorized set.
     /// The reader receives a part ID and its relative file name. Use the
     /// installer's checked bytes. A file that no longer matches fails the set.

@@ -980,3 +980,108 @@ async fn editorial_restore_keeps_absent_providers_read_only_and_named()
     );
     Ok(())
 }
+
+fn labels() -> Files {
+    BTreeMap::from([
+        (
+            "part.toml".into(),
+            br#"
+format = 1
+id = "test.labels"
+version = "1.0.0"
+host = "^1"
+provide = [{kind="pack",id="test.caption",file="label.json",target="test/lang/en_us.json"}]
+"#
+            .to_vec(),
+        ),
+        (
+            "label.json".into(),
+            br#"{"test.caption":"Welcome"}"#.to_vec(),
+        ),
+    ])
+}
+
+fn editing_import(
+    store: &Store,
+    network: NetworkId,
+) -> Result<atoll_kraken::Draft, Box<dyn std::error::Error>> {
+    use atoll_kraken::{
+        Kraken,
+        operations::{ListDrafts, Query},
+    };
+    let cms = Kraken::new(store.clone(), network);
+    let list: ListDrafts = serde_json::from_value(json!({"environment":"dev"}))?;
+    let drafts = store.read(|tx| Ok(list.query(tx, &cms, None)?.items))?;
+    let drafts = serde_json::to_value(drafts)?;
+    let mut editing = drafts
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["name"] == "Content import" && row["status"] == "editing");
+    let row = editing.next().unwrap();
+    assert!(editing.next().is_none());
+    Ok(cms.draft(serde_json::from_value(row["draft_id"].clone())?)?)
+}
+
+#[tokio::test]
+async fn pack_only_reviews_name_every_change_and_refuse_an_empty_release()
+-> Result<(), Box<dyn std::error::Error>> {
+    use atoll_kraken::Kraken;
+    let n = Network::new();
+    let cms = Kraken::new(n.store.clone(), n.network);
+    let mut files = labels();
+    let path = "test.labels/test/lang/en_us.json";
+    let name = "kraken.review.request";
+    for action in ["Add", "Replace", "Remove"] {
+        match action {
+            "Add" => {
+                n.change("part.install", n.upload(&files)).await?;
+            }
+            "Replace" => {
+                version(&mut files, "1.1.0");
+                files.insert("label.json".into(), br#"{"test.caption":"Hello"}"#.to_vec());
+                n.change(
+                    "part.update",
+                    json!({"id":"test.labels","upload":n.upload(&files)["upload"]}),
+                )
+                .await?;
+            }
+            _ => {
+                n.change("part.disable", json!({"id":"test.labels"}))
+                    .await?;
+            }
+        }
+        let draft = editing_import(&n.store, n.network)?;
+        assert!(draft.changes.is_empty());
+        let input = json!({"draft_id":draft.id,"expected":draft.edit_version});
+        let plan = n.plan(name, &input).await;
+        assert_eq!(
+            plan.impact.changes["proposal"]["pack_files"],
+            json!([format!("{action} {path}")])
+        );
+        let (ctx, call) = n.approve(&plan, input);
+        let reviewed = n.registry.dispatch(&ctx, name, call).await?;
+        n.change(
+            "kraken.release.publish",
+            json!({"draft_id":draft.id,"candidate":reviewed["candidate"]}),
+        )
+        .await?;
+        let live = cms.active_release("dev")?.unwrap();
+        assert!(live.content.is_empty());
+        assert_eq!(
+            live.artifacts.get(&format!("file:part/{path}")).copied(),
+            (action != "Remove").then(|| BlobId::digest(&files["label.json"]))
+        );
+    }
+    let empty = n
+        .change(
+            "kraken.draft.create",
+            json!({"environment":"dev","name":"Empty"}),
+        )
+        .await?;
+    let reason = n
+        .refused_plan(name, json!({"draft_id":empty["draft_id"],"expected":0}))
+        .await;
+    assert!(reason.message.contains("add a draft change"), "{reason:?}");
+    Ok(())
+}

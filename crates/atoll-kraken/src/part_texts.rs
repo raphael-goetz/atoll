@@ -189,6 +189,7 @@ impl PartTexts {
     pub fn superseded(
         &self,
         tx: &impl ReadTransaction,
+        files_changed: bool,
     ) -> Result<Option<atoll_store::Record<Draft>>> {
         let Some(imports) = tx
             .get(IMPORTS, &self.network)?
@@ -196,7 +197,7 @@ impl PartTexts {
         else {
             return Ok(None);
         };
-        if imports.requested == self.wanted() {
+        if !files_changed && imports.requested == self.wanted() {
             return Ok(None);
         }
         let Some((id, edit)) = imports.draft else {
@@ -227,6 +228,18 @@ impl PartTexts {
     /// A person must still review and publish the resulting development draft.
     /// Never discard an edited draft or retire an entry edited by the network.
     pub fn stage(&self, tx: &mut WriteTx, cms: &Kraken, who: Attribution) -> Result<Option<Draft>> {
+        self.stage_with_files(tx, cms, who, None)
+    }
+
+    /// Include a change to this part's pack files in the same review. An
+    /// unpublished install followed by removal cancels the draft entirely.
+    pub fn stage_with_files(
+        &self,
+        tx: &mut WriteTx,
+        cms: &Kraken,
+        who: Attribution,
+        files: Option<&BTreeMap<String, BlobId>>,
+    ) -> Result<Option<Draft>> {
         let n = self.network;
         if cms.network != n {
             return Err(ApiError::new(
@@ -240,13 +253,13 @@ impl PartTexts {
             .unwrap_or_default();
         let imports = all.0.entry(self.origin.clone()).or_default();
         let wanted = self.wanted();
-        if imports.requested == wanted {
+        if files.is_none() && imports.requested == wanted {
             return Ok(None);
         }
 
         // A superseded proposal must not publish after disable or update.
         // Leave any edits made by the network in the author's own draft.
-        if let Some(row) = self.superseded(tx)? {
+        if let Some(row) = self.superseded(tx, files.is_some())? {
             let item = row.value;
             let id = item.id;
             let closed = draft::discard(&item, item.edit_version)?;
@@ -327,10 +340,29 @@ impl PartTexts {
             .values()
             .map(|(row, _)| (row.key.clone(), row.id))
             .collect();
-        let draft = if changes.is_empty() && retire.is_empty() {
+        let pack_change = if let Some(files) = files {
+            let prefix = format!("part/{}/", self.origin);
+            let active = crate::release::environment(tx, n, "dev")?
+                .active
+                .map(|id| crate::release::release(tx, n, id))
+                .transpose()?;
+            let old = active
+                .iter()
+                .flat_map(|m| &m.artifacts)
+                .filter_map(|(name, digest)| Some((crate::release::library_file(name)?, digest)))
+                .filter(|(path, _)| path.starts_with(&prefix));
+            let new = files
+                .iter()
+                .filter(|(path, _)| path.starts_with(&prefix))
+                .map(|(name, digest)| (name.as_str(), digest));
+            !old.eq(new)
+        } else {
+            false
+        };
+        let draft = if changes.is_empty() && retire.is_empty() && !pack_change {
             None
         } else {
-            Some(batch.save_changes(tx, cms, who, changes, false, retire)?)
+            Some(batch.save_changes(tx, cms, who, changes, pack_change, retire)?)
         };
         imports.requested = wanted;
         imports.draft = draft.as_ref().map(|d| (d.id, d.edit_version));

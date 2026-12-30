@@ -46664,6 +46664,13 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "pack_files": {
+                "description": "Part files added, replaced or removed by this release.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "parent": {
                 "anyOf": [
                   {
@@ -48062,6 +48069,13 @@
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "pack_files": {
+            "description": "Part files added, replaced or removed by this release.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "parent": {
             "anyOf": [

@@ -564,14 +564,14 @@ impl Proposal {
         }
         let mut text_review = None;
         if let Some(content) = &self.content
-            && let Some(row) = content.texts.superseded(tx)?
+            && let Some(row) = content.texts.superseded(tx, content.files_changed(tx)?)?
         {
             let draft = row.value;
             text_review = Some((draft.id, row.version));
             if draft.candidate.is_some() || !draft.reviews.is_empty() {
                 if self.can_read {
                     let mut notice = format!(
-                        "Replacing translation draft {} by {} closes its review",
+                        "Replacing content draft {} by {} closes its review",
                         draft.id, draft.author
                     );
                     let reviewers = draft
@@ -585,7 +585,10 @@ impl Proposal {
                     }
                     changes.affected.insert(0, notice);
                 } else {
-                    changes.blocked.push("Ask someone who can read content to confirm replacing the translation review".into());
+                    changes.blocked.push(
+                        "Ask someone who can read content to confirm replacing the content review"
+                            .into(),
+                    );
                 }
             }
         }

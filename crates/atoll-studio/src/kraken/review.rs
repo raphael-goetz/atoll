@@ -563,6 +563,8 @@ fn Decision(
     });
     let checking = checks.state().cloned() != UseResourceState::Ready;
     let verified = !checking && matches!(checks.read().as_ref(), Some(Ok(_)));
+    let empty = empty
+        && !matches!(checks.read().as_ref(),Some(Ok(report)) if report["pack_files"].as_array().is_some_and(|files|!files.is_empty()));
     let compared = (guard.compared)();
     let too_long = note.read().trim().len() > 2048;
     let note_invalid = note.read().trim().is_empty() || too_long;
@@ -665,6 +667,12 @@ fn Decision(
             } else {
                 match checks.read().as_ref() {
                     Some(Ok(report)) => rsx! {
+                        if let Some(files) = report["pack_files"].as_array() {
+                            h3 { "Pack files" }
+                            for file in files.iter().filter_map(Value::as_str) {
+                                p { key: "{file}", "{file}" }
+                            }
+                        }
                         for warning in warnings(report) {
                             p { key: "{warning}", class: "ui-field-help", "{warning}" }
                         }

@@ -4,14 +4,17 @@
 use atoll_kraken::{Draft, Kraken, history::Attribution, part_texts::PartTexts, parts::PartTypes};
 use atoll_pack::parts::PartAssets;
 use atoll_part::ActiveSet;
-use atoll_store::{BlobStore, WriteTx};
+use atoll_store::{BlobId, BlobStore, ReadTransaction, WriteTx};
 use atoll_types::{ApiError, NetworkId};
+use std::collections::BTreeMap;
 
 /// Short-lived inputs for a single authorized change of the active set.
 pub struct PartContent {
     pub(crate) types: PartTypes,
     pub(crate) texts: PartTexts,
     assets: Option<PartAssets>,
+    files: BTreeMap<String, BlobId>,
+    network: NetworkId,
 }
 
 impl PartContent {
@@ -39,7 +42,13 @@ impl PartContent {
             types,
             texts,
             assets,
+            files: PartAssets::planned(files())?,
+            network,
         })
+    }
+
+    pub(crate) fn files_changed(&self, tx: &impl ReadTransaction) -> Result<bool, ApiError> {
+        Ok(PartAssets::active(tx, self.network)? != self.files)
     }
 
     /// After rechecking the installer's generation and rights, apply all
@@ -53,7 +62,8 @@ impl PartContent {
         who: Attribution,
     ) -> Result<Option<Draft>, ApiError> {
         self.types.install(tx, cms, who.clone())?;
-        let draft = self.texts.stage(tx, cms, who)?;
+        let files = self.files_changed(tx)?.then_some(&self.files);
+        let draft = self.texts.stage_with_files(tx, cms, who, files)?;
         self.assets
             .as_ref()
             .ok_or_else(crate::parts::damaged)?
