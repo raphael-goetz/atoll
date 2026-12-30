@@ -208,7 +208,7 @@ impl BedrockLink {
 }
 
 /// Additional definitions for this player's negotiated resource pack.
-pub trait BedrockResources: Send + Sync {
+pub trait BedrockResources: Send + Sync + std::any::Any {
     fn blocks(&self, entries: &mut Vec<pumpkin_protocol::bedrock::client::BlockProperty>);
     fn items(&self, entries: &mut Vec<pumpkin_protocol::bedrock::client::ItemData>);
     fn actor_identifiers(&self) -> Option<Bytes>;
