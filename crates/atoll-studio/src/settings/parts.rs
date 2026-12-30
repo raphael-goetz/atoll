@@ -37,6 +37,7 @@ struct Description {
     #[serde(flatten)]
     part: Part,
     rights: Vec<String>,
+    requires: Vec<String>,
     contributions: Vec<Contribution>,
     replacements: Vec<Replacement>,
 }
@@ -206,6 +207,9 @@ fn PartPage(description: Description, stale: bool, on_changed: EventHandler<()>)
             }
         }
         section { class:"ui-stack", h2 { "What it brings" }
+            if !description.requires.is_empty() {
+                p { "Needs " {description.requires.join(", ")} "." }
+            }
             if description.contributions.is_empty() { p { "No contributions." } }
             for item in &description.contributions {
                 Row { key:"{item.id}", title:title(&item.id), detail:format!("{} · {}", item.kind, item.id) }
@@ -280,7 +284,12 @@ pub(super) fn review(op: &str, changes: &Value) -> Vec<String> {
         "part.disable" => "Turn off",
         _ => "Remove",
     };
-    let mut lines = vec![format!("{verb} {id} · {version}.")];
+    let mut lines = vec![match changes["previous_version"].as_str() {
+        Some(old) if op == "part.update" && old != version => {
+            format!("Update {id} from {old} to {version}.")
+        }
+        _ => format!("{verb} {id} · {version}."),
+    }];
     let group = |keys: &[(&str, &str)]| {
         let mut sentences = Vec::new();
         for &(key, label) in keys {
@@ -321,7 +330,7 @@ mod tests {
     #[test]
     fn the_review_keeps_every_change_and_blocker_above_technical_details() {
         let changes = json!({
-            "part":{"id":"events.lobby","version":"2.0.0"},
+            "part":{"id":"events.lobby","version":"2.0.0"},"previous_version":"1.0.0",
             "rights":["content.read"],"denied":["rewards.settle"],
             "added":["new page"],"changed":["rules"],"removed":["old table"],
             "affected":["lobby game"],"blocked":["remove the reference first"],
@@ -331,8 +340,7 @@ mod tests {
         assert!(lines.len() <= 5);
         let text = lines.join(" ");
         for phrase in [
-            "events.lobby",
-            "2.0.0",
+            "Update events.lobby from 1.0.0 to 2.0.0",
             "content.read",
             "You can’t grant rewards.settle",
             "new page",
