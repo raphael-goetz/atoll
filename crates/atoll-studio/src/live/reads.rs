@@ -81,25 +81,21 @@ pub(crate) fn use_kept_by<
     F: Future<Output = Result<T, ApiError>> + 'static,
 >(
     key: impl Fn() -> K + 'static,
-    load: impl FnMut() -> F + 'static,
+    mut load: impl FnMut() -> F + 'static,
 ) -> Read<T> {
-    use_read(key, Kept::default, load)
+    use_read(key, |_| Kept::default(), move |_| load())
 }
 
 /// Reuse a list on mount, including its age if the first refresh fails.
 pub(crate) fn use_display<T: Clone + 'static, F: Future<Output = Result<T, ApiError>> + 'static>(
-    query: impl Fn() -> super::memory::Query + Copy + 'static,
+    query: impl Fn() -> super::memory::Query + 'static,
     mut load: impl FnMut() -> F + 'static,
 ) -> Read<T> {
-    use_read(
-        query,
-        || query().last(),
-        move || {
-            let query = query();
-            let pending = load();
-            async move { query.run(pending).await }
-        },
-    )
+    use_read(query, super::memory::Query::last, move |query| {
+        let query = query.clone();
+        let pending = load();
+        async move { query.run(pending).await }
+    })
 }
 
 fn use_read<
@@ -108,18 +104,21 @@ fn use_read<
     F: Future<Output = Result<T, ApiError>> + 'static,
 >(
     key: impl Fn() -> K + 'static,
-    initial: impl FnOnce() -> Kept<T>,
-    mut load: impl FnMut() -> F + 'static,
+    initial: impl FnOnce(&K) -> Kept<T>,
+    mut load: impl FnMut(&K) -> F + 'static,
 ) -> Read<T> {
-    let mut last = use_signal(|| Last {
-        key: Some(key()),
-        snapshot: initial(),
-        since: None,
+    let mut last = use_signal(|| {
+        let key = key();
+        Last {
+            snapshot: initial(&key),
+            key: Some(key),
+            since: None,
+        }
     });
     let mut delay = use_signal(|| None);
     let read = use_resource(move || {
         let key = key();
-        let request = load();
+        let request = load(&key);
         async move {
             let result = request.await;
             let mut last = last.write();

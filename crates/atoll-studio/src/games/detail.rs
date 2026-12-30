@@ -41,7 +41,6 @@ fn back(network: Option<NetworkId>) -> BackLink {
 pub(super) fn Detail(game_key: String, tab: String) -> Element {
     let session = use_context::<Session>();
     super::refresh::use_notices();
-    let mut keep = super::refresh::use_last("this game");
     let chains = use_viewing(&game_key);
     let mut actions = use_changes(game_key.clone());
     // The chain works outside this page. Read the game again after each of
@@ -67,27 +66,33 @@ pub(super) fn Detail(game_key: String, tab: String) -> Element {
         }
     });
     let refresh = use_refresh();
-    let mut templates = use_templates();
+    let (mut templates, templates_delay) = use_templates();
     let mut people = use_population(refresh);
     let servers = use_memo(move || allowed(session, "instance.list"));
     let input = json!({"key":game_key});
-    let mut loaded = use_resource(move || {
-        let input = input.clone();
-        async move {
-            (actions.changed)();
-            let version = (actions.saved)();
-            refresh();
-            let scope = if servers() { "rooms" } else { "game" };
-            let result = read::<Game>(&(session.client)(), "game.get", &input).await;
-            if let Ok(game) = &result {
-                actions.name.set(game.name.clone());
+    let mut verified = use_signal(|| None);
+    let (mut loaded, _) = super::refresh::use_display(
+        "this game",
+        move || session.query("game.get", json!({"key":game_key})),
+        move || {
+            let input = input.clone();
+            async move {
+                (actions.changed)();
+                let version = (actions.saved)();
+                refresh();
+                servers();
+                let result = read::<Game>(&(session.client)(), "game.get", &input).await;
+                if let Ok(game) = &result {
+                    actions.name.set(game.name.clone());
+                    // A failed refresh after Save cannot replace the form with
+                    // old rules. A remembered overview has no editor generation.
+                    verified.set(Some(version));
+                }
+                actions.stale.set(result.is_err());
+                result
             }
-            actions.stale.set(result.is_err());
-            // Keep the editor's saved generation as well as the game. A
-            // failed read after Save cannot replace the form with old rules.
-            keep(scope, result.map(|game| (version, game)))
-        }
-    });
+        },
+    );
     let status = loaded.read();
     let view = status.as_ref().and_then(|r| r.as_ref().ok());
     let templates_read = templates.read();
@@ -109,11 +114,12 @@ pub(super) fn Detail(game_key: String, tab: String) -> Element {
                     PageHead { title:"Game",back:back(session.network) }
                     Trouble { title:"Couldn’t load the game templates",body:read_message(error),on_retry:move |_| templates.restart() }
                 },
-                (Some((version,game)),Some(Ok(templates))) => {
+                (Some(game),Some(Ok(templates))) => {
                     let counts=people.read().as_ref().and_then(|r| r.as_ref().ok()).map_or(Counts::default(),|p|p.counts(game));
+                    let version = verified().filter(|_| !templates.pending() && templates_delay().is_none());
                     rsx! {
-                        GamePage { key:"{version}",game:game.clone(),template:game.template(templates).cloned(),
-                            tab, counts,refresh }
+                        GamePage { game:game.clone(),template:game.template(templates).cloned(),
+                            tab, counts, refresh, version, counted:people.read().is_some() }
                     }
                 },
                 _ => rsx! { PageHead { title:"Game",back:back(session.network) } Waiting { what:"the game" } },
@@ -145,10 +151,89 @@ fn GamePage(
     tab: String,
     counts: Counts,
     refresh: Signal<u64>,
+    version: Option<u64>,
+    counted: bool,
 ) -> Element {
     let session = use_context::<Session>();
     let actions = use_context::<Actions>();
     let history = use_history(&game, actions.changed);
+    let versions = history
+        .read()
+        .as_ref()
+        .and_then(|h| h.as_ref().ok())
+        .cloned()
+        .unwrap_or_default();
+    let available = tabs(session.network, &game.key, template.is_some());
+    let focus_map = tab.eq_ignore_ascii_case("map");
+    let show_all = tab.eq_ignore_ascii_case("rounds");
+    let tab = available
+        .iter()
+        .find(|t| t.label.eq_ignore_ascii_case(&tab))
+        .map_or_else(|| "overview".into(), |t| t.label.to_lowercase());
+    let current = game_route(session.network, &game.key, &tab).to_string();
+    let mut pressed = use_signal(|| Main::Nothing);
+    let known = counted && history.read().is_some();
+    rsx! {
+        if let Some(version) = version {
+            for generation in [version] {
+                Controls { key:"{generation}", game:game.clone(), template:template.clone(),
+                    tab:tab.clone(), counts, versions:versions.clone(), known, pressed }
+            }
+        } else {
+            {
+                let (mood,text) = game.state(counts, allowed(session, "instance.list"), Some(&versions));
+                let next = main_button(&game, versions.in_review, false);
+                let progress = show_stations(&game, &tab);
+                let note = (!progress && !text.contains(" · ")).then(||version_note(&game,&versions)).flatten();
+                let action = match next {
+                    Main::Test if allowed(session, "game.test") => Some(("game-test", "Test with bots")),
+                    Main::Open | Main::Update if steps(&game, false).first().is_some_and(|op| allowed(session,op)) =>
+                        Some(if next == Main::Open { ("game-open", "Open to players") } else { ("game-update-start", "Update for players") }),
+                    _ => None,
+                };
+                rsx! {
+                    PageHead { title:game.name.clone(), back:back(session.network),
+                        summary:rsx! { if known {
+                            StateText { mood,text }
+                            if let Some(note) = note { span { class:"games-version-note"," · {note}" } }
+                        } },
+                        actions:rsx! {
+                            if template.is_some() && let Some((id,label)) = action {
+                                Button { id,label,variant:ButtonVariant::Game,on_press:move |_| pressed.set(next) }
+                            }
+                        }
+                    }
+                    if progress {
+                        Stations { game:game.clone(), history:versions, counts, editable:template.is_some(),main:next }
+                    }
+                    PageTabs { label:"Game",current,tabs:available }
+                    if tab=="rules" { Waiting { what:"the saved rules" } }
+                    if !game.problems.is_empty() && tab=="overview" { Problems { game:game.clone() } }
+                }
+            }
+        }
+        if tab=="versions" {
+            Versions { game:game.clone(),history,ready_since:counts.ready_since }
+        } else if tab=="overview" {
+            Overview { game,focus_map,show_all,refresh }
+        }
+    }
+}
+
+/// Mount the editable state only after this visit's game and templates have
+/// arrived. Polling keeps this component (and unsaved edits) mounted.
+#[component]
+fn Controls(
+    game: Game,
+    template: Option<Template>,
+    tab: String,
+    counts: Counts,
+    versions: History,
+    known: bool,
+    mut pressed: Signal<Main>,
+) -> Element {
+    let session = use_context::<Session>();
+    let actions = use_context::<Actions>();
     let minimum = form::minimum(&game.values);
     let room = Room {
         minimum,
@@ -161,20 +246,7 @@ fn GamePage(
             edit.set(Edit::from_game(&game));
         }
     }));
-    let versions = history
-        .read()
-        .as_ref()
-        .and_then(|h| h.as_ref().ok())
-        .cloned()
-        .unwrap_or_default();
-    // Older links land on the corresponding section of Overview.
-    let focus_map = tab.eq_ignore_ascii_case("map");
-    let show_all = tab.eq_ignore_ascii_case("rounds");
     let available = tabs(session.network, &game.key, template.is_some());
-    let tab = available
-        .iter()
-        .find(|t| t.label.eq_ignore_ascii_case(&tab))
-        .map_or_else(|| "overview".into(), |t| t.label.to_lowercase());
     let current = game_route(session.network, &game.key, &tab).to_string();
     let rules_route = game_route(session.network, &game.key, "rules");
     let rules = rules_route.to_string();
@@ -234,13 +306,36 @@ fn GamePage(
         .flatten();
     let summary = headline(run.as_ref(), arrived, &game, Some(chains)).unwrap_or_else(|| {
         rsx! {
-            StateText { mood,text }
-            if let Some(note) = note { span { class:"games-version-note"," · {note}" } }
+            if known {
+                StateText { mood,text }
+                if let Some(note) = note { span { class:"games-version-note"," · {note}" } }
+            }
         }
     });
     let next = main_button(&game, versions.in_review, dirty);
     // The head says how far the update is. Its button comes back afterwards.
     let main = if running { Main::Nothing } else { next };
+    use_effect(use_reactive((&known, &main), move |(known, main)| {
+        if !known || pressed() == Main::Nothing {
+            return;
+        }
+        let wanted = pressed();
+        pressed.set(Main::Nothing);
+        if main == wanted && !actions.busy() {
+            match main {
+                Main::Test => actions.start.call(Change::Test),
+                Main::Open => {
+                    if let Some(n) = room.selected() {
+                        dialog.open.call((Goal::Open, (n, room.maximum)));
+                    }
+                }
+                Main::Update => dialog
+                    .open
+                    .call((Goal::Update, (room.minimum, room.maximum))),
+                _ => {}
+            }
+        }
+    }));
     let buttons = rsx! { GameActions { game:game.clone(), template:template.clone(),
     history:versions.clone(), dirty, room, main, marks, dialog,
     outdated:dirty && edit.read().outdated(&game), on_look:look } };
@@ -270,12 +365,8 @@ fn GamePage(
         if dirty && tab!="rules" && !running {
             p { class:"games-note", "You have unsaved rules. " Link { to:game_route(session.network,&game.key,"rules"), "Return to them" } }
         }
-        match tab.as_str() {
-            "rules" => rsx! {
-                if let Some(template)=template { Rules { edit, template, latest:game.clone(), marks, open:next==Main::Update, checking:dialog.checking() } }
-            },
-            "versions" => rsx! { Versions { game:game.clone(),history,ready_since:counts.ready_since } },
-            _ => rsx! { Overview { game:game.clone(),focus_map,show_all,refresh } },
+        if tab=="rules" && let Some(template)=template {
+            Rules { edit, template, latest:game.clone(), marks, open:next==Main::Update, checking:dialog.checking() }
         }
     }
 }
@@ -519,7 +610,7 @@ fn Stations(
     history: History,
     counts: Counts,
     editable: bool,
-    mut room: Room,
+    room: Option<Room>,
     main: Main,
     /// The station that the running update has reached.
     running: Option<usize>,
@@ -586,7 +677,7 @@ fn Stations(
                     }
                 } else if !allowed(session,"instance.list") { p { "Ask for access to servers to see who can join." } }
                 else { p { "Closed" } }
-                if main==Main::Open && running.is_none() {
+                if main==Main::Open && running.is_none() && let Some(mut room) = room {
                     Details { label:"Room settings",
                         TextField { id:"game-open-minimum",label:"Players needed",kind:TextKind::Number,value:(room.needed)(),
                             error:room.selected().is_none().then(||format!("Choose {} to {} players.",room.minimum,room.maximum)),

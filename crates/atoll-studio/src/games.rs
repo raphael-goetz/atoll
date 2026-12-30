@@ -178,14 +178,20 @@ pub(super) fn GamesScreen(game: Option<String>) -> Element {
     }
 }
 
-fn use_templates() -> Resource<Result<Vec<Template>, ApiError>> {
+async fn templates(session: Session) -> Result<Vec<Template>, ApiError> {
+    let mut templates: Vec<Template> =
+        read(&(session.client)(), "game.template.list", &json!({})).await?;
+    templates.sort_by_key(|t| place(&t.template));
+    Ok(templates)
+}
+
+fn use_templates() -> live::reads::Read<Vec<Template>> {
     let session = use_context::<Session>();
-    use_resource(move || async move {
-        let mut templates: Vec<Template> =
-            read(&(session.client)(), "game.template.list", &json!({})).await?;
-        templates.sort_by_key(|t| place(&t.template));
-        Ok(templates)
-    })
+    refresh::use_display(
+        "the game templates",
+        move || session.query("game.template.list", json!({})),
+        move || templates(session),
+    )
 }
 
 /// The first template is already picked for a new game. That is Parkour, since
@@ -265,20 +271,22 @@ fn template_name(template: &str) -> String {
 fn Gallery() -> Element {
     let session = use_context::<Session>();
     refresh::use_notices();
-    let mut keep = refresh::use_last("the games list");
     let refresh = use_refresh();
     // The list and shared population stay live. Fetch an unchanged card's
     // heavier definition once a minute, or immediately if its row changes.
     let minute = use_minute(refresh);
     let actions = use_changes(String::new());
     let mut creating = use_signal(|| false);
-    let mut templates = use_templates();
+    let (mut templates, templates_delay) = use_templates();
     let mut limit = use_signal(|| 9usize);
-    let mut rows = use_resource(move || async move {
-        refresh();
-        let rows = read::<Vec<Row>>(&(session.client)(), "game.list", &json!({})).await;
-        keep("", rows)
-    });
+    let (mut rows, rows_delay) = refresh::use_display(
+        "the games list",
+        move || session.query("game.list", json!({})),
+        move || async move {
+            refresh();
+            read::<Vec<Row>>(&(session.client)(), "game.list", &json!({})).await
+        },
+    );
     let mut people = use_population(refresh);
     let can_make = allowed(session, "game.scaffold");
     let start = use_callback(move |()| {
@@ -298,19 +306,28 @@ fn Gallery() -> Element {
     crate::actions::use_actions(palette);
     let visible = rows.read();
     let choices = templates.read();
-    let ready =
-        matches!(&*visible, Some(Ok(_))) && matches!(&*choices, Some(Ok(list)) if !list.is_empty());
+    let ready = !rows.pending()
+        && !templates.pending()
+        && rows_delay().is_none()
+        && templates_delay().is_none()
+        && matches!(&*visible, Some(Ok(_)))
+        && matches!(&*choices, Some(Ok(list)) if !list.is_empty());
+    // Once opened, a background poll must never replace a half-filled wizard.
+    let mut opened = use_signal(|| false);
     let StartGame(mut asked) = use_context();
     use_effect(use_reactive((&ready,), move |(ready,)| {
-        if ready && asked() {
-            asked.set(false);
-            start.call(());
+        if ready && (asked() || creating()) {
+            if asked() {
+                asked.set(false);
+                start.call(());
+            }
+            opened.set(true);
         }
     }));
     let button = can_make.then(|| {
         rsx! {
             Button { id:"game-new", label:"New game", variant:ButtonVariant::Game,
-                icon:Glyph::Plus, disabled:!ready || creating(), on_press:start }
+                icon:Glyph::Plus, on_press:start }
         }
     });
     rsx! {
@@ -352,11 +369,11 @@ fn Gallery() -> Element {
                             Button { label:"Show more games",variant:ButtonVariant::Quiet,on_press:move |_| limit += 9 }
                         }
                     }
-                    if creating() {
+                    if creating() && opened() {
                         if let Some(Ok(templates))=&*choices {
                             if !templates.is_empty() {
                                 new::Wizard { templates:templates.clone(),taken:list.iter().map(|g|g.key.clone()).collect::<Vec<_>>(),
-                                    on_cancel:move |_| creating.set(false) }
+                                    on_cancel:move |_| { creating.set(false); opened.set(false); } }
                             }
                         }
                     }
@@ -378,41 +395,43 @@ fn GameCard(
 ) -> Element {
     let session = use_context::<Session>();
     let servers = use_memo(move || allowed(session, "instance.list"));
-    let mut keep = refresh::use_last("a game");
-    let loaded = use_resource(use_reactive((&row,), move |(row,)| async move {
-        minute();
-        let scope = if servers() { "rooms" } else { "game" };
-        let game = read::<Game>(&(session.client)(), "game.get", &json!({"key":row.key})).await;
-        keep(scope, game)
-    }));
+    let key = row.key.clone();
+    let (loaded, _) = refresh::use_display(
+        "a game",
+        move || session.query("game.get", json!({"key":key})),
+        use_reactive((&row,), move |(row,)| async move {
+            minute();
+            servers();
+            read::<Game>(&(session.client)(), "game.get", &json!({"key":row.key})).await
+        }),
+    );
     let detail = loaded.read();
     let game = detail.as_ref().and_then(|r| r.as_ref().ok());
     let failed = matches!(&*detail, Some(Err(_)));
-    let (mood, text) = if removed {
-        (Mood::Bad, "Template removed".into())
+    let status = if removed {
+        Some((Mood::Bad, "Template removed".into()))
     } else if failed {
-        (Mood::Bad, "Can’t read the game files".into())
-    } else if let Some(game) = game {
+        Some((Mood::Bad, "Can’t read the game files".into()))
+    } else if let Some(game) = game
+        && people.read().is_some()
+    {
         let counts = people
             .read()
             .as_ref()
             .and_then(|r| r.as_ref().ok())
             .map_or(Counts::default(), |p| p.counts(game));
-        game.state(counts, servers(), None)
+        Some(game.state(counts, servers(), None))
     } else {
-        match (row.tested, row.published) {
-            (Some(false), _) => (Mood::Attention, "Last test failed".into()),
-            (_, true) => (Mood::Idle, "Published".into()),
-            (Some(true), false) => (Mood::Good, "Last test passed".into()),
-            _ => (Mood::Idle, "Checking game…".into()),
-        }
+        None
     };
     let href = Route::games(session.network, Some(row.key.clone())).to_string();
     let picture = match game {
         Some(game) => rsx! { CardPicture { game:game.clone(),alternate } },
         None => rsx! { Picture { template:row.template.clone(),alternate } },
     };
-    let state = rsx! { StateText { mood,text } };
+    let state = rsx! { div { class:"games-card-state",
+        if let Some((mood,text)) = status { StateText { mood,text } }
+    } };
     rsx! {
         ThingCard { title,href,picture,state,top_level:true }
     }
