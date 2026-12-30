@@ -68,6 +68,34 @@ pub(super) struct Players {
 
 pub(super) type Pick = (Selection, String, Option<Players>);
 
+/// Keep focus on the native button. Handle Enter once even if the key
+/// repeats while cards are loading. Space keeps its native key-up action.
+#[component]
+fn MapChoice(
+    title: String,
+    detail: String,
+    picture: Element,
+    selected: bool,
+    on_select: EventHandler<()>,
+) -> Element {
+    rsx! {
+        div { display:"contents",
+            onkeydown:move |event| {
+                if event.key() == Key::Enter && event.default_action_enabled()
+                    && event.modifiers().is_empty() && !event.is_composing()
+                {
+                    event.prevent_default();
+                    event.stop_propagation();
+                    if !event.is_auto_repeating() {
+                        on_select.call(());
+                    }
+                }
+            },
+            Choice { title, detail, picture, selected, on_select }
+        }
+    }
+}
+
 #[component]
 pub(super) fn ChooseMap(
     template: Template,
@@ -88,10 +116,10 @@ pub(super) fn ChooseMap(
         section { id:"game-map", tabindex:-1, class:"games-section", aria_labelledby:"game-map-heading",
             h2 { id:"game-map-heading", "Which map?" }
             div { class:"games-choices games-map-choices",
-                Choice { title:"Template map", detail:"Atoll builds the map for you.", selected:!own,
+                MapChoice { title:"Template map", detail:"Atoll builds the map for you.", selected:!own,
                     picture:rsx! { Picture { template:template.template.clone() } },
                     on_select:move |_| on_change.call((Selection::Template,String::new(),None)) }
-                Choice { title:"One of my maps", detail:"Use a copy of a saved version.", selected:own,
+                MapChoice { title:"One of my maps", detail:"Use a copy of a saved version.", selected:own,
                     picture:rsx! { span { Icon { glyph:Glyph::Map,size:24 } } },
                     on_select:move |_| if !own {
                         on_change.call((Selection::Pick("Choose a map below.".into()),String::new(),None));
@@ -260,7 +288,7 @@ fn Branch(
                 },
             };
             rsx! {
-                Choice { title:title.clone(),detail,selected:picked,
+                MapChoice { title:title.clone(),detail,selected:picked,
                     picture:rsx! { MapPicture { map:pin.map.clone(),revision:pin.revision.clone(),
                         fallback:rsx! { span { Icon { glyph:Glyph::Map,size:24 } } } } },
                     on_select:move |_| on_change.call((choice.clone(),title.clone(),players)) }

@@ -60,12 +60,8 @@ async fn with_lab(store: &Store, lab: Lab) -> (Client, tokio::task::JoinHandle<(
     (client, server, base)
 }
 
-/// Match a button title, a link destination or the text on a card, then
-/// dispatch to the nearest mounted click listener.
-fn press(dom: &mut VirtualDom, title: &str) {
-    use dioxus_html::{
-        PlatformEventData, SerializedHtmlEventConverter, SerializedMouseData, set_event_converter,
-    };
+/// Find the mounted button or link by its title, destination or card text.
+fn action(dom: &VirtualDom, title: &str) -> ElementId {
     fn find(
         dom: &VirtualDom,
         node: &VNode,
@@ -109,12 +105,43 @@ fn press(dom: &mut VirtualDom, title: &str) {
                 _ => None,
             })
     }
-    let id = find(dom, dom.base_scope().root_node(), title, None)
-        .unwrap_or_else(|| panic!("missing {title}"));
+    find(dom, dom.base_scope().root_node(), title, None)
+        .unwrap_or_else(|| panic!("missing {title}"))
+}
+
+fn press(dom: &mut VirtualDom, title: &str) {
+    use dioxus_html::{
+        PlatformEventData, SerializedHtmlEventConverter, SerializedMouseData, set_event_converter,
+    };
+    let id = action(dom, title);
     set_event_converter(Box::new(SerializedHtmlEventConverter));
     let data = PlatformEventData::new(Box::<SerializedMouseData>::default());
     dom.runtime()
         .handle_event("click", Event::new(Rc::new(data) as Rc<dyn Any>, true), id);
+    dom.render_immediate(&mut NoOpMutations);
+}
+
+/// Dispatch only a keyboard event, with no synthetic click afterwards.
+fn enter(dom: &mut VirtualDom, title: &str) {
+    use dioxus_html::{
+        Code, Location, Modifiers, PlatformEventData, SerializedHtmlEventConverter,
+        SerializedKeyboardData, set_event_converter,
+    };
+    let id = action(dom, title);
+    set_event_converter(Box::new(SerializedHtmlEventConverter));
+    let data = SerializedKeyboardData::new(
+        Key::Enter,
+        Code::Enter,
+        Location::Standard,
+        false,
+        Modifiers::empty(),
+        false,
+    );
+    let event = Event::new(
+        Rc::new(PlatformEventData::new(Box::new(data))) as Rc<dyn Any>,
+        true,
+    );
+    dom.runtime().handle_event("keydown", event, id);
     dom.render_immediate(&mut NoOpMutations);
 }
 
@@ -465,7 +492,7 @@ async fn new_game_checks_the_chosen_branch_in_a_narrow_keyboard_form() {
     let html = dioxus::ssr::render(&dom);
     let picker = html.split_once("Which map?").unwrap().1;
     assert!(picker.contains("games-choices") && picker.contains("Template map"));
-    // Enter and Space activate a native button through its click event.
+    // Both choices stay in the natural tab order.
     let buttons: Vec<_> = picker
         .split("<button ")
         .skip(1)
@@ -478,16 +505,16 @@ async fn new_game_checks_the_chosen_branch_in_a_narrow_keyboard_form() {
     }
     assert!(buttons[0].contains("aria-pressed=\"true\""));
     assert!(buttons[1].contains("aria-pressed=\"false\""));
-    press(&mut dom, "One of my maps");
+    enter(&mut dom, "One of my maps");
     let html = settle(&mut dom, "both map previews", |html| {
         html.contains("Places complete") && html.contains("Places incomplete")
     })
     .await;
     assert_eq!(html.matches("map-thumb-").count(), 2);
-    press(&mut dom, "Night hall · unfinished");
+    enter(&mut dom, "Night hall · unfinished");
     let html = dioxus::ssr::render(&dom);
     assert!(html.contains("12 key blocks") && html.contains("1 lamp"));
-    press(&mut dom, "Night hall");
+    enter(&mut dom, "Night hall");
     // A different editor saves the same branch. The refreshed card is
     // still complete, but the next step requires a deliberate new choice.
     edit["revision"] = saved["revision"].clone();
@@ -502,12 +529,12 @@ async fn new_game_checks_the_chosen_branch_in_a_narrow_keyboard_form() {
     .await;
     press(&mut dom, "Next: who plays");
     assert!(dioxus::ssr::render(&dom).contains("Step 2 of 3"));
-    press(&mut dom, "Night hall");
+    enter(&mut dom, "Night hall");
     press(&mut dom, "Next: who plays");
     let html = dioxus::ssr::render(&dom);
     assert!(html.contains("Night hall") && html.contains("Up to 4"));
     press(&mut dom, "Back");
-    press(&mut dom, "Template map");
+    enter(&mut dom, "Template map");
     press(&mut dom, "Next: who plays");
     let html = dioxus::ssr::render(&dom);
     assert!(!html.contains("Night hall") && html.contains("Up to 16"));
