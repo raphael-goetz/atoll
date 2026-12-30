@@ -170,8 +170,6 @@ fn GamePage(
         .iter()
         .find(|t| t.label.eq_ignore_ascii_case(&tab))
         .map_or_else(|| "overview".into(), |t| t.label.to_lowercase());
-    let current = game_route(session.network, &game.key, &tab).to_string();
-    let mut pressed = use_signal(|| Main::Nothing);
     let listed = matches!(&*history.read(), Some(Ok(_)));
     let known = counted && listed;
     let fresh = version.is_some()
@@ -181,43 +179,9 @@ fn GamePage(
         && !(actions.stale)();
     let checking = tab == "versions" && !fresh;
     rsx! {
-        if let Some(version) = version {
-            for generation in [version] {
-                Controls { key:"{generation}", game:game.clone(), template:template.clone(),
-                    tab:tab.clone(), counts, versions:versions.clone(), known, pressed, checking }
-            }
-        } else {
-            {
-                let (mood,text) = game.state(counts, allowed(session, "instance.list"), Some(&versions));
-                let next = main_button(&game, versions.in_review, false);
-                let progress = show_stations(&game, &tab);
-                let note = (!progress && !text.contains(" · ")).then(||version_note(&game,&versions)).flatten();
-                let action = match next {
-                    Main::Test if allowed(session, "game.test") => Some(("game-test", "Test with bots")),
-                    Main::Open | Main::Update if steps(&game, false).first().is_some_and(|op| allowed(session,op)) =>
-                        Some(if next == Main::Open { ("game-open", "Open to players") } else { ("game-update-start", "Update for players") }),
-                    _ => None,
-                };
-                rsx! {
-                    PageHead { title:game.name.clone(), back:back(session.network),
-                        summary:rsx! { if known {
-                            StateText { mood,text }
-                            if let Some(note) = note { span { class:"games-version-note"," · {note}" } }
-                        } },
-                        actions:rsx! {
-                            if template.is_some() && let Some((id,label)) = action {
-                                Button { id,label,variant:ButtonVariant::Game,disabled:checking,on_press:move |_| pressed.set(next) }
-                            }
-                        }
-                    }
-                    if progress {
-                        Stations { game:game.clone(), history:versions, counts, editable:template.is_some(),main:next }
-                    }
-                    PageTabs { label:"Game",current,tabs:available }
-                    if tab=="rules" { Waiting { what:"the saved rules" } }
-                    if !game.problems.is_empty() && tab=="overview" { Problems { game:game.clone() } }
-                }
-            }
+        for generation in [version.unwrap_or_default()] {
+            Controls { key:"{generation}", game:game.clone(), template:template.clone(),
+                tab:tab.clone(), counts, versions:versions.clone(), known, verified:version.is_some(), checking }
         }
         if tab=="versions" {
             Versions { game:game.clone(),history,ready_since:counts.ready_since, fresh }
@@ -238,19 +202,32 @@ fn Controls(
     versions: History,
     known: bool,
     checking: bool,
-    mut pressed: Signal<Main>,
+    verified: bool,
 ) -> Element {
     let session = use_context::<Session>();
     let actions = use_context::<Actions>();
     let minimum = form::minimum(&game.values);
-    let room = Room {
+    let mut pressed = use_signal(|| Main::Nothing);
+    // Keep the header and links mounted across verification. Only allocate
+    // the form and its editable count after both host reads have succeeded.
+    let mut fields = use_hook(|| CopyValue::new(None));
+    if verified && fields.read().is_none() {
+        fields.set(Some((
+            Signal::new(Edit::from_game(&game)),
+            Signal::new(actions.minimum.peek().unwrap_or(minimum).to_string()),
+        )));
+    }
+    let (edit, needed) = fields.read().unzip();
+    let room = needed.map(|needed| Room {
         minimum,
         maximum: form::places(&game.values).clamp(u64::from(minimum), 16) as u32,
-        needed: use_signal(|| (actions.minimum)().unwrap_or(minimum).to_string()),
-    };
-    let mut edit = use_signal(|| Edit::from_game(&game));
-    use_effect(use_reactive((&game,), move |(game,)| {
-        if edit.peek().base != game && !edit.peek().dirty() {
+        needed,
+    });
+    use_effect(use_reactive((&game, &edit), move |(game, edit)| {
+        if let Some(mut edit) = edit
+            && edit.peek().base != game
+            && !edit.peek().dirty()
+        {
             edit.set(Edit::from_game(&game));
         }
     }));
@@ -266,6 +243,7 @@ fn Controls(
         let rules = rules_route.clone();
         let on_rules = tab == "rules";
         move |()| {
+            let Some(edit) = edit else { return };
             marks.look(&edit.peek().form);
             if !on_rules {
                 nav.push(rules.clone());
@@ -287,7 +265,7 @@ fn Controls(
     if template.is_some()
         && allowed(session, "game.test")
         && !actions.busy()
-        && !edit.read().dirty()
+        && edit.is_some_and(|edit| !edit.read().dirty())
     {
         commands.push(Action::callback(
             format!("Test {} with bots", game.name),
@@ -297,7 +275,7 @@ fn Controls(
         ));
     }
     crate::actions::use_actions(commands);
-    let dirty = edit.read().dirty();
+    let dirty = edit.is_some_and(|edit| edit.read().dirty());
     // The frame can disappear while the update is still saving the rules.
     // The save receipt replaces the editor with its saved generation.
     crate::kraken::use_edits(dirty, false);
@@ -324,8 +302,9 @@ fn Controls(
     // The head says how far the update is. Its button comes back afterwards.
     let main = if running { Main::Nothing } else { next };
     use_effect(use_reactive(
-        (&known, &main, &checking),
-        move |(known, main, checking)| {
+        (&known, &main, &checking, &room),
+        move |(known, main, checking, room)| {
+            let Some(room) = room else { return };
             if !known || checking || pressed() == Main::Nothing {
                 return;
             }
@@ -347,9 +326,32 @@ fn Controls(
             }
         },
     ));
-    let buttons = rsx! { GameActions { game:game.clone(), template:template.clone(),
-    history:versions.clone(), dirty, room, main, marks, dialog, checking,
-    outdated:dirty && edit.read().outdated(&game), on_look:look } };
+    let buttons = if let (Some(edit), Some(room)) = (edit, room) {
+        rsx! { GameActions { game:game.clone(), template:template.clone(),
+        history:versions.clone(), dirty, room, main, marks, dialog, checking,
+        outdated:dirty && edit.read().outdated(&game), on_look:look } }
+    } else {
+        let action = match main {
+            Main::Test if allowed(session, "game.test") => Some(("game-test", "Test with bots")),
+            Main::Open | Main::Update
+                if steps(&game, false)
+                    .first()
+                    .is_some_and(|op| allowed(session, op)) =>
+            {
+                Some(if main == Main::Open {
+                    ("game-open", "Open to players")
+                } else {
+                    ("game-update-start", "Update for players")
+                })
+            }
+            _ => None,
+        };
+        rsx! {
+            if template.is_some() && let Some((id,label)) = action {
+                Button { id,label,variant:ButtonVariant::Game,disabled:checking,on_press:move |_| pressed.set(main) }
+            }
+        }
+    };
     rsx! {
         PageHead { title:game.name.clone(),back:back(session.network),summary,actions:buttons }
         if template.is_none() {
@@ -377,7 +379,11 @@ fn Controls(
             p { class:"games-note", "You have unsaved rules. " Link { to:game_route(session.network,&game.key,"rules"), "Return to them" } }
         }
         if tab=="rules" && let Some(template)=template {
-            Rules { edit, template, latest:game.clone(), marks, open:next==Main::Update, checking:dialog.checking() }
+            if let Some(edit)=edit {
+                Rules { edit, template, latest:game.clone(), marks, open:next==Main::Update, checking:dialog.checking() }
+            } else {
+                Waiting { what:"the saved rules" }
+            }
         }
     }
 }

@@ -279,20 +279,62 @@ async fn refused_display_reads_drop_the_row_and_an_editor_always_starts_empty() 
     host.abort();
 }
 
-#[tokio::test]
-async fn remembered_versions_wait_for_this_visits_game_and_history_before_deploying() {
-    let tmp = tempfile::tempdir().unwrap();
-    let store = Store::open(tmp.path()).unwrap();
-    let (client, host) = games::with_templates(&store).await;
-    let id = sample_network(&client, &store).await;
+async fn game_versions(store: &Store) -> (VirtualDom, NetworkId, tokio::task::JoinHandle<()>) {
+    let (client, host) = games::with_templates(store).await;
+    let id = sample_network(&client, store).await;
     change(
         &client.clone().with_scope(Scope::Network(id)),
         "game.scaffold",
         json!({"template":"capture","key":"hill","name":"Hill","values":{}}),
     )
     .await;
+    (
+        mount(client, Route::game_tab(id, "hill", "versions")),
+        id,
+        host,
+    )
+}
+
+#[tokio::test]
+async fn tabbing_to_rules_during_the_refresh_keeps_the_focused_link_mounted() {
+    use dioxus_html::{
+        PlatformEventData, SerializedFocusData, SerializedHtmlEventConverter, set_event_converter,
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (mut dom, id, host) = game_versions(&store).await;
+    settle(&mut dom, "game controls", |s| ready(s, "game-deploy")).await;
+    visit(&mut dom, &Route::groups(Some(id)));
+    dom.in_scope(workspace(&dom).0, || router().go_back());
+    assert!(!frame(&mut dom).contains("game-more-trigger"));
+    let overview = Route::games(Some(id), Some("hill".into())).to_string();
+    let rules = Route::game_tab(id, "hill", "rules").to_string();
+    press_key(&mut dom, &overview, Key::Tab);
+    // The test renderer has no browser tab order. Deliver the focus event
+    // and check the actual mounted link, not its text or href alone.
+    set_event_converter(Box::new(SerializedHtmlEventConverter));
+    let link = |dom: &VirtualDom| control(dom, dom.base_scope().root_node(), &rules).unwrap();
+    let focused = link(&dom);
+    let data = PlatformEventData::new(Box::new(SerializedFocusData {}));
+    dom.runtime().handle_event(
+        "focus",
+        Event::new(Rc::new(data) as Rc<dyn Any>, false),
+        focused,
+    );
+    settle(&mut dom, "verified game controls", |s| {
+        ready(s, "game-deploy") && s.contains("game-more-trigger")
+    })
+    .await;
+    assert_eq!(focused, link(&dom));
+    host.abort();
+}
+
+#[tokio::test]
+async fn remembered_versions_wait_for_this_visits_game_and_history_before_deploying() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (mut dom, id, host) = game_versions(&store).await;
     let versions = Route::game_tab(id, "hill", "versions");
-    let mut dom = mount(client, versions.clone());
     let verified = |html: &str| ready(html, "game-deploy");
     settle(&mut dom, "the current version", verified).await;
     visit(&mut dom, &Route::groups(Some(id)));
@@ -308,15 +350,7 @@ async fn remembered_versions_wait_for_this_visits_game_and_history_before_deploy
 async fn a_smaller_catalog_rebuilds_the_game_and_cannot_reuse_its_server_details() {
     let tmp = tempfile::tempdir().unwrap();
     let store = Store::open(tmp.path()).unwrap();
-    let (client, host) = games::with_templates(&store).await;
-    let id = sample_network(&client, &store).await;
-    change(
-        &client.clone().with_scope(Scope::Network(id)),
-        "game.scaffold",
-        json!({"template":"capture","key":"hill","name":"Hill","values":{}}),
-    )
-    .await;
-    let mut dom = mount(client, Route::game_tab(id, "hill", "versions"));
+    let (mut dom, _, host) = game_versions(&store).await;
     loaded(&mut dom, "Hill").await;
     let mut before = workspace(&dom).1;
     let old = before.query("game.get", json!({"key":"hill"}));
