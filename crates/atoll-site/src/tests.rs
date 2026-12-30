@@ -689,6 +689,53 @@ fn publication_installs_a_self_contained_directory_and_matching_zip() -> Result<
     Ok(())
 }
 
+/// The words of the still page and the controls that follow them share a place.
+#[test]
+fn nothing_on_the_home_page_moves_when_its_programs_arrive() -> Result<()> {
+    let files = export::build(root(), None, Vec::new())?;
+    let css = std::str::from_utf8(&files["site.css"])?;
+    // A program may only show or hide what has its place already. The caption
+    // below the belt is the exception. Both of its versions are one line.
+    for rule in css
+        .split('}')
+        .filter(|rule| rule.contains("[data-world=on]"))
+    {
+        assert!(
+            !rule.contains("display:") || rule.contains("caption"),
+            "{rule}"
+        );
+    }
+    assert!(!css.contains("[data-tools"));
+    let waiting =
+        "html:not([data-world=on]) .site .live,[data-world=on] .site .static{visibility:hidden}";
+    assert!(css.contains(&format!("@media screen{{\n{waiting}")));
+    // Without scripts or motion nothing is held free for controls.
+    assert!(css.contains(
+        "@media (prefers-reduced-motion:reduce),(scripting:none){.site .live{display:none}}"
+    ));
+    let quiet = css.split_once("@media (scripting:none){").unwrap().1;
+    assert!(quiet.contains(".site .tool{display:none}"));
+
+    let html = std::str::from_utf8(&files["index.html"])?;
+    let pairs: Vec<_> = html.split("<div class=\"swap").skip(1).collect();
+    assert_eq!(pairs.len(), 3);
+    for pair in pairs {
+        assert!(pair.contains("class=\"live") && pair.contains("class=\"static"));
+    }
+    let entries = html.split_once("id=\"status\"").unwrap().1;
+    let entries: Vec<_> = entries
+        .split("<li><span class=\"static\">")
+        .skip(1)
+        .map(|entry| entry.split_once("</li>").unwrap().0)
+        .collect();
+    assert_eq!(entries.len(), 9);
+    for entry in entries {
+        let (name, button) = entry.split_once("</span>").unwrap();
+        assert!(button.ends_with(&format!(">{name}</button>")), "{entry}");
+    }
+    Ok(())
+}
+
 /// Where the home page and the docs are, seen from a page of the test site.
 fn landmarks(name: &str) -> (&'static str, &'static str) {
     match name {

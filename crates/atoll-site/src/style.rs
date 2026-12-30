@@ -48,14 +48,19 @@ html { scrollbar-gutter:stable }
 .site details[open]>summary span:first-child,.site details:not([open])>summary span+span { display:none }
 .site img { display:block; width:100%; height:auto }
 .site pre { white-space:pre-wrap; overflow-wrap:anywhere }
-.site :is(.live,.tool) { display:none }
-[data-tools=on] .site .tool { display:flex }
-@media screen and (prefers-reduced-motion:no-preference) {
-  [data-world=on] .site .static { display:none }
-  [data-world=on] .site .live { display:flex }
-  [data-world=on] [data-view=map] { touch-action:pan-y pinch-zoom; cursor:grab }
-  [data-world=on] [data-view=map]:active { cursor:grabbing }
+/* What a program works has its place in the first paint, so that nothing moves
+   when it arrives. Search and Copy show at once. The controls of the demos
+   show when the demos run, and until then the words of the still page. */
+.site :is(.live,.tool) { display:flex }
+.swap { display:grid }
+.swap>* { grid-area:1/1 }
+@media screen {
+  html:not([data-world=on]) .site .live,[data-world=on] .site .static { visibility:hidden }
+  html:not([data-world=on]) .captions .live,[data-world=on] .captions .static { display:none }
 }
+@media (prefers-reduced-motion:reduce),(scripting:none) { .site .live { display:none } }
+[data-world=on] [data-view=map] { touch-action:pan-y pinch-zoom; cursor:grab }
+[data-world=on] [data-view=map]:active { cursor:grabbing }
 
 /* Keep navigation centred independently of button width. The bar has the same
    width on every page, wherever the content below begins. */
@@ -165,7 +170,6 @@ html { scrollbar-gutter:stable }
   .pair .view { position:absolute; inset:0; aspect-ratio:auto }
   .easel { display:flex; flex-direction:column }
   .easel .scene { flex:1 }
-  .site .held { min-height:44px }
 }
 .site .ui-section-header { gap:16px }
 .site .ui-section-lead { margin-top:4px }
@@ -203,10 +207,11 @@ html { scrollbar-gutter:stable }
 .site .template .ui-btn { position:absolute; inset:0; width:100%; height:100%; z-index:-1 }
 .site .template:has([aria-pressed=true]) .ui-btn { background:var(--raised); border-color:var(--text) }
 .template span { pointer-events:none }
+.demo { flex-direction:column; gap:16px }
 .site .rule { display:none; justify-content:space-between }
-[data-world=on] .game:has([data-say="arena:game=0"][aria-pressed=true]) .target,
-[data-world=on] .game:has([data-say="arena:game=1"][aria-pressed=true]) .rounds,
-[data-world=on] .game:has([data-say="arena:game=2"][aria-pressed=true]) .runs { display:flex }
+.game:has([data-say="arena:game=0"][aria-pressed=true]) .target,
+.game:has([data-say="arena:game=1"][aria-pressed=true]) .rounds,
+.game:has([data-say="arena:game=2"][aria-pressed=true]) .runs { display:flex }
 .rule .ui-field { width:100%; flex-flow:row wrap; gap:12px; align-items:center; justify-content:space-between }
 .rule .ui-number { flex-wrap:nowrap; width:176px }
 .rule input { text-align:center }
@@ -227,7 +232,7 @@ html { scrollbar-gutter:stable }
 .key-help { display:none }
 .easel:has([data-paint]:focus-visible) .key-help { display:block }
 .site [data-paint] { position:absolute; z-index:2; touch-action:none; cursor:crosshair; background:transparent; min-width:0; min-height:0 }
-.site .held { justify-content:center; text-align:center; margin:12px auto 0; align-items:center; flex-wrap:wrap; gap:4px 12px; font-size:.875rem }
+.site .held { justify-content:center; text-align:center; min-height:44px; margin:12px auto 0; align-items:center; flex-wrap:wrap; gap:4px 12px; font-size:.875rem }
 .held strong { color:var(--text) }
 .paintbox .swatches { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:4px }
 .swatches label { display:grid; place-items:center; background:var(--paint); position:relative; height:44px; border:1px solid var(--card-edge) }
@@ -308,9 +313,9 @@ html { scrollbar-gutter:stable }
 .legend { display:grid; gap:24px; grid-template-columns:repeat(3,minmax(0,1fr)) }
 .legend ul { margin:0; padding-left:16px; list-style:square }
 .legend li,.legend button { font:var(--type-body); color:var(--muted) }
-.legend button { align-items:center; white-space:normal; overflow-wrap:anywhere; text-align:left }
+.legend button { position:absolute; inset:4px 0; align-items:center; white-space:normal; overflow-wrap:anywhere; text-align:left }
 .legend button:is(:hover,:focus-visible) { text-decoration:underline; color:var(--text) }
-.legend li { padding-block:4px }
+.legend li { position:relative; padding-block:4px }
 .site #chart .note { margin-bottom:-36px }
 .legend .view { height:100%; aspect-ratio:13/11; width:100% }
 
@@ -349,8 +354,8 @@ html { scrollbar-gutter:stable }
 @media (scripting:none) {
   @font-face { font-family:"Local Noto Sans"; src:local("Noto Sans") }
   html:has(link[rel=stylesheet]) { --font-body:"Local Noto Sans",system-ui,sans-serif }
+  .site .tool { display:none }
 }
-
 
 @media (width < 64rem) {
   .site .pair { --row-gap:32px }
@@ -388,7 +393,7 @@ html { scrollbar-gutter:stable }
   .intro-copy { order:-2 }
   .pair>.scene,.pair>.easel { order:-1 }
   .site .legend .scene,.site #chart .live { display:none }
-  .site #chart .static { display:inline }
+  .site #chart .static { visibility:visible }
 }
 /* Text zoom can leave a wide viewport with space for only one window. */
 @container ui-section (width <= 48em) {
@@ -437,7 +442,6 @@ html { scrollbar-gutter:stable }
   .site,.site * { background:Canvas!important; color:CanvasText!important }
   .site :is(.topbar,.live,.tool,.belt,.figure,.ui-skip,.playback,canvas,.sea-still) { display:none!important }
   .site [data-live] .still { visibility:visible }
-  .site .static { display:inline }
   .site { --section-space:24px }
   .site .meter span { background:currentColor!important; print-color-adjust:exact }
   .site details::details-content { content-visibility:visible }
