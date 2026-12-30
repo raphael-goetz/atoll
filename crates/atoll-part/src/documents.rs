@@ -10,6 +10,8 @@ use serde_json::Value;
 pub struct Documents {
     /// Content, public events and host state, distinguished in the manifest.
     pub definitions: BTreeMap<String, Definition>,
+    /// Host-evaluated, permissioned projections of records.
+    pub facts: BTreeMap<String, crate::Fact>,
     /// Operation contracts.
     pub operations: BTreeMap<String, Operation>,
     /// Saved recipe graphs.
@@ -44,6 +46,9 @@ pub struct Definition {
     /// JSON Pointer patterns to target families. Each * crosses one array.
     #[serde(default)]
     pub references: BTreeMap<String, String>,
+    /// JSON Pointer patterns containing opaque player IDs, including lists.
+    #[serde(default)]
+    pub players: Vec<String>,
     /// Earlier data version to named converter.
     #[serde(default)]
     pub migrations: BTreeMap<u32, String>,
@@ -58,12 +63,15 @@ pub struct Operation {
     pub version: u32,
     /// Short explanation for discovery.
     pub summary: String,
-    /// Service receiving this named call.
-    pub service: String,
+    /// Named service function. Its declared reads select the operation's
+    /// exact records and bounded pages from the named input arguments.
+    pub uses: String,
     /// Required capability.
     pub right: String,
     /// Maximum side effects.
     pub risk: Risk,
+    /// Boolean caller fact required at discovery, read, plan and application.
+    pub requires: Option<crate::FactUse>,
     /// Self-contained request schema.
     pub input: Value,
     /// Self-contained response schema.

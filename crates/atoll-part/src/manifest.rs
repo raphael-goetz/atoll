@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use semver::{Version, VersionReq};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -53,9 +53,6 @@ pub struct Dependency {
     pub id: String,
     /// Accepted semantic versions.
     pub version: VersionReq,
-    /// Omit this integration when the part is absent.
-    #[serde(default)]
-    pub optional: bool,
     /// A folder can satisfy the requirement offline when no source is given.
     pub git: Option<Git>,
 }
@@ -70,18 +67,6 @@ pub struct Replacement {
     pub step: String,
     /// New recipe with the same ports.
     pub with: String,
-}
-
-/// Host-managed lifetime and ownership. Every key also includes the network.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
-#[serde(rename_all = "snake_case")]
-pub enum Scope {
-    /// Per opaque player, optionally narrowed to an entry and enrolment.
-    Player,
-    /// Per permanent content entry.
-    Entry,
-    /// One record for the network.
-    Network,
 }
 
 /// Where a file attaches. The host checks the requested rights again on use.
@@ -99,11 +84,8 @@ pub enum Kind {
     },
     /// A conditional record, separate from authored content.
     State {
-        /// Who owns a record.
-        scope: Scope,
-        /// Narrow a player record to a host enrolment for this entry type.
-        /// Pin the entry and its references when creating the record.
-        per_enrolment: Option<String>,
+        /// Ordered key within this network. An empty list means one record.
+        key: Vec<crate::Key>,
         /// Positive retention period after the record becomes inactive.
         retention_days: u32,
     },
@@ -117,24 +99,30 @@ pub enum Kind {
     Service {
         /// Definition families to pin and supply.
         definitions: Vec<String>,
-        /// Declared state families available for this delivery.
-        state: Vec<String>,
+        /// Local names resolve under the component ID.
+        functions: BTreeMap<String, crate::Function>,
     },
-    /// A component invoked for the lifetime of a match.
+    /// A match component. A match recipe can call one or many such steps.
     Game {
-        /// Definition family for typed settings, maps and other references.
+        /// Typed settings supplied at match start.
         settings: String,
-        /// Root of the match's editable rules.
-        recipe: String,
+        /// Match-local functions, including the two lifecycle bindings.
+        functions: BTreeMap<String, crate::Function>,
+        /// Function invoked on creation.
+        start: String,
+        /// Function invoked once when the match ends.
+        end: String,
+        /// Named imports the host must authorize for the match.
+        capabilities: BTreeSet<String>,
     },
+    /// Host-evaluated, permissioned projection.
+    Fact {},
     /// A named, individually authorized read or planned change.
     Operation {},
     /// Studio description, including forms.
     Page {},
     /// Saved connections and optional event subscription.
     Recipe {},
-    /// An acceptance fixture.
-    Test {},
 }
 
 /// One permanent export and the relative file containing it.
@@ -319,15 +307,8 @@ pub(crate) fn read(text: &str, errors: &mut Vec<Problem>) -> Option<Manifest> {
             ));
         }
         let message = match &item.kind {
-            Kind::Operation {} if item.id.contains('-') => {
-                Some("Use underscores instead of hyphens in operation names")
-            }
-            Kind::State {
-                scope,
-                per_enrolment: Some(id),
-                ..
-            } if *scope != Scope::Player || !qualified(id) => {
-                Some("Use a player and a named entry type for enrolments")
+            Kind::State { key, .. } if !valid_key(key) => {
+                Some("Use up to eight named key parts and give only entries a definition")
             }
             Kind::State {
                 retention_days: 0, ..
@@ -335,16 +316,30 @@ pub(crate) fn read(text: &str, errors: &mut Vec<Problem>) -> Option<Manifest> {
             Kind::Pack { target } if !path(target) || !target.contains('/') => {
                 Some("Name the pack namespace and path")
             }
-            Kind::Game { settings, recipe } if !qualified(settings) || !qualified(recipe) => {
-                Some("Name the settings type and the game's recipe")
+            Kind::Game {
+                settings,
+                functions,
+                start,
+                end,
+                ..
+            } if !qualified(settings)
+                || !functions.contains_key(start)
+                || !functions.contains_key(end) =>
+            {
+                Some("Name the settings type and declared start and end functions")
             }
             Kind::Event { right } if !rights.contains(right) => {
                 Some("Declare the event's read right in rights")
             }
-            Kind::Service { definitions, state }
-                if !definitions.iter().chain(state).all(|s| qualified(s)) =>
+            Kind::Service { definitions, .. } if !definitions.iter().all(|s| qualified(s)) => {
+                Some("Use dotted IDs for definitions")
+            }
+            Kind::Service { functions, .. } | Kind::Game { functions, .. }
+                if functions.is_empty()
+                    || functions.len() > 128
+                    || functions.keys().any(|f| !name(f)) =>
             {
-                Some("Use dotted IDs for definitions and state")
+                Some("Declare 1 to 128 functions with distinct local names")
             }
             _ => None,
         };
@@ -392,4 +387,18 @@ fn rows<T: DeserializeOwned>(
             }
         })
         .collect()
+}
+
+// Bound the number of columns needed for one ordered host index.
+fn valid_key(key: &[crate::Key]) -> bool {
+    let mut names = BTreeSet::new();
+    key.len() <= 8
+        && key.iter().all(|field| {
+            name(&field.name)
+                && names.insert(&field.name)
+                && match field.kind {
+                    crate::KeyKind::Entry => field.definition.as_deref().is_some_and(qualified),
+                    _ => field.definition.is_none(),
+                }
+        })
 }

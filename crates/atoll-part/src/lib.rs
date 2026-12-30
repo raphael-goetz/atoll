@@ -9,6 +9,7 @@ mod catalogue;
 mod documents;
 #[cfg(unix)]
 mod folder;
+mod function;
 mod manifest;
 mod resolve;
 
@@ -19,7 +20,8 @@ pub use catalogue::{Catalogue, HostItem, HostKind, catalogue};
 pub use documents::{Definition, Documents, Operation, PublicEvent, Risk};
 #[cfg(unix)]
 pub use folder::{Checked, Lock, Pin, check, check_with};
-pub use manifest::{Contribution, Dependency, Git, Kind, Manifest, Replacement, Scope, parse};
+pub use function::{Cutoff, Fact, FactUse, Function, Key, KeyKind, Read};
+pub use manifest::{Contribution, Dependency, Git, Kind, Manifest, Replacement, parse};
 pub use resolve::{Resolution, resolve};
 
 use serde::Serialize;
@@ -56,7 +58,7 @@ fn name(s: &str) -> bool {
     s.len() <= 96
         && s.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
         && s.bytes()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-'))
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
 }
 
 fn qualified(s: &str) -> bool {
