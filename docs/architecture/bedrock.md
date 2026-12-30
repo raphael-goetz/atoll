@@ -44,6 +44,11 @@ needs a test name and a path so another contributor can repeat it.
   checks a signed login against a local issuer, including an XUID-preserving rename.
   A live Xbox sign-in through the public endpoint is still unverified.
 
+- Server list name, count and picture: [`bedrock_walks_past_java_and_returns_on_the_same_connection`](../../crates/atoll-testkit/tests/all/proxy/bedrock.rs)
+  checks the name, capacity and count before and after the mixed pair joins.
+  [Mojang's direct server response](https://mojang.github.io/bedrock-protocol-docs/guides/nether-net-onboarding-guide/)
+  defines no picture field. The Java icon does not reach that list. This part remains open.
+
 ## Connection plan
 
 The optional listener belongs to the proxy. The usual Bedrock port is 19132
