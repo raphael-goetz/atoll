@@ -282,7 +282,43 @@ async fn missing_dependencies_and_dependents_are_named_even_when_off() {
     n.change("part.install", n.upload(&words("base", "")))
         .await
         .unwrap();
-    n.change("part.install", upload).await.unwrap();
+    let ready = n.plan("part.install", &upload).await;
+    let changes = &ready.impact.changes;
+    assert_eq!(changes["network"], json!(n.network));
+    let (ctx, call) = n.approve(&ready, upload);
+    let result = n
+        .registry
+        .dispatch(&ctx, "part.install", call)
+        .await
+        .unwrap();
+    let installed = n
+        .store
+        .read(|tx| tx.get(parts::SETS, &n.network))
+        .unwrap()
+        .unwrap()
+        .value;
+    let lock = installed.parts["test.consumer"].release;
+    let base = installed.parts["test.base"].release;
+    assert_eq!(
+        changes["origin"],
+        format!("Verified folder with lock digest {lock}")
+    );
+    assert_eq!(
+        changes["dependencies"],
+        json!([format!("test.base 1.0.0 ({base})")])
+    );
+    let draft_id = result["draft_id"].as_str().unwrap();
+    let cms = atoll_kraken::Kraken::new(n.store.clone(), n.network);
+    let draft = cms
+        .draft(serde_json::from_value(result["draft_id"].clone()).unwrap())
+        .unwrap();
+    assert_eq!(draft.name, "Content import");
+    assert_eq!(draft.environment, "dev");
+    let next = result["publication"].as_str().unwrap();
+    assert!(
+        next.contains("publish") && next.contains(draft_id),
+        "{next}"
+    );
     let disable = json!({"id":"test.base"});
     assert!(
         n.change("part.disable", disable)

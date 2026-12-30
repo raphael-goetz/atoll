@@ -30,6 +30,13 @@ pub(crate) fn refusal(error: &ApiError) -> String {
     }
 }
 
+fn change_refusal(op: &str, error: &ApiError) -> String {
+    if op.starts_with("part.") && error.code == ErrorCode::Conflict {
+        return error.message.clone();
+    }
+    refusal(error)
+}
+
 /// What to say when other backup settings are in force than the review
 /// started from: perhaps those of a lost answer, perhaps somebody else's.
 fn overtaken(expected: &Value, wanted: &Value, found: &Value) -> String {
@@ -98,7 +105,7 @@ pub(crate) fn Save(
                 Modal { id: "settings-planning", title: "Checking the change", on_dismiss: dismiss,
                     if let Some(Err(error)) = other {
                         p { role: "alert",
-                            if change.op == "backup.configure" || change.op.starts_with("part.") { {refusal(error)} }
+                            if change.op == "backup.configure" || change.op.starts_with("part.") { {change_refusal(change.op,error)} }
                             else if error.details["reason"] == "password_known" {
                                 "Somebody who doesn’t have this role still knows the password of this person, and could use it. Give the person a new password yourself first, then the role."
                             } else { {failure(error)} }
@@ -175,7 +182,7 @@ pub(crate) fn Save(
                     match result {
                         Ok(receipt) => {
                             if let Some(feedback) = feedback {
-                                feedback.saved(match change.op {
+                                let summary = match change.op {
                                     "account.create" => "Created a sign-in.",
                                     "account.disable" => "Disabled the sign-in.",
                                     "role.assign" => "Updated access.",
@@ -202,7 +209,17 @@ pub(crate) fn Save(
                                     "part.remove" => "Removed the part and kept its data.",
                                     crate::retention::CHANGE => "Updated data retention.",
                                     _ => "Saved settings.",
-                                }, destination);
+                                };
+                                if change.op.starts_with("part.")
+                                    && let Some(publication) = receipt.output["publication"].as_str()
+                                {
+                                    let follow = receipt.output["draft_id"].as_str()
+                                        .map(|id| crate::kraken::import_review(session.network, id))
+                                        .unwrap_or(destination);
+                                    feedback.saved(format!("{summary} {publication}"), follow);
+                                } else {
+                                    feedback.saved(summary, destination);
+                                }
                             }
                             request.set(None);
                             on_saved.call(receipt.output);
@@ -212,7 +229,7 @@ pub(crate) fn Save(
                             if let Some(mut unsure) = unsure { unsure.set(true); }
                             uncertain.set(Some(failure(&e)));
                         }
-                        Err(e) => refused.set(Some(if change.op == "backup.configure" || change.op.starts_with("part.") { refusal(&e) } else { failure(&e) })),
+                        Err(e) => refused.set(Some(if change.op == "backup.configure" || change.op.starts_with("part.") { change_refusal(change.op,&e) } else { failure(&e) })),
                     }
                 });
             }

@@ -311,6 +311,17 @@ pub(super) fn review(op: &str, changes: &Value) -> Vec<String> {
         }
         sentences.join(" ")
     };
+    if let Some(network) = changes["network"].as_str() {
+        lines[0].push_str(&format!(" Network {network}."));
+    }
+    if let Some(origin) = changes["origin"].as_str() {
+        lines[0].push_str(&format!(" {origin}."));
+    }
+    let needs = group(&[("dependencies", "Needs")]);
+    if !needs.is_empty() {
+        lines[0].push(' ');
+        lines[0].push_str(&needs);
+    }
     if matches!(op, "part.remove" | "part.disable") {
         lines.push("Entries and saved progress stay on this network.".into());
     } else {
@@ -336,6 +347,7 @@ mod tests {
     #[test]
     fn the_review_keeps_every_change_and_blocker_above_technical_details() {
         let changes = json!({
+            "network":"hub","origin":"Verified folder with lock digest abc","dependencies":["events.base 1.2.3 (pin)"],
             "part":{"id":"events.lobby","version":"2.0.0"},"previous_version":"1.0.0",
             "rights":["content.read"],"denied":["rewards.settle"],
             "added":["new page"],"changed":["rules"],"removed":["old table"],
@@ -347,6 +359,9 @@ mod tests {
         let text = lines.join(" ");
         for phrase in [
             "Update events.lobby from 1.0.0 to 2.0.0",
+            "Network hub",
+            "Verified folder with lock digest abc",
+            "Needs events.base 1.2.3 (pin)",
             "content.read",
             "You can’t grant rewards.settle",
             "new page",

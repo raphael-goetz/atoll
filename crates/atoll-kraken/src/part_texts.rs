@@ -191,6 +191,25 @@ impl PartTexts {
             .collect()
     }
 
+    /// An unchanged update can leave this part's earlier import awaiting review.
+    pub fn open_import(&self, tx: &impl ReadTransaction) -> Result<Option<Draft>> {
+        let Some((id, _)) = tx
+            .get(IMPORTS, &self.network)?
+            .and_then(|row| row.value.0.get(&self.origin)?.draft)
+        else {
+            return Ok(None);
+        };
+        Ok(tx
+            .get(draft::DRAFTS, &(self.network, id))?
+            .map(|row| row.value)
+            .filter(|draft| {
+                !matches!(
+                    draft.status,
+                    DraftStatus::Published(_) | DraftStatus::Discarded
+                )
+            }))
+    }
+
     /// The exact open import this change would supersede. The store revision
     /// advances on votes and comments even when the edit number is unchanged.
     pub fn superseded(

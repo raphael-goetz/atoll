@@ -114,6 +114,13 @@ enum View {
     },
 }
 
+pub(crate) fn import_review(network: Option<NetworkId>, draft: &str) -> Route {
+    View::Review {
+        draft: draft.to_owned(),
+    }
+    .route(network, "dev")
+}
+
 impl View {
     fn name(&self) -> &'static str {
         match self {

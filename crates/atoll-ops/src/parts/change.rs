@@ -75,6 +75,10 @@ struct Switched {
     generation: u64,
     installed: bool,
     enabled: bool,
+    /// Development draft awaiting review, if any.
+    draft_id: Option<String>,
+    /// What still needs to be published.
+    publication: String,
 }
 
 enum Action<'a> {
@@ -612,6 +616,33 @@ impl Proposal {
         }
         let mut fields = serde_json::to_value(&changes).map_err(atoll_store::Error::from)?;
         fields["part"] = json!(view::detail(&self.id, display));
+        fields["network"] = json!(self.network);
+        // Only a resolved folder has a verified lock. A blocked plan can
+        // still explain a missing dependency without inventing a digest.
+        fields["origin"] = json!(match &display.git {
+            Some((url, commit)) => format!("Verified Git repository {url} at {commit}"),
+            None if display.release == BlobId::digest(&[]) =>
+                "Uploaded folder awaiting checks".to_owned(),
+            None => format!("Verified folder with lock digest {}", display.release),
+        });
+        fields["dependencies"] = json!(
+            display
+                .requires
+                .iter()
+                .map(|name| {
+                    match self.next.parts.get(name) {
+                        Some(part) if display.enabled && part.enabled => {
+                            format!("{name} {} ({})", part.version, part.release)
+                        }
+                        Some(part) => format!(
+                            "{name} (installed version {}, {})",
+                            part.version, part.release
+                        ),
+                        None => format!("{name} (missing)"),
+                    }
+                })
+                .collect::<Vec<_>>()
+        );
         fields["previous_version"] = json!(self.before.as_ref().map(|p| &p.version));
         fields["generation"] = json!(current.generation);
         if !self.grant {
@@ -679,16 +710,34 @@ impl Proposal {
         who.reason = Reason::Plan(ctx.committing.as_ref().ok_or_else(changed)?.0);
         who.approvals.insert(reviewer);
         let cms = Kraken::new(ctx.service::<WriteServices>()?.store.clone(), self.network);
-        self.content
-            .as_ref()
-            .ok_or_else(changed)?
-            .install(tx, &cms, who)?;
+        let content = self.content.as_ref().ok_or_else(changed)?;
+        let draft = match content.install(tx, &cms, who)? {
+            Some(draft) => Some(draft),
+            None if self.can_read => content.texts.open_import(tx)?,
+            None => None,
+        };
+        let draft_id = draft.map(|draft| draft.id.to_string());
+        let provides_types =
+            part.is_some_and(|p| p.enabled && p.exports.values().any(|(kind, _)| kind == "type"));
+        let publication = match &draft_id {
+            Some(id) => format!(
+                "Review and publish the Content import draft {id} in development to release the pending changes."
+            ),
+            None if provides_types => {
+                "Publish entries that use these types through Content when they are ready."
+                    .to_owned()
+            }
+            None => "This change created no content draft and leaves published releases unchanged."
+                .to_owned(),
+        };
         parts::save(tx, self.network, &next, self.expected)?;
         Ok(Switched {
             id: self.id.clone(),
             generation: next.generation,
             installed: part.is_some(),
             enabled: part.is_some_and(|p| p.enabled),
+            draft_id,
+            publication,
         })
     }
 }

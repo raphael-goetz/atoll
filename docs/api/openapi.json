@@ -81579,6 +81579,13 @@
       },
       "part.disable.Output": {
         "properties": {
+          "draft_id": {
+            "description": "Development draft awaiting review, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "enabled": {
             "type": "boolean"
           },
@@ -81592,13 +81599,19 @@
           },
           "installed": {
             "type": "boolean"
+          },
+          "publication": {
+            "description": "What still needs to be published.",
+            "type": "string"
           }
         },
         "required": [
           "id",
           "generation",
           "installed",
-          "enabled"
+          "enabled",
+          "draft_id",
+          "publication"
         ],
         "title": "Switched",
         "type": "object"
@@ -81619,6 +81632,13 @@
       },
       "part.enable.Output": {
         "properties": {
+          "draft_id": {
+            "description": "Development draft awaiting review, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "enabled": {
             "type": "boolean"
           },
@@ -81632,13 +81652,19 @@
           },
           "installed": {
             "type": "boolean"
+          },
+          "publication": {
+            "description": "What still needs to be published.",
+            "type": "string"
           }
         },
         "required": [
           "id",
           "generation",
           "installed",
-          "enabled"
+          "enabled",
+          "draft_id",
+          "publication"
         ],
         "title": "Switched",
         "type": "object"
@@ -81805,6 +81831,13 @@
       },
       "part.install.Output": {
         "properties": {
+          "draft_id": {
+            "description": "Development draft awaiting review, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "enabled": {
             "type": "boolean"
           },
@@ -81818,13 +81851,19 @@
           },
           "installed": {
             "type": "boolean"
+          },
+          "publication": {
+            "description": "What still needs to be published.",
+            "type": "string"
           }
         },
         "required": [
           "id",
           "generation",
           "installed",
-          "enabled"
+          "enabled",
+          "draft_id",
+          "publication"
         ],
         "title": "Switched",
         "type": "object"
@@ -81910,6 +81949,13 @@
       },
       "part.remove.Output": {
         "properties": {
+          "draft_id": {
+            "description": "Development draft awaiting review, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "enabled": {
             "type": "boolean"
           },
@@ -81923,13 +81969,19 @@
           },
           "installed": {
             "type": "boolean"
+          },
+          "publication": {
+            "description": "What still needs to be published.",
+            "type": "string"
           }
         },
         "required": [
           "id",
           "generation",
           "installed",
-          "enabled"
+          "enabled",
+          "draft_id",
+          "publication"
         ],
         "title": "Switched",
         "type": "object"
@@ -81965,6 +82017,13 @@
       },
       "part.replace.Output": {
         "properties": {
+          "draft_id": {
+            "description": "Development draft awaiting review, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "enabled": {
             "type": "boolean"
           },
@@ -81978,13 +82037,19 @@
           },
           "installed": {
             "type": "boolean"
+          },
+          "publication": {
+            "description": "What still needs to be published.",
+            "type": "string"
           }
         },
         "required": [
           "id",
           "generation",
           "installed",
-          "enabled"
+          "enabled",
+          "draft_id",
+          "publication"
         ],
         "title": "Switched",
         "type": "object"
@@ -82016,6 +82081,13 @@
       },
       "part.update.Output": {
         "properties": {
+          "draft_id": {
+            "description": "Development draft awaiting review, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "enabled": {
             "type": "boolean"
           },
@@ -82029,13 +82101,19 @@
           },
           "installed": {
             "type": "boolean"
+          },
+          "publication": {
+            "description": "What still needs to be published.",
+            "type": "string"
           }
         },
         "required": [
           "id",
           "generation",
           "installed",
-          "enabled"
+          "enabled",
+          "draft_id",
+          "publication"
         ],
         "title": "Switched",
         "type": "object"
