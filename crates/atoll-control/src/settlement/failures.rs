@@ -116,6 +116,14 @@ pub fn contains(
 }
 
 /// Read each failed event once, in outbox order, on startup or a parts change.
+pub fn positions(tx: &impl ReadTransaction, network: NetworkId, part: &str) -> Result<Vec<u64>> {
+    Ok(tx
+        .get(FAILURES, &(network, part.to_owned()))?
+        .map(|row| row.value.queued.into_keys().collect())
+        .unwrap_or_default())
+}
+
+/// Read the distinct pending positions across the network.
 /// A removed or disabled part keeps its retry positions with its other data.
 pub fn pending(tx: &impl ReadTransaction, network: NetworkId) -> Result<Vec<u64>> {
     let mut positions = BTreeSet::new();
@@ -148,6 +156,7 @@ mod tests {
         }
         let store = Store::open(dir.path())?;
         assert_eq!(store.read(|tx| pending(tx, network))?, [9, 12]);
+        assert_eq!(store.read(|tx| positions(tx, network, "demo.second"))?, [9]);
         store.write(|tx| {
             record(tx, network, "demo.first", 3, Some(9))?;
             clear(tx, network, "demo.first", 2, Some(9))?;
