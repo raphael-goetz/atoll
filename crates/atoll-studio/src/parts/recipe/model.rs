@@ -54,9 +54,7 @@ impl File {
                     continue;
                 }
                 if current.get(id) != Some(old) {
-                    return Err(format!(
-                        "The part also changed {id}. Choose which version to keep."
-                    ));
+                    return Err(format!("The part also changed {id}."));
                 }
                 let rows = next[list]
                     .as_array_mut()

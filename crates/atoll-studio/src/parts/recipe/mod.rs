@@ -214,6 +214,15 @@ fn Editor(title: String, name: String, generation: u64, file: Rc<File>, stale: b
             }
         } }
         if let Some(message) = reason { p { role:"alert", "{message}" } }
+        if state.conflict.is_some() {
+            p { "Your edits are still here. Copy them before discarding changes to open the updated recipe." }
+            details { class:"ui-page-details", summary { "Compare versions" }
+                atoll_ui::CodePane { id:"recipe-local", name:"Your edits", language:"JSON",
+                    value:format!("{:#}",state.value), on_intent:move |_|{} }
+                atoll_ui::CodePane { id:"recipe-latest", name:"Updated recipe", language:"JSON",
+                    value:format!("{:#}",file.saved), on_intent:move |_|{} }
+            }
+        }
         if !can_edit { p { class:"ui-caption", "You can view this recipe but can’t change it." } }
         if !recipes.is_empty() {
             details { class:"ui-page-details", summary { "Choose another recipe" }
@@ -386,6 +395,31 @@ fn StepEditor(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_conflicting_update_keeps_the_local_copy_and_blocks_both_save_paths() {
+        let doc = json!({"version":1,"inputs":{},"outputs":{},"connections":[],
+            "steps":[{"id":"check","uses":"rules.before"}]});
+        let signature = json!({"inputs":{},"outputs":{}});
+        let mut file: File = serde_json::from_value(json!({
+            "owner":"game.rules","saved":doc,"original":doc,
+            "signatures":{"rules.before":signature,"rules.mine":signature,"rules.theirs":signature}
+        }))
+        .unwrap();
+        let mut draft = Draft::open(3, Rc::new(file.clone()));
+        replace(&mut draft.value, "check", "rules.mine".into());
+        let local = draft.value.clone();
+        replace(&mut file.saved, "check", "rules.theirs".into());
+        let latest = Rc::new(file);
+        draft.update(4, latest.clone());
+        assert_eq!(draft.value, local);
+        assert!(draft.conflict.as_ref().unwrap().contains("check"));
+        assert!(draft.request("rules.round", true).is_err());
+        assert!(draft.request("rules.round", false).is_err());
+        let reset = Draft::open(4, latest);
+        assert_eq!(reset.value["steps"][0]["uses"], "rules.theirs");
+        assert!(reset.conflict.is_none());
+    }
 
     #[test]
     fn saving_or_resetting_a_single_step_cannot_drop_other_changes() {
