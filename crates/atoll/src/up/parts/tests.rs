@@ -367,5 +367,11 @@ async fn beacon_quests_retries_conflicting_rounds_and_replays_one_payment_after_
         }
     }
     assert_eq!(completed, 1);
+    // A prepared replay cannot recover a private answer erased in flight.
+    let replay = prepare(&host, &turn)?;
+    store.write(|tx| receipts::erase(tx, network, quest.player))?;
+    let expired = store.write(|tx| replay.commit(tx)).unwrap_err();
+    assert_eq!(ApiError::from(expired).code, ErrorCode::Conflict);
+    assert_eq!(tokens(&store, &quest)?, 10);
     Ok(())
 }

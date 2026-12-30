@@ -191,9 +191,15 @@ impl Host {
         if read_only && !plan.effects.empty() {
             return Err(denied());
         }
-        if read_only || plan.replay {
+        // The registry can display a write preview without committing it.
+        // Recheck before releasing that output too. Erasure may have
+        // removed the saved answer while this snapshot was open.
+        if matches!(item.kind, Kind::Operation {}) {
             self.store.write(|tx| {
                 plan.check(tx)?;
+                if plan.replay && receipts::replay(tx, request)?.is_none() {
+                    return Err(denied());
+                }
                 plan.reads.check(tx, self.network)
             })?;
         }
