@@ -1011,7 +1011,10 @@ fn ray(world: &dyn WorldView, a: [f64; 3], b: [f64; 3], delta: [f64; 3]) -> bool
     let mut tile = a.map(|v| v.floor() as i32);
     let goal = b.map(|v| v.floor() as i32);
     loop {
-        if !world.block(tile).is_some_and(|(_, open)| open) {
+        let Some((state, open)) = world.block(tile) else {
+            return false;
+        };
+        if !open && !world.sight_through(state, tile, a, delta) {
             return false;
         }
         let mut next = f64::INFINITY;
@@ -1746,6 +1749,46 @@ mod tests {
         fn block(&self, [x, y, z]: [i32; 3]) -> Option<(u16, bool)> {
             let wall = x == 3 && y == 65;
             (z >= 0).then_some((u16::from(wall), !wall))
+        }
+    }
+
+    #[test]
+    fn rays_cross_an_open_doorway_but_stop_at_its_panel_and_unloaded_terrain() {
+        struct Door;
+        impl WorldView for Door {
+            fn kit_item(&self, _: &str) -> bool {
+                false
+            }
+            fn state(&self, _: &str) -> Option<u16> {
+                None
+            }
+            fn block(&self, [x, _, _]: [i32; 3]) -> Option<(u16, bool)> {
+                (x >= 0).then_some(if x == 1 { (7, false) } else { (0, true) })
+            }
+            fn sight_through(
+                &self,
+                state: u16,
+                pos: [i32; 3],
+                start: [f64; 3],
+                delta: [f64; 3],
+            ) -> bool {
+                assert_eq!((state, pos), (7, [1, 65, 0]));
+                start[2].min(start[2] + delta[2]) > 0.1875
+            }
+        }
+        let mut game = interactive();
+        game.data.play.view = Some(Arc::new(Door));
+        let centre = [1.5, 65.5, 0.5];
+        for (from, to, clear) in [
+            ([0.5, 65.5, 0.5], [2.5, 65.5, 0.5], true),
+            (centre, centre, true),
+            (centre, [1.75, 65.5, 0.1], false),
+            (centre, [-0.5, 65.5, 0.5], false),
+        ] {
+            for (a, b) in [(from, to), (to, from)] {
+                let seen = world_view::Host::line_clear(&mut game, vector(a), vector(b));
+                assert_eq!(seen.ok(), Some(clear));
+            }
         }
     }
 

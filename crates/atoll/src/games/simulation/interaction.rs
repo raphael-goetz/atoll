@@ -43,6 +43,10 @@ impl WorldView for Blocks {
         let id = map.get(&pos).copied().unwrap_or(0);
         Some((id, atoll_pumpkin::game_passable(id)))
     }
+
+    fn sight_through(&self, state: u16, pos: [i32; 3], start: [f64; 3], delta: [f64; 3]) -> bool {
+        atoll_pumpkin::game_sight_through(state, pos, start, delta)
+    }
 }
 
 impl Blocks {
@@ -724,6 +728,16 @@ pub(super) fn describe_input(bots: &[Bot], input: &MatchInput) -> String {
 mod tests {
     use super::*;
     use atoll_game_host::play::{Bar, BarColor, Category, TitleCard};
+
+    #[test]
+    fn simulated_sight_clears_the_top_of_a_bottom_slab() {
+        let world = Blocks::default();
+        let slab = world.state("minecraft:stone_slab[type=bottom]").unwrap();
+        let pos = [0, 64, 0];
+        let across = [2.0, 0.0, 0.0];
+        assert!(world.sight_through(slab, pos, [-0.5, 64.75, 0.5], across));
+        assert!(!world.sight_through(slab, pos, [-0.5, 64.25, 0.5], across));
+    }
 
     #[test]
     fn only_eliminated_watchers_return_with_full_health() {

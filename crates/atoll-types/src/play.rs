@@ -563,4 +563,16 @@ pub trait WorldView: Send + Sync {
     }
     /// State and whether a player's body can occupy this block. Missing is solid.
     fn block(&self, pos: [i32; 3]) -> Option<(u16, bool)>;
+    /// Can the segment from `start` to `start + delta` miss every collision
+    /// shape of this occupied cell? Both vectors use world coordinates.
+    /// Views without shape data treat occupied cells as full cubes.
+    fn sight_through(
+        &self,
+        _state: u16,
+        _pos: [i32; 3],
+        _start: [f64; 3],
+        _delta: [f64; 3],
+    ) -> bool {
+        false
+    }
 }
