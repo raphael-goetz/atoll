@@ -111,6 +111,12 @@ struct Hold {
 
 type Barrier = Arc<RwLock<Vec<Weak<Hold>>>>;
 
+/// Keeps staged blobs reachable until the publication commits or aborts.
+#[must_use]
+pub struct BlobHold {
+    _hold: Arc<Hold>,
+}
+
 /// Local, size-bounded blob storage. Clones share a barrier that keeps
 /// collection from touching active staging files or racing publication.
 #[derive(Clone, Debug)]
@@ -297,6 +303,13 @@ impl BlobStore {
         ids: impl IntoIterator<Item = BlobId>,
         consume: impl FnOnce() -> T,
     ) -> Result<T, BlobError> {
+        let _hold = self.hold(ids)?;
+        Ok(consume())
+    }
+
+    /// Keep a prepared publication alive across the gap between a blocking
+    /// worker and its commit. Dropping the guard releases every pin together.
+    pub fn hold(&self, ids: impl IntoIterator<Item = BlobId>) -> Result<BlobHold, BlobError> {
         let hold = Arc::new(Hold {
             root: self.root.clone(),
             ids: ids.into_iter().collect(),
@@ -306,7 +319,7 @@ impl BlobStore {
             active.retain(|entry| entry.strong_count() > 0);
             active.push(Arc::downgrade(&hold));
         }
-        Ok(consume())
+        Ok(BlobHold { _hold: hold })
     }
 
     /// Delete unreachable objects whose last publication is at least
