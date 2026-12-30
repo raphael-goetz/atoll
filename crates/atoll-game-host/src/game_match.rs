@@ -765,6 +765,10 @@ impl GameMatch {
             record.outcome = RoundOutcome::Aborted;
             record.result = None;
             record.result_at = None;
+        } else if self.progress.is_some() {
+            // Only live hosts share recent progress. Replays without a
+            // sink must be reproducible, and a sink retry is not a round.
+            self.builds.recent.remember(&record);
         }
         self.outbox.push_back(record);
         self.retry_settlement();
@@ -788,6 +792,7 @@ impl GameMatch {
     /// Seal the round that just ended: its result and statistic changes.
     fn seal_round(&mut self, outcome: RoundOutcome) {
         let data = self.data_mut();
+        data.recent.clear();
         data.closing_round = false;
         let finished = outcome == RoundOutcome::Finished;
         let result = data.result.take().filter(|_| finished);
@@ -1117,6 +1122,7 @@ impl GameMatch {
             staged.before_start = Some(self.store.data().data.timers.clone());
         }
         self.round = self.round.saturating_add(1);
+        self.data_mut().recent = self.builds.recent.snapshot(&self.build.manifest.game);
         self.data_mut().round_active = true;
         let round = self.round;
         self.deliver("round-started", |game, store| {
@@ -1417,6 +1423,7 @@ impl GameMatch {
         }
         let mut finished = None;
         if let Some(round) = restart {
+            store.data_mut().data.recent = self.builds.recent.snapshot(&next.manifest.game);
             store.data_mut().data.round_active = true;
             run(store, &instance, "round-started", |game, store| {
                 game.atoll_game_callbacks().call_round_started(store, round)
@@ -1552,6 +1559,66 @@ mod tests {
             .ok_or("target directory")?
             .join("tmp");
         Ok(testing::fixtures(&target)?)
+    }
+
+    #[test]
+    fn recent_stats_follow_players_across_matches_and_freeze_at_the_draw()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::bindings::atoll::game::{stats, types::HostError};
+
+        struct Sink;
+        impl ProgressSink for Sink {
+            fn commit(&self, _: &RoundRecord) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        let host = GameHost::new(HostPolicy::default())?.with_progress(Arc::new(Sink));
+        let bytes = std::fs::read(guests()?.first)?;
+        for game in ["hunt", "other"] {
+            host.activate(
+                GameManifest::new(game, "1").with_capability(Capability::Stats),
+                &bytes,
+            )?;
+        }
+        let player = Uuid::from_u128(1);
+        let age = |g: &mut GameMatch, handle| {
+            stats::Host::rounds_since_stat(g.store.data_mut(), handle, "hunts".into())
+        };
+        let mut first = host.create_match(1, 1, "hunt")?;
+        let id = first.player_joined(player, "P1").ok_or("join")?;
+        assert!(first.start_round());
+        assert!(stats::Host::add_stat(first.store.data_mut(), id, "hunts".into(), 1).is_ok());
+        let mut running = host.create_match(2, 1, "hunt")?;
+        let newcomer = running
+            .player_joined(Uuid::from_u128(2), "P2")
+            .ok_or("join")?;
+        assert!(running.start_round());
+        first.end_round(RoundOutcome::Finished);
+        let new_id = running.player_joined(player, "P1").ok_or("join")?;
+        assert!(matches!(age(&mut running, new_id), Ok(None)));
+        assert!(
+            stats::Host::add_stat(running.store.data_mut(), newcomer, "hunts".into(), 1).is_ok()
+        );
+        running.end_round(RoundOutcome::Aborted);
+        assert!(running.start_round());
+        assert!(matches!(age(&mut running, new_id), Ok(Some(0))));
+        assert!(matches!(age(&mut running, newcomer), Ok(None)));
+        assert!(matches!(
+            age(&mut running, 999),
+            Err(HostError::InvalidHandle)
+        ));
+        assert!(
+            stats::Host::add_stat(running.store.data_mut(), newcomer, "hunts".into(), 1).is_ok()
+        );
+        running.end_round(RoundOutcome::Finished);
+        assert!(running.start_round());
+        assert!(matches!(age(&mut running, new_id), Ok(Some(1))));
+        assert!(matches!(age(&mut running, newcomer), Ok(Some(0))));
+        let mut other = host.create_match(3, 1, "other")?;
+        let id = other.player_joined(player, "P1").ok_or("join")?;
+        assert!(other.start_round());
+        assert!(matches!(age(&mut other, id), Ok(None)));
+        Ok(())
     }
 
     #[test]

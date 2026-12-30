@@ -168,7 +168,15 @@ impl Game for House {
             check(ctx, ctx.finish_round());
             return;
         }
-        let r = Round::start(ctx, self.settings, &self.manor);
+        let r = Round::start(ctx, self.settings, &self.manor, |id| {
+            match ctx.rounds_since_stat(id, "ghost_rounds") {
+                Ok(age) => age,
+                Err(error) => {
+                    ctx.log(error_name(error));
+                    None
+                }
+            }
+        });
         self.gear.prepared = false;
         self.haunting = Some(Haunting::new(ctx, &self.manor));
         combat::begin(ctx);

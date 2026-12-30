@@ -105,6 +105,20 @@ impl Ctx {
         )
     }
 
+    /// Finished rounds since this player's last positive change to a statistic
+    /// (`stats`). Zero means last round. The server snapshots up to sixteen
+    /// rounds of this game at round start. Offline replays have no history.
+    pub fn rounds_since_stat(
+        &self,
+        player: PlayerId,
+        stat: &str,
+    ) -> Result<Option<u32>, HostError> {
+        call!(
+            crate::bindings::atoll::game::stats::rounds_since_stat(player, stat),
+            Ok(self.mock.stat_ages.get(&(player, stat.to_owned())).copied())
+        )
+    }
+
     /// Write a diagnostic line to the match log.
     pub fn log(&self, line: &str) {
         call!(host::log(line), {

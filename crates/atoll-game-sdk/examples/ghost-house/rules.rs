@@ -185,8 +185,46 @@ pub(super) struct Round {
     pub(super) hunter: Option<super::house::Hunter>,
 }
 
+// Keep the seeded shuffle for equal chances and for the haunted starts.
+// Each intervening round adds one ticket. Players outside recent history
+// get the maximum. Remove each winner before drawing another ghost.
+fn draw_roles(
+    roster: &mut [(PlayerId, String)],
+    ghosts: usize,
+    rng: &mut Rng,
+    since_ghost: impl Fn(PlayerId) -> Option<u32>,
+) {
+    rng.shuffle(roster);
+    if ghosts == 0 {
+        return;
+    }
+    let mut weights: Vec<_> = roster
+        .iter()
+        .map(|(id, _)| 1 + u64::from(since_ghost(*id).unwrap_or(16).min(16)))
+        .collect();
+    if weights.windows(2).all(|pair| pair[0] == pair[1]) {
+        return;
+    }
+    for seat in 0..ghosts {
+        let ticket = rng.below(weights[seat..].iter().sum());
+        let mut total = 0;
+        if let Some(offset) = weights[seat..].iter().position(|&weight| {
+            total += weight;
+            ticket < total
+        }) {
+            roster.swap(seat, seat + offset);
+            weights.swap(seat, seat + offset);
+        }
+    }
+}
+
 impl Round {
-    pub(super) fn start(ctx: &Ctx, settings: Settings, manor: &Manor) -> Self {
+    pub(super) fn start(
+        ctx: &Ctx,
+        settings: Settings,
+        manor: &Manor,
+        since_ghost: impl Fn(PlayerId) -> Option<u32>,
+    ) -> Self {
         let mut roster: Vec<_> = ctx
             .players()
             .filter_map(|id| Some((id, ctx.name(id)?.to_owned())))
@@ -210,7 +248,7 @@ impl Round {
                 Vault::new(at, manor.face(at).unwrap_or([0., -1.]))
             })
             .collect();
-        rng.shuffle(&mut roster);
+        draw_roles(&mut roster, ghosts, &mut rng, since_ghost);
         let seats = roster
             .into_iter()
             .enumerate()

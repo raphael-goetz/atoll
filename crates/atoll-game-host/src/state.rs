@@ -94,6 +94,8 @@ pub(crate) struct MatchData {
     pub(crate) loadouts: BTreeMap<Uuid, Loadout>,
     /// Statistic totals of the match.
     pub(crate) stats: BTreeMap<(Uuid, String), i64>,
+    /// Frozen at round start so a concurrent finish cannot affect half a draw.
+    pub(crate) recent: Vec<crate::progress::Increases>,
     /// Statistic changes since the current round started.
     pub(crate) round_stats: BTreeMap<u32, crate::StatSession>,
     pub(crate) result_at: Option<std::time::SystemTime>,
@@ -618,6 +620,22 @@ impl kits::Host for MatchState {
 }
 
 impl stats::Host for MatchState {
+    fn rounds_since_stat(&mut self, player: u32, stat: String) -> Result<Option<u32>, HostError> {
+        self.call(Some(Capability::Stats))?;
+        if !self.data.round_active {
+            return Err(HostError::InvalidArgument);
+        }
+        let player = self.member(player)?;
+        self.name(&stat, 32)?;
+        let key = (player, stat);
+        Ok(self
+            .data
+            .recent
+            .iter()
+            .position(|row| row.contains(&key))
+            .map(|age| age as u32))
+    }
+
     fn add_stat(&mut self, player: u32, stat: String, delta: i64) -> Result<i64, HostError> {
         self.call(Some(Capability::Stats))?;
         if !self.data.round_active && !self.data.closing_round {

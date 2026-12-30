@@ -407,6 +407,40 @@ fn the_clock_never_accepts_a_late_turn_or_a_second_verdict() {
 }
 
 #[test]
+fn longer_waits_raise_the_odds_without_changing_the_vault_draw() {
+    let mut picked = [0; 3];
+    for seed in 0..256 {
+        let mut specs = info(&[]);
+        specs.seed = seed;
+        let mut g = Game::create(specs).unwrap();
+        for id in 1..=3 {
+            g.player_joined(Player {
+                id,
+                name: format!("Guest{id}"),
+            });
+        }
+        g.mock().stat_ages.insert((1, "ghost_rounds".into()), 0);
+        g.mock().stat_ages.insert((2, "ghost_rounds".into()), 5);
+        g.round_started(1);
+        let r = state(&g);
+        picked[r.seats[0].id as usize - 1] += 1;
+        if seed == 1 {
+            let fresh = with_options(3, &[]);
+            assert!(
+                r.vaults
+                    .iter()
+                    .map(|v| v.block())
+                    .eq(state(&fresh).vaults.iter().map(|v| v.block()))
+            );
+        }
+    }
+    assert!(
+        picked[2] > 128 && picked[1] > picked[0] && picked[0] > 0,
+        "{picked:?}"
+    );
+}
+
+#[test]
 fn the_deal_caps_every_hand_before_counting_the_quota() {
     let g = with_options(16, &[("keys", "4")]);
     let r = state(&g);

@@ -7,7 +7,10 @@
 //! refuses stays in the match's outbox, in order, until a later attempt
 //! succeeds.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -20,6 +23,43 @@ pub const MAX_PLACEMENTS: usize = 256;
 /// with [`MAX_PLACEMENTS`] it keeps one record below the control plane's
 /// request limit.
 pub const MAX_ROUND_STATS: usize = 768;
+
+// Keep only the presence of positive changes, never values, names of
+// players or a copy of the result. Snapshots share immutable rows.
+pub(crate) type Increases = Arc<BTreeSet<(Uuid, String)>>;
+
+#[derive(Default)]
+pub(crate) struct RecentStats(Mutex<VecDeque<(String, Increases)>>);
+
+impl RecentStats {
+    pub(crate) fn snapshot(&self, game: &str) -> Vec<Increases> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|(name, _)| name == game)
+            .take(16)
+            .map(|(_, row)| Arc::clone(row))
+            .collect()
+    }
+
+    pub(crate) fn remember(&self, record: &RoundRecord) {
+        if record.outcome != RoundOutcome::Finished || record.stats.is_empty() {
+            return;
+        }
+        let mut increased = BTreeSet::new();
+        for (&player, stats) in &record.stats {
+            for (name, &delta) in stats {
+                if delta > 0 {
+                    increased.insert((player, name.clone()));
+                }
+            }
+        }
+        let mut recent = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        recent.push_front((record.game.clone(), Arc::new(increased)));
+        recent.truncate(64);
+    }
+}
 
 /// One filled inventory slot of an equipped kit.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
