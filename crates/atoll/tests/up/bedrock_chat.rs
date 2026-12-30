@@ -72,6 +72,20 @@ async fn both_editions_share_filters_private_messages_reports_and_support() -> R
     let phone_row = located(&staff, ".Visitor").await?;
     assert_eq!(java_row["edition"], "java");
     assert_eq!(phone_row["edition"], "bedrock");
+    // The total covers even a connection beyond the first page, and obeys
+    // the same filters and player visibility checks as the directory rows.
+    let page = staff
+        .read::<Value>("player.directory", &json!({"limit":1}))
+        .await?
+        .output;
+    assert_eq!(page["total"], 2);
+    assert_eq!(page["bedrock"], 1);
+    let java_only = staff
+        .read::<Value>("player.directory", &json!({"limit":1,"query":"Observer"}))
+        .await?
+        .output;
+    assert_eq!(java_only["total"], 1);
+    assert_eq!(java_only["bedrock"], 0);
     phone
         .wait_until(|s| s.commands.contains_key("msg"), WAIT)
         .await?;

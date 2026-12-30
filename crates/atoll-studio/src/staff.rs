@@ -74,6 +74,8 @@ pub(crate) struct Entry {
 pub(crate) struct Listing {
     pub players: Vec<Entry>,
     pub total: u32,
+    #[serde(default)]
+    pub bedrock: u32,
 }
 
 pub(crate) async fn listing(

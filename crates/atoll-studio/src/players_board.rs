@@ -378,6 +378,8 @@ fn Rows(prefix: String, server: String, sort: usize) -> Element {
     };
     let result = page.read();
     let data = result.as_ref().and_then(|r| r.as_ref().ok());
+    let bedrock = live.bedrock;
+    let java = live.total.saturating_sub(bedrock);
     let live = data.and_then(|d| d.narrowed.as_ref()).unwrap_or(live);
     let rows = merge(
         live,
@@ -393,6 +395,9 @@ fn Rows(prefix: String, server: String, sort: usize) -> Element {
     rsx! {
         section { class: "players-directory", aria_label: "Players", aria_busy: "{busy}",
             {crate::live::reads::warning(delay, "past players")}
+            if bedrock > 0 {
+                p { class: "players-muted", "Online across the network · {java} Java · {bedrock} Bedrock" }
+            }
             if reset() && !busy && data.is_some() {
                 p { role: "status", "That page is no longer available. Showing the first page." }
             }
@@ -533,6 +538,7 @@ mod tests {
         let live = Listing {
             players: vec![first.clone(), later.clone()],
             total: 2,
+            bedrock: 0,
         };
         let records = [
             visit(&here("Pier"), false),
@@ -556,6 +562,7 @@ mod tests {
         let live = Listing {
             players: vec![wanted, other, here("Sail")],
             total: 3,
+            bedrock: 0,
         };
         let records = [visit(&here("Salmon"), false)];
         let rows = merge(&live, &records, "sa", &server, true, 0, |_| String::new());
@@ -569,6 +576,7 @@ mod tests {
         let live = Listing {
             players: (0..500).map(|i| here(&format!("Diver{i}"))).collect(),
             total: 501,
+            bedrock: 0,
         };
         assert!(capped(&live));
         let extra = visit(&here("Whale"), true);
