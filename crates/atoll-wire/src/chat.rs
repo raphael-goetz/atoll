@@ -66,9 +66,7 @@ pub fn incoming(packet: &[u8]) -> Result<Incoming<'_>, WireError> {
 /// Both editions use the same text limits before entering the chat policy.
 pub(crate) fn validate(body: &str) -> Result<(), WireError> {
     if body.encode_utf16().nth(256).is_some()
-        || body
-            .chars()
-            .any(|c| c == '§' || c < ' ' || c == '\u{7f}')
+        || body.chars().any(|c| c == '§' || c < ' ' || c == '\u{7f}')
     {
         return Err(WireError::Invalid("invalid chat message"));
     }
