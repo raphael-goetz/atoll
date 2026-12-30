@@ -224,6 +224,9 @@ pub(super) async fn visit(
     .await?;
     let mut events = java.events().resubscribe();
     route(&manifest, &mut java, &mut events, phone_is_ghost, &mut bed).await?;
+    // The final walk may have filled the event buffer. Only a picture
+    // arriving after the deciding hit can satisfy the catch check.
+    let mut events = java.events().resubscribe();
     if phone_is_ghost {
         bed.select_hotbar(0).await?;
         bed.attack(java.entity_id()).await?;
