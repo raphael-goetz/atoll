@@ -72,7 +72,8 @@ the first Ghost House design together.
 ## Verification
 
 Today, run `atoll part check examples/parts/beacon-quests`. It checks files
-offline and lists missing host support. Installation and play are planned.
+offline and lists missing host support. Install the folder from
+**Settings → Parts** and confirm the reviewed set. Play is still planned.
 First prove the quest on an unchanged distribution, including transfer,
 restart, duplicate completion, lost acknowledgement, revocation and retirement.
 Then move Ghost House, Parkour, Ring and Capture out together. Reuse the same
