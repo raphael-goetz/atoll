@@ -375,8 +375,16 @@ fn combat_keeps_its_order_and_a_down_discards_the_victims_overtaken_click() {
     assert_eq!(
         got[..2],
         [
-            MatchInput::Hit { player, attacker: Some(other), damage: 1. },
-            MatchInput::Hit { player: other, attacker: Some(player), damage: 2. },
+            MatchInput::Hit {
+                player,
+                attacker: Some(other),
+                damage: 1.
+            },
+            MatchInput::Hit {
+                player: other,
+                attacker: Some(player),
+                damage: 2.
+            },
         ]
     );
     assert_eq!(
@@ -407,7 +415,10 @@ fn eight_double_clicks_cannot_delay_a_hit_or_displace_it_from_a_full_queue() {
         inputs.drain(owner);
         for i in 0..clicks {
             let player = Uuid::from_u128(1 + (i % 8) as u128);
-            inputs.push(MatchInput::BlockUsed { player, pos: [0; 3] });
+            inputs.push(MatchInput::BlockUsed {
+                player,
+                pos: [0; 3],
+            });
             inputs.push(MatchInput::ItemUsed {
                 player,
                 item: "minecraft:stick".into(),
@@ -421,10 +432,21 @@ fn eight_double_clicks_cannot_delay_a_hit_or_displace_it_from_a_full_queue() {
         assert!(inputs.ordinary.len() <= BACKLOG);
         let first = inputs.drain(owner);
         assert_eq!(first.len(), INPUTS_PER_TICK);
-        assert_eq!(first[..2], [
-            MatchInput::Hit { player, attacker, damage: 1. },
-            MatchInput::Hit { player, attacker: None, damage: 2. },
-        ]);
+        assert_eq!(
+            first[..2],
+            [
+                MatchInput::Hit {
+                    player,
+                    attacker,
+                    damage: 1.
+                },
+                MatchInput::Hit {
+                    player,
+                    attacker: None,
+                    damage: 2.
+                },
+            ]
+        );
         assert!(!inputs.combat_pending());
     }
 }
@@ -448,10 +470,20 @@ async fn a_full_batch_reports_combat_until_the_last_pair_can_be_delivered() -> R
     assert!(none.is_empty() && pending);
     let (pair, _, pending) = f.game.capture(&f.world, owner, true);
     assert!(!pending);
-    assert_eq!(pair, [
-        MatchInput::Hit { player: victim, attacker: None, damage: 21. },
-        MatchInput::Down { player: victim, attacker: None },
-    ]);
+    assert_eq!(
+        pair,
+        [
+            MatchInput::Hit {
+                player: victim,
+                attacker: None,
+                damage: 21.
+            },
+            MatchInput::Down {
+                player: victim,
+                attacker: None
+            },
+        ]
+    );
     Ok(())
 }
 

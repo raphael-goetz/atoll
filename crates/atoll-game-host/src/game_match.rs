@@ -1598,13 +1598,24 @@ mod tests {
         game.player_joined(pursuer, "Chaser");
         assert!(game.start_round());
         game.data_mut().play.fuel_spent = game.budget.fuel_per_callback * 2;
-        game.continue_combat([MatchInput::Hit { player, attacker: None, damage: 1. }], &[]);
+        game.continue_combat(
+            [MatchInput::Hit {
+                player,
+                attacker: None,
+                damage: 1.,
+            }],
+            &[],
+        );
         assert!(!game.ready_for_input_batch());
         game.continue_combat([], &[]);
         assert!(game.ready_for_input_batch());
         assert_eq!(game.tick_count(), 0);
         assert!(game.round_active());
-        assert!(game.input(MatchInput::Hit { player, attacker: Some(pursuer), damage: 3. }));
+        assert!(game.input(MatchInput::Hit {
+            player,
+            attacker: Some(pursuer),
+            damage: 3.
+        }));
         game.tick();
         let results = game.take_unsettled();
         assert_eq!(results.len(), 1);

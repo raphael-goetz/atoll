@@ -97,10 +97,16 @@ impl Sample {
         self.owner == Some((game.round(), game.reloads())) && game.round_active()
     }
 
-    fn combat_for(&self, event: &atoll_game_host::MatchInput, roster: &BTreeMap<Uuid, i32>) -> bool {
+    fn combat_for(
+        &self,
+        event: &atoll_game_host::MatchInput,
+        roster: &BTreeMap<Uuid, i32>,
+    ) -> bool {
         use atoll_game_host::MatchInput::*;
         match event {
-            Hit { player, .. } | Down { player, .. } => self.captured.get(player)
+            Hit { player, .. } | Down { player, .. } => self
+                .captured
+                .get(player)
                 .is_some_and(|entity| roster.get(player) == Some(entity)),
             _ => false,
         }
@@ -1041,10 +1047,15 @@ impl MatchGames {
             // will discard private effects intended for the old connection.
             let mut prior = BTreeMap::new();
             let waiting = sample.combat_pending && sample.active(game);
-            if waiting || (!gone.is_empty() && sample.active(game))
-            {
-                prior = members.handles.iter().map(|(id, m)| (id.0, m.entity)).collect();
-                let combat = sample.inputs.iter()
+            if waiting || (!gone.is_empty() && sample.active(game)) {
+                prior = members
+                    .handles
+                    .iter()
+                    .map(|(id, m)| (id.0, m.entity))
+                    .collect();
+                let combat = sample
+                    .inputs
+                    .iter()
                     .filter(|event| sample.combat_for(event, &prior))
                     .filter_map(|event| sample.input(event.clone(), &prior));
                 if waiting {
@@ -1529,7 +1540,8 @@ mod tests {
     async fn last_tick(id: MatchId, player: Uuid, other: Uuid) -> anyhow::Result<Arc<MatchGames>> {
         use atoll_game_host::{Capability, testing};
         let binary = std::env::current_exe()?;
-        let target = binary.ancestors()
+        let target = binary
+            .ancestors()
             .find(|dir| dir.join(".rustc_info.json").exists())
             .context("target directory")?
             .join("tmp");
@@ -1564,7 +1576,11 @@ mod tests {
             players: vec![seat(player, "Runner", 3)],
             captured: [(player, 1), (other, 2)].into(),
             inputs: vec![
-                MatchInput::Hit { player, attacker, damage: 22. },
+                MatchInput::Hit {
+                    player,
+                    attacker,
+                    damage: 22.,
+                },
                 MatchInput::Down { player, attacker },
             ],
             ..Sample::default()
@@ -1603,10 +1619,27 @@ mod tests {
             };
             games.run(&HashMap::from([(id, sample)]));
         };
-        step(vec![MatchInput::Hit { player, attacker: None, damage: 1. }; 16], true);
+        step(
+            vec![
+                MatchInput::Hit {
+                    player,
+                    attacker: None,
+                    damage: 1.
+                };
+                16
+            ],
+            true,
+        );
         assert_eq!(games.lock()[&id].tick_count(), tick);
         assert!(games.results.waiting().is_empty());
-        step(vec![MatchInput::Hit { player, attacker: Some(other), damage: 2. }], false);
+        step(
+            vec![MatchInput::Hit {
+                player,
+                attacker: Some(other),
+                damage: 2.,
+            }],
+            false,
+        );
         assert_eq!(games.lock()[&id].tick_count(), tick + 1);
         let results = games.results.waiting();
         assert_eq!(results.len(), 1);
