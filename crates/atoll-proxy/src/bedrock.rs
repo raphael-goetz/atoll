@@ -311,12 +311,12 @@ fn reporter(host: Option<atoll_ops::bedrock::Host>) -> atoll_nethernet::Reporter
             failure,
         } = report;
         if let Some(reason) = failure {
-            tracing::warn!(steps_ms = ?stages, elapsed_ms, protocol, supported = login::PROTOCOL, reason, "Bedrock join failed");
+            tracing::warn!(target: "atoll_proxy::bedrock::join", steps_ms = ?stages, elapsed_ms, protocol, supported = login::PROTOCOL, reason, "Bedrock join failed");
             if let Some(host) = &host {
                 host.failed(reason);
             }
         } else {
-            tracing::info!(steps_ms = ?stages, elapsed_ms, protocol, supported = login::PROTOCOL, "Bedrock player joined");
+            tracing::info!(target: "atoll_proxy::bedrock::join", steps_ms = ?stages, elapsed_ms, protocol, supported = login::PROTOCOL, "Bedrock join confirmed");
         }
     })
 }

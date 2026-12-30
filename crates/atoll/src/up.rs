@@ -188,7 +188,11 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
         && std::env::var_os("RUST_LOG").is_none()
         && std::io::stderr().is_terminal();
     let _logs = atoll_observe::try_init(if calm {
-        ObserveConfig::calm()
+        ObserveConfig {
+            // Even the short terminal log shows the outcome of a phone join.
+            filter: Some("warn,atoll_proxy::bedrock::join=info".into()),
+            ..ObserveConfig::calm()
+        }
     } else {
         ObserveConfig {
             // MCP libraries log client-supplied metadata at info level.

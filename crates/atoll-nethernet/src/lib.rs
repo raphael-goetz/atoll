@@ -411,7 +411,7 @@ async fn offer(
     .map_err(|_| OfferError::Unavailable)??;
     attempt.mark(
         "answer",
-        "No game connection followed the offer. Check UDP and the trust prompt.",
+        "No connection followed the offer, so check UDP and the trust prompt.",
     );
     session.attempt = attempt;
     tokio::spawn(wait_for_channels(
