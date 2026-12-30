@@ -490,12 +490,18 @@ impl BedrockClient {
                     }}
                 }
             }
+            TransactionData::UseItemOnEntity(data) if data.action_type.0 == 1 => {
+                if let Ok(id) = i32::try_from(data.target_entity_runtime_id.0)
+                    && let Some(server) = player.world().server.upgrade()
+                {
+                    crate::entity::combat::attack_entity(player, id, &server);
+                }
+            }
             TransactionData::UseItemOnEntity(data) => {
                 let action = match data.action_type.0 {
                     // Bedrock does not distinguish an entity hit position here. ItemInteract is
                     // therefore exposed as the general Interact action rather than InteractAt.
                     0 | 2 => ActionType::Interact,
-                    1 => ActionType::Attack,
                     action => {
                         tracing::warn!("invalid UseItemOnEntity action type {action}");
                         return;
@@ -573,7 +579,8 @@ impl BedrockClient {
                         // TODO: interaction and statistic listeners may change the hand, this write-back overwrites it
                         player.inventory().set_held_item(stack);
                     }
-                    ActionType::Attack => player.attack(&event.target),
+                    // A use event cannot bypass the checks for an attack.
+                    ActionType::Attack => return,
                 }
             }
             TransactionData::ReleaseItem(_data) => {

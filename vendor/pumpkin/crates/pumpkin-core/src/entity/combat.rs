@@ -20,10 +20,107 @@ use pumpkin_util::math::vector3::Vector3;
 
 use crate::{
     entity::{Entity, player::Player},
+    server::Server,
     world::World,
 };
 
 use crate::net::ClientPlatform;
+
+/// Resolve one client melee attack, including packet-only targets owned by a host.
+/// Both editions must reach the same permission, item and interaction hooks.
+pub(crate) fn attack_entity(player: &Arc<Player>, entity_id: i32, server: &Arc<Server>) {
+    use crate::plugin::player::{
+        player_interact_entity_event::PlayerInteractEntityEvent,
+        player_interact_unknown_entity_event::PlayerInteractUnknownEntityEvent,
+    };
+    use pumpkin_data::translation;
+    use pumpkin_protocol::java::server::play::ActionType;
+    use pumpkin_util::{GameMode, text::TextComponent};
+
+    if !player.has_client_loaded()
+        || player.living_entity.is_dead_or_dying()
+        || player.gamemode.load() == GameMode::Spectator
+    {
+        return;
+    }
+    player.update_last_action_time();
+    let world = player.world();
+    let target = world
+        .get_player_by_id(entity_id)
+        .map(|p| p as Arc<dyn EntityBase>)
+        .or_else(|| world.get_entity_or_part(entity_id));
+    let Some(target) = target else {
+        server.plugin_manager.fire_blocking(
+            server,
+            PlayerInteractUnknownEntityEvent::new(player, entity_id, ActionType::Attack),
+        );
+        return;
+    };
+    if !player.can_interact_with_entity(target.as_ref(), 1.0) {
+        return;
+    }
+    if is_invalid_attack_target(player, target.as_ref()) {
+        player.client.try_kick(
+            crate::net::DisconnectReason::BadPacket,
+            &TextComponent::translate_cross(
+                translation::java::MULTIPLAYER_DISCONNECT_INVALID_ENTITY_ATTACKED,
+                translation::java::MULTIPLAYER_DISCONNECT_INVALID_ENTITY_ATTACKED,
+                [],
+            ),
+        );
+        return;
+    }
+    if !crate::item::hooks::allow(
+        player,
+        &crate::item::hooks::ItemAction::Attack(target.get_entity().entity_id),
+        &player.inventory().held_item(),
+    ) {
+        return;
+    }
+    let event = server.plugin_manager.fire_blocking(
+        server,
+        PlayerInteractEntityEvent::new(
+            player,
+            target,
+            ActionType::Attack,
+            None,
+            player.get_entity().is_sneaking(),
+        ),
+    );
+    let config = &server.advanced_config.pvp;
+    if event.cancelled || event.action != ActionType::Attack || !config.enabled {
+        return;
+    }
+    let target = event.target;
+    if target.get_entity().is_removed() || is_invalid_attack_target(player, target.as_ref()) {
+        return;
+    }
+    if let Some(victim) = target.get_player() {
+        if victim.living_entity.is_dead_or_dying() {
+            return;
+        }
+        if config.protect_creative && victim.gamemode.load() == GameMode::Creative {
+            world.play_sound(
+                Sound::EntityPlayerAttackNodamage,
+                SoundCategory::Players,
+                &victim.position(),
+            );
+            return;
+        }
+    }
+    player.attack(&target);
+}
+
+fn is_invalid_attack_target(player: &Player, target: &dyn EntityBase) -> bool {
+    let target_entity = target.get_entity();
+    let entity_type = target_entity.entity_type;
+    target_entity.entity_id == player.entity_id()
+        || entity_type == &pumpkin_data::entity::EntityType::ITEM
+        || entity_type == &pumpkin_data::entity::EntityType::EXPERIENCE_ORB
+        || (crate::entity::projectile::abstract_arrow::is_abstract_arrow(entity_type)
+            && !entity_type
+                .has_tag(&pumpkin_data::tag::EntityType::MINECRAFT_REDIRECTABLE_PROJECTILE))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AttackType {
