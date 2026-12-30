@@ -701,6 +701,7 @@ fn entry(session: bool, actions: &[&str]) -> Entry {
     };
     let now = Timestamp::now();
     Entry {
+        edition: Default::default(),
         reference: PlayerRef::generate(),
         name: "Diver".into(),
         server: destination.backend,

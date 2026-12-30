@@ -121,8 +121,14 @@ struct PlayerRecord {
 struct LiveSession {
     #[serde(flatten)]
     session: Session,
+    #[serde(default, skip_serializing_if = "java_connection")]
+    edition: atoll_types::players::Edition,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     transferred_from: Option<atoll_types::players::SessionEpoch>,
+}
+
+fn java_connection(edition: &atoll_types::players::Edition) -> bool {
+    *edition == atoll_types::players::Edition::Java
 }
 
 // Declare every player table here. The privacy inventory is generated from

@@ -623,8 +623,13 @@ impl Proxy {
             }
         };
         if let Some(edge) = &self.sanctions {
+            let edition = if registration.bedrock.is_some() {
+                atoll_types::players::Edition::Bedrock
+            } else {
+                atoll_types::players::Edition::Java
+            };
             let (identity, original) = edge
-                .login(profile, ip, transfer, cookie, &self.seats)
+                .login(profile, ip, transfer, cookie, &self.seats, edition)
                 .await?;
             registration.identity = Some(identity);
             if let Some(original) = original {

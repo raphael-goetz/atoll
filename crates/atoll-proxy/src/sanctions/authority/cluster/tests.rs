@@ -11,6 +11,7 @@ mod clicks;
 
 fn login(host: &Host, edge: InstanceId, player: PlayerId) -> Result<(), StatusCode> {
     let request = Request::Login {
+        edition: Default::default(),
         attempt: host.begin_login(edge, player)?,
         shared: true,
         player,
@@ -82,6 +83,7 @@ fn a_lost_login_can_be_replayed_or_cancelled_only_by_its_listener() {
         )
     };
     let open = |attempt| Request::Login {
+        edition: Default::default(),
         attempt,
         shared: true,
         player,

@@ -10,6 +10,17 @@ define_id!(PlayerRef, "pref");
 define_id!(SessionEpoch, "epoch");
 define_id!(LinkId, "link");
 
+/// Edition of a live connection. A later login can use another edition.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Edition {
+    /// Also used by older proxies that only accepted Java connections.
+    #[default]
+    Java,
+    /// Native Bedrock connection through the proxy.
+    Bedrock,
+}
+
 /// Current Minecraft identity as observed by an authenticated proxy.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

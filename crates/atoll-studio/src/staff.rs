@@ -60,6 +60,8 @@ pub(crate) fn chat_available(catalog: &[OperationDescriptor]) -> bool {
 
 #[derive(Clone, Deserialize, PartialEq)]
 pub(crate) struct Entry {
+    #[serde(default)]
+    pub edition: atoll_types::players::Edition,
     pub reference: PlayerRef,
     pub name: String,
     pub server: InstanceId,

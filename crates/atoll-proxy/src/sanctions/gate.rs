@@ -114,6 +114,7 @@ impl Edge {
         transfer: bool,
         cookie: Option<atoll_wire::migration::Cookie>,
         seats: &crate::seats::Seats,
+        edition: atoll_types::players::Edition,
     ) -> Result<(Identity, Option<String>), ProxyError> {
         let shared = &self.shared;
         let addresses = policy::address_tokens(&shared.key, shared.network, ip);
@@ -149,6 +150,7 @@ impl Edge {
             } else {
                 let login = || Request::Login {
                     attempt,
+                    edition,
                     shared: self.shared_seats,
                     player,
                     name: profile.name.clone(),

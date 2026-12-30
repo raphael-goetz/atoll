@@ -94,6 +94,8 @@ struct DirectoryQuery {
 /// One online player as the caller may see them.
 #[derive(Serialize, JsonSchema)]
 struct DirectoryEntry {
+    /// Edition of this connection, discarded when the player leaves.
+    edition: atoll_types::players::Edition,
     reference: PlayerRef,
     name: String,
     /// Somebody else has this name now. The person gets their new one when
@@ -179,13 +181,13 @@ fn list(
     let mut live = Vec::new();
     tx.visit(LIVE, |subject: Subject, row| {
         if subject.network == network {
-            live.push((subject, row.value.session));
+            live.push((subject, row.value.session, row.value.edition));
         }
         Ok(())
     })?;
     let mut players = Vec::new();
     let as_of = Timestamp::now();
-    for (subject, session) in live {
+    for (subject, session, edition) in live {
         let Some(profile) = tx.get(PROFILES, &subject)? else {
             continue;
         };
@@ -202,6 +204,7 @@ fn list(
             continue;
         }
         players.push(DirectoryEntry {
+            edition,
             reference: profile.reference,
             name: profile.profile.name,
             former_name: profile.former_name,

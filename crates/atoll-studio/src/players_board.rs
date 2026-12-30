@@ -407,7 +407,13 @@ fn Rows(prefix: String, server: String, sort: usize) -> Element {
                             tr { key: "{row.reference()}", class: if selected.as_deref() == Some(&row.reference().to_string()) { "players-selected" },
                                 th { scope: "row", PlayerName { reference: row.reference(), name: row.name().to_owned() } }
                                 match row {
-                                    Row::Here(entry) => rsx! { td { "{roster.location(entry)}" } },
+                                    Row::Here(entry) => {
+                                        let edition = match entry.edition {
+                                            atoll_types::players::Edition::Java => "Java",
+                                            atoll_types::players::Edition::Bedrock => "Bedrock",
+                                        };
+                                        rsx! { td { "{roster.location(entry)} · {edition}" } }
+                                    },
                                     Row::Visit(player) if player.online => rsx! { td { "Online" } },
                                     Row::Visit(player) => rsx! { td { class: "players-muted",
                                         if let Some(at) = player.last_seen {
@@ -494,6 +500,7 @@ mod tests {
 
     fn here(name: &str) -> Entry {
         Entry {
+            edition: Default::default(),
             reference: PlayerRef::generate(),
             name: name.into(),
             server: InstanceId::generate(),
