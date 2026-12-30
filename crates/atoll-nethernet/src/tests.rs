@@ -266,12 +266,17 @@ async fn an_answer_without_a_connection_releases_its_permit_and_peer() {
         let dir = tempfile::tempdir().unwrap();
         let listener = Listener::bind(config(&dir)).await.unwrap();
         let client = Client::new().await;
-        let (session, _) = Session::negotiate(&listener.state, listener.local_addr(), client.offer.clone(), None).await.unwrap();
+        let (mut session, _) = Session::negotiate(&listener.state, listener.local_addr(), client.offer.clone(), None).await.unwrap();
         let finished = session.finished_for_test();
         let gate = Arc::new(Gate::default());
         let address = listener.local_addr();
         let permit = gate.admit(address.ip()).unwrap();
         let held = Arc::downgrade(&permit);
+        let (send, reports) = std::sync::mpsc::channel();
+        session.attempt = Attempt::new(Some(Arc::new(move |report| {
+            send.send(report).unwrap();
+        })), permit.started);
+        session.attempt.mark("answer", "No connection.");
         tokio::time::pause();
         let waiting = wait_for_channels(listener.state.clone(), Pending {
             session,
@@ -282,6 +287,11 @@ async fn an_answer_without_a_connection_releases_its_permit_and_peer() {
         tokio::time::resume();
         finished.cancelled().await;
         assert!(held.upgrade().is_none());
+        let report = reports.try_recv().unwrap();
+        assert_eq!(report.failure, Some("No connection."));
+        assert_eq!(report.stages[0].0, "answer");
+        assert!(report.elapsed_ms >= CHANNEL_DEADLINE.as_millis() as u64);
+        assert!(reports.try_recv().is_err());
         assert!(listener.state.incoming.lock().unwrap().is_empty());
         client.peer.close().await.unwrap();
     }).await.unwrap();

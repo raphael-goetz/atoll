@@ -39,6 +39,7 @@ type Queued = (Bytes, OwnedSemaphorePermit);
 /// One direct Bedrock connection, independent of any game server.
 /// Dropping the last handle also releases the peer's shared UDP registration.
 pub struct Session {
+    pub(super) attempt: super::Attempt,
     advertised: SocketAddr,
     channels: Arc<Channels>,
     incoming: Mutex<mpsc::Receiver<Queued>>,
@@ -62,6 +63,11 @@ struct Events {
 }
 
 impl Session {
+    /// Anonymous timings for this join, through the first confirmed seat.
+    pub fn attempt(&self) -> &super::Attempt {
+        &self.attempt
+    }
+
     pub(super) async fn negotiate(
         state: &State,
         local: SocketAddr,
@@ -104,6 +110,7 @@ impl Session {
         .await
         .map_err(|_| OfferError::Unavailable)?;
         let session = Self {
+            attempt: super::Attempt::default(),
             advertised: SocketAddr::new(
                 state
                     .config

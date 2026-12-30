@@ -5,6 +5,7 @@
 //! authenticated UDP mux and owns no worlds, accounts or admission policy.
 //! See <https://mojang.github.io/bedrock-protocol-docs/guides/nether-net-onboarding-guide/>.
 
+mod attempt;
 mod gate;
 mod identity;
 mod session;
@@ -42,6 +43,7 @@ use webrtc::peer_connection::{
     transport::udp_mux::{UDPMux, UDPMuxDefault},
 };
 
+pub use attempt::{Attempt, Report, Reporter};
 use gate::{Gate, Permit};
 pub use session::Session;
 
@@ -106,9 +108,20 @@ impl Drop for Socket {
 
 /// One proxy's live UDP routes. Weak entries never keep a port open.
 #[derive(Default)]
-pub struct SocketPool(Vec<(SocketAddr, Weak<Socket>)>);
+pub struct SocketPool {
+    sockets: Vec<(SocketAddr, Weak<Socket>)>,
+    reporter: Option<Reporter>,
+}
+
+impl SocketPool {
+    /// Observe actual joins on future listeners. Server list pings are excluded.
+    pub fn observe(&mut self, reporter: Reporter) {
+        self.reporter = Some(reporter);
+    }
+}
 
 struct State {
+    reporter: Option<Reporter>,
     config: Config,
     key: SigningKey,
     mux: Arc<Socket>,
@@ -149,9 +162,9 @@ impl Listener {
         let key = spawn_blocking(move || identity::load_key(&path))
             .await
             .map_err(io::Error::other)??;
-        pool.0.retain(|(_, socket)| socket.strong_count() > 0);
+        pool.sockets.retain(|(_, socket)| socket.strong_count() > 0);
         let mux = match pool
-            .0
+            .sockets
             .iter()
             .find(|(bound, _)| *bound == address)
             .and_then(|(_, socket)| socket.upgrade())
@@ -160,12 +173,13 @@ impl Listener {
             None => {
                 let socket = UdpSocket::bind(address)?;
                 let mux = Arc::new(Socket(UDPMuxDefault::new(runtime, socket, crypto.clone())?));
-                pool.0.push((address, Arc::downgrade(&mux)));
+                pool.sockets.push((address, Arc::downgrade(&mux)));
                 mux
             }
         };
         let stop = CancellationToken::new();
         let state = Arc::new(State {
+            reporter: pool.reporter.clone(),
             config,
             key,
             mux,
@@ -315,9 +329,26 @@ async fn handle(
             .strip_prefix("/v1/join/")
             .is_some_and(|id| !id.is_empty() && !id.contains('/'))
     {
-        match offer(state, permit, address, local, request.into_body()).await {
+        let attempt = Attempt::new(state.reporter.clone(), permit.started);
+        attempt.mark("request", "The connection offer did not finish.");
+        match offer(
+            state,
+            permit,
+            address,
+            local,
+            request.into_body(),
+            attempt.clone(),
+        )
+        .await
+        {
             Ok(answer) => reply(StatusCode::OK, "application/sdp", answer),
             Err(error) => {
+                attempt.finish(Some(match error {
+                    OfferError::Identity => "Could not verify the Bedrock connection offer.",
+                    OfferError::Description => "Minecraft sent an invalid connection offer.",
+                    OfferError::Sign => "The server could not sign its answer.",
+                    OfferError::Unavailable => "The server could not open a game connection.",
+                }));
                 let status = match error {
                     OfferError::Identity => StatusCode::UNAUTHORIZED,
                     OfferError::Description => StatusCode::BAD_REQUEST,
@@ -351,6 +382,7 @@ async fn offer(
     address: SocketAddr,
     local: SocketAddr,
     body: Incoming,
+    attempt: Attempt,
 ) -> Result<String, OfferError> {
     let bytes = Limited::new(body, MAX_OFFER_BYTES)
         .collect()
@@ -366,7 +398,9 @@ async fn offer(
     })
     .await
     .map_err(|_| OfferError::Unavailable)??;
-    let (session, answer) = Box::pin(Session::negotiate(&state, local, description, key)).await?;
+    attempt.mark("offer", "The server did not finish answering the offer.");
+    let (mut session, answer) =
+        Box::pin(Session::negotiate(&state, local, description, key)).await?;
     let signer = state.clone();
     let budget = permit.clone();
     let signed = spawn_blocking(move || {
@@ -375,6 +409,11 @@ async fn offer(
     })
     .await
     .map_err(|_| OfferError::Unavailable)??;
+    attempt.mark(
+        "answer",
+        "No game connection followed the offer. Check UDP and the trust prompt.",
+    );
+    session.attempt = attempt;
     tokio::spawn(wait_for_channels(
         state,
         Pending {
@@ -388,13 +427,20 @@ async fn offer(
 
 async fn wait_for_channels(state: Arc<State>, pending: Pending) {
     tokio::select! {
-        () = state.drain.cancelled() => return,
+        () = state.drain.cancelled() => {
+            pending.session.attempt.finish(Some("Bedrock access closed during the connection."));
+            return;
+        }
         result = timeout(CHANNEL_DEADLINE, pending.session.ready()) => {
             if !matches!(result, Ok(true)) {
                 return;
             }
         }
     }
+    pending.session.attempt.mark(
+        "connection",
+        "Minecraft did not send its network settings request.",
+    );
     let mut queue = state
         .incoming
         .lock()
