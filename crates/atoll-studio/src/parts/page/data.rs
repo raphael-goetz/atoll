@@ -6,11 +6,15 @@ use std::{
 };
 
 use atoll_part::page::{Call, Page};
-use atoll_types::{ApiError, ErrorCode, OperationDescriptor, Risk, Timestamp};
+use atoll_types::{ApiError, CallRequest, Cursor, ErrorCode, OperationDescriptor, Risk, Timestamp};
 use dioxus::prelude::ReadableExt;
 use serde_json::{Value, json};
 
-use crate::{Route, console, instances::read, live::Kept, workspace::Session};
+use crate::{
+    Route, console,
+    live::{Kept, reads::patient},
+    workspace::Session,
+};
 
 pub(super) type Catalog = BTreeMap<String, OperationDescriptor>;
 pub(super) type Sources = BTreeMap<String, Kept<Rc<Value>>>;
@@ -55,6 +59,67 @@ pub(super) struct Snapshot {
     // If a dependency changed, the old reading belongs to a different
     // question. It must not survive even a temporary failure.
     inputs: BTreeMap<String, Value>,
+    pub windows: BTreeMap<String, Window>,
+}
+
+/// One bounded result at a time. Never put a continuation in a route, a
+/// form or another read. Some operations declare a cursor input explicitly.
+#[derive(Clone, Default)]
+pub(super) struct Window {
+    query: Value,
+    history: Vec<Cursor>,
+    next: Option<Cursor>,
+}
+
+impl Window {
+    pub fn previous(&self) -> bool {
+        !self.history.is_empty()
+    }
+    pub fn more(&self) -> bool {
+        self.next.is_some()
+    }
+    pub fn turn(&mut self, forward: bool) {
+        if forward {
+            if let Some(next) = self.next.take() {
+                self.history.push(next);
+            }
+        } else {
+            self.history.pop();
+        }
+    }
+
+    fn request(&mut self, input: Value, explicit: bool) -> CallRequest {
+        if self.query != input {
+            *self = Self {
+                query: input.clone(),
+                ..Self::default()
+            };
+        }
+        let mut call = CallRequest {
+            input,
+            ..CallRequest::default()
+        };
+        if let Some(cursor) = self.history.last() {
+            if explicit {
+                call.input["cursor"] = json!(cursor);
+            } else {
+                call.cursor = Some(cursor.clone());
+            }
+        }
+        call
+    }
+
+    fn receive(&mut self, output: &mut Value, next: Option<Cursor>, explicit: bool) {
+        let next = if explicit {
+            output
+                .get_mut("next_cursor")
+                .map(Value::take)
+                .and_then(|v| v.as_str().filter(|s| !s.is_empty()).map(Cursor::new))
+        } else {
+            next
+        };
+        self.next = next.filter(|cursor| !self.history.contains(cursor));
+    }
 }
 
 impl Snapshot {
@@ -230,7 +295,14 @@ impl Snapshot {
                     continue;
                 }
             };
-            let result = read::<Value>(&client, &op.name, &input).await;
+            let explicit = call
+                .arguments
+                .get("cursor")
+                .is_some_and(|path| path.starts_with("selection."));
+            let window = self.windows.entry(alias.to_owned()).or_default();
+            let request = window.request(input, explicit);
+            let key = json!([request.input, request.cursor]);
+            let result = patient(async || client.invoke::<Value>(&op.name, &request).await).await;
             if result
                 .as_ref()
                 .is_err_and(|e| e.code == ErrorCode::Unauthorized)
@@ -239,7 +311,9 @@ impl Snapshot {
                 self.sources.clear();
                 return;
             }
-            let result = result.map(|value| {
+            let result = result.map(|mut response| {
+                window.receive(&mut response.output, response.next_cursor, explicit);
+                let value = response.output;
                 let public = console::public_copy(&value, &op.output_schema);
                 if public == value {
                     self.redacted.remove(alias);
@@ -248,7 +322,10 @@ impl Snapshot {
                 }
                 public
             });
-            self.record(alias, Some(input), result);
+            if result.is_err() {
+                self.windows.remove(alias);
+            }
+            self.record(alias, Some(key), result);
         }
     }
 }
@@ -256,6 +333,36 @@ impl Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cursors_follow_only_the_read_and_query_that_issued_them() {
+        let query = json!({"quest":"first"});
+        let mut window = Window::default();
+        assert_eq!(window.request(query.clone(), true).input, query);
+        let mut row = json!({"active":7,"next_cursor":"more"});
+        window.receive(&mut row, None, true);
+        assert!(row["next_cursor"].is_null() && window.more());
+        window.turn(true);
+        let call = window.request(query.clone(), true);
+        assert_eq!(call.input["cursor"], "more");
+        assert!(call.cursor.is_none());
+        window.receive(&mut json!({"next_cursor":"more"}), None, true);
+        assert!(!window.more() && window.previous());
+        window.turn(false);
+        assert_eq!(window.request(query.clone(), true).input, query);
+        window.receive(&mut Value::Null, Some(Cursor::new("other")), false);
+        window.turn(true);
+        let call = window.request(query.clone(), false);
+        assert_eq!(call.input, query);
+        assert_eq!(call.cursor, Some(Cursor::new("other")));
+        assert!(
+            window
+                .request(json!({"quest":"second"}), false)
+                .cursor
+                .is_none()
+        );
+        assert!(!window.previous());
+    }
 
     #[test]
     fn only_a_transient_failure_of_the_same_read_can_keep_its_rows() {

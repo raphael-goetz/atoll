@@ -111,6 +111,15 @@ fn View(
     let prepared = forms::prepare(&document, &catalog, &mut snapshot, &drafts.read());
     let picker_rows = options.read();
     let current = route.clone();
+    let turn = use_callback(move |(alias, forward): (String, bool)| {
+        if loading.pending() || !drafts.peek().is_empty() || request.peek().is_some() {
+            return;
+        }
+        if let Some(window) = report.write().windows.get_mut(&alias) {
+            window.turn(forward);
+        }
+        loading.restart();
+    });
     let view = ViewState {
         route: &route,
         page,
@@ -121,6 +130,7 @@ fn View(
         submitted,
         forms: &prepared,
         options: &picker_rows,
+        turn,
         generation,
         disabled: stale || busy || pending || !session.connected(),
     };
@@ -131,7 +141,7 @@ fn View(
                     on_press:move |_| { drafts.write().clear(); saved.set(false); } }
             }
             Button { label:"Refresh", variant:ButtonVariant::Quiet, disabled:busy || pending,
-                on_press:move |_| loading.restart() }
+                on_press:move |_| { report.write().windows.clear(); loading.restart(); } }
         } }
         if dirty { p { role:"status", "Unsaved changes" } }
         else if saved() { p { role:"status", "Change applied." } }
@@ -195,6 +205,7 @@ struct ViewState<'a> {
     submitted: Signal<BTreeSet<String>>,
     forms: &'a forms::Prepared,
     options: &'a forms::Options,
+    turn: Callback<(String, bool)>,
     generation: u64,
     disabled: bool,
 }
@@ -249,13 +260,28 @@ impl ViewState<'_> {
                     value = field(value, name)
                         .ok_or_else(|| invalid(format!("The field {name} is missing.")))?;
                 }
-                table::render(
+                let table = table::render(
                     self.route,
                     block,
                     value,
                     columns,
                     self.page.states.empty.as_deref().unwrap_or("No rows yet."),
-                )
+                );
+                let turn = self.turn;
+                let previous = read.clone();
+                let next = read.clone();
+                let locked = self.disabled || !self.drafts.read().is_empty();
+                rsx! {
+                    {table}
+                    if let Some(window) = self.snapshot.windows.get(read) && (window.previous() || window.more()) {
+                        div { class:"ui-row", role:"group", aria_label:format!("More rows in {label}"),
+                            Button { label:"Previous results", variant:ButtonVariant::Quiet, disabled:locked || !window.previous(),
+                                on_press:move |_| turn.call((previous.clone(),false)) }
+                            Button { label:"Next results", variant:ButtonVariant::Quiet, disabled:locked || !window.more(),
+                                on_press:move |_| turn.call((next.clone(),true)) }
+                        }
+                    }
+                }
             }
             Widget::Action { call, primary } => {
                 let op = self
@@ -350,6 +376,7 @@ mod tests {
                 submitted: use_signal(BTreeSet::new),
                 forms: &forms::Prepared::new(),
                 options: &forms::Options::new(),
+                turn: use_callback(|_| {}),
                 generation: 1,
                 disabled: false,
             };
