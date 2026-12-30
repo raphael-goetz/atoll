@@ -84,6 +84,12 @@ async fn two_games_pin_a_branch_and_only_an_explicit_choice_follows_a_save() {
     let game = f.read("game.get", key).await;
     assert_eq!(game["source_map"]["newer"], false);
     assert_eq!(game["releasable"], false);
+    // A label edit leaves all the bot movements unchanged, but their evidence
+    // must name the actual revision, including this change to its description.
+    assert_ne!(
+        game["candidate"]["scenario"],
+        before["report"]["candidate"]["scenario"]
+    );
     let other = f.read("game.get", json!({"key":"day"})).await;
     assert_eq!(other["candidate"]["world"], first["revision"]);
     let mut reset = house("night");
@@ -122,6 +128,24 @@ async fn two_games_pin_a_branch_and_only_an_explicit_choice_follows_a_save() {
         .unwrap_err();
     assert_eq!(denied.code, ErrorCode::Forbidden);
     assert_eq!(f.read("game.report", json!({"key":"night"})).await, before);
+}
+
+#[tokio::test]
+async fn the_saved_route_is_bound_to_the_rules_even_when_the_bot_walk_is_unchanged() {
+    let f = Fixture::new().await;
+    let mut setup = house("night");
+    setup["map"] = saved(&f);
+    let key = json!({"key":"night"});
+    f.change("game.scaffold", setup.clone()).await;
+    let original = f.read("game.get", key.clone()).await;
+    setup["values"] = json!({"numbers":{"night_minutes":10}});
+    f.change("game.scaffold", setup).await;
+    let edited = f.read("game.get", key).await;
+    assert_eq!(edited["candidate"]["world"], original["candidate"]["world"]);
+    assert_ne!(
+        edited["candidate"]["scenario"],
+        original["candidate"]["scenario"]
+    );
 }
 
 #[tokio::test]

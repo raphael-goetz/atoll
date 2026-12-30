@@ -86,7 +86,7 @@ pub struct Candidate {
     /// Digest of the settings and capabilities the component is started with.
     #[schemars(with = "String")]
     pub manifest: BlobId,
-    /// Digest of the bots' steps.
+    /// Digest of the bot script or the versioned inputs to a saved map's route.
     #[schemars(with = "String")]
     pub scenario: BlobId,
     /// Server executable.
@@ -659,12 +659,28 @@ fn derive(
             Issue::new("/scenario", "repair the scenario")
         })));
     }
+    let source_map = record.source_for(world).cloned();
+    // A template route on a saved world is determined by that revision,
+    // the rules and the draw. Keep the generated manor out of its evidence.
+    // An author's script is a separate input, even on the same saved map.
+    let suite = SuiteBy::of(pushed.and_then(|pushed| pushed.scenario.as_ref()));
+    let scenario_digest = if source_map.is_some() && suite == SuiteBy::Template {
+        hash(&(
+            SUITE_VERSION,
+            record.template,
+            world,
+            &guest.settings,
+            record.seed,
+        ))?
+    } else {
+        hash(&scenario)?
+    };
     let candidate = Candidate {
         definition: definition_digest(rows)?,
         component,
         world,
         manifest: hash(&guest)?,
-        scenario: hash(&scenario)?,
+        scenario: scenario_digest,
         runtime: runtime.pin,
         runtime_version: runtime.version,
         suite: SUITE_VERSION.into(),
@@ -675,7 +691,7 @@ fn derive(
         Err(issue) => return Ok(Err(issue)),
     };
     Ok(Ok(Definition {
-        source_map: record.source_for(world).cloned(),
+        source_map,
         trial_items,
         resources: game
             .dependencies
@@ -691,7 +707,7 @@ fn derive(
         dynamic_light,
         digest: hash(&candidate)?,
         guest,
-        suite: SuiteBy::of(pushed.and_then(|pushed| pushed.scenario.as_ref())),
+        suite,
         scenario,
         candidate,
         players: game.players,

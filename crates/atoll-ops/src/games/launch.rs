@@ -186,6 +186,7 @@ fn tested_release(
     let store = &ctx.service::<WriteServices>()?.store;
     let mut frozen = known.clone();
     frozen.component = published.component;
+    frozen.source_map.clone_from(&published.source_map);
     frozen.pushed.clone_from(&published.pushed);
     frozen.seed = known.published_seed(published).unwrap_or(known.seed);
     let game = definition::resolve(
