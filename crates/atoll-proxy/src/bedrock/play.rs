@@ -287,3 +287,91 @@ impl Client {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{net::Ipv4Addr, sync::atomic::AtomicI32};
+
+    use atoll_routing::{
+        Target,
+        seats::{Member, ReservationId},
+    };
+    use atoll_types::{PlayerId, Timestamp, players::SessionEpoch};
+    use tokio::net::TcpListener;
+    use uuid::Uuid;
+
+    use super::*;
+
+    async fn destination(offset: Option<u64>) -> anyhow::Result<io::Result<Game>> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let socket = TcpStream::connect(listener.local_addr()?).await?;
+        let (backend, _) = listener.accept().await?;
+        let secret: [u8; 32] = rand::random();
+        let player = PlayerId(Uuid::new_v4());
+        let passport = Passport {
+            identity: login::Identity {
+                player,
+                name: ".Walker".into(),
+                verified: false,
+                xuid: 0,
+                device: 1,
+                client_data: "{}".into(),
+                server_address: "lobby.example".into(),
+                language: "en_US".into(),
+            },
+            address: listener.local_addr()?,
+            dimension: AtomicI32::new(1),
+            entity: 1 << 30,
+        };
+        let claim = Claim {
+            placement: None,
+            reservation: ReservationId::generate(),
+            target: Target {
+                replica: "lobby".into(),
+                generation: 1,
+            },
+            member: Member {
+                player,
+                epoch: SessionEpoch::generate(),
+                reference: None,
+            },
+            role: Role::Participant,
+            expires_at: Timestamp::now()
+                .checked_add(Duration::from_secs(30))
+                .ok_or(io::ErrorKind::InvalidInput)?,
+        };
+        let engine = async {
+            let (mut link, header) = Link::accept(backend, &secret).await?;
+            assert!(header.matches(player, claim.member.epoch, claim.expires_at, false));
+            assert_eq!(header.dimension, Some(1));
+            if let Some(offset) = offset {
+                for packet in world::limbo(header.entity as u64 + offset)? {
+                    link.send(&packet).await?;
+                    if world::start(&packet)?.is_some() {
+                        break;
+                    }
+                }
+            }
+            io::Result::Ok(())
+        };
+        let edge = Game::prepare(socket, &secret, &claim, &passport);
+        let (sent, prepared) = tokio::join!(engine, edge);
+        sent?;
+        Ok(prepared)
+    }
+
+    #[tokio::test]
+    async fn acceptance_requires_a_world_with_the_players_existing_entity_number()
+    -> anyhow::Result<()> {
+        assert!(destination(None).await?.is_err());
+        assert!(destination(Some(1)).await?.is_err());
+        let mut game = destination(Some(0)).await??;
+        assert_eq!(game.spawn.entity, 1 << 30);
+        let mut replayed = world::World::default();
+        while !game.opening.is_empty() {
+            replayed.observe(&game.receive().await?)?;
+        }
+        assert_eq!(replayed.spawn(), Some(game.spawn));
+        Ok(())
+    }
+}
