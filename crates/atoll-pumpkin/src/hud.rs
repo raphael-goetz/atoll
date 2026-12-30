@@ -16,7 +16,10 @@ mod sidebar;
 
 use std::{
     collections::{BTreeMap, HashMap},
-    sync::{Arc, Mutex, PoisonError, RwLock, Weak},
+    sync::{
+        Arc, Mutex, PoisonError, RwLock, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -29,8 +32,8 @@ use pumpkin_core::{
     plugin::{
         BoxFuture, EventPriority, EventRwHandler,
         player::{
-            player_changed_world::PlayerChangedWorldEvent, player_leave::PlayerLeaveEvent,
-            player_respawn::PlayerRespawnEvent,
+            player_changed_world::PlayerChangedWorldEvent, player_join::PlayerJoinEvent,
+            player_leave::PlayerLeaveEvent, player_respawn::PlayerRespawnEvent,
         },
     },
     server::Server,
@@ -130,6 +133,7 @@ impl std::fmt::Debug for Huds {
 }
 
 struct Inner {
+    arrivals: AtomicU64,
     server: Weak<Server>,
     content: RwLock<HudContent>,
     viewers: Mutex<HashMap<Uuid, Viewer>>,
@@ -560,6 +564,12 @@ fn remove_sidebar() -> CUpdateObjectives {
 }
 
 impl Huds {
+    /// Changes after each join, including a reconnect with the same UUID.
+    /// A template scheduler can draw for new viewers before its next deadline.
+    pub fn arrivals(&self) -> u64 {
+        self.inner.arrivals.load(Ordering::Acquire)
+    }
+
     // Render outside the HUD lock. A missing value withdraws only the surface
     // owned by this callback, including on a release or audience change.
     fn update_visible<T>(
@@ -916,6 +926,15 @@ impl Hooks {
     }
 }
 
+impl EventRwHandler<PlayerJoinEvent> for Hooks {
+    fn handle<'a>(&'a self, _: &'a Arc<Server>, _: &'a mut PlayerJoinEvent) -> BoxFuture<'a, ()> {
+        if let Some(inner) = self.0.upgrade() {
+            inner.arrivals.fetch_add(1, Ordering::Release);
+        }
+        Box::pin(std::future::ready(()))
+    }
+}
+
 impl EventRwHandler<PlayerLeaveEvent> for Hooks {
     fn handle<'a>(
         &'a self,
@@ -971,6 +990,7 @@ impl RunningEngine {
     /// clone ends delivery. Install once per run.
     pub fn install_huds(&self, content: HudContent) -> Result<Huds, EngineError> {
         let inner = Arc::new(Inner {
+            arrivals: AtomicU64::default(),
             server: Arc::downgrade(&self.server),
             content: RwLock::new(content),
             viewers: Mutex::new(HashMap::new()),
@@ -983,6 +1003,7 @@ impl RunningEngine {
         if let Some(arena) = &self.arena {
             arena.presentation.set_huds(Arc::clone(&hooks));
         }
+        manager.register_blocking::<PlayerJoinEvent, _>(hooks.clone(), EventPriority::Lowest, None);
         manager.register_blocking::<PlayerLeaveEvent, _>(
             hooks.clone(),
             EventPriority::Lowest,
@@ -1030,6 +1051,7 @@ mod tests {
         };
         let huds = Huds {
             inner: Arc::new(Inner {
+                arrivals: AtomicU64::default(),
                 server: Weak::new(),
                 content: RwLock::new(content(old, false)),
                 viewers: Mutex::default(),

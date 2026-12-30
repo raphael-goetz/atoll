@@ -10,6 +10,7 @@ pub(super) struct Captions {
     list: Option<CompiledTabList>,
     sidebar: Option<CompiledSidebar>,
     target: Option<Huds>,
+    arrivals: u64,
     list_due: Option<Instant>,
     sidebar_due: Option<Instant>,
 }
@@ -69,20 +70,17 @@ impl State {
         let Some(huds) = self.captions.target.clone() else {
             return;
         };
-        // Leave the first refresh due while waiting for the first viewer.
-        let later = |ticks: u16, occupied: bool| {
-            if occupied {
-                now + Duration::from_millis(u64::from(ticks) * 50)
-            } else {
-                now
-            }
-        };
-        if self.captions.list_due.is_some_and(|due| now >= due) {
+        // A newly connected player has no prior frame. Coalesce arrivals in
+        // this tick and let the HUD diffs suppress unchanged rows for others.
+        let arrivals = huds.arrivals();
+        let joined = arrivals != self.captions.arrivals;
+        self.captions.arrivals = arrivals;
+        let due = |deadline| joined || now >= deadline;
+        let later = |ticks: u16| now + Duration::from_millis(u64::from(ticks) * 50);
+        if self.captions.list_due.is_some_and(due) {
             let at = Timestamp::now();
             let template = self.captions.list.as_ref();
-            let mut occupied = false;
             let result = huds.update_player_lists(|player| {
-                occupied = true;
                 let (locale, values) = self.caption_values(menus, at, player)?;
                 let lines = template?.captions(&locale, &values).ok()?;
                 Some(lines.map(|text| text.component))
@@ -90,14 +88,12 @@ impl State {
             if let Err(error) = result {
                 tracing::warn!(%error, "Player list update failed");
             }
-            self.captions.list_due = template.map(|t| later(t.refresh_ticks(), occupied));
+            self.captions.list_due = template.map(|t| later(t.refresh_ticks()));
         }
-        if self.captions.sidebar_due.is_some_and(|due| now >= due) {
+        if self.captions.sidebar_due.is_some_and(due) {
             let at = Timestamp::now();
             let template = self.captions.sidebar.as_ref();
-            let mut occupied = false;
             let result = huds.update_sidebars(|player| {
-                occupied = true;
                 let (locale, values) = self.caption_values(menus, at, player)?;
                 let board = template?.render(&locale, &values).ok()??;
                 Some((
@@ -108,7 +104,7 @@ impl State {
             if let Err(error) = result {
                 tracing::warn!(%error, "Sidebar update failed");
             }
-            self.captions.sidebar_due = template.map(|t| later(t.refresh_ticks(), occupied));
+            self.captions.sidebar_due = template.map(|t| later(t.refresh_ticks()));
         }
     }
 }
