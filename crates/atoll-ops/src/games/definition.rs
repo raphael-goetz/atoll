@@ -27,6 +27,8 @@ use super::{
     template::{Issue, Template, Values, kit_slot, kit_spec, refuse, seats},
 };
 
+mod terrain;
+pub(super) use terrain::{PinnedBlocks, pinned_blocks};
 mod trial_items;
 pub use trial_items::TrialItems;
 
