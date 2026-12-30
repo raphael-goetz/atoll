@@ -199,6 +199,38 @@ async fn changing_the_branch_or_its_policy_invalidates_a_plan_and_hides_the_map(
 }
 
 #[tokio::test]
+async fn rolling_back_a_development_build_restores_the_pinned_world_and_checks_its_access() {
+    let f = Fixture::new().await;
+    let node = f.servers(false).await;
+    let key = json!({"key":"night"});
+    let mut setup = house("night");
+    let map = saved(&f);
+    setup["map"] = map.clone();
+    f.change("game.scaffold", setup.clone()).await;
+    let tested = f.test("night").await;
+    let first = f.change("game.deploy", key.clone()).await;
+    assert_eq!(tested["report"]["candidate"]["world"], map["revision"]);
+    assert_eq!(first["candidate"], tested["report"]["digest"]);
+    let game = f.read("game.get", key.clone()).await;
+    f.stop(node, &game["group_id"]).await;
+
+    rename_marker(&f, map.clone(), "An edit after deployment").await;
+    setup["map"] = json!("template");
+    f.change("game.scaffold", setup).await;
+    f.test("night").await;
+    let second = f.change("game.deploy", key.clone()).await;
+    assert_ne!(second["candidate"], first["candidate"]);
+    f.change("map.access.set", json!({"map":map["map"], "version":0,
+        "policy":{"world":{(f.ctx.principal.id.clone()):["read","edit","admin","release","review"]}}
+    })).await;
+    let denied = f.agent().refused("game.rollback", key.clone()).await;
+    assert_eq!(denied.code, ErrorCode::Forbidden, "{denied}");
+    let restored = f.change("game.rollback", key).await;
+    assert_eq!(restored["revision"], first["revision"]);
+    assert_eq!(restored["candidate"], first["candidate"]);
+}
+
+#[tokio::test]
 async fn a_denied_release_rolls_back_the_copy_and_the_game_together() {
     let f = Fixture::new().await;
     let mut game = house("restricted");
