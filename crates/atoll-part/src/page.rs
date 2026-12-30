@@ -139,6 +139,8 @@ pub enum Widget {
     Form {
         /// Type to edit.
         definition: String,
+        /// Read and field to edit, e.g. `draft.payload`. Omit for a new value.
+        source: Option<String>,
         /// Ordered field paths, including nested list controls.
         fields: Vec<Field>,
     },
@@ -199,19 +201,34 @@ impl Page {
         if self.blocks.is_empty() || self.reads.len() > 16 {
             issue("blocks", "Add controls and use at most 16 batched reads");
         }
+        let mut graph = BTreeMap::new();
         for (alias, call) in &self.reads {
-            if !name(alias) || !call.valid() {
+            if !name(alias) || reserved(alias) || !call.valid() {
                 issue(
                     alias,
                     "Name the read and bind it to a dotted operation and named arguments",
                 );
             }
+            let mut needs = BTreeSet::new();
+            for path in call.arguments.values() {
+                let source = root(path);
+                if self.reads.contains_key(source) {
+                    needs.insert(source);
+                } else if !reserved(source) {
+                    issue(path, "Bind this argument to a read, selection or context");
+                }
+            }
+            graph.insert(alias.as_str(), needs);
+        }
+        if crate::resolve::ordered(graph).is_err() {
+            issue("reads", "Remove the cycle between page reads");
         }
         let mut ids = BTreeSet::new();
         let mut primary = false;
         let mut todo: Vec<_> = self.blocks.iter().map(|b| (b, 1)).collect();
         let mut forms = BTreeSet::new();
         let mut previews = vec![];
+        let mut actions = vec![];
         while let Some((block, depth)) = todo.pop() {
             let id = &block.id;
             if !name(id) || !ids.insert(id) || block.label.trim().is_empty() {
@@ -255,21 +272,37 @@ impl Page {
                         issue(id, "Name a page read and a result field");
                     }
                 }
-                Widget::Form { definition, fields } => {
+                Widget::Form {
+                    definition,
+                    source,
+                    fields,
+                } => {
                     forms.insert(id);
+                    if reserved(id) || self.reads.contains_key(id) {
+                        issue(
+                            id,
+                            "Give the form a name distinct from reads, selection and context",
+                        );
+                    }
+                    if let Some(path) = source
+                        && (!binding(path) || !self.reads.contains_key(root(path)))
+                    {
+                        issue(path, "Choose a page read for the form's initial value");
+                    }
                     if !qualified(definition) || fields.is_empty() {
                         issue(id, "Name the form's type and fields");
                     }
                     let mut paths = BTreeSet::new();
                     for field in fields {
-                        if !crate::documents::pointer(&field.path)
+                        if field.label.trim().is_empty()
+                            || !crate::documents::pointer(&field.path)
                             || !paths.insert(&field.path)
                             || field.picker.as_ref().is_some_and(|p| !qualified(p))
                             || field.reorder_by.as_ref().is_some_and(|key| !name(key))
                         {
                             issue(
                                 &field.path,
-                                "Give each field a distinct path and valid picker or reorder key",
+                                "Label each field and give it a distinct path and valid picker or reorder key",
                             );
                         }
                     }
@@ -279,6 +312,7 @@ impl Page {
                     call,
                     primary: is_primary,
                 } => {
+                    actions.extend(call.arguments.values());
                     if !call.valid() {
                         issue(
                             id,
@@ -291,12 +325,32 @@ impl Page {
                 }
             }
         }
+        for path in actions {
+            let source = root(path);
+            if !reserved(source)
+                && !self.reads.contains_key(source)
+                && !forms.iter().any(|id| id.as_str() == source)
+            {
+                issue(
+                    path,
+                    "Bind this argument to a read, form, selection or context",
+                );
+            }
+        }
         for form in previews {
             if !forms.contains(form) {
                 issue(form, "Preview a form from this page");
             }
         }
     }
+}
+
+fn reserved(source: &str) -> bool {
+    matches!(source, "selection" | "context")
+}
+
+fn root(path: &str) -> &str {
+    path.split_once('.').map_or(path, |(first, _)| first)
 }
 
 fn binding(s: &str) -> bool {
