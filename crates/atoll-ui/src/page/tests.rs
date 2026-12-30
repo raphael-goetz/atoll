@@ -17,6 +17,32 @@ fn render(view: fn() -> Element) -> String {
 }
 
 #[test]
+fn a_pending_summary_reserves_one_line_but_an_absent_summary_takes_none() {
+    let head = |known: bool| {
+        dioxus::ssr::render_element(rsx! {
+            PageHead { title: "Hill", summary: rsx! {
+                if known { StateText { mood: Mood::Good, text: "Open, nobody playing" } }
+            } }
+        })
+    };
+    let pending = head(false);
+    let ready = head(true);
+    for html in [&pending, &ready] {
+        assert_eq!(html.matches("class=\"ui-page-summary\"").count(), 1);
+    }
+    assert!(!pending.contains("nobody playing") && ready.contains("nobody playing"));
+    let rule = CSS
+        .split_once(".ui-page-summary {")
+        .unwrap()
+        .1
+        .split_once('}')
+        .unwrap()
+        .0;
+    assert!(rule.contains("min-block-size:1lh"));
+    assert!(!render(|| rsx! { PageHead { title:"Games" } }).contains("ui-page-summary"));
+}
+
+#[test]
 fn lists_and_details_keep_real_links_and_only_announce_outstanding_work() {
     let html = render(|| {
         rsx! {

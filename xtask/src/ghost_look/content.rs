@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 
-use super::{Files, ICONS, KEYS, TOOLS, sound::CUES};
+use super::{Files, POWERS, sound::CUES};
 
 fn entry(key: &str, schema: &str, payload: Value) -> Value {
     json!({"key":format!("ghost_house:{key}"),"schema":format!("atoll.{schema}"),
@@ -39,41 +39,43 @@ pub(super) fn bind(files: &mut Files) -> Result<()> {
 
     let mut entries = Vec::new();
     let items = [
-        ("ghost", "The mourner", "paper"),
-        ("eyes", "Watching eyes", "paper"),
+        ("ghost", "Ghost", "paper", Some("skeleton_skull")),
+        ("eyes", "Watching eyes", "paper", None),
+        ("key", "Brass key", "tripwire_hook", Some("tripwire_hook")),
+        ("sickle", "Sickle", "iron_hoe", Some("iron_hoe")),
+        (
+            "candlestick",
+            "Candlestick",
+            "iron_sword",
+            Some("iron_sword"),
+        ),
     ]
     .into_iter()
-    .chain(KEYS.iter().map(|&(key, name)| (key, name, "paper")))
-    .chain(TOOLS.iter().copied())
-    .chain(ICONS.iter().map(|&(key, name)| (key, name, "paper")))
-    .chain([
-        ("haunt", "Haunt", "paper"),
-        ("be_haunted", "Be haunted", "paper"),
-    ]);
-    for (key, name, material) in items {
-        // The wishes borrow the shroud and a key, without making the
-        // shroud wearable or giving the key a place in the hunt.
-        let model = match key {
-            "haunt" => "ghost",
-            "be_haunted" => "key_yellow",
-            _ => key,
-        };
-        let mut components = json!({"max_stack_size":1});
+    .chain(
+        POWERS
+            .iter()
+            .map(|(name, fallback, tile)| (tile.name, *name, "paper", Some(*fallback))),
+    );
+    for (key, name, material, fallback) in items {
+        // A player can pick up other players' keys and keep them in one slot.
+        let mut components = json!({"max_stack_size": if key == "key" { 64 } else { 1 }});
         if key == "ghost" {
             components["equippable"] = json!({"slot":"head"});
-        } else if ICONS.iter().any(|&(icon, _)| icon == key) {
+        } else if POWERS.iter().any(|(_, _, tile)| tile.name == key) {
             // Give each paper icon its own Java cooldown group. The guest
             // extends this one-tick click guard only after a successful cast.
             components["use_cooldown"] = json!({"seconds":0.05});
         }
         let material = format!("minecraft:{material}");
+        let fallback =
+            fallback.map(|item| json!({"material":format!("minecraft:{item}"),"label":name}));
         entries.push(entry(
             key,
             "item",
             json!({
                 "display_name":[{"text":name}], "material":material,
-                "model":asset(&format!("models/{model}.json"))?,
-                "components":components, "fallback":{"material":material,"label":name}
+                "model":asset(&format!("models/{key}.json"))?,
+                "components":components, "fallback":fallback
             }),
         ));
     }

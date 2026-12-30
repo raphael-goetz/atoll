@@ -39,8 +39,8 @@ pub(super) fn build(b: &mut Build) {
         }
     }
 
-    // Give each dead end another way out. Leave the outside hedge intact
-    // between gates so the key stays hidden from the surrounding walks.
+    // Give each dead end another way out. Keep the outside hedge intact
+    // between gates so a player can hide from the surrounding walks.
     for [x, z] in cells() {
         let sides = [[x - 1, z], [x + 2, z], [x, z - 1], [x, z + 2]];
         let open = sides.iter().filter(|&&[u, v]| b.get([u, 64, v]) == AIR);

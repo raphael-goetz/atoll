@@ -238,7 +238,10 @@ async fn load(session: Session, network: NetworkId) -> Index {
         index.directory = online(session, "").await;
     }
     if allowed(session, "node.list") {
-        index.machine = result(session, crate::machines::title(&client, network).await);
+        index.machine = Some(
+            result(session, crate::machines::title(&client, network).await)
+                .unwrap_or_else(|| "Machines".into()),
+        );
     }
     if allowed(session, "kraken.schema.list")
         && allowed(session, "kraken.draft.create")
@@ -367,10 +370,10 @@ impl Index {
         }
         // What the open page offers comes before what every page offers.
         commands.sort_by_key(|item| matches!(item.label.as_str(), FIND | RESTRICT));
-        if session.network.is_some() && allowed(session, "node.list") {
+        if let Some(machine) = &self.machine {
             commands.push(link(
                 "how-full".into(),
-                if self.machine.as_deref() == Some("Machines") {
+                if machine == "Machines" {
                     "See how full the machines are".into()
                 } else {
                     "See how full the machine is".into()
@@ -388,14 +391,12 @@ impl Index {
             commands.push(item.clone());
         }
         commands.extend(self.names.iter().cloned());
-        commands.extend(pages);
-        for item in &mut commands {
-            if item.id == MACHINES
-                && let Some(title) = &self.machine
-            {
-                item.label.clone_from(title);
+        commands.extend(pages.into_iter().filter_map(|mut item| {
+            if item.id == MACHINES {
+                item.label.clone_from(self.machine.as_ref()?);
             }
-        }
+            Some(item)
+        }));
         if allowed(session, crate::staff::DIRECTORY)
             && let Some(list) = &self.directory
         {

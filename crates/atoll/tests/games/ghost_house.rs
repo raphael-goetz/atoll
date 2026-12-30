@@ -1,9 +1,17 @@
-//! Exercise the real Wasmtime limits and the raw score and progress imports.
+//! Exercise the real Wasmtime budgets, block registry and settlement imports.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use atoll_game_host::{
-    Effect, GameHost, GameManifest, GameMatch, HostPolicy, MatchInput, MatchStatus, Presentation,
+    Effect, GameHost, GameManifest, GameMatch, HostPolicy, MatchInput, MatchStatus, PlayerAction,
+    Presentation,
+    play::{PropChange, PropTransform, Status},
 };
 use atoll_ops::games::{Template, starter};
+use atoll_pumpkin::game_block_state;
 use atoll_store::Store;
 use uuid::Uuid;
 
@@ -12,9 +20,18 @@ use super::ghost_guest;
 fn frame(game: &mut GameMatch) -> Vec<Effect> {
     assert_eq!(game.status(), &MatchStatus::Running);
     assert!(game.refusals().is_empty(), "{:?}", game.refusals());
-    assert!(game.log().is_empty(), "{:?}", game.log());
+    assert!(
+        game.log().is_empty(),
+        "tick {}: {:?}",
+        game.tick_count(),
+        game.log()
+    );
     let effects = game.take_effects();
-    assert!(effects.len() <= 64, "tick {}", game.tick_count());
+    assert!(
+        effects.len() <= 64,
+        "tick {}: {effects:?}",
+        game.tick_count()
+    );
     let samples: usize = effects
         .iter()
         .map(|effect| match effect {
@@ -26,215 +43,330 @@ fn frame(game: &mut GameMatch) -> Vec<Effect> {
     effects
 }
 
+fn through(game: &mut GameMatch, tick: u64) -> Vec<Effect> {
+    let mut effects = frame(game);
+    while game.round_active() && game.tick_count() < tick {
+        game.tick();
+        effects.extend(frame(game));
+    }
+    effects
+}
+
+fn manor() -> GameManifest {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(root.path()).unwrap();
+    let start = starter(&store, Template::GhostHouse).unwrap();
+    serde_json::from_value(serde_json::to_value(start.guest).unwrap()).unwrap()
+}
+
+fn host() -> GameHost {
+    GameHost::new(HostPolicy::default())
+        .unwrap()
+        .with_block_states(game_block_state)
+}
+
+fn roster(game: &mut GameMatch, n: u128) -> Vec<Uuid> {
+    let players: Vec<_> = (1..=n).map(Uuid::from_u128).collect();
+    for (i, &id) in players.iter().enumerate() {
+        game.player_joined_at(
+            id,
+            &format!("Guest{i}"),
+            [0.5, 64., 0.5],
+            [0., 0., 1.],
+            [20., 20.],
+        )
+        .unwrap();
+    }
+    assert!(game.start_round());
+    players
+}
+
+fn writes(effects: &[Effect], state: u16) -> BTreeSet<[i32; 3]> {
+    effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::SetBlock { pos, state: sent } if *sent == state => Some(*pos),
+            _ => None,
+        })
+        .collect()
+}
+
 #[test]
-fn a_full_house_opens_every_lock_and_records_every_survivor() {
+fn the_last_departure_seals_one_result_before_the_queue_closes() {
+    let guest = manor();
+    let host = host();
+    let name = guest.game.clone();
+    host.activate(guest, &ghost_guest::bytes().unwrap())
+        .unwrap();
+    let mut game = host.create_match(1, 1, &name).unwrap();
+    let players = roster(&mut game, 3);
+    game.set_world(Arc::new(Catalog::default()));
+    through(&mut game, 401);
+    assert!(game.players_left(&players));
+    assert!(!game.round_active());
+    game.close();
+    let records = game.take_unsettled();
+    assert_eq!(records.len(), 1);
+    let result = records[0].result.as_ref().unwrap();
+    assert_eq!(result.winner.as_deref(), Some("ghost"));
+    assert!(result.placements.is_empty());
+}
+
+#[test]
+fn a_full_house_turns_every_key_and_brings_down_all_three_ghosts() {
     crowded_round(false);
 }
 
 #[test]
-fn sixteen_cooperative_escapes_share_the_viewer_budget() {
+fn sixteen_cooperative_turns_and_the_full_lamp_wave_fit_the_host_budget() {
     crowded_round(true);
 }
 
-fn crowded_round(cooperative: bool) {
-    let root = tempfile::tempdir().unwrap();
-    let store = Store::open(root.path()).unwrap();
-    let start = starter(&store, Template::GhostHouse).unwrap();
-    let mut guest: GameManifest =
-        serde_json::from_value(serde_json::to_value(start.guest).unwrap()).unwrap();
-    // Keep every participant within earshot and four wall plates in reach
-    // from one tile. End selection and hiding on the same tick.
+#[test]
+fn eight_last_second_hides_and_the_light_fit_a_single_delivery_batch() {
+    let mut guest = manor();
     for (name, value) in [
-        ("ghosts", "3"),
-        ("quota", "100"),
-        ("timing", "20 3 60 4 20 1 30 20"),
-        ("lock", "0 65 1;0 65 2;-1 65 2;1 65 2"),
-        ("exit", "0.5 64 6.5;2.5 64 6.5"),
+        ("house", "2"),
+        ("quota", "50"),
+        ("keys", "1"),
+        ("turn_seconds", "1"),
     ] {
         guest.settings.insert(name.into(), value.into());
     }
-    if cooperative {
-        guest.settings.insert("house".into(), "2".into());
-        // The subject is the budget of sixteen simultaneous turns.
-        guest.settings.insert("turns".into(), "1".into());
-        // Every possible spawn is safe, visible and within drawing range.
-        guest.settings.insert(
-            "ghost".into(),
-            "0.5 64 13.5;2.5 64 13.5;-3.5 64 13.5".into(),
-        );
-    }
-    let lamps = guest.settings["lamp"].split(';').count();
-    let host = GameHost::new(HostPolicy::default())
-        .unwrap()
-        .with_block_states(atoll_pumpkin::game_block_state);
+    let locks = (0..16)
+        .map(|x| format!("{x} 65 2 N"))
+        .collect::<Vec<_>>()
+        .join(";");
+    guest.settings.insert("lock".into(), locks);
+    let host = host();
     let name = guest.game.clone();
     host.activate(guest, &ghost_guest::bytes().unwrap())
         .unwrap();
-    let mut game = host.create_match(1, start.seed, &name).unwrap();
-    let roster: Vec<_> = (1..=16).map(Uuid::from_u128).collect();
-    for (i, &id) in roster.iter().enumerate() {
-        game.player_joined(id, &format!("Guest{i}")).unwrap();
-        game.set_position(id, [0.5, 64.0, 0.5]);
-        game.set_condition(id, [0.0, 0.0, 1.0], 20.0, 20.0);
+    let mut game = host.create_match(1, 1, &name).unwrap();
+    roster(&mut game, 16);
+    let catalog = release();
+    game.set_world(catalog.clone());
+    // On tick 419 every fourth seat gets a progress bar if turning.
+    // Choose alternating seats in the drawn order so that sample is
+    // quiet and the eight global hides really spend all 1,024 units.
+    let players: Vec<_> = through(&mut game, 20)
+        .into_iter()
+        .filter_map(|effect| match effect {
+            Effect::Teleport { player, .. } => Some(player),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(players.len(), 16);
+    for &player in players.iter().skip(1).step_by(2) {
+        game.set_position(player, [0.5, 64., -20.5]);
     }
-    game.start_round();
-    let opening = frame(&mut game);
-    game.set_world(std::sync::Arc::new(Catalog(Default::default())));
-    if !cooperative {
-        assert!(opening.iter().any(|e| matches!(e,
-            Effect::Present(Presentation::Title { viewer: None, card: Some(card) })
-                if card.text == "Haunt or be haunted?")));
-        game.tick();
-        frame(&mut game);
-        // All sixteen ask to be haunted in one input batch. Even three
-        // reluctant ghosts must fit alongside the ordinary role effects.
-        for &player in &roster {
-            let kit = game.loadout(player).unwrap();
-            assert_eq!(kit.kit, "wish");
-            let item = kit.slots[1].item.clone();
-            assert!(game.input(MatchInput::ItemUsed {
+    let catalog = &catalog;
+    let vanish = |slot| {
+        players
+            .iter()
+            .skip(1)
+            .step_by(2)
+            .map(move |&player| MatchInput::ItemUsed {
                 player,
-                item,
-                slot: 1
-            }));
-        }
-        frame(&mut game);
-        game.tick();
-        let draw = frame(&mut game);
-        assert_eq!(
-            draw.iter()
-                .filter(|e| matches!(e, Effect::Teleport { .. }))
-                .count(),
-            roster.len()
+                item: catalog.0["ghost_house:vanish"].clone(),
+                slot,
+            })
+    };
+    assert_eq!(game.inputs(vanish(2)).len(), 8);
+    through(&mut game, 400);
+    for (x, &player) in players.iter().step_by(2).enumerate() {
+        game.set_position(player, [x as f64 + 0.5, 64., 0.5]);
+        assert!(game.input(MatchInput::BlockUsed {
+            player,
+            pos: [x as i32, 65, 2]
+        }));
+        assert!(game.input(MatchInput::ItemUsed {
+            player,
+            item: catalog.0["ghost_house:key"].clone(),
+            slot: 8,
+        }));
+    }
+    through(&mut game, 419);
+    // Do not drain effects between the inputs and the decisive guest tick.
+    assert_eq!(game.inputs(vanish(0)).len(), 8);
+    game.tick();
+    let mut batch = game.take_effects();
+    let hides = |batch: &[Effect], value: bool| {
+        batch
+            .iter()
+            .filter(|e| {
+                matches!(e, Effect::Player(PlayerAction::Hide { hidden, .. }) if *hidden == value)
+            })
+            .count()
+    };
+    assert_eq!(hides(&batch, true), 8);
+    for &player in &players {
+        assert!(batch.contains(&Effect::Player(PlayerAction::Effect {
+            player,
+            kind: Status::Darkness,
+            ticks: 0,
+            level: 1,
+        })));
+    }
+    batch.extend(through(&mut game, 422));
+    assert_eq!(hides(&batch, false), 8);
+    for player in players {
+        assert!(
+            game.loadout(player)
+                .unwrap()
+                .slots
+                .iter()
+                .any(|e| e.slot == 1 && e.item == catalog.0["ghost_house:candlestick"])
         );
     }
-    let mut busiest = 0;
-    let mut drafted = Vec::new();
-    for tick in 1..=400 {
-        game.tick();
-        let effects = frame(&mut game);
-        for effect in &effects {
-            if let Effect::Message { player, text } = effect
-                && text == "Nobody wanted to haunt. The house chose you."
-            {
-                drafted.push(*player);
-            }
-        }
-        if tick == 400 && !cooperative {
-            assert_eq!(effects.len(), 62);
-        }
-        let pulses = effects.iter().filter(|e| matches!(e,
-            Effect::Present(Presentation::Play { viewer: Some(_), name, .. }) if name.ends_with(".heartbeat")
-        )).count();
-        busiest = busiest.max(pulses);
+}
+
+fn crowded_round(cooperative: bool) {
+    let mut guest = manor();
+    let players = if cooperative { 16 } else { 13 };
+    for (name, value) in [
+        ("ghosts", "3"),
+        ("quota", "100"),
+        ("keys", "1"),
+        ("turn_seconds", "1"),
+        ("lights_seconds", "60"),
+        ("house", if cooperative { "2" } else { "0" }),
+    ] {
+        guest.settings.insert(name.into(), value.into());
     }
-    if !cooperative {
-        assert_eq!(busiest, 13);
+    let locks = (0..players)
+        .map(|x| format!("{x} 65 2 N"))
+        .collect::<Vec<_>>()
+        .join(";");
+    guest.settings.insert("lock".into(), locks);
+    for (group, z) in [("lamp", 20), ("lamp.2", 21)] {
+        let lamps = (0..80)
+            .map(|x| format!("{x} 68 {z}"))
+            .collect::<Vec<_>>()
+            .join(";");
+        guest.settings.insert(group.into(), lamps);
     }
-    // Do not race the house's ten seconds of absence with a twenty-tick
-    // opening. Keep this crowd together until its first safe appearance.
-    if cooperative {
-        for _ in 0..200 {
+    let host = host();
+    let name = guest.game.clone();
+    host.activate(guest, &ghost_guest::bytes().unwrap())
+        .unwrap();
+    let mut game = host.create_match(1, 1, &name).unwrap();
+    let roster = roster(&mut game, 16);
+    game.set_world(Arc::new(Catalog::default()));
+    let opening = through(&mut game, 400);
+    let vault = |state: &str, ominous| {
+        game_block_state(&format!(
+            "minecraft:vault[facing=north,ominous={ominous},vault_state={state}]"
+        ))
+        .unwrap()
+    };
+    let closed = writes(&opening, vault("inactive", true));
+    assert_eq!(closed.len(), players);
+    let (haunted, ghosts): (Vec<_>, Vec<_>) = roster.into_iter().partition(|&id| {
+        game.loadout(id)
+            .unwrap()
+            .slots
+            .iter()
+            .any(|e| e.slot == 8 && e.count == 1 && e.item == "minecraft:tripwire_hook")
+    });
+    assert_eq!(haunted.len(), players);
+    // Each block click is a pair of events. Sixteen inputs fill a tick.
+    // The second group starts before any of the first eight have finished.
+    let mut night = Vec::new();
+    for (i, (&player, &pos)) in haunted.iter().zip(&closed).enumerate() {
+        if i == 8 {
             game.tick();
-            frame(&mut game);
+            night.extend(frame(&mut game));
         }
+        game.set_position(player, [f64::from(pos[0]) + 0.5, 64., 0.5]);
+        assert!(game.input(MatchInput::BlockUsed { player, pos }));
+        assert!(game.input(MatchInput::ItemUsed {
+            player,
+            item: "minecraft:tripwire_hook".into(),
+            slot: 8,
+        }));
+        night.extend(frame(&mut game));
     }
-    let mut haunted = Vec::new();
-    for &player in &roster {
-        let kit = game.loadout(player).unwrap();
-        if let Some(key) = kit.slots.iter().find(|s| s.slot == 8) {
-            let item = key.item.clone();
-            assert!(game.input(MatchInput::ItemUsed {
-                player,
-                item,
-                slot: 8
-            }));
-            haunted.push(player);
-        }
-    }
-    assert_eq!(haunted.len(), if cooperative { 16 } else { 13 });
-    assert_eq!(drafted.len(), roster.len() - haunted.len());
-    for player in &roster {
-        assert_ne!(drafted.contains(player), haunted.contains(player));
-    }
-    let mut witnesses = std::collections::BTreeSet::new();
-    for _ in 0..20 {
-        game.tick();
-        let mut drawn = 0;
-        for effect in frame(&mut game) {
-            if let Effect::Present(Presentation::Dust {
-                viewer: Some(id),
-                color: 0xd4eff2,
-                ..
-            }) = effect
-            {
-                drawn += 1;
-                witnesses.insert(id);
-            }
-        }
-        assert!(drawn <= 4);
-    }
-    if cooperative {
-        assert_eq!(witnesses.len(), 16);
-    }
+    night.extend(through(&mut game, 421));
+    assert_eq!(writes(&night, vault("unlocking", true)), closed);
+    // A view with no safe footing forces a fresh floor check per player.
+    // They must still leave room to read and light three lamps each tick.
+    let light = through(&mut game, 481);
+    let lamps = writes(
+        &light,
+        game_block_state("minecraft:redstone_lamp[lit=true]").unwrap(),
+    );
+    assert_eq!(
+        lamps.len(),
+        160,
+        "the wave must finish within three seconds"
+    );
+    let open = vault("ejecting", false);
+    let mut turned = writes(&night, open);
+    turned.extend(writes(&light, open));
+    assert_eq!(turned, closed);
     for &player in &haunted {
-        assert_eq!(game.scores()[&("locks".into(), player)], 1);
-        assert_eq!(game.loadout(player).unwrap().kit, "escape");
+        assert!(
+            opening
+                .iter()
+                .any(|e| matches!(e, Effect::Player(PlayerAction::Effect {
+            player: subject, kind: Status::Darkness, ticks, ..
+        }) if *subject == player && *ticks > 0))
+        );
+        assert!(night.contains(&Effect::Player(PlayerAction::Effect {
+            player,
+            kind: Status::Darkness,
+            ticks: 0,
+            level: 1,
+        })));
+        assert!(
+            game.loadout(player)
+                .unwrap()
+                .slots
+                .iter()
+                .any(|s| s.slot == 1 && s.item == "minecraft:iron_sword")
+        );
     }
-    check_exit_lights(&mut game, lamps, &haunted);
+    // When the house plays, nobody strikes back. Otherwise the haunted
+    // finish the ghosts as soon as the last lamp is lit.
+    for player in ghosts {
+        assert!(game.input(MatchInput::Down {
+            player,
+            attacker: Some(haunted[0])
+        }));
+        frame(&mut game);
+    }
+    let end = through(&mut game, 421 + (60 + 10) * 20);
     assert!(!game.round_active());
     assert_eq!(game.pending_timers(), 0);
+    let restored = writes(&end, original());
+    assert!(lamps.is_subset(&restored));
+    assert!(closed.is_subset(&restored));
     let records = game.take_unsettled();
     assert_eq!(records.len(), 1);
     let result = records[0].result.as_ref().unwrap();
-    assert_eq!(result.winner.as_deref(), Some("haunted"));
+    assert_eq!(
+        result.winner.as_deref(),
+        Some(if cooperative { "ghost" } else { "haunted" })
+    );
     assert_eq!(result.placements.len(), 16);
-    for player in roster {
+    for player in haunted {
         let stats = &records[0].stats[&player];
-        if haunted.contains(&player) {
-            assert_eq!(stats["haunted_rounds"], 1);
-            assert_eq!(stats["haunted_wins"], 1);
-            assert_eq!(stats["escapes"], 1);
-        } else {
-            assert_eq!(stats["ghost_rounds"], 1);
-            assert!(!stats.contains_key("ghost_wins"));
-        }
-        assert_eq!(stats["seconds_survived"], if cooperative { 31 } else { 21 });
+        assert_eq!(stats["haunted_rounds"], 1);
+        assert_eq!(stats["locks"], 1);
+        assert_eq!(stats.contains_key("haunted_wins"), !cooperative);
     }
 }
 
-// Light every room before a mass escape, then restore the mock world.
-fn check_exit_lights(game: &mut GameMatch, lamps: usize, haunted: &[Uuid]) {
-    let lit = atoll_pumpkin::game_block_state("minecraft:redstone_lamp[lit=true]").unwrap();
-    let mut switched = std::collections::BTreeSet::new();
-    for _ in 0..lamps.div_ceil(2) {
-        game.tick();
-        for effect in frame(game) {
-            if let Effect::SetBlock { pos, state } = effect
-                && state == lit
-            {
-                assert!(switched.insert(pos));
-            }
-        }
-    }
-    assert_eq!(switched.len(), lamps);
-    for &player in haunted {
-        game.set_position(player, [0.5, 64.0, 6.5]);
-    }
-    for _ in 0..=80 {
-        game.tick();
-        for effect in frame(game) {
-            if let Effect::SetBlock { pos, state: 0 } = effect {
-                assert!(switched.remove(&pos));
-            }
-        }
-    }
-    assert!(switched.is_empty());
+// Use nonzero, passable terrain to distinguish restoration from clearing.
+fn original() -> u16 {
+    static STATE: std::sync::LazyLock<u16> =
+        std::sync::LazyLock::new(|| game_block_state("minecraft:cave_air").unwrap());
+    *STATE
 }
 
-// Use the catalog shipped beside the component. The Java socket tests cover
-// the actual stack encoding. Here every lookup has to cross the WIT boundary.
-struct Catalog(std::collections::BTreeMap<String, String>);
+#[derive(Default)]
+struct Catalog(BTreeMap<String, String>);
 
 impl atoll_game_host::WorldView for Catalog {
     fn kit_item(&self, name: &str) -> bool {
@@ -251,124 +383,90 @@ impl atoll_game_host::WorldView for Catalog {
     }
 
     fn state(&self, name: &str) -> Option<u16> {
-        atoll_pumpkin::game_block_state(name)
+        game_block_state(name)
     }
 
     fn block(&self, _: [i32; 3]) -> Option<(u16, bool)> {
-        Some((0, true))
+        Some((original(), true))
     }
 }
 
-fn bundled_items() -> std::sync::Arc<Catalog> {
-    let entries: Vec<serde_json::Value> = serde_json::from_str(include_str!(
-        "../../../atoll-game-sdk/examples/ghost-house/look/entries.json"
-    ))
-    .unwrap();
-    std::sync::Arc::new(Catalog(
-        entries
-            .iter()
-            .filter(|row| row["schema"] == "atoll.item")
+// A complete, independently pinned release. Each key must resolve through
+// WIT. The network tests exercise the template's actual published pack.
+fn release() -> Arc<Catalog> {
+    let keys = [
+        "ghost",
+        "eyes",
+        "key",
+        "sickle",
+        "candlestick",
+        "sprint",
+        "leap",
+        "vanish",
+        "smoke",
+        "dash",
+        "rush",
+        "mist",
+        "shriek",
+    ];
+    Arc::new(Catalog(
+        keys.into_iter()
             .enumerate()
-            .map(|(i, row)| {
-                (
-                    row["key"].as_str().unwrap().to_owned(),
-                    format!("cnt_{i:026}"),
-                )
-            })
+            .map(|(i, key)| (format!("ghost_house:{key}"), format!("cnt_{i:026}")))
             .collect(),
     ))
 }
 
 #[test]
-fn the_component_resolves_the_bundled_gear_and_scares_only_the_caught_player() {
-    use atoll_game_host::{PlayerAction, play::Status};
-    let catalog = bundled_items();
-    let root = tempfile::tempdir().unwrap();
-    let store = Store::open(root.path()).unwrap();
-    let start = starter(&store, Template::GhostHouse).unwrap();
-    let mut guest: GameManifest =
-        serde_json::from_value(serde_json::to_value(start.guest).unwrap()).unwrap();
-    guest
-        .settings
-        .insert("timing".into(), "20 3 60 4 15 1 30 20".into());
-    let host = GameHost::new(HostPolicy::default())
-        .unwrap()
-        .with_block_states(atoll_pumpkin::game_block_state);
+fn the_component_resolves_the_gear_and_scares_only_the_caught_player() {
+    let catalog = release();
+    let guest = manor();
     let name = guest.game.clone();
+    let host = host();
     host.activate(guest, &ghost_guest::bytes().unwrap())
         .unwrap();
-    let mut game = host.create_match(1, start.seed, &name).unwrap();
-    let players = [Uuid::from_u128(1), Uuid::from_u128(2)];
-    for (i, player) in players.into_iter().enumerate() {
-        game.player_joined(player, &format!("Guest{i}")).unwrap();
-        game.set_position(player, [0.5, 64.0, 0.5]);
-        game.set_condition(player, [0.0, 0.0, 1.0], 20.0, 20.0);
-    }
-    game.start_round();
-    frame(&mut game);
+    let mut game = host.create_match(1, 1, &name).unwrap();
+    let players = roster(&mut game, 2);
     game.set_world(catalog.clone());
-    game.tick();
-    frame(&mut game);
-    for (slot, (player, key)) in players
-        .into_iter()
-        .zip(["ghost_house:haunt", "ghost_house:be_haunted"])
-        .enumerate()
-    {
-        let kit = game.loadout(player).unwrap();
-        assert_eq!(kit.kit, "wish");
-        assert_eq!(kit.slots[slot].item, catalog.0[key]);
-        assert!(game.input(MatchInput::ItemUsed {
-            player,
-            slot: slot as u8,
-            item: catalog.0[key].clone(),
-        }));
-    }
-    frame(&mut game);
-    game.tick();
-    frame(&mut game);
-    game.tick();
-    let equipped = frame(&mut game);
-    let [ghost, haunted] = players;
-    assert_eq!(game.loadout(ghost).unwrap().kit, "ghost");
-    assert!(equipped.contains(&Effect::Player(PlayerAction::Effect {
+    let opening = through(&mut game, 20);
+    let haunted = *players
+        .iter()
+        .find(|&&player| {
+            game.loadout(player)
+                .unwrap()
+                .slots
+                .iter()
+                .any(|s| s.slot == 8 && s.item == catalog.0["ghost_house:key"] && s.count == 4)
+        })
+        .unwrap();
+    let ghost = *players.iter().find(|&&p| p != haunted).unwrap();
+    assert!(opening.contains(&Effect::Player(PlayerAction::Effect {
         player: ghost,
         kind: Status::Invisibility,
         ticks: 72_000,
         level: 1,
     })));
-    assert!(
-        game.loadout(ghost)
-            .unwrap()
-            .slots
-            .iter()
-            .any(|s| s.slot == 39 && s.item == catalog.0["ghost_house:ghost"])
-    );
-    assert!(
-        game.loadout(haunted)
-            .unwrap()
-            .slots
-            .iter()
-            .any(|s| s.slot == 8 && s.item == catalog.0["ghost_house:key_red"])
-    );
-    assert!(game.input(MatchInput::ItemUsed {
-        player: haunted,
-        slot: 0,
-        item: catalog.0["ghost_house:runner"].clone(),
-    }));
-    assert_eq!(game.loadout(haunted).unwrap().kit, "haunted");
-    frame(&mut game);
-    let mut heard = false;
-    for _ in 2..=400 {
-        game.tick();
-        heard |= frame(&mut game).iter().any(|effect| {
-            matches!(
-                effect,
-                Effect::Present(Presentation::Play { viewer: Some(id), name, .. })
-                    if *id == haunted && name == "ghost_house:sound/whisper"
-            )
-        });
+    for (player, key) in [(ghost, "ghost_house:dash"), (haunted, "ghost_house:sprint")] {
+        assert!(game.input(MatchInput::ItemUsed {
+            player,
+            slot: 0,
+            item: catalog.0[key].clone(),
+        }));
+        frame(&mut game);
     }
-    assert!(heard);
+    through(&mut game, 400);
+    let kit = game.loadout(ghost).unwrap();
+    for (slot, key) in [
+        (39, "ghost_house:ghost"),
+        (0, "ghost_house:sickle"),
+        (1, "ghost_house:dash"),
+    ] {
+        assert!(
+            kit.slots
+                .iter()
+                .any(|s| s.slot == slot && s.item == catalog.0[key])
+        );
+    }
     assert!(game.input(MatchInput::Down {
         player: haunted,
         attacker: Some(ghost)
@@ -398,38 +496,21 @@ fn the_component_resolves_the_bundled_gear_and_scares_only_the_caught_player() {
 
 #[test]
 fn a_live_replacement_retires_both_props_and_restarts_the_solo_clock() {
-    use atoll_game_host::play::{PropChange, PropTransform};
-
-    let root = tempfile::tempdir().unwrap();
-    let store = Store::open(root.path()).unwrap();
-    let start = starter(&store, Template::GhostHouse).unwrap();
-    let mut guest: GameManifest =
-        serde_json::from_value(serde_json::to_value(start.guest).unwrap()).unwrap();
-    guest
-        .settings
-        .insert("timing".into(), "20 3 60 4 15 1 30 20".into());
+    let mut guest = manor();
     guest.settings.insert(
         "ghost".into(),
         "0.5 64 13.5;2.5 64 13.5;-3.5 64 13.5".into(),
     );
     let bytes = ghost_guest::bytes().unwrap();
-    let host = GameHost::new(HostPolicy::default())
-        .unwrap()
-        .with_block_states(atoll_pumpkin::game_block_state);
+    let host = host();
     host.activate(guest.clone(), &bytes).unwrap();
-    let mut game = host.create_match(1, start.seed, &guest.game).unwrap();
-    let catalog = bundled_items();
+    let mut game = host.create_match(1, 1, &guest.game).unwrap();
+    let catalog = release();
     game.set_world(catalog.clone());
-    let player = Uuid::from_u128(1);
-    game.player_joined_at(player, "Solo", [0.5, 64., 0.5], [0., 0., 1.], [20., 20.])
-        .unwrap();
-    assert!(game.start_round());
+    roster(&mut game, 1);
     let is_prop = |e: &Effect| matches!(e, Effect::Present(Presentation::Prop { .. }));
     // Three seconds of waiting, twenty of hiding, ten of protection.
-    for _ in 1..660 {
-        game.tick();
-        assert!(!frame(&mut game).iter().any(is_prop));
-    }
+    assert!(!through(&mut game, 659).iter().any(is_prop));
     game.tick();
     let effects = frame(&mut game);
     let mut shown = Vec::new();
@@ -462,11 +543,7 @@ fn a_live_replacement_retires_both_props_and_restarts_the_solo_clock() {
     let cleanup = frame(&mut game);
     assert!(cleanup.contains(&Effect::Clear(None)));
     assert!(!cleanup.iter().any(is_prop));
-    // The new round takes exactly as long as the first one.
-    for _ in 1..660 {
-        game.tick();
-        assert!(!frame(&mut game).iter().any(is_prop));
-    }
+    assert!(!through(&mut game, 1319).iter().any(is_prop));
     game.tick();
     assert_eq!(frame(&mut game).iter().filter(|e| is_prop(e)).count(), 2);
 }
