@@ -187,6 +187,31 @@ async fn a_vault_cannot_seal_off_another_even_when_the_preview_can_win() {
 }
 
 #[tokio::test]
+async fn a_second_haunted_start_cannot_strand_half_the_keys() {
+    let f = Fixture::new().await;
+    let mut map = corridor(false);
+    // The second start has a floor and headroom, but no way out. With
+    // three players the first haunted player has only three of five needed.
+    let second = map.metadata.spawns.get_mut("haunted_2").unwrap();
+    second.position.xyz = [210.5, 64., 4.5];
+    for (x, z) in [(209, 4), (211, 4), (210, 3), (210, 5)] {
+        map.blocks.push(Cuboid {
+            min: [x, 64, z],
+            max: [x, 68, z],
+            block: "minecraft:stone",
+        });
+    }
+    let mut setup = house("gallery");
+    setup["map"] = gallery(&f, &map);
+    setup["values"] = json!({"players":3});
+    let error = f.refused("game.scaffold", setup.clone()).await;
+    assert!(error.message.contains("haunted_2"), "{error:?}");
+    assert_eq!(f.read("game.list", json!({})).await, json!([]));
+    setup["values"] = json!({"players":2});
+    f.change("game.scaffold", setup).await;
+}
+
+#[tokio::test]
 async fn scaffold_trial_and_evidence_use_one_walk_on_the_saved_floor() {
     use atoll_ops::games::{Act, BuildManifest};
 

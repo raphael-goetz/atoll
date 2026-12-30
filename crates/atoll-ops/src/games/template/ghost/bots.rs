@@ -145,6 +145,17 @@ pub(in crate::games) fn check_vaults<S: AsRef<str>>(
         .get("minecraft:overworld")
         .and_then(|d| d.bounds);
     let locks = sites(map, "lock");
+    let number = |name: &str| {
+        rules
+            .and_then(|(settings, _)| settings.get(name))
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(0)
+    };
+    let haunted = |n| route::haunted(n, number("ghosts"), number("house") as u8);
+    // The guest cycles through these in numeric order. A smaller game
+    // need not use every start offered by the map.
+    let mut starts = sites(map, "haunted");
+    starts.truncate(rules.map_or(1, |(_, players)| haunted(players)));
     let all: Vec<_> = (0..locks.len()).collect();
     let vault = |i: usize| tile(map.objectives[locks[i]].position.xyz);
     let mut check = |occupied: &[usize], targets: &[usize]| {
@@ -153,6 +164,17 @@ pub(in crate::games) fn check_vaults<S: AsRef<str>>(
             grid.possible_vault(vault(i));
         }
         let mut blocked = Vec::new();
+        // The walking graph checks the same clearance in both directions.
+        // One flood therefore proves a route from every used spawn to
+        // every drawn approach, even on a large imported floor.
+        for &id in starts.iter().skip(1) {
+            if grid
+                .reach(from, tile(map.spawns[id].position.xyz))
+                .is_none()
+            {
+                blocked.push(id);
+            }
+        }
         for &i in targets {
             let id = locks[i];
             let approach = map.markers.get(id).map(|p| tile(p.position.xyz));
@@ -166,7 +188,7 @@ pub(in crate::games) fn check_vaults<S: AsRef<str>>(
             Err(unreachable(&blocked))
         }
     };
-    let Some((settings, players)) = rules else {
+    let Some((_, players)) = rules else {
         check(&[], &all)?;
         return Ok(None);
     };
@@ -174,15 +196,9 @@ pub(in crate::games) fn check_vaults<S: AsRef<str>>(
         return Ok(None);
     };
     check(&[], &all)?;
-    let number = |name: &str| {
-        settings
-            .get(name)
-            .and_then(|v| v.parse::<usize>().ok())
-            .unwrap_or(0)
-    };
     let mut largest = 0;
     for n in 1..=players {
-        let haunted = route::haunted(n, number("ghosts"), number("house") as u8);
+        let haunted = haunted(n);
         largest = largest.max(haunted * route::keys(number("keys"), haunted, locks.len()));
     }
     if largest >= locks.len() {
