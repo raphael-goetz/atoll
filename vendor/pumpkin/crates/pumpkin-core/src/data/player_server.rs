@@ -17,13 +17,28 @@ use std::{
 };
 use tracing::{debug, error};
 
+/// A session already serializes final writes for one UUID. Only snapshots
+/// and shutdown need exclusive access across all UUIDs.
+#[derive(Default)]
+pub struct SaveBarrier(Arc<tokio::sync::RwLock<()>>);
+
+impl SaveBarrier {
+    pub async fn lock(&self) -> tokio::sync::RwLockWriteGuard<'_, ()> {
+        self.0.write().await
+    }
+
+    pub(crate) async fn departure(&self) -> tokio::sync::RwLockReadGuard<'_, ()> {
+        self.0.read().await
+    }
+}
+
 /// Helper for managing player data in the server context.
 ///
 /// This struct provides server-wide access to the `PlayerDataStorage` and
 /// convenience methods for player handling.
 pub struct ServerPlayerData {
-    /// Serializes background snapshots, disconnects and coordinated saves.
-    pub writes: Arc<tokio::sync::Mutex<()>>,
+    /// Keeps background snapshots and coordinated saves clear of disconnects.
+    pub writes: SaveBarrier,
     pub(crate) failed: Arc<AtomicBool>,
     storage: Arc<PlayerDataStorage>,
     save_interval: Duration,
@@ -83,7 +98,7 @@ impl ServerPlayerData {
         base: Option<PathBuf>,
     ) -> Self {
         Self {
-            writes: Arc::default(),
+            writes: SaveBarrier::default(),
             failed: Arc::default(),
             storage: Arc::new(PlayerDataStorage::new(data_path, enabled).with_base(base)),
             save_interval,
@@ -127,7 +142,7 @@ impl ServerPlayerData {
         let should_save = now.duration_since(last_save) >= self.save_interval;
 
         if should_save && self.storage.is_save_enabled() {
-            let Ok(permit) = self.writes.clone().try_lock_owned() else {
+            let Ok(permit) = self.writes.0.clone().try_write_owned() else {
                 return;
             };
             let failed = self.failed.clone();
@@ -262,6 +277,26 @@ mod test {
     use std::time::Instant;
     use tempfile::tempdir;
     use uuid::Uuid;
+
+    #[tokio::test]
+    async fn independent_departures_do_not_delay_each_other_but_block_checkpoints() {
+        let dir = tempdir().unwrap();
+        let data = ServerPlayerData::new(dir.path(), Duration::from_secs(60), true);
+        let id = Uuid::new_v4();
+        let session = data.open_session(id).unwrap();
+        let slow = data.writes.departure().await;
+        let other = tokio::time::timeout(Duration::from_secs(1), data.writes.departure())
+            .await
+            .unwrap();
+        assert!(data.open_session(id).is_none());
+        assert!(data.writes.0.try_write().is_err());
+        drop(other);
+        assert!(data.writes.0.try_write().is_err());
+        drop(slow);
+        drop(session);
+        assert!(data.writes.0.try_write().is_ok());
+        assert!(data.open_session(id).is_some());
+    }
 
     #[tokio::test]
     async fn player_data_storage_new() {
