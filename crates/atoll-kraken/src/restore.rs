@@ -183,9 +183,18 @@ pub(crate) fn snapshot(
         if content == current.content {
             return Err(conflict("selected pins are already active"));
         }
-        // Compiled outputs belong to the entire graph. Only reuse them when
-        // the resulting graph is exactly the one that produced those bytes.
-        if content != restored.content {
+        // A text-only restore can reproduce the entire source graph without
+        // selecting any of its pack files. Keep the running part bindings.
+        let parts = |(name, _): &(&String, &atoll_store::BlobId)| {
+            crate::release::library_file(name).is_some_and(|path| path.starts_with("part/"))
+        };
+        if content != restored.content
+            || current
+                .artifacts
+                .iter()
+                .filter(parts)
+                .ne(restored.artifacts.iter().filter(parts))
+        {
             if current.compiled() || restored.compiled() {
                 return Err(mixed_build());
             }

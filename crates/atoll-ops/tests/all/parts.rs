@@ -2054,6 +2054,48 @@ async fn a_pack_review_never_publishes_another_operators_pending_or_discarded_fi
 }
 
 #[tokio::test]
+async fn restoring_the_only_changed_text_does_not_restore_the_old_part_pack()
+-> Result<(), Box<dyn std::error::Error>> {
+    let n = Network::new();
+    let cms = with_part_check(
+        atoll_kraken::Kraken::new(n.store.clone(), n.network),
+        n.store.clone(),
+    );
+    let publish = |draft: atoll_kraken::Draft| {
+        let candidate = cms.submit_draft(draft.id, draft.edit_version)?;
+        cms.publish(draft.id, candidate.digest, draft.author)
+    };
+    let mut files = book();
+    n.change("part.install", n.upload(&files)).await?;
+    let first = publish(editing_import(&n.store, n.network)?)?;
+    let hello = cms.get_by_key(&"test.book:hello".parse()?, None)?.unwrap();
+    version(&mut files, "1.1.0");
+    files.insert(
+        "en.json".into(),
+        br#"{"hello":"Welcome","bye":"Bye"}"#.to_vec(),
+    );
+    files.insert(
+        "label.json".into(),
+        br#"{"test.caption":"Updated"}"#.to_vec(),
+    );
+    n.change(
+        "part.update",
+        json!({"id":"test.book","upload":n.upload(&files)["upload"]}),
+    )
+    .await?;
+    let second = publish(editing_import(&n.store, n.network)?)?;
+    assert_ne!(first.artifacts, second.artifacts);
+    let restored = publish(cms.restore_entries(
+        first.release,
+        &[hello.id].into(),
+        atoll_types::AccountId::generate(),
+    )?)?;
+    assert_eq!(restored.content, first.content);
+    assert_eq!(restored.artifacts, second.artifacts);
+    Ok(())
+}
+
+#[tokio::test]
 async fn pack_only_reviews_name_every_change_and_refuse_an_empty_release()
 -> Result<(), Box<dyn std::error::Error>> {
     use atoll_kraken::Kraken;
