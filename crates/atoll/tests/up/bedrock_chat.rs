@@ -44,12 +44,7 @@ async fn both_editions_share_filters_private_messages_reports_and_support() -> R
         "expected_revision":policy["revision"],
         "change":{"filter":{"name":"default","rules":[{"matcher":{"pattern":"secretword"},"action":"mask"}]}}
     })).await?;
-    let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-    let address = udp.local_addr()?;
-    drop(TcpListener::bind(address).await?);
-    drop(udp);
-    change(&staff, SET, json!({"enabled":true, "port":address.port()})).await?;
-    observe(&staff, |v| v.listening).await?;
+    let address = enable(&staff).await?;
     // A cold start must apply both committed settings without a Studio session.
     network.shutdown().await?;
     let (network, ready) = Network::start(data.path(), true).await?;

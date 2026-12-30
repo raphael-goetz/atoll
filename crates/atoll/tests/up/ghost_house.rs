@@ -11,6 +11,9 @@ use atoll_wire::{
 };
 use tokio::sync::broadcast::error::RecvError;
 
+#[path = "ghost_house/mixed.rs"]
+mod mixed;
+
 #[tokio::test]
 async fn ghost_house_bots_defeat_the_house_and_lose_in_the_manor() -> Result<()> {
     run_manor(Visit::Solo).await
@@ -35,6 +38,11 @@ async fn ghost_lobby_opens_the_gate_and_brings_a_solo_player_back_to_the_road() 
 #[tokio::test]
 async fn ghost_lobby_two_visitors_draw_opposite_sides_and_choose_kits() -> Result<()> {
     run_manor(Visit::ForecourtPair).await
+}
+
+#[tokio::test]
+async fn bedrock_and_java_play_ghost_house_from_the_gate_to_the_result() -> Result<()> {
+    Box::pin(run_manor(Visit::Mixed)).await
 }
 
 #[tokio::test]
@@ -130,9 +138,16 @@ enum Visit {
     Pair,
     Forecourt,
     ForecourtPair,
+    Mixed,
 }
 
 async fn run_manor(visit: Visit) -> Result<()> {
+    static PAIR_PORTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _ports = if matches!(visit, Visit::ForecourtPair | Visit::Mixed) {
+        Some(PAIR_PORTS.lock().await)
+    } else {
+        None
+    };
     let bytes = ghost_guest::bytes()?;
     let home = tempfile::tempdir()?;
     let games = home.path().join("target/games");
@@ -148,7 +163,7 @@ async fn run_manor(visit: Visit) -> Result<()> {
         Visit::Solo | Visit::PublishedSolo | Visit::Imported => 18_310..18_315,
         Visit::Pair => 18_315..18_320,
         Visit::Forecourt => 18_320..18_325,
-        Visit::ForecourtPair => 18_325..18_330,
+        Visit::ForecourtPair | Visit::Mixed => 18_325..18_330,
     })?;
     let (mut command, fixture) = up(dir.path(), true, true)?;
     if fixture.is_none() && !cfg!(feature = "embed-studio") {
@@ -164,7 +179,18 @@ async fn run_manor(visit: Visit) -> Result<()> {
         .await?
         .with_scope(Scope::Network(ready.network_id));
     let mut input = json!({"template":"ghost-house", "key":"manor", "name":"Ghost House"});
+    let mut address = None;
     match visit {
+        Visit::Mixed => {
+            address = Some(super::bedrock::enable(&staff).await?);
+            // Match the live arena's first generation and first match so
+            // the template route visits the actual draw of four locks.
+            input["seed"] = json!((1_u64 << 32) | 1);
+            input["values"] = json!({"players":2,"numbers":{
+                "house":0,"hide_seconds":10,"turn_seconds":1,
+                "keys":4,"quota":75,"ghost_damage":20
+            }});
+        }
         Visit::Solo | Visit::Forecourt => {
             input["values"] = json!({"numbers":{"hide_seconds":10}});
         }
@@ -205,8 +231,19 @@ async fn run_manor(visit: Visit) -> Result<()> {
         change(&staff, "game.publish", json!({"key":"manor"})).await?;
         return network.shutdown().await;
     }
-    if matches!(visit, Visit::Forecourt | Visit::ForecourtPair) {
-        open_forecourt(&ready, &staff, visit).await?;
+    if matches!(
+        visit,
+        Visit::Forecourt | Visit::ForecourtPair | Visit::Mixed
+    ) {
+        let game = open_forecourt(&ready, &staff, &visit).await?;
+        if let Some(address) = address {
+            let manifest = serde_json::from_value(written["manifest"].clone())?;
+            Box::pin(mixed::visit(&ready, &staff, game, address, manifest)).await?;
+        } else if visit == Visit::ForecourtPair {
+            visit_together(&ready).await?;
+        } else {
+            visit_forecourt(&ready, &staff, game).await?;
+        }
         return network.shutdown().await;
     }
     if matches!(visit, Visit::Pair) {
@@ -446,10 +483,10 @@ async fn finish_visit(solo: &mut Bot, ready: &Ready, staff: &Client) -> Result<(
     Ok(())
 }
 
-async fn open_forecourt(ready: &Ready, staff: &Client, visit: Visit) -> Result<()> {
+async fn open_forecourt(ready: &Ready, staff: &Client, visit: &Visit) -> Result<GroupId> {
     let (release, _) = publish_manor(staff, ready).await?;
     ready.serving_release(staff, &release).await?;
-    let room = if visit == Visit::ForecourtPair {
+    let room = if matches!(visit, Visit::ForecourtPair | Visit::Mixed) {
         json!({"minimum":2, "capacity":2})
     } else {
         json!({"countdown_seconds":10})
@@ -487,10 +524,7 @@ async fn open_forecourt(ready: &Ready, staff: &Client, visit: Visit) -> Result<(
     let published = release_submission(staff, draft, &submitted).await?;
     let current = ready.serving_release(staff, &published).await?;
     ensure!(current["runtime"]["map"].is_string(), "{current}");
-    if visit == Visit::ForecourtPair {
-        return visit_together(ready).await;
-    }
-    visit_forecourt(ready, staff, game).await
+    Ok(game)
 }
 
 async fn visitor(ready: &Ready, name: &str) -> Result<(Bot, i32)> {
@@ -613,17 +647,17 @@ async fn visit_forecourt(ready: &Ready, staff: &Client, game: GroupId) -> Result
     Ok(())
 }
 
-async fn visit_together(ready: &Ready) -> Result<()> {
-    async fn through_gate(ready: &Ready, name: &str, x: f64) -> Result<Bot> {
-        let (mut bot, caretaker) = visitor(ready, name).await?;
-        bot.move_to(x, 64., 44.5).await?;
-        // Face the caretaker from either side of the road.
-        bot.look((x - 2.5).atan2(-2.).to_degrees() as f32, 0.)
-            .await?;
-        ask(&mut bot, caretaker, "Open the gate").await?;
-        Ok(bot)
-    }
+async fn through_gate(ready: &Ready, name: &str, x: f64) -> Result<Bot> {
+    let (mut bot, caretaker) = visitor(ready, name).await?;
+    bot.move_to(x, 64., 44.5).await?;
+    // Face the caretaker from either side of the road.
+    bot.look((x - 2.5).atan2(-2.).to_degrees() as f32, 0.)
+        .await?;
+    ask(&mut bot, caretaker, "Open the gate").await?;
+    Ok(bot)
+}
 
+async fn visit_together(ready: &Ready) -> Result<()> {
     async fn draw(bot: &mut Bot) -> Result<bool> {
         let mut ghost = None;
         let mut choices = [false; 4];
