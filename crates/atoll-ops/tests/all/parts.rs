@@ -141,6 +141,67 @@ async fn git_staging_checks_the_hosts_pending_upload_limit_before_fetching() {
 }
 
 #[tokio::test]
+async fn each_part_keeps_its_own_translation_review_and_a_new_vote_invalidates_confirmation()
+-> Result<(), Box<dyn std::error::Error>> {
+    use atoll_kraken::{
+        Kraken, ReviewDecision,
+        operations::{ListDrafts, Query},
+    };
+    use atoll_types::AccountId;
+
+    let n = Network::new();
+    let cms = Kraken::new(n.store.clone(), n.network);
+    let list: ListDrafts = serde_json::from_value(json!({"environment":"dev"}))?;
+    let drafts = || n.store.read(|tx| Ok(list.query(tx, &cms, None)?.items));
+    let mut files = words("first", "");
+    n.change("part.install", n.upload(&files)).await?;
+    let first = serde_json::to_value(drafts()?)?;
+    let id = serde_json::from_value(first[0]["draft_id"].clone())?;
+    let draft = cms.draft(id)?;
+    let candidate = cms.submit_draft(id, draft.edit_version)?;
+    let reviewer = AccountId::generate();
+    let approved = cms.review(id, candidate.digest, reviewer, ReviewDecision::Approve)?;
+    n.change("part.install", n.upload(&words("second", "")))
+        .await?;
+    assert_eq!(drafts()?.len(), 2);
+    assert_eq!(cms.draft(id)?, approved);
+    version(&mut files, "1.1.0");
+    files.insert("en.json".into(), br#"{"hello":"Welcome"}"#.to_vec());
+    let input = json!({"id":"test.first","upload":n.upload(&files)["upload"]});
+    let plan = n.plan("part.update", &input).await;
+    let notice = plan.impact.changes["affected"].to_string();
+    for who in [reviewer, draft.author] {
+        assert!(notice.contains(&who.to_string()), "{notice}");
+    }
+    let (ctx, call) = n.approve(&plan, input.clone());
+    let later = AccountId::generate();
+    let changed = cms.review(
+        id,
+        candidate.digest,
+        later,
+        ReviewDecision::Comment("Check the wording".into()),
+    )?;
+    assert_eq!(changed.edit_version, approved.edit_version);
+    assert!(
+        n.registry
+            .dispatch(&ctx, "part.update", call)
+            .await
+            .is_err()
+    );
+    assert_eq!(cms.draft(id)?, changed);
+    let plan = n.plan("part.update", &input).await;
+    assert!(
+        plan.impact.changes["affected"]
+            .to_string()
+            .contains(&later.to_string())
+    );
+    let (ctx, call) = n.approve(&plan, input);
+    n.registry.dispatch(&ctx, "part.update", call).await?;
+    assert_eq!(cms.draft(id)?.status, atoll_kraken::DraftStatus::Discarded);
+    Ok(())
+}
+
+#[tokio::test]
 async fn competing_plans_and_a_failed_audit_publish_only_one_whole_generation() {
     let n = Network::new();
     let op = "part.install";

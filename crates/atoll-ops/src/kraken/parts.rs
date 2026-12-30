@@ -10,8 +10,8 @@ use atoll_types::{ApiError, NetworkId};
 /// Short-lived inputs for a single authorized change of the active set.
 pub struct PartContent {
     types: PartTypes,
-    texts: PartTexts,
-    assets: PartAssets,
+    pub(crate) texts: PartTexts,
+    assets: Option<PartAssets>,
 }
 
 impl PartContent {
@@ -19,7 +19,8 @@ impl PartContent {
     /// the resolver. The caller retains the file pins through commit.
     pub fn prepare(
         network: NetworkId,
-        blobs: &BlobStore,
+        origin: &str,
+        blobs: Option<&BlobStore>,
         active: &ActiveSet,
     ) -> Result<Self, ApiError> {
         let types = PartTypes::prepare(active.parts().map(|p| (&p.manifest, &p.documents)))?;
@@ -30,8 +31,10 @@ impl PartContent {
                 .and_then(|part| part.file(path).ok())
                 .ok_or_else(crate::parts::damaged)
         };
-        let texts = PartTexts::prepare(network, files(), read)?;
-        let assets = PartAssets::stage(network, blobs, files(), read)?;
+        let texts = PartTexts::prepare(network, origin, files(), read)?;
+        let assets = blobs
+            .map(|blobs| PartAssets::stage(network, blobs, files(), read))
+            .transpose()?;
         Ok(Self {
             types,
             texts,
@@ -51,7 +54,10 @@ impl PartContent {
     ) -> Result<Option<Draft>, ApiError> {
         self.types.install(tx, cms, who.clone())?;
         let draft = self.texts.stage(tx, cms, who)?;
-        self.assets.install(tx)?;
+        self.assets
+            .as_ref()
+            .ok_or_else(crate::parts::damaged)?
+            .install(tx)?;
         Ok(draft)
     }
 }

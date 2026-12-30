@@ -106,7 +106,7 @@ impl Action<'_> {
     }
 
     fn checks_entries(&self) -> bool {
-        matches!(self, Self::Update(_) | Self::Disable(_) | Self::Remove(_))
+        !matches!(self, Self::Replace(_))
     }
 }
 
@@ -362,7 +362,7 @@ impl Proposal {
         let mut hold = None;
         let mut providers = None;
         let files = incoming.map(|(_, files)| files);
-        let stage = publish.then(|| files.clone()).flatten();
+        let stage = files.clone();
         if !grant || matches!(action, Action::Update(_)) {
             for (name, part) in &next.parts {
                 if !part.requires.contains(&id) {
@@ -447,7 +447,7 @@ impl Proposal {
             }
             changes.affected.extend(affected);
         }
-        if let Some(files) = stage.filter(|_| changes.blocked.is_empty()) {
+        if publish && let Some(files) = stage.as_ref().filter(|_| changes.blocked.is_empty()) {
             let blobs = store.blobs();
             hold = Some(
                 blobs
@@ -468,9 +468,22 @@ impl Proposal {
                 }
             }
         }
-        let content = if publish && changes.blocked.is_empty() {
-            let active = active::assemble(store, &next, providers.ok_or_else(damaged)?)?;
-            Some(PartContent::prepare(network, store.blobs(), &active)?)
+        let content = if changes.blocked.is_empty() {
+            // A plan reads the checked upload directly. The applying call has
+            // already pinned these bytes in the blob store.
+            let pending = stage
+                .filter(|_| !publish)
+                .into_iter()
+                .flat_map(|files| files.into_values())
+                .map(|bytes| (BlobId::digest(&bytes), bytes))
+                .collect();
+            let active = active::assemble(store, &next, providers.ok_or_else(damaged)?, pending)?;
+            Some(PartContent::prepare(
+                network,
+                &id,
+                publish.then(|| store.blobs()),
+                &active,
+            )?)
         } else {
             None
         };
@@ -520,6 +533,33 @@ impl Proposal {
                 after.is_some_and(|p| !p.enabled && self.upload.is_none()),
             )?;
         }
+        let mut text_review = None;
+        if let Some(content) = &self.content
+            && let Some(row) = content.texts.superseded(tx)?
+        {
+            let draft = row.value;
+            text_review = Some((draft.id, row.version));
+            if draft.candidate.is_some() || !draft.reviews.is_empty() {
+                if self.can_read {
+                    let mut notice = format!(
+                        "Replacing translation draft {} by {} closes its review",
+                        draft.id, draft.author
+                    );
+                    let reviewers = draft
+                        .reviews
+                        .iter()
+                        .map(|r| r.reviewer.to_string())
+                        .collect::<BTreeSet<_>>();
+                    if !reviewers.is_empty() {
+                        notice.push_str(" by ");
+                        notice.push_str(&reviewers.into_iter().collect::<Vec<_>>().join(", "));
+                    }
+                    changes.affected.insert(0, notice);
+                } else {
+                    changes.blocked.push("Ask someone who can read content to confirm replacing the translation review".into());
+                }
+            }
+        }
         let mut fields = serde_json::to_value(&changes).map_err(atoll_store::Error::from)?;
         fields["part"] = json!(view::detail(&self.id, display));
         fields["previous_version"] = json!(self.before.as_ref().map(|p| &p.version));
@@ -538,7 +578,7 @@ impl Proposal {
         Ok(Preview {
             observed: json!({
                 "revision":version,"upload":self.upload,"release":display.release,
-                "source":display.git,"publications":self.releases
+                "source":display.git,"publications":self.releases,"text_review":text_review
             }),
             impact: Impact {
                 changes: fields,
@@ -761,10 +801,10 @@ mod tests {
                         .related_grants
                         .is_empty()
                 );
-                assert!(
-                    Enable::review_rules(&staff, &target, tx)?
-                        .related_grants
-                        .is_empty()
+                // Re-enabling can replace a retirement under review.
+                assert_eq!(
+                    Enable::review_rules(&staff, &target, tx)?.related_grants,
+                    ["content.read"]
                 );
                 Ok(())
             })
