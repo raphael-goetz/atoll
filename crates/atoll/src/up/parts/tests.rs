@@ -229,6 +229,46 @@ fn check_reads(host: &Host, quest: &Quest) -> anyhow::Result<()> {
     assert_eq!(finished(quest.player)?, json!(true));
     let denied = finished(PlayerRef::generate()).unwrap_err();
     assert_eq!(ApiError::from(denied).code, ErrorCode::Forbidden);
+    check_eligibility_guard(host, quest)?;
+    Ok(())
+}
+
+// Even when an answer can be reconstructed from a receipt, the caller's
+// eligibility may have changed between preparation and the final writer.
+fn check_eligibility_guard(host: &Host, quest: &Quest) -> Result<()> {
+    let active = host.active()?;
+    let mut guard = super::Reads::default();
+    let key = json!({"quest":quest.pins.root.id,"player":quest.player});
+    let allowed = host.store.read(|tx| {
+        guard.fact(
+            tx,
+            &active,
+            quest.network,
+            "trail.finished",
+            &key,
+            Some(quest.player),
+        )
+    })?;
+    assert_eq!(allowed, json!(true));
+    let (owner, item) = active.contribution("trail.progress").unwrap();
+    let state = records::State::new(
+        quest.network,
+        &owner.manifest.id,
+        item,
+        &owner.documents.definitions["trail.progress"],
+    )?;
+    let result = host.store.write(|tx| {
+        guard.check(tx, quest.network)?;
+        state.change(
+            tx,
+            &guard.rows[0],
+            None,
+            None,
+            atoll_types::Timestamp::now(),
+        )?;
+        guard.check(tx, quest.network)
+    });
+    assert!(matches!(result, Err(Error::Conflict { .. })));
     Ok(())
 }
 
