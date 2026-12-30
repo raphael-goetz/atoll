@@ -313,7 +313,14 @@ impl Agent {
         };
         let (processes, lease) = Processes::open(data_dir, binding, &config)?;
         if config.cgroup_root.is_none() {
-            warn!("no delegated cgroup, CPU, memory and process budgets lack hard kernel limits");
+            let text =
+                "no delegated cgroup, CPU, memory and process budgets lack hard kernel limits";
+            // Only Linux has such limits, so elsewhere nothing is missing.
+            if cfg!(target_os = "linux") {
+                warn!("{text}");
+            } else {
+                info!("{text}");
+            }
         }
         Ok(Self {
             inventory: inventory::Inventory::new()?,
