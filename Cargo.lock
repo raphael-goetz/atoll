@@ -350,6 +350,7 @@ dependencies = [
  "atoll-control",
  "atoll-game-host",
  "atoll-kraken",
+ "atoll-mapgen",
  "atoll-mcp",
  "atoll-moderation",
  "atoll-node",

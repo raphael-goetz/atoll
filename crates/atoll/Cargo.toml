@@ -21,6 +21,7 @@ atoll-build.workspace = true
 atoll-client.workspace = true
 atoll-control.workspace = true
 atoll-game-host.workspace = true
+atoll-mapgen.workspace = true
 atoll-mcp.workspace = true
 atoll-moderation.workspace = true
 atoll-node.workspace = true
