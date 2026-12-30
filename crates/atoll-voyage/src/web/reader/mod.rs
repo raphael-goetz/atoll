@@ -10,7 +10,7 @@ use web_sys::{Document, Element, Window};
 
 pub(super) fn install(window: &Window, doc: &Document) -> Result<()> {
     let root = doc.document_element().ok_or("root")?;
-    copies(window, doc, &root, true)?;
+    copies(window, doc, true)?;
     finder::install(window, doc)?;
     root.set_attribute("data-reader", "on")?;
 

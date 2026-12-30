@@ -8,7 +8,7 @@ use web_sys::{Document, Element, Event, HtmlInputElement, Window};
 
 pub(super) fn install(window: &Window, doc: &Document) -> Result<()> {
     let root = doc.document_element().ok_or("root")?;
-    copies(window, doc, &root, false)?;
+    copies(window, doc, false)?;
     each(&root, ".ui-number > button", |button| {
         let Some(parent) = button.parent_element() else {
             return Ok(());
