@@ -10,6 +10,21 @@ mod secrets;
 mod transport;
 mod worker;
 
+#[cfg(test)]
+pub(crate) async fn ingest_for_test(store: &atoll_store::Store) -> Result<(), ApiError> {
+    while worker::ingest(store).await? {}
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn claim_for_test(
+    store: &atoll_store::Store,
+    ctx: crate::Context,
+    audit: &dyn crate::AuditSink,
+) -> Result<bool, ApiError> {
+    Ok(worker::claim_as(store, &move |_| Ok(ctx.clone()), audit, Timestamp::now())?.is_some())
+}
+
 use std::collections::BTreeSet;
 
 use atoll_store::{ReadTransaction, Record, Table};
@@ -17,7 +32,7 @@ use atoll_types::{ApiError, ErrorCode, OperationId, Timestamp};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use events::{Envelope, EventType};
+use events::Envelope;
 pub(super) use operations::register;
 pub(crate) use redact::scrub;
 pub(crate) use transport::{Answer, Reach, reach, resolve};
@@ -42,6 +57,8 @@ enum State {
 
 #[derive(Serialize, Deserialize)]
 struct Destination {
+    #[serde(default)]
+    subscriptions: events::Subscriptions,
     scope: String,
     // Prevent a new subscription from receiving a pre-existing outbox backlog.
     after: u64,
@@ -59,7 +76,7 @@ struct Destination {
 #[derive(Serialize, Deserialize)]
 struct PreviousFilter {
     through: u64,
-    events: BTreeSet<EventType>,
+    events: BTreeSet<String>,
     environments: BTreeSet<String>,
 }
 
@@ -83,7 +100,7 @@ struct View {
     /// Scheme and host only. The full address is never returned.
     url: String,
     description: String,
-    events: BTreeSet<EventType>,
+    events: BTreeSet<String>,
     environments: BTreeSet<String>,
     allow_private: bool,
     development_http: bool,
@@ -110,10 +127,10 @@ impl View {
 
 fn matches_filter(
     event: &Envelope,
-    events: &BTreeSet<EventType>,
+    events: &BTreeSet<String>,
     environments: &BTreeSet<String>,
 ) -> bool {
-    event.kind == EventType::Test
+    event.kind == events::TEST
         || events.contains(&event.kind)
             && (environments.is_empty() || environments.contains(&event.environment))
 }
@@ -130,6 +147,9 @@ enum Status {
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 struct Delivery {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pin: Option<events::EventPin>,
     sequence: u64,
     event: Envelope,
     status: Status,
@@ -147,6 +167,7 @@ impl Delivery {
     fn new(sequence: u64, event: Envelope, now: Timestamp) -> Self {
         Self {
             sequence,
+            pin: None,
             cycle_started_at: event.occurred_at,
             event,
             status: Status::Queued,

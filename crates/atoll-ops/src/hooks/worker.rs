@@ -35,11 +35,19 @@ impl Registry {
     }
 }
 
-pub(crate) async fn run(store: Store, audit: Arc<dyn AuditSink>) -> Result<(), ApiError> {
+pub(super) type Restore =
+    dyn Fn(&crate::jobs::JobOwner) -> Result<crate::Context, ApiError> + Send + Sync;
+
+pub(crate) async fn run(
+    store: Store,
+    audit: Arc<dyn AuditSink>,
+    restore: Arc<Restore>,
+) -> Result<(), ApiError> {
     tokio::join!(
         supervise("intake", || ingest(&store)),
-        supervise("delivery", || deliver(
+        supervise("delivery", || deliver_as(
             &store,
+            restore.clone(),
             audit.clone(),
             Timestamp::now()
         ))
@@ -105,12 +113,17 @@ pub(super) async fn ingest(store: &Store) -> Result<bool, ApiError> {
                             if source.scope != dest.scope
                                 || source.target.is_some_and(|target| target != id)
                                 || !dest.accepts(*seq, &source.envelope)
+                                || !dest
+                                    .subscriptions
+                                    .accepts(&source.envelope.kind, source.pin.as_ref())
                             {
                                 continue;
                             }
                             let key = (id, source.envelope.id.clone());
                             if tx.get(DELIVERIES, &key)?.is_none() {
-                                let delivery = Delivery::new(*seq, source.envelope.clone(), now);
+                                let mut delivery =
+                                    Delivery::new(*seq, source.envelope.clone(), now);
+                                delivery.pin = source.pin.clone();
                                 tx.put(DELIVERIES, &key, &delivery, Some(0))?;
                                 tx.put(PENDING, &key, &now, Some(0))?;
                             }
@@ -250,8 +263,18 @@ fn fail(
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) fn claim(
     store: &Store,
+    audit: &dyn AuditSink,
+    now: Timestamp,
+) -> Result<Option<Claim>, ApiError> {
+    claim_as(store, &|_| Err(internal()), audit, now)
+}
+
+pub(super) fn claim_as(
+    store: &Store,
+    restore: &Restore,
     audit: &dyn AuditSink,
     now: Timestamp,
 ) -> Result<Option<Claim>, ApiError> {
@@ -276,6 +299,14 @@ pub(super) fn claim(
     let Some(guard) = Guard::acquire(key)? else {
         return Ok(None);
     };
+    // Restoring an expired credential can itself audit a refusal. Do this
+    // outside the writer and compare the identity again inside the claim.
+    let listener = store.read(|tx| {
+        Ok(tx
+            .get(DESTINATIONS, &guard.0.0)?
+            .and_then(|row| row.value.subscriptions.listener))
+    })?;
+    let restored = listener.as_ref().map(restore);
     store
         .write(|tx| {
             let key = &guard.0;
@@ -288,6 +319,32 @@ pub(super) fn claim(
             }
             let row = tx.get(DELIVERIES, key)?.ok_or_else(internal)?;
             let mut delivery = row.value;
+            if let Some(pin) = &delivery.pin {
+                if dest.subscriptions.listener != listener {
+                    return Ok(None);
+                }
+                let allowed = restored
+                    .as_ref()
+                    .and_then(|result| result.as_ref().ok())
+                    .is_some_and(|ctx| {
+                        listener
+                            .as_ref()
+                            .is_some_and(|owner| owner.matches(&ctx.principal))
+                            && ctx.principal.authorize("webhooks.manage", Some(tx)).is_ok()
+                            && dest.subscriptions.accepts(&delivery.event.kind, Some(pin))
+                            && pin.check(ctx, tx, &delivery.event.kind).is_ok()
+                    });
+                if !allowed {
+                    dest.view.state = State::Paused;
+                    dest.view.pause_reason = Some(
+                        "Check the event permission and update this subscription before resuming"
+                            .into(),
+                    );
+                    tx.put(DESTINATIONS, &key.0, &dest, None)?;
+                    alert(tx, audit, &dest, key, "webhook.destination.paused", now)?;
+                    return Ok(None);
+                }
+            }
             if delivery.status == Status::InFlight {
                 delivery.attempts.last_mut().ok_or_else(internal)?.error =
                     Some("interrupted".into());
@@ -416,14 +473,24 @@ pub(super) async fn post(
     .await)
 }
 
+#[cfg(test)]
 pub(super) async fn deliver(
     store: &Store,
     audit: Arc<dyn AuditSink>,
     now: Timestamp,
 ) -> Result<bool, ApiError> {
+    deliver_as(store, Arc::new(|_| Err(internal())), audit, now).await
+}
+
+async fn deliver_as(
+    store: &Store,
+    restore: Arc<Restore>,
+    audit: Arc<dyn AuditSink>,
+    now: Timestamp,
+) -> Result<bool, ApiError> {
     let reader = store.clone();
     let sink = audit.clone();
-    let Some(mut work) = spawn_blocking(move || claim(&reader, &*sink, now))
+    let Some(mut work) = spawn_blocking(move || claim_as(&reader, &*restore, &*sink, now))
         .await
         .map_err(|_| internal())??
     else {

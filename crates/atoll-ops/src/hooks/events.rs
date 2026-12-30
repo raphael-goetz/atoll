@@ -1,6 +1,11 @@
 //! Project committed facts into a closed set of recipient-safe fields. Routing
 //! metadata stays in the outbox and never enters the signed JSON envelope.
 
+mod registry;
+
+pub use registry::{EventDescriptor, publish_event};
+pub(super) use registry::{EventPin, Subscriptions};
+
 use atoll_kraken::{Kraken, ReleaseKind};
 use atoll_moderation::{
     cases::{Priority, audit_reference},
@@ -16,75 +21,45 @@ use atoll_world::{MapId, MapReleaseId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-const KRAKEN: &str = "kraken.release.published";
-const MAP: &str = "map.release.published";
-const SANCTION: &str = "sanction.decided";
-const TEST: &str = "webhook.test";
+pub(super) const TEST: &str = "webhook.test";
+const DECLARED: &str = "part.public";
 
-#[derive(
-    Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize, JsonSchema,
-)]
-pub(super) enum EventType {
-    #[serde(rename = "kraken.release.published")]
-    KrakenPublished,
-    #[serde(rename = "kraken.release.rolled_back")]
-    KrakenRolledBack,
-    #[serde(rename = "map.release.published")]
-    MapPublished,
-    #[serde(rename = "sanction.decided")]
-    SanctionDecided,
-    #[serde(rename = "case.opened")]
-    CaseOpened,
-    #[serde(rename = "case.escalated")]
-    CaseEscalated,
-    #[serde(rename = "appeal.filed")]
-    AppealFiled,
-    #[serde(rename = "appeal.decided")]
-    AppealDecided,
-    #[serde(rename = "webhook.test")]
-    Test,
+// Each native projection defines its own safe body. The same Rust types
+// produce the discovery schemas and the values in both delivery paths.
+macro_rules! bodies {
+    ($($body:ident { $($field:ident: $ty:ty),* } => [$($name:ident = $topic:literal),+];)*) => {
+        $(
+            #[derive(Serialize, JsonSchema)]
+            #[serde(deny_unknown_fields)]
+            struct $body { $($field: $ty),* }
+            $(pub(super) const $name: &str = $topic;)+
+        )*
+        fn native() -> impl Iterator<Item = EventDescriptor> {
+            [$($(EventDescriptor::native::<$body>($name),)+)*].into_iter()
+        }
+    };
+}
+
+bodies! {
+    ContentBody { release: ReleaseId, generation: u64 } =>
+        [KRAKEN = "kraken.release.published", ROLLBACK = "kraken.release.rolled_back"];
+    MapBody { map: MapId, release: MapReleaseId } => [MAP = "map.release.published"];
+    SanctionBody { reference: SanctionId, category: Category } => [SANCTION = "sanction.decided"];
+    CaseBody { case: CaseId, reference: String, priority: Priority } =>
+        [OPENED = "case.opened", ESCALATED = "case.escalated"];
+    AppealBody { appeal: AppealId, case: CaseId, reference: String, outcome: Option<OutcomeCategory> } =>
+        [FILED = "appeal.filed", DECIDED = "appeal.decided"];
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub(super) struct Envelope {
     pub(super) id: String,
     #[serde(rename = "type")]
-    pub(super) kind: EventType,
-    version: u8,
+    pub(super) kind: String,
+    version: u32,
     pub(super) occurred_at: Timestamp,
     pub(super) environment: String,
-    pub(super) payload: Payload,
-}
-
-/// Recipient-safe fields only. Moderation payloads carry an opaque digest
-/// reference, the record ID a Studio link needs and closed categories.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(untagged, deny_unknown_fields)]
-pub(super) enum Payload {
-    Kraken {
-        release: ReleaseId,
-        generation: u64,
-    },
-    Map {
-        map: MapId,
-        release: MapReleaseId,
-    },
-    Sanction {
-        reference: SanctionId,
-        category: Category,
-    },
-    Case {
-        case: CaseId,
-        reference: String,
-        priority: Priority,
-    },
-    Appeal {
-        appeal: AppealId,
-        case: CaseId,
-        reference: String,
-        outcome: Option<OutcomeCategory>,
-    },
-    Test {},
+    pub(super) payload: serde_json::Value,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -99,7 +74,9 @@ pub(super) enum Category {
     Reduce,
 }
 
+#[derive(Serialize, Deserialize)]
 pub(super) struct Source {
+    pub(super) pin: Option<EventPin>,
     pub(super) scope: String,
     pub(super) target: Option<OperationId>,
     pub(super) envelope: Envelope,
@@ -211,6 +188,13 @@ fn decode<T: DeserializeOwned>(event: &Event) -> Result<T, ApiError> {
 }
 
 pub(super) fn project(store: &Store, event: &Event) -> Result<Option<Source>, ApiError> {
+    if event.topic == DECLARED {
+        let source: Source = decode(event)?;
+        if source.pin.is_none() || source.target.is_some() || source.envelope.kind == TEST {
+            return Err(super::internal());
+        }
+        return Ok(Some(source));
+    }
     let mut target = None;
     let mut environment = "network".to_owned();
     let (scope, id, occurred_at, kind, payload) = match event.topic.as_str() {
@@ -221,18 +205,18 @@ pub(super) fn project(store: &Store, event: &Event) -> Result<Option<Source>, Ap
             let audit = Kraken::new(store.clone(), network).release_audit(release)?;
             environment = audit.environment;
             let kind = match audit.kind {
-                ReleaseKind::Rollback(_) => EventType::KrakenRolledBack,
-                ReleaseKind::Changes | ReleaseKind::Promotion(_) => EventType::KrakenPublished,
+                ReleaseKind::Rollback(_) => ROLLBACK,
+                ReleaseKind::Changes | ReleaseKind::Promotion(_) => KRAKEN,
             };
             (
                 format!("network:{network}"),
                 release.to_string(),
                 audit.at,
                 kind,
-                Payload::Kraken {
+                crate::encode(ContentBody {
                     release,
                     generation: audit.generation,
-                },
+                })?,
             )
         }
         MAP => {
@@ -246,8 +230,8 @@ pub(super) fn project(store: &Store, event: &Event) -> Result<Option<Source>, Ap
                 scope,
                 release.to_string(),
                 at,
-                EventType::MapPublished,
-                Payload::Map { map, release },
+                MAP,
+                crate::encode(MapBody { map, release })?,
             )
         }
         SANCTION => {
@@ -262,49 +246,49 @@ pub(super) fn project(store: &Store, event: &Event) -> Result<Option<Source>, Ap
                 format!("network:{network}"),
                 event.to_string(),
                 at,
-                EventType::SanctionDecided,
-                Payload::Sanction {
+                SANCTION,
+                crate::encode(SanctionBody {
                     reference,
                     category,
-                },
+                })?,
             )
         }
         notify::CASE_TOPIC => {
             let fact: CaseFact = decode(event)?;
             let kind = match fact.change {
-                CaseChange::Opened => EventType::CaseOpened,
-                CaseChange::Escalated => EventType::CaseEscalated,
+                CaseChange::Opened => OPENED,
+                CaseChange::Escalated => ESCALATED,
             };
             (
                 format!("network:{}", fact.network),
                 format!("{}.{}", fact.case, event.seq),
                 fact.at,
                 kind,
-                Payload::Case {
+                crate::encode(CaseBody {
                     case: fact.case,
                     reference: audit_reference(fact.case),
                     priority: fact.priority,
-                },
+                })?,
             )
         }
         notify::APPEAL_TOPIC => {
             let fact: AppealFact = decode(event)?;
             let kind = if fact.outcome.is_some() {
-                EventType::AppealDecided
+                DECIDED
             } else {
-                EventType::AppealFiled
+                FILED
             };
             (
                 format!("network:{}", fact.network),
                 format!("{}.{}", fact.appeal, event.seq),
                 fact.at,
                 kind,
-                Payload::Appeal {
+                crate::encode(AppealBody {
                     appeal: fact.appeal,
                     case: fact.case,
                     reference: atoll_moderation::appeals::audit_reference(fact.appeal),
                     outcome: fact.outcome,
-                },
+                })?,
             )
         }
         TEST => {
@@ -314,18 +298,19 @@ pub(super) fn project(store: &Store, event: &Event) -> Result<Option<Source>, Ap
                 request.scope,
                 request.event.to_string(),
                 request.at,
-                EventType::Test,
-                Payload::Test {},
+                TEST,
+                serde_json::json!({}),
             )
         }
         _ => return Ok(None),
     };
     Ok(Some(Source {
+        pin: None,
         scope,
         target,
         envelope: Envelope {
             id,
-            kind,
+            kind: kind.into(),
             version: 1,
             occurred_at,
             environment,

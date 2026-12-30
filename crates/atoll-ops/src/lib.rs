@@ -65,7 +65,9 @@ use schemars::{JsonSchema, generate::SchemaSettings};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
+pub use atoll_part::PublicEvent;
 pub use context::{Authority, Context, Principal, PrincipalKind};
+pub use hooks::events::{EventDescriptor, publish_event};
 #[cfg(unix)]
 pub use kraken::PartContent;
 pub use live::{Catalog, PartCall, PartRuntime};
@@ -629,6 +631,9 @@ impl Registry {
             }
             if let Some(budget) = entry.budget {
                 request.deadline = request.deadline.max(Instant::now() + budget);
+            }
+            if matches!(name, "webhook.create" | "webhook.update") {
+                request = request.with_service(self.public_events(ctx)?);
             }
             if name == "system.info" {
                 request.operation_count = self.catalog(ctx)?.descriptors().len();

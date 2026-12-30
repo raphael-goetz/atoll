@@ -4,7 +4,7 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-use atoll_store::{Store, Table, WriteTransaction};
+use atoll_store::{EventStream, Store, Table, WriteTransaction};
 use atoll_types::{AccountId, TokenId};
 
 use super::*;
@@ -28,7 +28,9 @@ impl AuditSink for Audit {
 struct Staff(Arc<AtomicBool>);
 impl Authority for Staff {
     fn check(&self, _: &Principal, right: &str, _: Option<&WriteTx>) -> Result<(), ApiError> {
-        if right == "trail.progress.read" && !self.0.load(Ordering::SeqCst) {
+        if matches!(right, "trail.progress.read" | "trail.completed.read")
+            && !self.0.load(Ordering::SeqCst)
+        {
             return Err(ApiError::new(ErrorCode::Forbidden, "Right withdrawn"));
         }
         Ok(())
@@ -107,7 +109,12 @@ impl Host {
     fn new(store: &Store) -> Self {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/parts/beacon-quests");
         let mut rights = atoll_part::check(&path).unwrap().manifest.rights.clone();
-        rights.extend(["parts.manage".into(), "ops.production".into()]);
+        rights.extend([
+            "parts.manage".into(),
+            "ops.production".into(),
+            "webhooks.manage".into(),
+            "webhooks.read".into(),
+        ]);
         let right = Arc::new(AtomicBool::new(true));
         let mut principal = Principal::new(AccountId::generate().to_string(), rights.clone())
             .authenticated(
@@ -276,4 +283,106 @@ async fn part_writes_recheck_facts_grants_confirmation_and_receipts() {
     assert_eq!(apply().await.unwrap(), json!({"archived":true}));
     host.service.member.store(false, Ordering::SeqCst);
     assert_eq!(apply().await.unwrap_err().code, ErrorCode::Forbidden);
+}
+
+#[tokio::test]
+async fn public_event_resume_uses_the_committed_cursor_and_the_live_right() {
+    const NAME: &str = "trail.completed";
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let host = Host::new(&store);
+    host.install(&store).await;
+    let network = kraken::network(&host.ctx).unwrap();
+    let active = parts::active(&store, network).unwrap();
+    let catalog = host.registry.public_events(&host.ctx).unwrap();
+    let event = &catalog[NAME];
+    assert_eq!(event.version(), 1);
+    assert_eq!(event.right(), "trail.completed.read");
+    assert_eq!(event.schema()["additionalProperties"], false);
+    assert!(catalog.contains_key("case.opened"));
+    assert!(!catalog.contains_key("webhook.test"));
+    let (ctx, call) = host
+        .plan(
+            "webhook.create",
+            json!({
+                "url":"https://example.org/hook", "description":"Completions", "events":[NAME]
+            }),
+        )
+        .await;
+    let webhook = host
+        .registry
+        .dispatch(&ctx, "webhook.create", call)
+        .await
+        .unwrap();
+    let publish = |body: Value| {
+        store.write(|tx| {
+            Ok(crate::publish_event(
+                &host.ctx,
+                tx,
+                network,
+                &active,
+                "trail.beacon_quests",
+                NAME,
+                body,
+            )?)
+        })
+    };
+    let before = store.read(ReadTransaction::outbox_tail).unwrap();
+    assert!(publish(json!({"outcome":"completed","evidence":"private"})).is_err());
+    assert_eq!(store.read(ReadTransaction::outbox_tail).unwrap(), before);
+    let public = json!({"outcome":"completed"});
+    let first = publish(public.clone()).unwrap();
+    let second = publish(public.clone()).unwrap();
+    let mut resumed = store.subscribe_from(first.envelope.cursor);
+    let next = tokio::time::timeout(std::time::Duration::from_secs(5), resumed.recv())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let received = event.delivery(&host.ctx, &next).unwrap().unwrap();
+    assert_eq!(received.envelope.id, second.envelope.id);
+    assert_eq!(received.envelope.cursor, second.envelope.cursor);
+    assert_eq!(received.body, public);
+    crate::hooks::ingest_for_test(&store).await.unwrap();
+    crate::hooks::ingest_for_test(&store).await.unwrap();
+    let history = || {
+        host.registry.dispatch(
+            &host.ctx,
+            "webhook.history",
+            Call {
+                input: json!({"id":webhook["id"]}),
+                ..Default::default()
+            },
+        )
+    };
+    let rows = history().await.unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 2);
+    assert_eq!(rows[0]["event"]["payload"], public);
+    assert_eq!(rows[0]["event"]["id"], json!(second.envelope.id));
+    assert!(rows[0].get("pin").is_none());
+    host.right.store(false, Ordering::SeqCst);
+    assert!(
+        !host
+            .registry
+            .public_events(&host.ctx)
+            .unwrap()
+            .contains_key(NAME)
+    );
+    assert_eq!(
+        event.delivery(&host.ctx, &next).unwrap_err().code,
+        ErrorCode::Forbidden
+    );
+    assert_eq!(history().await.unwrap_err().code, ErrorCode::Forbidden);
+    assert!(!crate::hooks::claim_for_test(&store, host.ctx.clone(), &Audit).unwrap());
+    host.right.store(true, Ordering::SeqCst);
+    host.change("part.disable", json!({"id":"trail.beacon_quests"}))
+        .await;
+    assert!(
+        !host
+            .registry
+            .public_events(&host.ctx)
+            .unwrap()
+            .contains_key(NAME)
+    );
+    assert!(event.check(&host.ctx).is_err());
 }

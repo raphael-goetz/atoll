@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
-    CURSOR, DELIVERIES, DESTINATIONS, Delivery, DeliveryKey, Destination, EventType, Id, PENDING,
-    State, Status, View, conflict, destination, endpoint, events, internal, invalid, secrets::Key,
+    CURSOR, DELIVERIES, DESTINATIONS, Delivery, DeliveryKey, Destination, Id, PENDING, State,
+    Status, View, conflict, destination, endpoint, events, internal, invalid, secrets::Key,
     transport,
 };
 use crate::{
@@ -63,9 +63,10 @@ struct HistoryInput {
 }
 
 macro_rules! query {
-    ($op:ident, $name:literal, $input:ty, $output:ty, $summary:literal, |$tx:ident, $scope:ident, $arg:ident| $body:block) => {
+    ($op:ident, $name:literal, $input:ty, $output:ty, $summary:literal, |$tx:ident, $scope:ident, $arg:ident| $body:block $(, $check:ident)?) => {
         operation!($op, $name, $input, $output, "webhooks.read", Read, $summary);
         impl ReadOperation for $op {
+            $(fn read_check(output: &Self::Output) -> Option<crate::ReadCheck> { $check(output) })?
             async fn execute(&self, ctx: &Context, $arg: $input) -> Result<$output, ApiError> {
                 let $scope = ctx.principal.scope.clone();
                 let store = ctx.service::<WriteServices>()?.store.clone();
@@ -108,11 +109,45 @@ query!(
     }
 );
 
+// The export pin is worker metadata. Keep it until the final access check,
+// but never put it in the serialized history or its schema.
+#[derive(Serialize, JsonSchema)]
+#[serde(transparent)]
+struct HistoryRow {
+    delivery: Delivery,
+    #[serde(skip)]
+    pin: Option<events::EventPin>,
+}
+
+fn history_check(rows: &[HistoryRow]) -> Option<crate::ReadCheck> {
+    let checks: BTreeMap<_, _> = rows
+        .iter()
+        .filter_map(|row| {
+            row.pin.clone().map(|pin| {
+                (
+                    (row.delivery.event.kind.clone(), row.delivery.sequence),
+                    pin,
+                )
+            })
+        })
+        .collect();
+    if checks.is_empty() {
+        return None;
+    }
+    Some(std::sync::Arc::new(move |ctx, view| {
+        let tx = view.writer().ok_or_else(internal)?;
+        for ((name, _), pin) in &checks {
+            pin.check(ctx, tx, name)?;
+        }
+        Ok(())
+    }))
+}
+
 query!(
     History,
     "history",
     HistoryInput,
-    Vec<Delivery>,
+    Vec<HistoryRow>,
     "Read deliveries and attempts in descending outbox order",
     |tx, scope, input| {
         destination(tx, &scope, input.id)?;
@@ -134,8 +169,16 @@ query!(
             }
             Ok(())
         })?;
-        Ok(history.into_values().rev().collect())
-    }
+        Ok(history
+            .into_values()
+            .rev()
+            .map(|mut delivery| HistoryRow {
+                pin: delivery.pin.take(),
+                delivery,
+            })
+            .collect())
+    },
+    history_check
 );
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -146,7 +189,7 @@ struct Config {
     /// Shown to readers. Only the description tells two destinations on one
     /// host apart, so name the receiver or channel. Never put a secret here.
     description: String,
-    events: BTreeSet<EventType>,
+    events: BTreeSet<String>,
     /// Empty selects all environments. Use "network" for maps and sanctions.
     #[serde(default)]
     environments: BTreeSet<String>,
@@ -182,7 +225,7 @@ struct Edit {
     /// Shown to readers. Only the description tells two destinations on one
     /// host apart, so name the receiver or channel. Never put a secret here.
     description: String,
-    events: BTreeSet<EventType>,
+    events: BTreeSet<String>,
     /// Omit it to keep the stored set; an empty list selects all environments.
     /// Use "network" for maps and sanctions.
     #[serde(default)]
@@ -352,11 +395,18 @@ impl Mutation for Create {
         prepare_key(ctx)
     }
 
-    fn related_grants(
+    fn review_rules(
+        ctx: &Context,
         input: &Subscribe,
         _: &impl ReadTransaction,
-    ) -> Result<Vec<String>, ApiError> {
-        Ok(private_grant(input.allow_private))
+    ) -> Result<crate::ReviewRules, ApiError> {
+        let subscriptions = events::Subscriptions::select(ctx, &input.config.events)?;
+        let mut related_grants = private_grant(input.allow_private);
+        related_grants.extend(subscriptions.grants());
+        Ok(crate::ReviewRules {
+            related_grants,
+            ..Default::default()
+        })
     }
 
     fn preview(
@@ -389,6 +439,8 @@ impl Mutation for Create {
         if tx.get(CURSOR, &())?.is_none() {
             tx.put(CURSOR, &(), &after, Some(0))?;
         }
+        let subscriptions = events::Subscriptions::select(ctx, &input.config.events)?;
+        subscriptions.check(ctx, tx)?;
         let url = input.config.url;
         let view = View {
             id,
@@ -409,6 +461,7 @@ impl Mutation for Create {
             studio_url: input.config.studio_url,
         };
         let mut dest = Destination {
+            subscriptions,
             scope: ctx.principal.scope.clone(),
             after,
             previous: Vec::new(),
@@ -542,8 +595,11 @@ impl Mutation for Update {
     ) -> Result<crate::ReviewRules, ApiError> {
         // A destination of another scope must look like an unknown one.
         let row = destination(tx, &ctx.principal.scope, input.id)?;
+        let subscriptions = events::Subscriptions::select(ctx, &input.events)?;
+        let mut related_grants = private_grant(row.value.view.allow_private);
+        related_grants.extend(subscriptions.grants());
         Ok(crate::ReviewRules {
-            related_grants: private_grant(row.value.view.allow_private),
+            related_grants,
             ..Default::default()
         })
     }
@@ -569,6 +625,8 @@ impl Mutation for Update {
         let mut dest = destination(tx, &ctx.principal.scope, input.id)?.value;
         let data_dir = ctx.service::<WriteServices>()?.store.data_dir().to_owned();
         let (config, moved) = input.merge(ctx, &dest)?;
+        dest.subscriptions = events::Subscriptions::select(ctx, &config.events)?;
+        dest.subscriptions.check(ctx, tx)?;
         let view = &mut dest.view;
         super::worker::require_idle(input.id)?;
         if moved {
@@ -593,7 +651,12 @@ impl Mutation for Update {
         view.studio_url = config.studio_url;
         for key in pending(tx, input.id)? {
             let mut item = tx.get(DELIVERIES, &key)?.ok_or_else(internal)?.value;
-            if moved || !view.accepts(&item.event) {
+            if moved
+                || !view.accepts(&item.event)
+                || !dest
+                    .subscriptions
+                    .accepts(&item.event.kind, item.pin.as_ref())
+            {
                 if item.status == Status::InFlight {
                     item.attempts.last_mut().ok_or_else(internal)?.error =
                         Some("interrupted".into());
@@ -804,6 +867,17 @@ fn replay(tx: &mut WriteTx, ctx: &Context, input: &impl Selection) -> Result<Rec
     let now = Timestamp::now();
     for (key, version) in &selected {
         let mut delivery = tx.get(DELIVERIES, key)?.ok_or_else(internal)?.value;
+        if !dest
+            .subscriptions
+            .accepts(&delivery.event.kind, delivery.pin.as_ref())
+        {
+            return Err(conflict(
+                "The event declaration changed. Choose a current delivery",
+            ));
+        }
+        if let Some(pin) = &delivery.pin {
+            pin.check(ctx, tx, &delivery.event.kind)?;
+        }
         if delivery.status == Status::Failed {
             dest.view.failed = dest.view.failed.saturating_sub(1);
         }
@@ -830,6 +904,14 @@ macro_rules! replay_operation {
         operation!($op, $name, $input, Receipt, REPLAY, Write, $summary);
         impl Mutation for $op {
             const HUMAN_CONFIRMATION: bool = $confirm;
+
+            fn review_rules(ctx: &Context, input: &$input, tx: &impl ReadTransaction) -> Result<crate::ReviewRules, ApiError> {
+                let row = destination(tx, &ctx.principal.scope, input.id)?;
+                Ok(crate::ReviewRules {
+                    related_grants: row.value.subscriptions.grants().collect(),
+                    ..Default::default()
+                })
+            }
 
             fn preview(&self, ctx: &Context, input: &$input, tx: &impl ReadTransaction) -> Result<Preview, ApiError> {
                 let (_, revision, selected) = select(tx, ctx, input)?;

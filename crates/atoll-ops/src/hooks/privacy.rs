@@ -10,12 +10,19 @@ use super::{DELIVERIES, DESTINATIONS, DeliveryKey, PENDING, State, Status, worke
 /// Delivery rows and their scheduling index share a lifetime.
 pub const TABLES: &[&str] = &[DESTINATIONS.name, DELIVERIES.name, PENDING.name];
 
-/// Find destinations created by a verified installation account.
+fn listens(dest: &super::Destination, owner: &str) -> bool {
+    dest.subscriptions
+        .listener
+        .as_ref()
+        .is_some_and(|listener| listener.subject == owner)
+}
+
+/// Find destinations created or authorized by a verified installation account.
 pub fn discover(tx: &impl ReadTransaction, account: AccountId) -> Result<bool, ApiError> {
     let owner = account.to_string();
     let mut found = false;
     tx.visit(DESTINATIONS, |_, row| {
-        found |= row.value.view.owner == owner;
+        found |= row.value.view.owner == owner || listens(&row.value, &owner);
         Ok(())
     })?;
     Ok(found)
@@ -26,8 +33,8 @@ pub fn export(tx: &impl ReadTransaction, account: AccountId) -> Result<Vec<Value
     let owner = account.to_string();
     let mut rows = Vec::new();
     tx.visit(DESTINATIONS, |_, row| {
-        let view = row.value.view;
-        if view.owner == owner {
+        let view = &row.value.view;
+        if view.owner == owner || listens(&row.value, &owner) {
             rows.push(json!({"state": view.state, "format": view.format}));
         }
         Ok(())
@@ -39,8 +46,19 @@ pub fn export(tx: &impl ReadTransaction, account: AccountId) -> Result<Vec<Value
 pub fn erase(tx: &mut WriteTx, account: AccountId) -> Result<(), ApiError> {
     let owner = account.to_string();
     for (id, mut row) in tx.scan(DESTINATIONS)? {
-        if row.value.view.owner == owner {
-            row.value.view.owner = "unassigned".into();
+        let listener = listens(&row.value, &owner);
+        if row.value.view.owner == owner || listener {
+            if row.value.view.owner == owner {
+                row.value.view.owner = "unassigned".into();
+            }
+            if listener {
+                row.value.subscriptions.listener = None;
+                if row.value.view.state == State::Active {
+                    row.value.view.state = State::Paused;
+                    row.value.view.pause_reason =
+                        Some("Update the subscription to authorize its events again".into());
+                }
+            }
             tx.put(DESTINATIONS, &id, &row.value, Some(row.version))?;
         }
     }

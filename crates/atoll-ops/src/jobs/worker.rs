@@ -640,10 +640,11 @@ impl Registry {
         let backups = crate::backups::run(store.clone());
         if let Some(audit) = self.worker_audit.clone() {
             // Network waits must never hold up a publication or another job.
+            let restore = Arc::new(restore);
             tokio::try_join!(
-                crate::hooks::run(store.clone(), audit),
+                crate::hooks::run(store.clone(), audit, restore.clone()),
                 self.clone().preview_loop(store.clone()),
-                self.job_loop(store, restore),
+                self.job_loop(store, move |owner| restore(owner)),
                 backups,
             )?;
             return Ok(());
