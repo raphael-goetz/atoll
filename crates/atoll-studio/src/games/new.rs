@@ -1,5 +1,6 @@
 //! The three decisions needed to create a playable game. The editor for
 //! everything else belongs to the game, never to the list.
+use atoll_types::game::MAX_PLACES;
 use atoll_ui::{
     Choice as OptionChoice, Select, TextField, TextKind,
     page::{Choice, Details, Steps},
@@ -53,7 +54,8 @@ impl Setup {
     }
 
     fn capacity(&self) -> u32 {
-        self.map_players.map_or(16, |p| p.max.min(16))
+        self.map_players
+            .map_or(MAX_PLACES, |p| p.max.min(MAX_PLACES))
     }
 
     fn minimum(&self) -> u32 {
@@ -107,7 +109,7 @@ impl Setup {
                 &format!("Choose {least} to {maximum} places."),
             ));
         }
-        if !(least..=16).contains(&needed) || needed > places {
+        if !(least..=maximum).contains(&needed) || needed > places {
             problems.push(Problem::new(
                 "/needed",
                 &format!("Choose at least {least} and no more than the number of places."),

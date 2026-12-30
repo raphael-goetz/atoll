@@ -209,9 +209,6 @@ impl Selection {
         let invalid = |message| refuse(&[Issue::new("/map", message)]);
         check_places(&template.map_places(), &crate::encode(&metadata)?)
             .map_err(|error| invalid(error.to_string()))?;
-        if !metadata.teams.is_empty() {
-            return Err(invalid("Choose a map without teams for this game.".into()));
-        }
         let limits = metadata.players;
         if let Some(players) = values.players
             && (players < limits.min || (explicit_players && players > limits.max))

@@ -1,5 +1,5 @@
 //! Start an ordinary marker edit with the name and kind supplied by a game.
-use atoll_types::game::{PlaceKind, PlaceRequirement, check_places};
+use atoll_types::game::{MAX_PLACES, PlaceKind, PlaceRequirement, check_places};
 use atoll_ui::{Button, Choice, ControlSize, Glyph, Select, Tag, TagTone};
 use dioxus::prelude::*;
 use serde::Deserialize;
@@ -107,7 +107,7 @@ pub(super) fn Places(
             Checklist { places:game.places.clone(), dimension, picked, map:json!(&*layers.read()), on_add }
             if let Some(players) = layers.read().players {
                 {
-                    let starts = layers.read().spawns.values().filter(|s| s.team.is_none() && matches!(s.purpose.as_str(),"start"|"player")).take(16).count() as u32;
+                    let starts = layers.read().spawns.values().filter(|s| s.team.is_none() && matches!(s.purpose.as_str(),"start"|"player")).take(MAX_PLACES as usize).count() as u32;
                     let limits = (players.min..=starts).chain((players.max > starts).then_some(players.max))
                         .map(|n| Choice::new(n.to_string(),n.to_string())).collect::<Vec<_>>();
                     rsx! {

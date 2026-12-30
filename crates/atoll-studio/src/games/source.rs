@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use atoll_types::{
     ApiError,
-    game::{PlaceRequirement, check_places},
+    game::{MAX_PLACES, PlaceRequirement, check_places},
 };
 use atoll_ui::{
     Button, ButtonVariant, Glyph, Icon,
@@ -225,7 +225,7 @@ fn Branch(
                 (_, true, false) => "Places complete. Use newer version.".to_owned(),
                 _ => match players {
                     Some(p) if p.max == 1 => "Places complete · 1 player".to_owned(),
-                    Some(p) => format!("Places complete · Up to {} players", p.max.min(16)),
+                    Some(p) => format!("Places complete · Up to {} players", p.max.min(MAX_PLACES)),
                     None => "Places complete".to_owned(),
                 },
             };

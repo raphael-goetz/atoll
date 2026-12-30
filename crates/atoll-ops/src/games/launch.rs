@@ -18,7 +18,9 @@ use atoll_kraken::{
     operations::{GetRelease, Query as _},
 };
 use atoll_store::{ReadTransaction, Storage, WriteTx};
-use atoll_types::{ApiError, ErrorCode, GroupId, NetworkId, ReleaseId, Timestamp};
+use atoll_types::{
+    ApiError, ErrorCode, GroupId, NetworkId, ReleaseId, Timestamp, game::MAX_PLACES,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -33,9 +35,6 @@ use crate::{
     Context, Impact, Mutation, Operation, Preview, RegistrationError, Registry, Risk,
     WriteServices, control::boundary, kraken,
 };
-
-/// Most players of a managed waiting room.
-const MAX_PLACES: u32 = 16;
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

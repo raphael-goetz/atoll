@@ -7,6 +7,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// Most players in a managed game's waiting room.
+pub const MAX_PLACES: u32 = 16;
+
 /// Collection in a map description.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -162,8 +165,8 @@ fn bounds(id: &str) -> String {
     )
 }
 
-/// Check the contract returned by `game.template.list`. Terrain, roster and
-/// access are checked separately by the host.
+/// Check the contract returned by `game.template.list`. The current saved-map
+/// templates use neutral starts. The host checks terrain and access separately.
 pub fn check_places(places: &[PlaceRequirement], metadata: &Value) -> Result<(), PlaceProblems> {
     let mut missing = Vec::new();
     let mut problems = Vec::new();
@@ -186,6 +189,37 @@ pub fn check_places(places: &[PlaceRequirement], metadata: &Value) -> Result<(),
             missing.push(format!("{n} {more}{label}{plural} ({name}_…)"));
         } else if count > place.max {
             problems.push(format!("keep at most {} {label}s ({name}_…)", place.max));
+        }
+    }
+    if !places.is_empty() {
+        if metadata["teams"]
+            .as_object()
+            .is_some_and(|teams| !teams.is_empty())
+        {
+            problems.push("choose a map without teams".into());
+        }
+        let limits = &metadata["players"];
+        if let Some(min) = limits["min"].as_u64()
+            && !(1..=u64::from(MAX_PLACES)).contains(&min)
+        {
+            problems.push(format!(
+                "set the map's minimum to between 1 and {MAX_PLACES} players"
+            ));
+        }
+        if let Some(max) = limits["max"].as_u64() {
+            let starts = metadata["spawns"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter(|(_, s)| {
+                    s["team"].is_null() && matches!(s["purpose"].as_str(), Some("player" | "start"))
+                })
+                .count();
+            if max == 1 && starts == 0 && missing.is_empty() {
+                problems.push("add a player start".into());
+            } else if max > 1 && max > starts as u64 {
+                problems.push(format!("add a separate player start for each of the {max} places or lower the map's player limit"));
+            }
         }
     }
     let mut message = String::new();
@@ -217,6 +251,24 @@ pub fn check_places(places: &[PlaceRequirement], metadata: &Value) -> Result<(),
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_map_must_have_room_for_its_players_and_fit_the_waiting_room() {
+        let place = PlaceRequirement {
+            name: "haunted".into(),
+            label: "haunted start".into(),
+            kind: PlaceKind::Spawn,
+            min: 4,
+            max: 16,
+            description: String::new(),
+            paired: false,
+        };
+        let map = json!({"players":{"min":17,"max":20},"teams":{"blue":{}}});
+        let message = check_places(&[place], &map).unwrap_err().to_string();
+        for part in ["4 haunted starts", "1 and 16", "20 places", "without teams"] {
+            assert!(message.contains(part), "{message}");
+        }
+    }
 
     #[test]
     fn unusable_starts_and_lights_share_one_message() {
