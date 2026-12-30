@@ -152,7 +152,7 @@ impl Seat {
             return false;
         }
         let Ok(at) = ctx.position(self.id) else {
-            self.opening = None;
+            super::objectives::interrupt(ctx, self, "Lost your position. Right-click again.");
             return false;
         };
         if self.resume_at != 0 {

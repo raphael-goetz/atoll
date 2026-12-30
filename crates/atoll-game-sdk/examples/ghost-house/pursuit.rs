@@ -121,12 +121,12 @@ fn sight(ctx: &Ctx, at: Vec3, people: &mut [Person]) {
 fn touch(ctx: &Ctx, r: &mut Round, gear: &Gear, player: PlayerId, from: Vec3) {
     let Some(i) = r.seat(player) else { return };
     let s = &mut r.seats[i];
-    s.opening = None;
     let health = s.hp.current - r.settings.damage;
     if health <= 0. {
         combat::caught(ctx, r, gear, i, Some("The house".into()));
         return;
     }
+    super::objectives::interrupt(ctx, s, super::objectives::HIT);
     s.hp.current = health;
     check(ctx, ctx.set_health(player, s.hp));
     abilities::hit_speed(ctx, s);

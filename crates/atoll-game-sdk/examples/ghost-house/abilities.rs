@@ -427,7 +427,11 @@ pub(super) fn use_item(
         Ok(true) => {
             let ticks = kind.rest(r.settings.rest_percent);
             r.seats[i].power.ready = ctx.tick() + ticks;
-            r.seats[i].opening = None;
+            super::objectives::interrupt(
+                ctx,
+                &mut r.seats[i],
+                "Your power stopped the turn. Right-click again.",
+            );
             gear.cooldown(ctx, &r.seats[i]);
         }
         Ok(false) => {}
