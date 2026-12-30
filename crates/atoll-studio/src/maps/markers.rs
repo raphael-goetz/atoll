@@ -408,8 +408,7 @@ impl Review {
 
 // The operation replaces a whole document. Preserve even the fields outside
 // the editor's typed projection, including teams, paths and model placements.
-fn input(selection: &Selection, original: &Value, layers: &Layers) -> Value {
-    let mut input = selection.input();
+fn merged_metadata(original: &Value, layers: &Layers) -> Value {
     let mut metadata = original.clone();
     if let Some(players) = layers.players {
         metadata["players"]["max"] = json!(players.max);
@@ -420,7 +419,12 @@ fn input(selection: &Selection, original: &Value, layers: &Layers) -> Value {
         metadata["objectives"] = json!(layers.objectives);
     }
     metadata["regions"] = json!(layers.regions);
-    input["metadata"] = metadata;
+    metadata
+}
+
+fn input(selection: &Selection, original: &Value, layers: &Layers) -> Value {
+    let mut input = selection.input();
+    input["metadata"] = merged_metadata(original, layers);
     input
 }
 
@@ -751,7 +755,7 @@ pub(super) fn Inspector(
                 }
             }
             if writable && session.catalog.read().iter().any(|op| op.name == "game.template.list") {
-                places::Places { dimension:dimension.clone(), picked, layers, hidden:editing.read().is_some() || locked,
+                places::Places { dimension:dimension.clone(), picked, original:metadata.clone(), layers, hidden:editing.read().is_some() || locked,
                     on_add:move |draft| editing.set(Some(draft)),
                     on_limit:move |max| {
                         if let Some(range) = &mut layers.write().players {range.max=max;}

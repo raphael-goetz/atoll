@@ -1,4 +1,6 @@
 //! Start an ordinary marker edit with the name and kind supplied by a game.
+use std::rc::Rc;
+
 use atoll_types::game::{MAX_PLACES, PlaceKind, PlaceRequirement, check_places};
 use atoll_ui::{Button, Choice, ControlSize, Glyph, Select, Tag, TagTone};
 use dioxus::prelude::*;
@@ -66,6 +68,7 @@ fn unpaired(rule: &PlaceRequirement, map: &Value) -> Option<Draft> {
 pub(super) fn Places(
     dimension: String,
     picked: Option<[i32; 3]>,
+    original: Rc<Value>,
     layers: Signal<Layers>,
     hidden: bool,
     on_add: EventHandler<Draft>,
@@ -104,7 +107,7 @@ pub(super) fn Places(
         Select { id:"map-game-places", label:"Places for a game", options, value:selected(),
             on_select:move |game| selected.set(game) }
         if let Some(game) = games.iter().find(|g| g.template == selected()) {
-            Checklist { places:game.places.clone(), dimension, picked, map:json!(&*layers.read()), on_add }
+            Checklist { places:game.places.clone(), dimension, picked, original, layers, on_add }
             if let Some(players) = layers.read().players {
                 {
                     let starts = layers.read().spawns.values().filter(|s| s.team.is_none() && matches!(s.purpose.as_str(),"start"|"player")).take(MAX_PLACES as usize).count() as u32;
@@ -126,9 +129,11 @@ fn Checklist(
     places: Vec<PlaceRequirement>,
     dimension: String,
     picked: Option<[i32; 3]>,
-    map: Value,
+    original: Rc<Value>,
+    layers: Signal<Layers>,
     on_add: EventHandler<Draft>,
 ) -> Element {
+    let map = super::merged_metadata(&original, &layers.read());
     let status = check_places(&places, &map);
     rsx! {
         p { class:"ui-field-help", role:"status",
@@ -178,10 +183,11 @@ mod tests {
     const WORLD: &str = "minecraft:overworld";
 
     #[component]
-    fn ChecklistFixture(map: Value) -> Element {
+    fn ChecklistFixture(original: Value, edits: Layers) -> Element {
+        let layers = use_signal(|| edits);
         rsx! {
             Checklist { places:Template::GhostHouse.map_places(), dimension:WORLD.to_owned(),
-                picked:None, map, on_add:move |_| {} }
+                picked:None, original:Rc::new(original), layers, on_add:move |_| {} }
         }
     }
 
@@ -236,7 +242,7 @@ mod tests {
             assert!(summary.iter().any(|change| change == expected));
         }
         let html = dioxus::ssr::render_element(rsx! {
-            ChecklistFixture { map:json!(layers) }
+            ChecklistFixture { original:data.clone(), edits:layers.clone() }
         });
         for part in [
             "Places complete",
@@ -247,6 +253,15 @@ mod tests {
         ] {
             assert!(html.contains(part), "{part}");
         }
+
+        // The starts are neutral, but an unused team still makes this
+        // otherwise complete map unsuitable. Teams live outside Layers.
+        let mut with_team = data;
+        with_team["teams"]["red"] = json!({"label":"Red", "capacity":1});
+        let html = dioxus::ssr::render_element(rsx! {
+            ChecklistFixture { original:with_team, edits:layers }
+        });
+        assert!(html.contains("team") && !html.contains("Places complete"));
     }
 
     #[test]
