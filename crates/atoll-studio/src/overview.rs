@@ -153,10 +153,11 @@ fn need_actions(needs: &[Need]) -> Vec<Action> {
 }
 
 fn heading(facts: &Facts, home: &Home, setup: bool) -> Element {
+    if !facts.complete && !setup && home.needs.is_empty() {
+        return rsx! { div { class:"ui-loading", PageHead { title:"Checking your network" } } };
+    }
     let title = if setup {
         "Set up your network".into()
-    } else if !facts.complete && home.needs.is_empty() {
-        "Checking your network".into()
     } else {
         home.title()
     };

@@ -4,7 +4,7 @@ use atoll_client::Client;
 use atoll_types::{ApiError, GroupId, NetworkId, Timestamp};
 use atoll_ui::{
     Alert, AlertTone, Button, ButtonVariant, Choice, Glyph, Modal, ModalKind, NumberField,
-    ReadState, Scope, Select, ShellNavigation, format_number,
+    ReadState, Scope, Select, format_number,
     page::{PageHead, Trouble, Waiting},
 };
 use dioxus::prelude::*;
@@ -48,21 +48,21 @@ pub(super) fn MissingAccess() -> Element {
 
 #[component]
 pub(crate) fn ServerLink(label: String, href: String) -> Element {
-    let navigate = try_consume_context::<ShellNavigation>();
-    rsx! {
-        a { class: "servers-name", href: href.clone(),
-            onclick: move |event| {
-                if event.default_action_enabled() && event.modifiers().is_empty()
-                    && event.trigger_button() == Some(dioxus_elements::input_data::MouseButton::Primary)
-                    && let Some(ShellNavigation(go)) = navigate {
-                    event.prevent_default();
-                    go.call(href.clone());
-                }
-            },
-            "{label}"
-        }
-    }
+    rsx! { atoll_ui::page::PageLink { class:"servers-name", href, "{label}" } }
 }
+pub(crate) async fn prefetch(session: Session, network: NetworkId) {
+    if !allowed(&session, "group.list") || !allowed(&session, "instance.list") {
+        return;
+    }
+    let games = allowed(&session, "game.get");
+    session
+        .query("group.list", json!({"network_id":network,"games":games}))
+        .warm(async move {
+            load_rows(&(session.client)(), network, games, &mut Titles::default()).await
+        })
+        .await;
+}
+
 async fn load_rows(
     client: &Client,
     network: NetworkId,
@@ -152,6 +152,7 @@ fn Directory(network: NetworkId, games: bool, #[props(default)] address: bool) -
     let data = snapshot.value.as_deref();
     let state = directory_state(&snapshot);
     let open = use_callback(move |()| adding.set(true));
+    super::polling::use_verify(adding() || restart().is_some(), rows, verified, refresh);
     let can_restart = [
         "group.get",
         "template.list",

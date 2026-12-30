@@ -24,6 +24,7 @@ use serde_json::json;
 
 use crate::workspace::Session as Workspace;
 pub(crate) use chat::ChatScreen;
+pub(crate) use desk::prefetch;
 pub(crate) use desk::{Desk, Roster, Tab};
 pub(crate) use observation::Watch;
 

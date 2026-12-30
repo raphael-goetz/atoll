@@ -160,6 +160,14 @@ pub(crate) fn use_inbox_version() -> Memo<(u64, Option<Summary>)> {
     use_memo(move || ((shared.changes)(), shared.summary.read().value.clone()))
 }
 
+pub(crate) async fn prefetch(session: Session) {
+    if offers(&session.catalog.peek(), inbox::LIST) {
+        inbox::ticket_read(session, "open")
+            .warm(async move { inbox::tickets(&(session.client)(), "open").await })
+            .await;
+    }
+}
+
 pub(crate) fn use_workload() -> Workload {
     accounts::share();
     let session = use_context::<Session>();
@@ -175,13 +183,16 @@ pub(crate) fn use_workload() -> Workload {
     let allowed = use_memo(move || offers(&session.catalog.read(), inbox::LIST));
     let (tickets, tickets_delay) = crate::live::reads::use_display(
         move || inbox::ticket_read(session, "open"),
-        move || async move {
+        move || {
             changes();
-            if !allowed() {
-                return Ok(vec![]);
+            let allowed = allowed();
+            async move {
+                if !allowed {
+                    return Ok(vec![]);
+                }
+                crate::live::wait_until_visible().await;
+                inbox::tickets(&client(), "open").await
             }
-            crate::live::wait_until_visible().await;
-            inbox::tickets(&client(), "open").await
         },
     );
     let workload = use_context_provider(|| Workload {

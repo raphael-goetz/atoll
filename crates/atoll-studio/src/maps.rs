@@ -122,6 +122,17 @@ fn allowed(session: Session, operation: &str) -> bool {
     session.catalog.read().iter().any(|op| op.name == operation)
 }
 
+pub(crate) async fn prefetch(session: Session, viewer: bool) {
+    if !allowed(session, "map.list") {
+        return;
+    }
+    let archived = viewer || atoll_ui::preferences::read("maps", "archived") == Some(1);
+    session
+        .query("map.list", json!({"include_archived":archived}))
+        .warm(async move { records(&(session.client)(), archived).await })
+        .await;
+}
+
 async fn records(client: &Client, archived: bool) -> Result<Vec<Record>, ApiError> {
     let mut records: Vec<Record> =
         control::list(client, "map.list", json!({"include_archived":archived})).await?;
@@ -216,8 +227,15 @@ struct Page {
 }
 
 async fn read_page(client: &Client, selection: &Selection) -> Result<Rc<Page>, ApiError> {
-    let record = records(client, true)
-        .await?
+    open_revision(client, selection, records(client, true).await?).await
+}
+
+async fn open_revision(
+    client: &Client,
+    selection: &Selection,
+    rows: Vec<Record>,
+) -> Result<Rc<Page>, ApiError> {
+    let record = rows
         .into_iter()
         .find(|r| r.id == selection.map)
         .ok_or_else(|| {
@@ -324,7 +342,13 @@ fn Revision(selection: Selection, link: Option<String>) -> Element {
         let target = target.clone();
         async move {
             crate::live::wait_until_visible().await;
-            read_page(&(session.client)(), &target)
+            let client = (session.client)();
+            let rows = session
+                .query("map.list", json!({"include_archived":true}))
+                .run(records(&client, true))
+                .await
+                .map_err(|e| failure(session, e))?;
+            open_revision(&client, &target, rows)
                 .await
                 .map_err(|e| failure(session, e))
         }

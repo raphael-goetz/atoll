@@ -18,6 +18,7 @@ pub(crate) struct Readings {
     pub(super) setup: Signal<Option<NetworkId>>,
     pub(super) closed: Signal<bool>,
     pub(super) attempt: Signal<u64>,
+    ahead: Signal<Option<Timestamp>>,
     count: Signal<Option<usize>>,
 }
 
@@ -28,6 +29,7 @@ impl Readings {
             setup: Signal::new(None),
             closed: Signal::new(true),
             attempt: Signal::new(0),
+            ahead: Signal::new(None),
             count: Signal::new(None),
         })
     }
@@ -41,6 +43,12 @@ impl Readings {
     /// Unknown until the first answer, so the number never starts too low.
     pub(crate) fn needs(self) -> u64 {
         (self.count)().unwrap_or_default() as u64
+    }
+
+    pub(crate) fn prefetch(mut self) {
+        if !self.facts.peek().complete && self.ahead.peek().is_none() {
+            self.ahead.set(Some(Timestamp::now()));
+        }
     }
 }
 
@@ -62,6 +70,7 @@ fn Reader(access: Access, on_home: bool) -> Element {
         mut setup,
         mut closed,
         attempt,
+        mut ahead,
         mut count,
     } = use_context();
     let installation = use_hook(crate::origin_client);
@@ -86,7 +95,8 @@ fn Reader(access: Access, on_home: bool) -> Element {
                 std::iter::once(data::Pass::Initial).chain(data::BACKGROUND.into_iter().cycle())
             {
                 live::wait_until_visible().await;
-                let whole = *home.peek();
+                let whole =
+                    *home.peek() || (matches!(pass, data::Pass::Initial) && ahead.peek().is_some());
                 let detail = data::Depth {
                     whole,
                     steps: whole && !*closed.peek(),
@@ -107,13 +117,26 @@ fn Reader(access: Access, on_home: bool) -> Element {
             }
         }
     });
-    // Home starts again with every reading. Leaving it only slows them down.
+    // A hover may already have started the full pass. Do not cancel it
+    // when the destination actually mounts.
     use_effect(use_reactive((&on_home,), move |(now,)| {
+        let intent = ahead();
         if *home.peek() != now {
             home.set(now);
-            if now {
+            if now
+                && !intent.is_some_and(|at| {
+                    Timestamp::now()
+                        .duration_since(at)
+                        .is_some_and(|age| age.as_secs() < 5)
+                })
+            {
                 refresh.restart();
             }
+            if intent.is_some() {
+                ahead.set(None);
+            }
+        } else if intent.is_some() && !now {
+            refresh.restart();
         }
     }));
     let mut seen = use_signal(|| *attempt.peek());

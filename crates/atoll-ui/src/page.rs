@@ -1,6 +1,9 @@
 //! Shared parts for list, detail and creation pages. Links are real URLs and
 //! participate in Studio's draft guard through the optional shell router.
-use crate::{Button, ButtonVariant, Glyph, ShellNavigation, Skeleton, Sparkline, shell::follow};
+use crate::{
+    Button, ButtonVariant, Glyph, Intent, ShellNavigation, Skeleton, Sparkline,
+    shell::{follow, use_intent},
+};
 use dioxus::prelude::*;
 
 mod style;
@@ -42,9 +45,14 @@ pub fn PageLink(
     children: Element,
 ) -> Element {
     let navigate = try_consume_context::<ShellNavigation>();
+    let intent = use_intent(&href, current);
     rsx! {
         a { class, href: href.clone(), aria_current: current.then_some("page"),
             aria_label: title.clone(), title,
+            onpointerenter: move |_| intent.call(Intent::Hover),
+            onpointerleave: move |_| intent.call(Intent::Leave),
+            ontouchstart: move |_| intent.call(Intent::Direct),
+            onfocus: move |_| intent.call(Intent::Direct),
             onclick: move |event| { follow(event, &href, navigate); },
             {children}
         }

@@ -28,7 +28,9 @@ use dioxus::prelude::*;
 use serde::Deserialize;
 use serde_json::Value;
 
+pub(super) use detail::prefetch as prefetch_group;
 pub(super) use detail::{GroupScreen, InstanceScreen};
+pub(super) use groups::prefetch;
 pub(super) use groups::{GroupsScreen, ServerLink, ServersBeside};
 
 use crate::{Route, control};

@@ -106,6 +106,31 @@ fn ServerScreen(group: String, selection: Selection) -> Element {
     }
 }
 
+pub(crate) async fn prefetch(session: Session, network: NetworkId, group: GroupId) {
+    if !allowed(&session, "group.get") || !allowed(&session, "instance.list") {
+        return;
+    }
+    let games = allowed(&session, "game.get");
+    let estimate = allowed(&session, "group.scaling.plan");
+    session
+        .query(
+            "group.get",
+            json!({"network_id":network,"group_id":group,"estimate":estimate,"games":games}),
+        )
+        .warm(async move {
+            load(
+                &(session.client)(),
+                network,
+                group,
+                estimate,
+                games,
+                &mut Titles::default(),
+            )
+            .await
+        })
+        .await;
+}
+
 async fn load(
     client: &Client,
     network: NetworkId,
@@ -165,6 +190,13 @@ fn Server(
     let mut change = use_signal(|| None::<(Proposal, Option<GroupInfo>)>);
     let mut modal = use_signal(|| None::<Action>);
     let mut requested = use_signal(|| None::<Action>);
+    let editing = selection.tab.as_deref() == Some("settings");
+    super::polling::use_verify(
+        editing || requested().is_some() || modal().is_some(),
+        state,
+        verified,
+        refresh,
+    );
     let snapshot = state.read();
     let permissions = Rights::for_session(&session);
     let restart = use_callback(move |()| modal.set(Some(Action::Restart)));
@@ -253,7 +285,6 @@ fn Server(
         return rsx! { MissingServer {} };
     }
     let current = selection.tab();
-    let editing = selection.tab.as_deref() == Some("settings");
     let earlier = selection.tab.as_deref() == Some("history");
     let close = overview.clone();
     let fresh = snapshot.error.is_none();

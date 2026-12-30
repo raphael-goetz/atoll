@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 
 mod navigation;
+mod prefetch;
 mod search;
 mod status;
 pub(crate) use search::Lookup;
@@ -237,6 +238,7 @@ fn ScopedWorkspace(
         }
     });
     use_context_provider(|| ShellNavigation(navigate));
+    prefetch::use_prefetch(session, readings);
     let find = use_callback(move |text: String| {
         lookup.0.set(Some(text));
         guard.open(Route::players(network));

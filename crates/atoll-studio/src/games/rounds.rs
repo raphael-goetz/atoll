@@ -14,6 +14,25 @@ use serde_json::{Value, json};
 use super::allowed;
 use crate::{control, instances::read, workspace::Session};
 
+async fn results(
+    session: Session,
+    game: String,
+) -> Result<(String, std::rc::Rc<Vec<ResultRow>>), atoll_types::ApiError> {
+    let input = json!({"network_id":session.network,"game":game});
+    let rows = control::list(&(session.client)(), "game.results.list", input).await?;
+    Ok((game, std::rc::Rc::new(rows)))
+}
+
+pub(super) async fn prefetch(session: Session, game: String) {
+    session
+        .query(
+            "game.results.list",
+            json!({"network_id":session.network,"game":game}),
+        )
+        .warm(results(session, game))
+        .await;
+}
+
 pub(super) fn clock(seconds: u64) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
@@ -413,14 +432,7 @@ pub(super) fn Rounds(
                 } else {
                     game_key.clone()
                 };
-                async move {
-                    let input = json!({"network_id":session.network,"game":game});
-                    let result =
-                        control::list::<ResultRow>(&(session.client)(), "game.results.list", input)
-                            .await
-                            .map(std::rc::Rc::new);
-                    result.map(|rows| (game, rows))
-                }
+                results(session, game)
             }
         },
     );

@@ -57,6 +57,24 @@ pub(super) fn available(catalog: &[OperationDescriptor]) -> bool {
         .all(|name| catalog.iter().any(|op| op.name == *name))
 }
 
+pub(super) async fn prefetch(session: Session, game: Option<String>) {
+    if !available(&session.catalog.peek()) {
+        return;
+    }
+    if let Some(game) = game {
+        if allowed(session, "game.results.list") {
+            rounds::prefetch(session, game).await;
+        }
+    } else {
+        session
+            .query("game.list", json!({}))
+            .warm(
+                async move { read::<Vec<Row>>(&(session.client)(), "game.list", &json!({})).await },
+            )
+            .await;
+    }
+}
+
 /// Seconds as the pages of a game show them, like "1 min 15 s".
 pub(super) fn clock(seconds: u32) -> String {
     duration::Unit::Seconds.display(seconds.into())
@@ -279,12 +297,17 @@ fn Gallery() -> Element {
     let mut creating = use_signal(|| false);
     let (mut templates, templates_delay) = use_templates();
     let mut limit = use_signal(|| 9usize);
+    let mut checked_names = use_signal(|| false);
     let (mut rows, rows_delay) = refresh::use_display(
         "the games list",
         move || session.query("game.list", json!({})),
-        move || async move {
+        move || {
             refresh();
-            read::<Vec<Row>>(&(session.client)(), "game.list", &json!({})).await
+            async move {
+                let result = read::<Vec<Row>>(&(session.client)(), "game.list", &json!({})).await;
+                checked_names.set(result.is_ok());
+                result
+            }
         },
     );
     let mut people = use_population(refresh);
@@ -317,6 +340,10 @@ fn Gallery() -> Element {
     let StartGame(mut asked) = use_context();
     use_effect(use_reactive((&ready,), move |(ready,)| {
         if ready && (asked() || creating()) {
+            if !checked_names() {
+                rows.restart();
+                return;
+            }
             if asked() {
                 asked.set(false);
                 start.call(());

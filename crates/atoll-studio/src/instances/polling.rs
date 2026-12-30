@@ -22,7 +22,7 @@ pub(crate) fn use_poll<T: 'static, F: Future<Output = Result<T, ApiError>> + 'st
             if matches!(&response, Err(e) if e.code == ErrorCode::Unauthorized) {
                 expired.call(());
             }
-            response
+            response.map(|value| (value, true))
         },
     );
     (state, task)
@@ -40,14 +40,40 @@ pub(crate) fn use_list<T: Clone + 'static, S: Default + 'static>(
     use_loop(
         move || first.last(),
         interval_ms,
-        async move |client, state: &mut S| query.run(load(client, state)).await,
+        async move |client, state: &mut S| {
+            let mut checked = false;
+            let result = query
+                .run(async {
+                    checked = true;
+                    load(client, state).await
+                })
+                .await;
+            result.map(|value| (value, checked))
+        },
     )
+}
+
+/// If the initial poll was prepared before navigation, a press must
+/// trigger a fresh read without waiting for the periodic timer.
+pub(crate) fn use_verify<T: 'static>(
+    wanted: bool,
+    data: Signal<Kept<T>>,
+    verified: Signal<bool>,
+    mut refresh: UseFuture,
+) {
+    let mut asked = use_signal(|| false);
+    use_effect(use_reactive((&wanted,), move |(wanted,)| {
+        if wanted && !verified() && !*asked.peek() && data.read().value.is_some() {
+            asked.set(true);
+            refresh.restart();
+        }
+    }));
 }
 
 fn use_loop<T: 'static, S: Default + 'static>(
     initial: impl FnOnce() -> Kept<T>,
     interval_ms: u32,
-    load: impl AsyncFn(Client, &mut S) -> Result<T, ApiError> + Clone + 'static,
+    load: impl AsyncFn(Client, &mut S) -> Result<(T, bool), ApiError> + Clone + 'static,
 ) -> (Signal<Kept<T>>, UseFuture, Signal<bool>) {
     let client = use_context::<Session>().client;
     let mut state = use_signal(initial);
@@ -60,10 +86,12 @@ fn use_loop<T: 'static, S: Default + 'static>(
                 live::wait_until_visible().await;
                 let response = load(client(), &mut local).await;
                 let unauthorized = matches!(&response, Err(e) if e.code == ErrorCode::Unauthorized);
-                if response.is_ok() && !*verified.peek() {
-                    verified.set(true);
+                if let Ok((_, checked)) = &response
+                    && *verified.peek() != *checked
+                {
+                    verified.set(*checked);
                 }
-                state.write().update(response);
+                state.write().update(response.map(|(value, _)| value));
                 if unauthorized {
                     return;
                 }

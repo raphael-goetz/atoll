@@ -239,6 +239,15 @@ pub(crate) async fn title(client: &Client, network: NetworkId) -> Result<String,
     })
 }
 
+pub(crate) async fn prefetch(session: Session, network: NetworkId) {
+    if allowed(session, "node.list") && allowed(session, "network.list") {
+        session
+            .query("node.list", json!({"network_id":network}))
+            .warm(async move { directory(&(session.client)(), network).await })
+            .await;
+    }
+}
+
 async fn directory(client: &Client, network: NetworkId) -> Result<Directory, ApiError> {
     let mut machines = list::<Machine>(client, "node.list", json!({"network_id":network})).await?;
     machines.sort_by(|a, b| a.name.cmp(&b.name));
@@ -355,6 +364,7 @@ fn Inventory(network: NetworkId, selected: Option<String>) -> Element {
         15_000,
         async move |client, _: &mut ()| directory(&client, network).await,
     );
+    crate::instances::polling::use_verify(selected.is_some(), data, verified, refresh);
     let data = data.read();
     match (&data.value, &data.error) {
         (Some(directory), _)

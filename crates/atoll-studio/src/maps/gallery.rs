@@ -346,11 +346,14 @@ pub(super) fn Gallery() -> Element {
         limit.set(BATCH);
         atoll_ui::preferences::write("maps", "archived", usize::from(value));
     };
+    let mut verified = use_signal(|| false);
     let (mut library, since) = crate::live::reads::use_display(
         move || session.query("map.list", json!({"include_archived":archived()})),
         move || async move {
             let include_archived = archived();
-            records(&(session.client)(), include_archived).await
+            let result = records(&(session.client)(), include_archived).await;
+            verified.set(result.is_ok());
+            result
         },
     );
     let index = use_usage(session);
@@ -378,10 +381,14 @@ pub(super) fn Gallery() -> Element {
     .is_empty();
     use_effect(move || {
         if requested()
-            && !library.pending()
+            && library.state().cloned() == UseResourceState::Ready
             && since().is_none()
             && matches!(&*library.read(), Some(Ok(_)))
         {
+            if !verified() {
+                library.restart();
+                return;
+            }
             requested.set(false);
             new_map.set(true);
         }
