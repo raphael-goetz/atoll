@@ -236,7 +236,7 @@ impl Machine {
             "template.publish",
             json!({"network_id":n,"template_id":template["id"],"manifest":{
                 "runtime_digest":store.blobs().put(b"runtime").unwrap(),
-                "configuration":store.blobs().put(b"config").unwrap(),
+                "configuration":store.blobs().put(b"[server]").unwrap(),
                 "protocol":779,"distro":"lobby","capacity":{"players":20},
                 "resources":{"steady":small,"startup":small}
             }}),
