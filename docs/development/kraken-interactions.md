@@ -122,11 +122,15 @@ an account service. `slim` selects slim arms. Without a skin, and for a player
 without the pack, the client shows a default player look.
 
 Optional `on_click` binds a direct interaction and takes the place of the
-dialogue. Dialogue starts at the first node. Each of the 1–64 nodes has a unique ID and up to eight
-replies. Each reply either visits a child by ID or ends with one action.
-A leaf ends the conversation. The validator rejects cycles, shared children,
-missing links and orphan nodes. A placed NPC may have at most 16 nodes from the
-opening to an end.
+dialogue. Dialogue starts at the first node. Each of the 1–64 nodes has a
+unique ID and up to eight replies. A reply can visit a child by ID or end
+with one action. From any other node, a reply can also restart the dialogue
+by naming the opening node in `next`. For example, a **Back** reply on
+`help` above would use `"next": "welcome"`.
+
+A leaf ends the conversation. The validator rejects other cycles, shared
+children, missing links and orphan nodes. A placed NPC may have at most
+16 nodes in a branch, including the opening.
 
 `placements` lists up to 16 spots. `place` names a permanent map, a match map
 or a server template, as for a [sound emitter](sounds.md). `position`
