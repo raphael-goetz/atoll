@@ -64,7 +64,7 @@ Work in [template.rs](../../crates/atoll-ops/src/games/template.rs) through step
 | Where | What to add |
 | --- | --- |
 | `enum Template` | `Sprint,` after `GhostHouse,` with a `///` comment about falls. |
-| `Template::ALL` | Append `Self::Sprint`. Use `[Self; 5]`. Keep Ghost House at index 3. |
+| `Template::ALL` | Append `Self::Sprint` so Studio and `atoll game new` find it. Use `[Self; 5]`. Keep Ghost House at index 3. |
 | `name` | `Self::Sprint => "sprint",` |
 | First match in `info` | `Self::Sprint => ("Sprint", "Race to the finish without falling."),` |
 

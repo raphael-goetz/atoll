@@ -191,7 +191,7 @@ Push any follow-up commits to the same branch.
 | An [example game](../../crates/atoll-game-sdk/examples/) | `cargo xtask games`, then make a new game. [No restart needed](../../crates/atoll/src/games/mod.rs). |
 | Starter files for [`atoll game new`](../../crates/atoll/src/games/project.rs) | `cargo build --locked -p atoll`, then create another project. |
 | The terminal, API or server behind `atoll up` | Restart with the `cargo run` command above. |
-| The [standalone server](../../crates/atoll-server/README.md#run-locally) | `cargo build --locked -p atoll-server` |
+| The [standalone server](../../crates/atoll-server/README.md#run-locally) | `cargo build --locked -p atoll-server`. There is no `cargo xtask server`. |
 | A test | Repeat the filtered test. |
 | This guide | `cargo xtask docs` builds the book and checks links. |
 

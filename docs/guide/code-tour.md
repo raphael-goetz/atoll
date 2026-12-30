@@ -14,7 +14,7 @@ Atoll stopped.
 | Give games a new ability | [Add a call to the game SDK](add-a-game-ability.md) |
 | Add a page to Studio | [Make a Backup history tab](add-a-studio-page.md) |
 
-## What starts when I run Atoll?
+## What starts when I run `atoll up`?
 
 Open [`run` in up.rs](../../crates/atoll/src/up.rs). Each box below names
 a **crate**, a Rust library or program under `crates/`. Follow the arrows
@@ -52,11 +52,11 @@ operation, a named action shared by Studio, the terminal, HTTP and MCP tools.
 3. [Studio](../../crates/atoll-studio/src/instances.rs) asks for a plan through [`Client::invoke`](../../crates/atoll-client/src/lib.rs).
 4. The [operation registry](../../crates/atoll-ops/src/control.rs) checks `network.scale` before [`ScaleGroup`](../../crates/atoll-control/src/commands.rs) previews the change.
 5. When you [confirm](../../crates/atoll-studio/src/confirm.rs), [apply](../../crates/atoll-ops/src/mutation.rs) rechecks access and the plan, then [saves the assignments](../../crates/atoll-control/src/repository.rs).
-6. [`Agent::tick`](../../crates/atoll-node/src/lib.rs) picks up the work, [starts the server](../../crates/atoll-node/src/monitor.rs) and reports progress to [Studio](../../crates/atoll-studio/src/instances/overview.rs).
+6. [`Agent::tick`](../../crates/atoll-node/src/lib.rs) picks up the work, [starts the server](../../crates/atoll-node/src/monitor.rs) and sends `node.report`.
 
 **It worked if you can explain why Studio can accept two copies while only
 one is running.** Compare the requested count (`manual.replicas`) with
-each copy's `phase`.
+each copy's `phase` in [Studio](../../crates/atoll-studio/src/instances/overview.rs).
 
 ## Find the code and its tests
 
