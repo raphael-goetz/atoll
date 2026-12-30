@@ -342,6 +342,7 @@ html { scrollbar-gutter:stable }
 .site .sea-still { position:absolute; inset:auto 0 0; object-fit:cover; object-position:bottom; height:240%; z-index:-1; image-rendering:pixelated;
   filter:brightness(.15); mask-image:linear-gradient(transparent 86%,var(--canvas)) }
 .legal-links { display:grid }
+.legal-links a { gap:.26em }
 .ui-footer-legal,.legal-links a { color:var(--muted) }
 .site .notice h2 { margin-bottom:20px }
 .site .wrap { color:var(--muted); font:400 1.0625rem/1.647 var(--font-body); padding-top:56px }

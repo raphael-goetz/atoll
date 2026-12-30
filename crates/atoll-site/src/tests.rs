@@ -654,8 +654,10 @@ fn publication_installs_a_self_contained_directory_and_matching_zip() -> Result<
     assert!(home.contains("Works today") && home.contains("Test distribution"));
     assert!(!home.contains("Jetty Square"));
     for label in ["Impressum", "Datenschutz"] {
-        assert!(home.contains(&format!("<span lang=\"de\">{label}</span>")));
+        assert!(home.contains(&format!(" · <span lang=\"de\">{label}</span>")));
     }
+    // The links are flex boxes, which drop the space after the dot.
+    assert!(read("site.css")?.contains(".legal-links a{gap:"));
     let headers = read("_headers")?;
     for needle in [
         "default-src 'none'",
