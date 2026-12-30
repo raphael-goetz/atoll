@@ -64,15 +64,31 @@ struct Ticket {
 }
 
 #[derive(Default)]
-pub(super) struct Returns(Mutex<HashMap<PlayerId, Ticket>>);
+pub(super) struct Returns(Mutex<Routes>);
+
+#[derive(Default)]
+struct Routes {
+    closed: bool,
+    tickets: HashMap<PlayerId, Ticket>,
+}
 
 impl Returns {
+    /// Old sessions can outlive their signaling endpoint. Do not send a
+    /// player back to a closed port, or keep a reply waiting while off.
+    pub(super) fn set_open(&self, open: bool) {
+        let mut routes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        routes.closed = !open;
+        if !open {
+            routes.tickets = HashMap::new();
+        }
+    }
+
     fn insert(&self, player: PlayerId, ticket: Ticket, limit: usize) -> Option<Pending<'_>> {
-        let mut map = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if map.len() >= limit || map.contains_key(&player) {
+        let mut routes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if routes.closed || routes.tickets.len() >= limit || routes.tickets.contains_key(&player) {
             return None;
         }
-        map.insert(player, ticket);
+        routes.tickets.insert(player, ticket);
         Some(Pending {
             returns: self,
             player,
@@ -84,6 +100,7 @@ impl Returns {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .tickets
             .remove(&player)
             .filter(|ticket| ticket.due > Instant::now())
     }
@@ -96,6 +113,7 @@ impl Returns {
             self.0
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
+                .tickets
                 .retain(|_, ticket| ticket.due > now);
         }
     }
@@ -293,6 +311,26 @@ mod tests {
         ));
         route.receipt.finish(Ok(()));
         assert_eq!(result.await.unwrap(), Ok(()));
+    }
+
+    #[tokio::test]
+    async fn a_closed_listener_stops_reloads_until_the_address_is_back() {
+        let returns = Returns::default();
+        let player = PlayerId(uuid::Uuid::new_v4());
+        let (sent, reply) = ticket(Instant::now() + LIFETIME);
+        returns.insert(player, sent, 1).unwrap().sent();
+        returns.set_open(false);
+        assert_eq!(reply.await.unwrap(), Err(SwitchError::Unavailable));
+        let (blocked, reply) = ticket(Instant::now() + LIFETIME);
+        assert!(returns.insert(player, blocked, 1).is_none());
+        assert_eq!(reply.await.unwrap(), Err(SwitchError::Unavailable));
+        returns.set_open(true);
+        assert!(returns.take(player).is_none());
+        assert!(
+            returns
+                .insert(player, ticket(Instant::now() + LIFETIME).0, 1)
+                .is_some()
+        );
     }
 
     #[tokio::test]

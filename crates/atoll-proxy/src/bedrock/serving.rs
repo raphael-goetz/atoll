@@ -12,7 +12,7 @@ use atoll_nethernet::{Session, SocketPool};
 use atoll_ops::bedrock::Host;
 use tokio::{net::TcpListener, sync::mpsc, time::sleep};
 
-use super::{BedrockConfig, BedrockListener, Login};
+use super::{BedrockConfig, BedrockListener, Login, rejoin::Returns};
 use crate::{Proxy, ProxyError};
 
 type Ready = (Arc<Session>, SocketAddr, Login);
@@ -48,9 +48,20 @@ impl Source {
         let mut changes = host.subscribe();
         let mut pool = SocketPool::default();
         pool.observe(super::reporter(Some(host.clone())));
+        // A live player keeps its route table alive across an off/on cycle.
+        // The idle listener owns neither the table nor its expiry task.
+        let mut previous = std::sync::Weak::<Returns>::new();
+        let mut endpoint = None;
         loop {
             let settings = changes.borrow_and_update().clone();
-            if !settings.enabled || proxy.switches.draining() {
+            if proxy.switches.draining() {
+                host.report(
+                    &settings,
+                    Err("The proxy is closing. New players cannot join."),
+                );
+                return;
+            }
+            if !settings.enabled {
                 host.report(&settings, Ok(()));
                 if changes.changed().await.is_err() {
                     return;
@@ -75,12 +86,13 @@ impl Source {
                 username_prefix: settings.name_mark.clone(),
                 identity_key: key.clone(),
             };
+            let address = (config.listen, config.external_ip);
             let bound = tokio::select! {
                 biased;
                 _ = changes.changed() => continue,
                 result = proxy.bind_in(config, &mut pool) => result,
             };
-            let listener = match bound {
+            let mut listener = match bound {
                 Ok(listener) => listener,
                 Err(error) => {
                     let reason = match &error {
@@ -106,16 +118,26 @@ impl Source {
                     continue;
                 }
             };
+            if endpoint == Some(address)
+                && let Some(routes) = previous.upgrade()
+            {
+                routes.set_open(true);
+                listener.returns = routes;
+            }
             host.report(&settings, Ok(()));
             tokio::select! {
                 biased;
                 _ = changes.changed() => {}
                 () = admit(&listener, proxy, &send) => {
+                    listener.returns.set_open(false);
                     host.report(&settings, Err("The proxy is closing. New players cannot join."));
                     listener.transport.retire().await;
                     return;
                 }
             }
+            listener.returns.set_open(false);
+            previous = Arc::downgrade(&listener.returns);
+            endpoint = Some(address);
             listener.transport.retire().await;
         }
     }
