@@ -61,7 +61,6 @@ pub struct BedrockListener {
     owner: SwitchHandle,
     keys: watch::Sender<Option<XboxKeys>>,
     prefix: String,
-    sign_ins: Arc<Semaphore>,
     returns: Arc<rejoin::Returns>,
 }
 
@@ -106,16 +105,27 @@ impl BedrockListener {
         Login {
             keys: self.keys.borrow().clone(),
             prefix: self.prefix.clone(),
-            sign_ins: self.sign_ins.clone(),
             returns: self.returns.clone(),
         }
     }
 }
 
+// Limiting just the CPU workers lets bursts wait inside the login deadline.
+// Workers keep their permit even if the caller times out or the listener changes.
+static SIGN_INS: Semaphore = Semaphore::const_new(8);
+
+async fn sign_in_slot(workers: &Semaphore) -> Result<tokio::sync::SemaphorePermit<'_>, ProxyError> {
+    workers.acquire().await.map_err(|_| ProxyError::Limit)
+}
+
+/// Keep one connection for Java status or login, except on a single-slot proxy.
+pub(super) fn admission_room(active: usize, limit: usize) -> bool {
+    active < limit.saturating_sub(1).max(1)
+}
+
 pub(super) struct Login {
     keys: Option<XboxKeys>,
     prefix: String,
-    sign_ins: Arc<Semaphore>,
     returns: Arc<rejoin::Returns>,
 }
 
@@ -201,7 +211,6 @@ impl Proxy {
             owner: self.switches.clone(),
             keys,
             prefix: config.username_prefix,
-            sign_ins: Arc::new(Semaphore::new(8)),
             returns: Arc::default(),
         })
     }
@@ -231,10 +240,7 @@ impl Proxy {
             attempt.mark("settings", "Minecraft did not finish signing in.");
             let batch = socket.recv().await.ok_or(ProxyError::Denied)?;
             let peer = socket.peer_key().map(<[u8]>::to_vec);
-            let permit = login
-                .sign_ins
-                .try_acquire_owned()
-                .map_err(|_| ProxyError::Limit)?;
+            let permit = sign_in_slot(&SIGN_INS).await?;
             let identity = tokio::task::spawn_blocking(move || {
                 let _permit = permit;
                 login::authenticate(&batch, login.keys.as_ref(), peer.as_deref(), &login.prefix)
@@ -466,6 +472,25 @@ mod tests {
                 assert!(success.is_empty());
             }
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_burst_waits_for_sign_in_and_leaves_java_room() -> anyhow::Result<()> {
+        assert!(admission_room(0, 1));
+        assert!(admission_room(6, 8));
+        assert!(!admission_room(7, 8));
+        let workers = Semaphore::new(1);
+        let first = sign_in_slot(&workers).await?;
+        let next = sign_in_slot(&workers);
+        tokio::pin!(next);
+        tokio::select! {
+            biased;
+            _ = &mut next => anyhow::bail!("busy workers must queue the next login"),
+            () = std::future::ready(()) => {}
+        }
+        drop(first);
+        let _second = tokio::time::timeout(Duration::from_secs(1), next).await??;
         Ok(())
     }
 
