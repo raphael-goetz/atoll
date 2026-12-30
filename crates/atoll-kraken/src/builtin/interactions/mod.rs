@@ -421,7 +421,7 @@ impl Npc {
                 ));
             }
         }
-        // Every node except the root must have exactly one incoming edge.
+        // Every node except the opening must have exactly one parent.
         let mut seen = BTreeSet::from([0]);
         let mut pending = vec![(0, 1)];
         while let Some((i, depth)) = pending.pop() {
@@ -442,6 +442,11 @@ impl Npc {
                         let child = ids.get(next).copied().ok_or_else(|| {
                             Problem::new(format!("{path}/next"), "select a dialogue node")
                         })?;
+                        // A player can restart the conversation with a fresh
+                        // click. The opening is already checked at depth one.
+                        if child == 0 && i != 0 {
+                            continue;
+                        }
                         if !seen.insert(child) {
                             return Err(Problem::new(
                                 format!("{path}/next"),

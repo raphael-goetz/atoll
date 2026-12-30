@@ -25,6 +25,8 @@ struct Words {
     name: String,
     welcome: String,
     enter: String,
+    back: String,
+    instructions: [String; 3],
     questions: [Question; 4],
     graves: [Vec<String>; 5],
     title: String,
@@ -83,10 +85,11 @@ impl Entry {
 }
 
 fn dialogue(words: &Words, network: ContentId, route: &str) -> Vec<Value> {
-    let mut replies = vec![json!({
+    let gate = json!({
         "label": text(&words.enter),
         "action": {"kind":"transfer", "network":network, "route":route}
-    })];
+    });
+    let mut replies = vec![gate.clone()];
     replies.extend(
         words
             .questions
@@ -96,12 +99,12 @@ fn dialogue(words: &Words, network: ContentId, route: &str) -> Vec<Value> {
     let mut nodes = vec![json!({
         "id":"welcome", "text":text(&words.welcome), "choices":replies
     })];
-    nodes.extend(
-        words
-            .questions
-            .iter()
-            .map(|question| json!({"id":question.id, "text":text(&question.answer)})),
-    );
+    nodes.extend(words.questions.iter().map(|question| {
+        json!({
+            "id":question.id, "text":text(&question.answer),
+            "choices":[gate, {"label":text(&words.back), "next":"welcome"}]
+        })
+    }));
     nodes
 }
 
@@ -148,7 +151,20 @@ pub(super) fn entries(
     )?);
 
     let mut gate = marker("gate")?;
-    gate[1] += 4.25;
+    // Every road arrival faces the gate. Keep the instructions below
+    // the count, above the caretaker and visible even if the flight is off.
+    gate[1] += 2.75;
+    entries.push(Entry::new(
+        target,
+        "instructions",
+        HOLOGRAM,
+        HOLOGRAM_VERSION,
+        json!({
+            "locales":locales, "placements":placement(gate), "line_width":360,
+            "lines":words.instructions.iter().map(|line|text(line)).collect::<Vec<_>>(),
+        }),
+    )?);
+    gate[1] += 1.5;
     entries.push(Entry::new(
         target,
         "gate",

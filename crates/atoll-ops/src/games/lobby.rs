@@ -250,6 +250,7 @@ fn stage(store: &Store, input: &LobbyInput, target: Target) -> Result<Staged, Ap
         route,
         destination: target.destination,
         world: world.id(),
+        answer_buttons: true,
     };
     Ok(Staged {
         target,
