@@ -201,12 +201,16 @@ fn png(color: [u8; 4], cutout: bool) -> Result<Vec<u8>> {
 }
 
 fn pack(store: &Store, color: [u8; 4]) -> Result<CompiledPack> {
+    pack_with_solid(store, png(color, false)?)
+}
+
+fn pack_with_solid(store: &Store, solid: Vec<u8>) -> Result<CompiledPack> {
     let mut overlay = Overlay::default();
     let faces = ["up", "down", "north", "south", "west", "east"]
         .map(|side| (side, json!({"texture":"#image","cullface":side})));
     let faces = BTreeMap::from(faces);
     for (name, pixels) in [
-        ("solid", png(color, false)?),
+        ("solid", solid),
         ("mask", png([74, 166, 29, 255], true)?),
         ("glass", png([3, 186, 233, 128], false)?),
     ] {
@@ -510,6 +514,50 @@ fn client_archive(pack: CompiledPack) -> Result<Vec<u8>> {
     )?;
     jar.write_all(&png([117, 119, 123, 255], false)?)?;
     Ok(jar.finish()?.into_inner())
+}
+
+#[test]
+fn picture_atlas_leaves_out_a_large_sprite_without_losing_the_cards() -> Result {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let mut large = Vec::new();
+    let mut encoder = png::Encoder::new(&mut large, 256, 256);
+    encoder.set_color(png::ColorType::Rgba);
+    let mut writer = encoder.write_header()?;
+    writer.write_image_data(&COLOR.repeat(256 * 256))?;
+    writer.finish()?;
+    let pack = pack_with_solid(&store, large)?;
+    let base = stage(&store, &[(0, &[(4, SOLID)])], &pack, None)?;
+    let revision = MapStore::new(store.clone())
+        .stage_dependencies(base, Dependencies::default())?
+        .id();
+    let path = dir.path().join("client.jar");
+    fs::write(&path, client_archive(pack)?)?;
+    let report = render(
+        &store,
+        revision,
+        &RenderConfig {
+            vanilla: VanillaSource::Local { path },
+            ..Default::default()
+        },
+    )?;
+    assert!(report.isometric.is_some());
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("average color"))
+    );
+    assert_eq!(
+        store.blobs().get(report.atlas.ok_or("missing atlas")?)?,
+        b"ATMA\x01\0\0\0"
+    );
+    let tile = detail(&store, &report, 0)?;
+    assert_eq!(
+        tile.materials[usize::from(tile.passes[0][0].material)].average,
+        COLOR
+    );
+    Ok(())
 }
 
 #[test]

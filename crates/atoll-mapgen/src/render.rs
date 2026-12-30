@@ -508,6 +508,12 @@ impl Batch<'_> {
 
     fn finish(&self, cursor: &Cursor) -> Result<BlobId> {
         let mut diagnostics = Vec::new();
+        if cursor.pictures.omitted {
+            diagnostics.push(Diagnostic {
+                tile: None,
+                message: "Some textures did not fit in the 3D view. These blocks use their average color.".into(),
+            });
+        }
         if self.plan.client.is_none() {
             diagnostics.push(Diagnostic {
                 tile: None,

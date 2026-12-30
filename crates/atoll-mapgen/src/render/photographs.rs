@@ -48,6 +48,8 @@ pub(super) struct Photographs {
     // client archive to populate the atlas or copy project sprites into it.
     sprites: BTreeMap<String, String>,
     atlas: Option<BlobId>,
+    #[serde(default)]
+    pub(super) omitted: bool,
 }
 
 impl Photographs {
@@ -67,47 +69,50 @@ impl Photographs {
         self.atlas
     }
 
-    fn collect(&mut self, detail: &Detail) -> Result<()> {
+    fn collect(&mut self, detail: &Detail) {
         let mut used = vec![false; detail.materials.len()];
         for face in detail.passes.iter().flatten() {
             used[usize::from(face.material)] = true;
         }
         for (used, material) in used.into_iter().zip(&detail.materials) {
             if used && let Some(path) = &material.vanilla_path {
-                self.sprites
-                    .entry(material.id.to_string())
-                    .or_insert_with(|| path.clone());
-                if self.sprites.len() > 4096 {
-                    return Err(Error::Budget);
+                let digest = material.id.to_string();
+                if self.sprites.len() >= 4096 {
+                    self.omitted |= !self.sprites.contains_key(&digest);
+                    continue;
                 }
+                self.sprites.entry(digest).or_insert_with(|| path.clone());
             }
         }
-        Ok(())
     }
 
     // ATMA v1. A viewer can bind each ID to its own GPU rectangle. Resource
     // paths remain in the detail references, never in this payload.
-    fn encode_atlas(&self, resources: &mut Resources) -> Result<Vec<u8>> {
+    fn encode_atlas(&mut self, resources: &mut Resources) -> Result<Vec<u8>> {
         resources.start_tile();
         let mut out = b"ATMA".to_vec();
         out.extend(1u16.to_le_bytes());
-        out.extend((self.sprites.len() as u16).to_le_bytes());
+        let mut count = 0u16;
+        out.extend(count.to_le_bytes());
         let mut remaining = 1024 * 1024_usize;
         for (digest, path) in &self.sprites {
-            let sprite = resources
-                .vanilla_sprite(path, digest.parse()?)
-                .ok_or(Error::Resource("the client texture changed"))?;
-            if sprite.width > 128 || sprite.height > 128 {
-                return Err(Error::Budget);
+            let Some(sprite) = resources.vanilla_sprite(path, digest.parse()?) else {
+                self.omitted = true;
+                continue;
+            };
+            let pixels = sprite.rgba.len() / 4;
+            if sprite.width > 128 || sprite.height > 128 || pixels > remaining {
+                self.omitted = true;
+                continue;
             }
-            remaining = remaining
-                .checked_sub(sprite.rgba.len() / 4)
-                .ok_or(Error::Budget)?;
+            remaining -= pixels;
+            count += 1;
             out.extend(digest.as_bytes());
             out.extend(sprite.width.to_le_bytes());
             out.extend(sprite.height.to_le_bytes());
             out.extend(&sprite.rgba);
         }
+        out[6..8].copy_from_slice(&count.to_le_bytes());
         Ok(out)
     }
 }
@@ -176,7 +181,7 @@ impl Batch<'_> {
                 .get(built.reference.blob)?;
             let detail = Detail::decode(&bytes)?;
             drop(bytes);
-            progress.collect(&detail)?;
+            progress.collect(&detail);
             resources.start_tile();
             if Some(tile.dimension.as_str()) == dimension {
                 cards.draw(&detail, resources)?;
@@ -196,5 +201,44 @@ impl Batch<'_> {
             progress.frame = Some(blobs.put(&cards.encode())?);
         }
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::{Face, Material, TERRAIN, Vertex};
+
+    #[test]
+    fn picture_atlas_keeps_the_first_sprites_when_a_later_tile_overflows() {
+        let mut pictures = Photographs::default();
+        let mut tile = Detail::default();
+        let vertex = Vertex {
+            position: [0.; 3],
+            uv: [0.; 2],
+            tint: [255; 3],
+            light: 240,
+        };
+        tile.passes[0].push(Face {
+            material: 0,
+            placement: TERRAIN,
+            vertices: [vertex; 4],
+        });
+        for id in 0..4097_u32 {
+            tile.materials = vec![Material {
+                id: BlobId::digest(&id.to_le_bytes()),
+                rect: [0; 4],
+                vanilla_path: Some(format!("assets/minecraft/textures/block/test{id}.png")),
+                average: [128; 4],
+            }];
+            pictures.collect(&tile);
+        }
+        assert!(pictures.omitted);
+        assert_eq!(pictures.sprites.len(), 4096);
+        assert!(
+            pictures
+                .sprites
+                .contains_key(&BlobId::digest(&0u32.to_le_bytes()).to_string())
+        );
     }
 }
