@@ -35,6 +35,11 @@ fn fonts(css: &str) -> impl Iterator<Item = &str> {
         .filter_map(|tail| tail.split_once('"').map(|(url, _)| url))
 }
 
+/// Style sheets carry a version in their address. The file has the plain name.
+fn unversioned(address: &str) -> &str {
+    address.split_once("?v=").map_or(address, |(file, _)| file)
+}
+
 fn local_target(files: &Files, page: &str, reference: &str) -> bool {
     let (path, id) = reference
         .split_once('#')
@@ -80,8 +85,10 @@ fn inspect_html(
             ));
         }
         let external_link = tag.starts_with("a ");
-        let (key, target) = if external_link || tag.starts_with("link ") {
+        let (key, target) = if external_link {
             ("href", attr(tag, "href"))
+        } else if tag.starts_with("link ") {
+            ("href", attr(tag, "href").map(unversioned))
         } else if tag.starts_with("source ") {
             ("srcset", attr(tag, "srcset"))
         } else if tag.starts_with("input ") && attr(tag, "data-find").is_some() {
@@ -198,7 +205,7 @@ pub(crate) fn weight(files: &Files, include_lazy: bool) -> usize {
             );
         }
         if tag.starts_with("link ") && attr(tag, "rel") != Some("canonical") {
-            names.extend(attr(tag, "href"));
+            names.extend(attr(tag, "href").map(unversioned));
         }
     }
     names.extend(fonts(text(files, "site.css").unwrap_or_default()));

@@ -110,7 +110,7 @@ fn write_page(
     let file = format!("docs/{name}.html");
     let content = rsx! {
         a { class: "ui-skip", href: "#main", "Skip to content" }
-        {home::header(repository(config), true, false)}
+        {home::header(repository(config), "../index.html", "index.html", true)}
         {main}
     };
     let html = page::document(
