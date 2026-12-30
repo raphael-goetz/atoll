@@ -44,6 +44,10 @@ pub(super) struct Photographs {
     next: usize,
     frame: Option<BlobId>,
     images: Option<[BlobId; 2]>,
+    // Collect only vanilla materials used by a visible face. Never walk the
+    // client archive to populate the atlas or copy project sprites into it.
+    sprites: BTreeMap<String, String>,
+    atlas: Option<BlobId>,
 }
 
 impl Photographs {
@@ -57,6 +61,54 @@ impl Photographs {
 
     pub(super) fn images(&self) -> Option<[BlobId; 2]> {
         self.images
+    }
+
+    pub(super) fn atlas(&self) -> Option<BlobId> {
+        self.atlas
+    }
+
+    fn collect(&mut self, detail: &Detail) -> Result<()> {
+        let mut used = vec![false; detail.materials.len()];
+        for face in detail.passes.iter().flatten() {
+            used[usize::from(face.material)] = true;
+        }
+        for (used, material) in used.into_iter().zip(&detail.materials) {
+            if used && let Some(path) = &material.vanilla_path {
+                self.sprites
+                    .entry(material.id.to_string())
+                    .or_insert_with(|| path.clone());
+                if self.sprites.len() > 4096 {
+                    return Err(Error::Budget);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    // ATMA v1. A viewer can bind each ID to its own GPU rectangle. Resource
+    // paths remain in the detail references, never in this payload.
+    fn encode_atlas(&self, resources: &mut Resources) -> Result<Vec<u8>> {
+        resources.start_tile();
+        let mut out = b"ATMA".to_vec();
+        out.extend(1u16.to_le_bytes());
+        out.extend((self.sprites.len() as u16).to_le_bytes());
+        let mut remaining = 1024 * 1024_usize;
+        for (digest, path) in &self.sprites {
+            let sprite = resources
+                .vanilla_sprite(path, digest.parse()?)
+                .ok_or(Error::Resource("the client texture changed"))?;
+            if sprite.width > 128 || sprite.height > 128 {
+                return Err(Error::Budget);
+            }
+            remaining = remaining
+                .checked_sub(sprite.rgba.len() / 4)
+                .ok_or(Error::Budget)?;
+            out.extend(digest.as_bytes());
+            out.extend(sprite.width.to_le_bytes());
+            out.extend(sprite.height.to_le_bytes());
+            out.extend(&sprite.rgba);
+        }
+        Ok(out)
     }
 }
 
@@ -124,6 +176,7 @@ impl Batch<'_> {
                 .get(built.reference.blob)?;
             let detail = Detail::decode(&bytes)?;
             drop(bytes);
+            progress.collect(&detail)?;
             resources.start_tile();
             if Some(tile.dimension.as_str()) == dimension {
                 cards.draw(&detail, resources)?;
@@ -136,6 +189,8 @@ impl Batch<'_> {
         if progress.next == self.plan.tasks.len() {
             let [overhead, isometric] = cards.png()?;
             progress.images = Some([blobs.put(&overhead)?, blobs.put(&isometric)?]);
+            progress.atlas = Some(blobs.put(&progress.encode_atlas(resources)?)?);
+            progress.sprites.clear();
             progress.frame = None;
         } else {
             progress.frame = Some(blobs.put(&cards.encode())?);

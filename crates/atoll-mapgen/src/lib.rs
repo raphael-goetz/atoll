@@ -190,6 +190,11 @@ pub struct RenderReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Option<String>")]
     pub isometric: Option<BlobId>,
+    /// Private atlas of client sprites used in this report. Absent for
+    /// palette previews and reports from before the installation switch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<String>")]
+    pub atlas: Option<BlobId>,
     /// Changes compared with the first parent, or all saved chunks on import.
     pub changed_chunks: Vec<ChangedChunk>,
 }

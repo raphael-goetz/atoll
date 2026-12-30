@@ -527,7 +527,28 @@ fn local_client_pixels_stay_private_and_project_overrides_win() -> Result {
     );
     assert_eq!(sprite.rect, [0; 4]);
     assert!(!private.atlas.as_chunks::<4>().0.contains(&COLOR));
-    let overridden = detail(&store, &render(&store, base, &config)?, 0)?;
+    let atlas = store
+        .blobs()
+        .get(report.atlas.ok_or("missing private atlas")?)?;
+    // All six faces share one 2x2 sprite. Neither of the other two sprites
+    // present in this client should appear in the report.
+    assert_eq!(&atlas[..8], b"ATMA\x01\0\x01\0");
+    assert_eq!(&atlas[8..72], sprite.id.to_string().as_bytes());
+    assert_eq!(&atlas[72..76], &[2, 0, 2, 0]);
+    assert_eq!(&atlas[76..], &COLOR.repeat(4));
+    let replaced = render(&store, base, &config)?;
+    assert_eq!(
+        store
+            .blobs()
+            .get(replaced.atlas.ok_or("missing empty atlas")?)?,
+        b"ATMA\x01\0\0\0"
+    );
+    assert!(
+        render(&store, base, &RenderConfig::default())?
+            .atlas
+            .is_none()
+    );
+    let overridden = detail(&store, &replaced, 0)?;
     let sprite = &overridden.materials[usize::from(overridden.passes[0][0].material)];
     assert!(sprite.vanilla_path.is_none());
     assert!(overridden.atlas.as_chunks::<4>().0.contains(&project));

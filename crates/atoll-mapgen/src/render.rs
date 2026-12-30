@@ -555,6 +555,7 @@ impl Batch<'_> {
             diagnostics,
             thumbnail,
             isometric: Some(isometric),
+            atlas: cursor.pictures.atlas(),
             changed_chunks: self.plan.changed.clone(),
         };
         Ok(self.store.blobs().put(&serde_json::to_vec(&report)?)?)
