@@ -140,6 +140,11 @@ impl Sidebar {
 }
 
 impl CompiledSidebar {
+    /// Interval in ticks between visibility checks, including while hidden.
+    pub fn refresh_ticks(&self) -> u16 {
+        self.refresh_ticks
+    }
+
     /// Evaluate conditions before substituting row data. A hidden row needs
     /// only its condition input, never the values in its text.
     pub fn render(&self, locale: &str, values: &Values) -> Result<Option<SidebarPreview>, Problem> {
