@@ -7,8 +7,8 @@ server runs one complete, immutable set of inputs at a time.
    (`group.content.set`). The installation's controller checks every five
    seconds whether the environment's current release differs from the
    serving revision's `content_release`. If it does, the controller
-   builds and publishes the release's Java pack when it has fonts, HUDs,
-   blocks, items or sounds, publishes a template revision with that pin through `template.publish`
+   builds and publishes the release's Java pack when needed, publishes
+   a template revision with that pin through `template.publish`
    and starts a rollout with `group.rollout.begin`, both with the
    normal review and audit path. An automatic build writes a `pack.build`
    and a `pack.publish` audit entry for the release. Both name the account
@@ -170,11 +170,12 @@ in `group.get` and `group.list`. The template revision still holds the
 exact pin. Without a policy, a template revision's own `content_release`
 applies, so a fixed pin, or none, stays possible.
 
-A followed release that contains fonts, HUDs, blocks, items or sounds is pinned
-only after its Java pack is published, so a server never starts without its
-registries and a player can always join. The proxy offers the pack of the
-release the instance runs. A release without such content is joinable
-without an offer.
+[needs_pack](../../crates/atoll-ops/src/follow.rs) checks each entry's type
+and schema version against [in_pack](../../crates/atoll-kraken/src/builtin/mod.rs).
+For example, a scene needs a pack even if the release has no items. An NPC
+needs one starting with schema version 3. If any entry needs a pack, the
+controller waits for publication of the Java pack before pinning the release.
+The proxy offers the pack of the release the instance runs.
 
 A restored release gets the build of the release it restores, byte for byte.
 Any other release takes the build of the one before it if neither the pack
