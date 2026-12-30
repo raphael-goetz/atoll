@@ -156,7 +156,13 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
         check_document(&html);
         assert!(html.contains("name=\"robots\" content=\"noindex\""));
         assert!(!html.contains("rel=\"canonical\"") && !html.contains("property=\"og:image\""));
-        assert!(html.contains("rel=\"preload\"") && html.contains(page::HEADLINE_FONT));
+        for font in page::PIXEL_FONTS {
+            assert!(html.contains(&format!("rel=\"preload\" href=\"{font}\" as=\"font\"")));
+        }
+        assert!(html.contains(&format!(
+            "href=\"{}\" as=\"font\" type=\"font/woff2\" media=\"(scripting:enabled)\"",
+            page::TEXT_FONT
+        )));
         assert!(!html.contains(" style="));
         assert!(html.contains(page::LEGAL) && html.contains("Preview. Not published."));
         for url in attributes(&html, "href=\"")
@@ -289,8 +295,9 @@ fn the_portable_page_embeds_every_asset_and_keeps_its_font_notices() -> Result<(
     );
     assert_eq!(html.matches("data:image/webp;base64,").count(), 1);
     assert!(attributes(&html, "src=\"").all(|src| src.starts_with("data:image/")));
-    // Three font faces plus the headline preload.
-    assert_eq!(html.matches("data:font/woff2;base64,").count(), 4);
+    // The file brings its three fonts along, so there is nothing to preload.
+    assert_eq!(html.matches("data:font/woff2;base64,").count(), 3);
+    assert!(!html.contains("rel=\"preload\""));
     assert!(html.matches("SIL OPEN FONT LICENSE").count() >= 3);
     assert!(!html.contains("url(\"fonts/"));
     Ok(())
@@ -901,6 +908,9 @@ fn first_view_cost_comes_from_the_files_the_page_requests() -> Result<()> {
     // The local body face saves a network request on this path only.
     let stylesheet = std::str::from_utf8(&files["site.css"])?;
     assert!(stylesheet.contains("@media (scripting:none)"));
+    // No font arrives late and moves the text that is already there.
+    assert!(!stylesheet.contains("font-display: swap"));
+    assert_eq!(stylesheet.matches("font-display: optional").count(), 1);
     assert!(stylesheet.contains("--font-body:\"Local Noto Sans\",system-ui,sans-serif"));
     let stills = weight + lazy - files["fonts/notosans/notosans.woff2"].len();
     assert!(stills <= 400_000, "{stills} script-free bytes");
@@ -908,7 +918,9 @@ fn first_view_cost_comes_from_the_files_the_page_requests() -> Result<()> {
         "index.html",
         "site.css",
         "voyage/title-hero.png",
-        page::HEADLINE_FONT,
+        page::PIXEL_FONTS[0],
+        page::PIXEL_FONTS[1],
+        page::TEXT_FONT,
     ] {
         assert!(weight >= files[essential].len());
     }
