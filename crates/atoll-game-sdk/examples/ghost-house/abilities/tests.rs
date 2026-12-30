@@ -219,12 +219,15 @@ fn a_published_kit_keeps_the_key_count_and_the_same_choice_slots() -> Result<(),
         assert_eq!(material(assets::SKULL).starts_with("cnt_"), full);
         let head = material(assets::SKULL);
         let sickle = material(assets::SICKLE);
+        let candlestick = material(assets::CANDLESTICK);
         let key = material(assets::KEY);
         let dash = material(Kind::Dash.item());
         let sprint = material(Kind::Sprint.item());
         let ghost = state(&g).seats[0].id;
         let haunted = state(&g).seats[1].id;
         let calls = g.mock().take();
+        assert!(calls.contains(&Action::RequireWeapon(ghost, Some(sickle.clone()))));
+        assert!(calls.contains(&Action::RequireWeapon(haunted, Some(candlestick))));
         let given =
             |id, slot, item: &str, count| {
                 calls.iter().any(|a| matches!(a,

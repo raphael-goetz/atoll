@@ -338,6 +338,9 @@ interface combat {
     side: func(player: player-id, team: u8) -> result<_, host-error>;
     /// A directional rule from attacking side to defending side. Initially true.
     allow: func(%from: u8, to: u8, damage: bool) -> result<_, host-error>;
+    /// Only damage other players and count swings with this item in the main hand.
+    /// None restores unrestricted attacks.
+    require-weapon: func(player: player-id, item: option<string>) -> result<_, host-error>;
     /// Also requires events and watching. Wait for watch or revive after a lethal hit.
     intercept: func(enabled: bool) -> result<_, host-error>;
 }

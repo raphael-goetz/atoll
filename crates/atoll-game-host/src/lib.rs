@@ -180,6 +180,7 @@ impl Effect {
             | Effect::Equip { player, .. } => current(*player),
             Effect::Player(action) => match action {
                 A::Side { player, .. }
+                | A::RequireWeapon { player, .. }
                 | A::Health { player, .. }
                 | A::Heal { player, .. }
                 | A::Hold { player, .. }

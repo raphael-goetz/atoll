@@ -51,6 +51,7 @@ impl Session {
 #[derive(Default)]
 struct Actor {
     swings: u32,
+    weapon: Option<String>,
     connection: Weak<Player>,
     start: Option<Pending<Vector3<f64>>>,
     kit: Option<Pending<Kit>>,
@@ -472,7 +473,20 @@ impl GamePlayers {
         }
     }
 
+    fn weapon_allows(&self, player: &Player) -> bool {
+        // Drop the policy lock before reading the engine inventory. Capture
+        // the stack at the attack, before the next tick can change the kit.
+        let weapon = self.state().get(player).and_then(|a| a.weapon.clone());
+        weapon.is_none_or(|required| {
+            let held = player.inventory.held_item();
+            !held.is_empty() && crate::items::game_item_name(&held).as_ref() == Some(&required)
+        })
+    }
+
     pub(super) fn swing(&self, player: &Arc<Player>) {
+        if !self.weapon_allows(player) {
+            return;
+        }
         let mut state = self.state();
         if self.attached(player).is_some() && !state.get(player).is_some_and(Actor::inactive) {
             let actor = state.actor(player);
@@ -749,7 +763,11 @@ impl GamePlayers {
                 world.public().len().saturating_mul(8)
             }
             A::Hide { .. } | A::Glow { .. } => 8,
-            A::Allow { .. } | A::Side { .. } | A::Intercept { .. } | A::Lock { .. } => 0,
+            A::Allow { .. }
+            | A::Side { .. }
+            | A::RequireWeapon { .. }
+            | A::Intercept { .. }
+            | A::Lock { .. } => 0,
             _ => 1,
         };
         let charged = self.reserve_delivery(work);
@@ -786,6 +804,12 @@ impl GamePlayers {
                 self.sync_collisions(world);
             }
             PlayerAction::Intercept { enabled } => self.state().intercept = enabled,
+            PlayerAction::RequireWeapon { player, item } => {
+                let Some(player) = online(player) else {
+                    return false;
+                };
+                self.state().actor(&player).weapon = item;
+            }
             PlayerAction::Side { player, team } => {
                 let Some(player) = online(player).filter(|_| team < 16) else {
                     return false;
@@ -926,7 +950,7 @@ impl PlayerPolicy for GamePlayers {
     }
 
     fn allow_damage(&self, victim: &Player, attacker: Option<&Player>) -> bool {
-        self.state().permits(victim, attacker)
+        attacker.is_none_or(|p| self.weapon_allows(p)) && self.state().permits(victim, attacker)
     }
 
     fn hit(&self, victim: &Player, attacker: Option<&Player>, damage: f32, lethal: bool) -> bool {

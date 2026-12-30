@@ -309,6 +309,16 @@ impl Ctx {
         )
     }
 
+    /// Require a main-hand item to damage other players or count swings (`combat`).
+    /// Pass a vanilla item name, a released item ID or `None` to clear the rule.
+    pub fn require_weapon(&self, player: PlayerId, item: Option<&str>) -> Result<(), HostError> {
+        call!(
+            host::combat::require_weapon(player, item),
+            self.mock
+                .record(Action::RequireWeapon(player, item.map(str::to_owned)))
+        )
+    }
+
     /// Intercept lethal hits. On [`crate::InputEvent::Down`], call [`Self::watch`]
     /// or [`Self::revive`] to decide what happens next (`combat`, `events`, `watching`).
     pub fn intercept(&self, enabled: bool) -> Result<(), HostError> {
@@ -509,6 +519,8 @@ mod native {
         Side(PlayerId, u8),
         /// [`Ctx::allow_damage`]
         AllowDamage(u8, u8, bool),
+        /// [`Ctx::require_weapon`]
+        RequireWeapon(PlayerId, Option<String>),
         /// [`Ctx::intercept`]
         Intercept(bool),
         /// [`Ctx::watch`]

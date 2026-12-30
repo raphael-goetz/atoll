@@ -454,6 +454,13 @@ pub enum PlayerAction {
         /// True permits damage subject to the engine's usual rules.
         damage: bool,
     },
+    /// Restrict outgoing player damage and counted swings to one main-hand item.
+    RequireWeapon {
+        /// Player whose attacks are checked.
+        player: Uuid,
+        /// Vanilla item name or released item ID. None removes the restriction.
+        item: Option<String>,
+    },
     /// Choose how lethal hits are handled for the whole match.
     Intercept {
         /// True keeps the victim alive until the game chooses a role.

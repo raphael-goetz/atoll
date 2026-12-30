@@ -111,15 +111,21 @@ impl Gear {
     }
 
     pub(super) fn enter(&self, ctx: &Ctx, seat: &mut Seat, phase: Phase) {
+        let weapon = if seat.ghost {
+            assets::SICKLE
+        } else {
+            assets::CANDLESTICK
+        };
         let slots: &[u8] = match (seat.ghost, seat.kind.is_none()) {
             (true, true) => &[0, 1, 2, 3, 4, 39],
             (true, false) => &[0, 1, 39],
             (false, true) => &[0, 1, 2, 3, KEY_SLOT],
             (false, false) => &[0, 1, KEY_SLOT],
         };
-        seat.equipped = slots
-            .iter()
-            .all(|&slot| ctx.lock_slot(seat.id, slot, true).is_ok())
+        seat.equipped = ctx.require_weapon(seat.id, Some(self.item(weapon))).is_ok()
+            && slots
+                .iter()
+                .all(|&slot| ctx.lock_slot(seat.id, slot, true).is_ok())
             && self.equip(ctx, seat, phase);
         if seat.equipped && seat.ghost {
             // Leave just the head model and hand visible. Mist hides both.

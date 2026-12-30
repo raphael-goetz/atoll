@@ -300,6 +300,22 @@ impl MatchState {
         )
     }
 
+    fn kit_item(&self, item: &str) -> Checked {
+        if item.parse::<atoll_types::ContentId>().is_ok() {
+            valid(!self.contains_secret(item))?;
+        } else {
+            self.resource(item, true)?;
+            valid(item.starts_with("minecraft:"))?;
+        }
+        valid(
+            self.data
+                .play
+                .view
+                .as_ref()
+                .is_none_or(|view| view.kit_item(item)),
+        )
+    }
+
     fn player_action(&mut self, action: Action) -> Checked {
         self.effect(Effect::Player(action))
     }
@@ -614,6 +630,16 @@ impl combat::Host for MatchState {
         self.player_action(Action::Allow { from, to, damage })
     }
 
+    fn require_weapon(&mut self, player: u32, item: Option<String>) -> Checked {
+        self.group(Capability::Combat)?;
+        let player = self.member(player)?;
+        if let Some(item) = &item {
+            self.kit_item(item)?;
+            valid(item != "minecraft:air")?;
+        }
+        self.player_action(Action::RequireWeapon { player, item })
+    }
+
     fn intercept(&mut self, enabled: bool) -> Checked {
         self.group(Capability::Combat)?;
         if enabled && self.input.is_none() {
@@ -698,22 +724,8 @@ impl items::Host for MatchState {
     fn cooldown(&mut self, player: u32, item: String, ticks: u32) -> Checked {
         self.group(Capability::Items)?;
         let player = self.member(player)?;
-        let released = item.parse::<atoll_types::ContentId>().is_ok();
-        if released {
-            valid(!self.contains_secret(&item))?;
-        } else {
-            self.resource(&item, true)?;
-        }
-        valid(
-            ticks <= 72_000
-                && (released || item.starts_with("minecraft:"))
-                && self
-                    .data
-                    .play
-                    .view
-                    .as_ref()
-                    .is_none_or(|view| view.kit_item(&item)),
-        )?;
+        self.kit_item(&item)?;
+        valid(ticks <= 72_000)?;
         let tick = self.data.tick;
         let active = self.data.play.cooldowns.entry(player).or_default();
         active.retain(|_, until| *until > tick);
@@ -1092,6 +1104,28 @@ mod tests {
         let mut game = state(2);
         game.granted.extend(Capability::ALL);
         game
+    }
+
+    #[test]
+    fn a_required_weapon_must_belong_to_the_match_and_name_a_player() {
+        let mut game = state(1);
+        let require = |g: &mut MatchState, player, item: Option<&str>| {
+            combat::Host::require_weapon(g, player, item.map(str::to_owned))
+        };
+        assert!(matches!(require(&mut game, 1, None), Err(Denied)));
+        game.granted.insert(Capability::Combat);
+        game.data.play.view = Some(Arc::new(Hall));
+        assert!(require(&mut game, 99, Some("minecraft:stick")).is_err());
+        for item in ["minecraft:air", "minecraft:unknown", "bad id"] {
+            assert!(matches!(
+                require(&mut game, 1, Some(item)),
+                Err(InvalidArgument)
+            ));
+        }
+        assert!(game.data.effects.is_empty());
+        assert!(require(&mut game, 1, Some("minecraft:stick")).is_ok());
+        assert!(require(&mut game, 1, Some("cnt_01J00000000000000000000002")).is_ok());
+        assert!(require(&mut game, 1, None).is_ok());
     }
 
     #[test]

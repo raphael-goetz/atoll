@@ -1,6 +1,55 @@
 use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn both_damage_and_counted_swings_need_the_selected_weapon() -> Result {
+    use pumpkin_data::item::Item;
+    use pumpkin_inventory::Inventory as _;
+
+    let f = Fixture::new().await?;
+    let attacker = f.bot(4.)?;
+    let victim = f.bot(5.)?;
+    let player = attacker.id();
+    let inventory = &attacker.player.inventory;
+    inventory.set_stack(1, ItemStack::new(1, &Item::STICK));
+    inventory.set_stack(2, ItemStack::new(1, &Item::FEATHER));
+    f.apply(PlayerAction::RequireWeapon {
+        player,
+        item: Some("minecraft:stick".into()),
+    });
+    let strike = || {
+        f.game.swing(&attacker.player);
+        victim.player.damage_with_context(
+            victim.player.as_ref(),
+            3.,
+            DamageType::PLAYER_ATTACK,
+            None,
+            Some(attacker.player.as_ref()),
+            Some(attacker.player.as_ref()),
+        )
+    };
+    for slot in [0, 2] {
+        inventory.set_selected_slot(slot);
+        assert!(!strike());
+    }
+    assert_eq!(victim.player.living_entity.health.load(), 20.);
+    assert_eq!(f.game.swings(&attacker.player), 0);
+    assert!(f.game.tick(&f.world, Some((1, 0))).is_empty());
+    inventory.set_selected_slot(1);
+    assert!(strike());
+    inventory.set_selected_slot(0);
+    assert_eq!(f.game.swings(&attacker.player), 1);
+    assert!(matches!(
+        f.game.tick(&f.world, Some((1, 0))).as_slice(),
+        [MatchInput::Hit { attacker: Some(id), .. }] if *id == player
+    ));
+    f.apply(PlayerAction::RequireWeapon { player, item: None });
+    assert!(f.game.allow_damage(&victim.player, Some(&attacker.player)));
+    f.game.swing(&attacker.player);
+    assert_eq!(f.game.swings(&attacker.player), 2);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn hiding_survives_late_pairing_and_a_real_respawn_until_reveal() -> Result {
     let f = Fixture::new().await?;
     let mut body = f.bot(4.)?;
