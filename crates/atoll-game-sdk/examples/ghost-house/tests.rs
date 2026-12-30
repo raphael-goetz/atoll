@@ -724,3 +724,39 @@ fn the_last_sample_counts_a_swing_and_a_candlestick_use_alike() {
         assert_eq!(state(&g).verdict, Some(Verdict::GhostsDead));
     }
 }
+
+#[test]
+fn the_first_haunted_message_explains_the_configured_turn() {
+    for (setting, expected) in [
+        ("1", "1 second."),
+        ("3", "3 seconds."),
+        ("10", "10 seconds."),
+    ] {
+        let mut g = Game::create(info(&[("turn_seconds", setting)])).unwrap();
+        load(&mut g);
+        for id in 1..=2 {
+            g.player_joined(Player {
+                id,
+                name: format!("Guest{id}"),
+            });
+        }
+        g.round_started(1);
+        let id = state(&g).seats[1].id;
+        g.tick(1);
+        let first = g
+            .mock()
+            .take()
+            .into_iter()
+            .find_map(|a| match a {
+                Action::Message(Some(who), text) if who == id => Some(text),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            first,
+            format!(
+                "You are haunted. Hold the key, right-click a key block and keep still for {expected}"
+            )
+        );
+    }
+}

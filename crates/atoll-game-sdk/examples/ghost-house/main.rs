@@ -58,7 +58,7 @@ fn setup(ctx: &Ctx, r: &mut Round, gear: &Gear) {
         gear.enter(ctx, s, r.phase);
         if s.equipped && !s.introduced {
             check(ctx, ctx.set_health(s.id, s.hp));
-            screen::role(ctx, s);
+            screen::role(ctx, s, r.settings.turn);
             s.introduced = true;
         }
     }

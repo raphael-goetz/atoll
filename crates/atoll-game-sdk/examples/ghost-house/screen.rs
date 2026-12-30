@@ -19,13 +19,23 @@ fn title(ctx: &Ctx, id: Option<PlayerId>, text: &str, subtitle: &str) {
     );
 }
 
-pub(super) fn role(ctx: &Ctx, s: &Seat) {
-    let role = if s.ghost {
-        "You are a ghost."
+pub(super) fn role(ctx: &Ctx, s: &Seat, turn: u64) {
+    if s.ghost {
+        check(
+            ctx,
+            ctx.send(s.id, "You are a ghost. Hunt when the doors slam."),
+        );
     } else {
-        "You are haunted."
-    };
-    check(ctx, ctx.send(s.id, role));
+        let seconds = turn / SECOND;
+        let unit = if seconds == 1 { "second" } else { "seconds" };
+        check(ctx, ctx.send(s.id, &format!(
+            "You are haunted. Hold the key, right-click a key block and keep still for {seconds} {unit}."
+        )));
+        check(
+            ctx,
+            ctx.send(s.id, "Use slot 9 and keep looking at the block."),
+        );
+    }
     let choices = abilities::Kind::choices(s.ghost)
         .iter()
         .enumerate()
@@ -33,17 +43,6 @@ pub(super) fn role(ctx: &Ctx, s: &Seat) {
         .collect::<Vec<_>>()
         .join("   ");
     check(ctx, ctx.send(s.id, &choices));
-    check(
-        ctx,
-        ctx.send(
-            s.id,
-            if s.ghost {
-                "Hunt when the doors slam."
-            } else {
-                "Turn keys in slot 9 to light the house."
-            },
-        ),
-    );
 }
 
 pub(super) fn turn(ctx: &Ctx, r: &Round) {
