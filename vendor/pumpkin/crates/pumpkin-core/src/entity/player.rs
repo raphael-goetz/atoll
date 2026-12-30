@@ -6459,11 +6459,7 @@ impl Player {
                 // Only the world switch itself should advance the epoch. A
                 // concurrent movement during detach keeps its coordinates.
                 let expected = original_epoch.wrapping_add(1);
-                new_world.players.rcu(|current_list| {
-                    let mut new_list = (**current_list).clone();
-                    new_list.push(player.clone());
-                    new_list
-                });
+                new_world.insert_active_player(&player);
                 new_world.update_sleeping_player_list();
 
                 if new_world.dimension == pumpkin_data::dimension::Dimension::THE_NETHER {

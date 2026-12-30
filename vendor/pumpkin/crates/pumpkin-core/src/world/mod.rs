@@ -366,6 +366,7 @@ pub struct World {
     pub(crate) metadata_save: Arc<std::sync::Mutex<()>>,
     /// A map of active players within the world, keyed by their unique UUID.
     pub players: ArcSwap<Vec<Arc<Player>>>,
+    bedrock_count: std::sync::atomic::AtomicUsize,
     /// Players watching the end credits after leaving this world through the End's exit
     /// portal. Like vanilla `removePlayerImmediately` they are out of the level (not
     /// ticked, tracked or counted here) but still online, so the server finds them.
@@ -674,6 +675,7 @@ impl World {
             level_info,
             metadata_save: Arc::default(),
             players: ArcSwap::new(Arc::new(Vec::new())),
+            bedrock_count: Default::default(),
             players_in_credits: ArcSwap::new(Arc::new(Vec::new())),
             entities: ArcSwap::new(Arc::new(Vec::new())),
             entity_index: Arc::default(),
@@ -1337,6 +1339,7 @@ impl World {
         self.entity_tracker.entity_map.clear();
         self.entities.store(Arc::default());
         self.players.store(Arc::default());
+        self.bedrock_count.store(0, Ordering::Release);
         self.players_in_credits.store(Arc::default());
         while self.pending_portal_teleports.pop().is_some() {}
     }
@@ -3521,8 +3524,14 @@ impl World {
         }
     }
 
+    fn bedrock_candidates(&self) -> Option<Arc<Vec<Arc<Player>>>> {
+        (self.bedrock_count.load(Ordering::Acquire) != 0).then(|| self.players.load_full())
+    }
+
     fn with_bedrock_viewers(&self, chunk: Vector2<i32>, send: impl FnOnce(&[&Arc<BedrockClient>])) {
-        let players = self.players.load();
+        let Some(players) = self.bedrock_candidates() else {
+            return;
+        };
         let clients = players
             .iter()
             .filter_map(|player| {
@@ -5555,7 +5564,7 @@ impl World {
                 let held_item = existing_player.inventory.held_item();
                 let equipment_list = {
                     let mut equipment_list =
-                        vec![(EquipmentSlot::MAIN_HAND.discriminant(), held_item.clone())];
+                        vec![(EquipmentSlot::MAIN_HAND.discriminant(), held_item)];
 
                     let equipment_guard = existing_player
                         .inventory
@@ -5575,21 +5584,7 @@ impl World {
 
                 let je_packet = CSetEquipment::new(existing_player.entity_id().into(), equipment);
 
-                let be_mob_equipment = pumpkin_protocol::bedrock::client::CMobEquipment {
-                    target_runtime_id: (existing_player.entity_id() as u64).into(),
-                    item: player.client.bedrock().map_or_else(
-                        || (&held_item).into(),
-                        |client| client.item_descriptor(&held_item),
-                    ),
-                    slot: 0,
-                    selected_slot: 0,
-                    container_id: 0,
-                };
-
-                player
-                    .client
-                    .enqueue_packet_editioned(&je_packet, &be_mob_equipment)
-                    .await;
+                client.enqueue_client_packet(&je_packet).await;
             }
         }
         player.send_client_information();
@@ -6102,11 +6097,7 @@ impl World {
                             player.unload_watched_chunks(self).await;
                             player.change_world_chunks(&self.level, &destination);
                             epoch = epoch.wrapping_add(1);
-                            destination.players.rcu(|current_list| {
-                                let mut new_list = (**current_list).clone();
-                                new_list.push(player.clone());
-                                new_list
-                            });
+                            destination.insert_active_player(player);
                             destination.update_sleeping_player_list();
                             (Some(destination), position, yaw, pitch)
                         } else if player.owns_destination(self, epoch) {
@@ -7003,11 +6994,7 @@ impl World {
     ///
     /// * `player`: An `Arc<Player>` reference to the player object.
     pub fn add_player(&self, player: &Arc<Player>) -> Result<(), String> {
-        self.players.rcu(|current_list| {
-            let mut new_list = (**current_list).clone();
-            new_list.push(player.clone());
-            new_list
-        });
+        self.insert_active_player(player);
         self.update_sleeping_player_list();
         // Entity tracking starts in the spawn path, after the tab list reached viewers.
         if matches!(player.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
@@ -7248,7 +7235,7 @@ impl World {
             if epoch.is_some_and(|epoch| !player.owns_destination(self, epoch)) {
                 return None;
             }
-            let removed = Self::take_from_list(&self.players, player);
+            let removed = self.take_active_player(player);
             let left_credits = removed.is_none() && self.leave_credits(player);
             (removed, left_credits)
         };
@@ -7454,6 +7441,27 @@ impl World {
         }
     }
 
+    pub(crate) fn insert_active_player(&self, player: &Arc<Player>) {
+        // Count before publication and decrement after removal. A concurrent
+        // flush may scan once too often, but cannot skip a published viewer.
+        if player.client.bedrock().is_some() {
+            self.bedrock_count.fetch_add(1, Ordering::Release);
+        }
+        self.players.rcu(|current_list| {
+            let mut new_list = (**current_list).clone();
+            new_list.push(player.clone());
+            new_list
+        });
+    }
+
+    fn take_active_player(&self, player: &Player) -> Option<Arc<Player>> {
+        let removed = Self::take_from_list(&self.players, player)?;
+        if removed.client.bedrock().is_some() {
+            self.bedrock_count.fetch_sub(1, Ordering::Release);
+        }
+        Some(removed)
+    }
+
     fn take_from_list(list: &ArcSwap<Vec<Arc<Player>>>, player: &Player) -> Option<Arc<Player>> {
         let mut removed = None;
         list.rcu(|current_list| {
@@ -7471,7 +7479,7 @@ impl World {
     /// leaves the level for the credits, but keeps its tab list entry. Returns false if
     /// it was not in this world.
     pub fn take_player_out_for_credits(&self, player: &Arc<Player>) -> bool {
-        let Some(player) = Self::take_from_list(&self.players, player) else {
+        let Some(player) = self.take_active_player(player) else {
             return false;
         };
         self.entity_tracker
@@ -7494,11 +7502,7 @@ impl World {
         if !self.leave_credits(player) {
             return false;
         }
-        self.players.rcu(|current_list| {
-            let mut new_list = (**current_list).clone();
-            new_list.push(player.clone());
-            new_list
-        });
+        self.insert_active_player(player);
         self.add_arriving_player(player);
         // Leaving the level dropped every entity from its client.
         self.pair_new_player_with_tracked_entities(player);
@@ -11923,6 +11927,10 @@ mod tests {
         let server = test_support::server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (_player, _peer) = test_support::java_sound_recipient(&server, &world, "Viewer")?;
+        assert!(
+            world.bedrock_candidates().is_none(),
+            "scanned a Java-only roster"
+        );
         world.with_bedrock_viewers(super::Vector2::new(0, 0), |_| {
             panic!("built block updates without a Bedrock viewer");
         });
@@ -11986,6 +11994,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
 
+        assert!(world.bedrock_candidates().is_some());
         let snapshot = departing.bedrock_player_list();
         assert!(departing.bedrock_skin.get().is_some());
         World::enqueue_bedrock_player_list_entry(&server, client, departing, &snapshot);
@@ -12009,6 +12018,12 @@ mod tests {
         );
 
         assert!(world.remove_player(departing, true).await.is_some());
+        assert_eq!(
+            world
+                .bedrock_count
+                .load(std::sync::atomic::Ordering::Acquire),
+            1
+        );
         World::enqueue_bedrock_player_list_entry(&server, client, departing, &snapshot);
         assert_eq!(
             list_actions(test_packets(client).await),
