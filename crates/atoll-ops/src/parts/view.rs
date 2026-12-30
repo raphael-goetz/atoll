@@ -73,27 +73,58 @@ pub(super) fn kind(kind: &Kind) -> &'static str {
     }
 }
 
-fn summary(id: &str, part: &InstalledPart) -> Summary {
+fn describes<'a>(kinds: impl Iterator<Item = &'a str>) -> String {
     let mut counts = BTreeMap::new();
-    for (kind, _) in part.exports.values() {
-        *counts.entry(kind.as_str()).or_insert(0) += 1;
+    for kind in kinds {
+        *counts.entry(kind).or_insert(0usize) += 1;
     }
-    let summary = counts
-        .into_iter()
-        .map(|(kind, n)| match kind {
-            "texts" => format!("{n} text files"),
-            "state" => format!("{n} record types"),
-            _ if n == 1 => format!("1 {kind}"),
-            _ => format!("{n} {kind}s"),
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
+    if counts.is_empty() {
+        return "No contributions".into();
+    }
+    // Keep the list short. Inspect and the review always give every name.
+    let mut labels = Vec::new();
+    let mut groups = counts.into_iter().collect::<Vec<_>>();
+    groups.sort_by_key(|(kind, _)| match *kind {
+        "type" => 0,
+        "page" => 1,
+        "service" | "game" => 2,
+        _ => 3,
+    });
+    for &(kind, n) in groups.iter().take(3) {
+        let name = match kind {
+            "texts" => "text file",
+            "state" => "record type",
+            other => other,
+        };
+        let suffix = if n == 1 { "" } else { "s" };
+        labels.push(format!("{n} {name}{suffix}"));
+    }
+    if groups.len() > 3 {
+        let rest = groups[3..].iter().map(|(_, n)| n).sum::<usize>();
+        labels.push(format!("{rest} more"));
+    }
+    labels.join(", ")
+}
+
+fn summary(id: &str, part: &InstalledPart) -> Summary {
     Summary {
         id: id.to_owned(),
         version: part.version.clone(),
         enabled: part.enabled,
-        summary,
+        summary: describes(part.exports.values().map(|(kind, _)| kind.as_str())),
     }
+}
+
+#[test]
+fn list_summarizes_the_main_contributions_without_losing_the_total() {
+    assert_eq!(
+        describes(["state", "texts"].into_iter()),
+        "1 record type, 1 text file"
+    );
+    assert_eq!(
+        describes(["type", "type", "operation", "service", "page", "recipe"].into_iter()),
+        "2 types, 1 page, 1 service, 2 more"
+    );
 }
 
 pub(super) fn detail(id: &str, part: &InstalledPart) -> Detail {
