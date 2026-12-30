@@ -50,7 +50,7 @@ r#"
 .ce-choice > span:nth-child(2) { flex:1; min-inline-size:0; overflow-wrap:anywhere }
 .ce-choices { position:relative; display:grid; gap:var(--space-1); max-block-size:24rem; overflow:auto }
 .ce-look { display:grid; place-items:center; flex:none; inline-size:2rem; block-size:2rem; overflow:hidden }
-.ce-look .k-picture canvas { inline-size:2rem; block-size:2rem }
+.ce-look .k-picture canvas, .ce-look .map-picture { inline-size:2rem; block-size:2rem; object-fit:contain }
 .ce-between { justify-content:space-between }
 .ce-group { gap:var(--space-3) }
 .ce-text-tools[hidden] { display:none }
@@ -83,6 +83,10 @@ r#"
 }
 @container kraken (max-width:48rem) {
     .ce-editor,.ce-editor[data-kind="atoll.npc"] { grid-template-columns:minmax(0,1fr); gap:var(--space-6) }
+}
+@container kraken (max-width:32rem) {
+    .ce-row { flex-wrap:wrap }
+    .ce-row-tools { flex-basis:100%; justify-content:end; margin-block-start:0 }
 }
 @media (pointer:coarse) {
     .ce-editor .ui-disclosure > summary, .ce-models .ui-disclosure > summary, .ce-designer .ui-disclosure > summary { min-block-size:2.75rem }

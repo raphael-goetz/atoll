@@ -29,11 +29,6 @@ struct Field {
 }
 
 impl Field {
-    fn contains_reference(&self) -> bool {
-        self.kind == "reference"
-            || (self.kind == "object" && self.fields.iter().any(Self::contains_reference))
-    }
-
     fn new() -> Self {
         Self {
             kind: "string".into(),
@@ -47,10 +42,18 @@ impl Field {
             .as_object()
             .into_iter()
             .flatten()
+            .filter(|(_, field)| field["x-atoll-editor"] != "row-id")
             .map(|(name, original)| {
                 let path = child(path, name);
-                let target = text(&references[&path]);
                 let list = original["type"] == "array";
+                let each = if list {
+                    child(&path, "*")
+                } else {
+                    path.clone()
+                };
+                let target = references[&path]
+                    .as_str()
+                    .map_or_else(|| text(&references[&each]), str::to_owned);
                 let schema = if list { &original["items"] } else { original };
                 let kind = if !target.is_empty() {
                     "reference"
@@ -78,7 +81,7 @@ impl Field {
                         .collect::<Vec<_>>()
                         .join(", "),
                     fields: if kind == "object" {
-                        Self::from_object(schema, references, &path)
+                        Self::from_object(schema, references, &each)
                     } else {
                         Vec::new()
                     },
@@ -89,9 +92,6 @@ impl Field {
     }
 
     fn error(&self, siblings: &[Field]) -> Option<String> {
-        if self.list && self.kind == "object" && self.contains_reference() {
-            return Some("Place references in a named field or a list of references. A reference needs a fixed location.".into());
-        }
         if self.name.trim().is_empty() {
             return Some("Name this field.".into());
         }
@@ -147,7 +147,24 @@ impl Field {
                 inner["type"] = json!("string");
                 inner["enum"] = json!(self.variants.split(',').map(str::trim).collect::<Vec<_>>());
             }
-            "object" => build_object(&mut inner, &self.fields, &path, references),
+            "object" => {
+                let each = if self.list { child(&path, "*") } else { path };
+                // Give new lists permanent row identities without changing a
+                // previous version's payload just by opening the designer.
+                let auto_id = self.list
+                    && (self.original["type"] != "array"
+                        || inner["properties"]["id"]["x-atoll-editor"] == "row-id")
+                    && !self.fields.iter().any(|field| field.name == "id");
+                build_object(&mut inner, &self.fields, &each, references);
+                if auto_id {
+                    inner["properties"]["id"] = json!({
+                        "type":"string", "minLength":1, "x-atoll-editor":"row-id"
+                    });
+                    if let Some(required) = inner["required"].as_array_mut() {
+                        required.push(json!("id"));
+                    }
+                }
+            }
             "preserve" => return self.original.clone(),
             kind => inner["type"] = json!(kind),
         }
@@ -190,32 +207,7 @@ fn valid_id(id: &str) -> bool {
 }
 
 fn reserved(id: &str) -> bool {
-    matches!(
-        id,
-        "atoll.message"
-            | "atoll.sidebar"
-            | "atoll.tab_list"
-            | "atoll.motd"
-            | "atoll.server_list"
-            | "atoll.block"
-            | "atoll.item"
-            | "atoll.font"
-            | "atoll.hud"
-            | "atoll.furniture"
-            | "atoll.mob"
-            | "atoll.rig"
-            | "atoll.sound"
-            | "atoll.sound_emitter"
-            | "atoll.scene"
-            | "atoll.game"
-            | "atoll.map"
-            | "atoll.kit"
-            | "atoll.reward"
-            | "atoll.network_settings"
-            | "atoll.menu"
-            | "atoll.npc"
-            | "atoll.hologram"
-    )
+    crate::kraken::names::built_in(id)
 }
 
 #[derive(Clone, PartialEq)]
@@ -465,14 +457,12 @@ fn FieldRow(
     index: String,
     error: Option<String>,
     targets: Vec<Choice>,
-    in_list: bool,
     on_edit: EventHandler<Field>,
     on_remove: EventHandler<()>,
 ) -> Element {
     let mut edited = use_signal(|| !field.name.is_empty());
     let mut kinds = KINDS
         .iter()
-        .filter(|(id, _)| !in_list || *id != "reference")
         .map(|(id, label)| Choice::new(*id, *label))
         .collect::<Vec<_>>();
     if field.kind == "preserve" {
@@ -536,7 +526,7 @@ fn FieldRow(
                     on_press: move |_| on_remove.call(()) }
             }
             if field.kind == "object" {
-                SchemaFields { prefix: "{index}.", fields: field.fields.clone(), targets, in_list: in_list || field.list,
+                SchemaFields { prefix: "{index}.", fields: field.fields.clone(), targets,
                     on_edit: {
                         let mut row = field.clone();
                         move |fields| { row.fields = fields; on_edit.call(row.clone()); }
@@ -552,13 +542,12 @@ fn SchemaFields(
     prefix: String,
     fields: Vec<Field>,
     targets: Vec<Choice>,
-    in_list: bool,
     on_edit: EventHandler<Vec<Field>>,
 ) -> Element {
     rsx! {
         for (i, field) in fields.iter().enumerate() {
             FieldRow { key: "{prefix}{i}", field: field.clone(), index: format!("{prefix}{}", i+1),
-                targets: targets.clone(), in_list, error: field.error(&fields),
+                targets: targets.clone(), error: field.error(&fields),
                 on_edit: {
                     let mut rows = fields.clone();
                     move |updated| { rows[i] = updated; on_edit.call(rows.clone()); }
@@ -743,7 +732,7 @@ fn DesignForm(initial: Design, families: BTreeMap<String, u32>) -> Element {
                             } }
                         }
                     }
-                    SchemaFields { prefix: "", fields: current.fields.clone(), targets, in_list: false,
+                    SchemaFields { prefix: "", fields: current.fields.clone(), targets,
                         on_edit: move |fields| design.write().fields = fields }
                 }
             }
@@ -905,6 +894,62 @@ mod tests {
     }
 
     #[test]
+    fn repeated_objects_keep_reference_families_and_hidden_row_ids_across_versions() {
+        let target = Field {
+            name: "target/map".into(),
+            kind: "reference".into(),
+            target: "atoll.map".into(),
+            ..Field::new()
+        };
+        let mut design = Design::new(json!({}), 0);
+        design.id = "game.path".into();
+        design.fields = vec![Field {
+            name: "steps".into(),
+            kind: "object".into(),
+            list: true,
+            fields: vec![
+                target,
+                Field {
+                    name: "options".into(),
+                    kind: "object".into(),
+                    list: true,
+                    fields: vec![Field {
+                        name: "places".into(),
+                        kind: "reference".into(),
+                        list: true,
+                        target: "game.place".into(),
+                        ..Field::new()
+                    }],
+                    ..Field::new()
+                },
+            ],
+            ..Field::new()
+        }];
+        assert!(design.valid());
+        let first = design.schema();
+        assert_eq!(
+            first["references"],
+            json!({
+                "/steps/*/target~1map":"atoll.map",
+                "/steps/*/options/*/places":"game.place"
+            })
+        );
+        let item = &first["json_schema"]["properties"]["steps"]["items"];
+        assert!(required(item, "id"));
+        assert_eq!(item["properties"]["id"]["x-atoll-editor"], "row-id");
+        let mut evolved = Design::new(first.clone(), 1);
+        assert_eq!(evolved.fields[0].fields.len(), 2);
+        assert_eq!(evolved.schema()["references"], first["references"]);
+        evolved.fields[0].name = "rounds".into();
+        let second = evolved.schema();
+        assert_eq!(second["references"]["/rounds/*/target~1map"], "atoll.map");
+        assert!(required(
+            &second["json_schema"]["properties"]["rounds"]["items"],
+            "id"
+        ));
+    }
+
+    #[test]
     fn evolves_nested_fields_with_exact_references_and_keeps_constraints() {
         let original = json!({"id":"game.quest","version":1,"json_schema":{"type":"object","properties":{
             "title":{"type":"string","maxLength":80},
@@ -938,7 +983,7 @@ mod tests {
             name: " ".into(),
             ..Field::new()
         };
-        rsx! { SchemaFields { prefix: "", fields: vec![invalid], targets: vec![], in_list:false, on_edit: |_| {} } }
+        rsx! { SchemaFields { prefix: "", fields: vec![invalid], targets: vec![], on_edit: |_| {} } }
     }
 
     #[test]

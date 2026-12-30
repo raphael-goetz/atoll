@@ -88,6 +88,56 @@ pub(super) fn matches(pattern: &str, path: &str) -> bool {
         && path.next().is_none()
 }
 
+/// Declared references cross array members only. A pointer to a list of IDs
+/// also supplies the family for each of its direct members.
+pub(super) fn declared<'a>(references: &'a Value, path: &str, payload: &Value) -> Option<&'a str> {
+    let matches_path = |pattern: &str| {
+        let mut current = payload;
+        let mut actual = path.split('/').skip(1);
+        for expected in pattern.split('/').skip(1) {
+            let Some(name) = actual.next() else {
+                return false;
+            };
+            if expected == "*" {
+                if !current.is_array() || name.parse::<usize>().is_err() {
+                    return false;
+                }
+            } else if expected != name {
+                return false;
+            }
+            current = current.pointer(&format!("/{name}")).unwrap_or(&Value::Null);
+        }
+        match actual.next() {
+            None => true,
+            Some(index) => {
+                current.is_array() && index.parse::<usize>().is_ok() && actual.next().is_none()
+            }
+        }
+    };
+    references.get(path).and_then(Value::as_str).or_else(|| {
+        references
+            .as_object()?
+            .iter()
+            .find(|(pattern, _)| matches_path(pattern))
+            .and_then(|(_, family)| family.as_str())
+    })
+}
+
+/// A game names its dependency families and typed setting targets itself.
+pub(super) fn game_families(payload: &Value) -> impl Iterator<Item = &str> {
+    let dependencies = payload["dependencies"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row["kind"].as_str());
+    let settings = payload["settings_schema"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(_, field)| field["target"].as_str());
+    dependencies.chain(settings)
+}
+
 fn rows(schema: &str) -> impl Iterator<Item = (String, &'static str)> {
     let direct = TABLE
         .iter()
@@ -108,14 +158,18 @@ pub(super) fn family(schema: &str, path: &str, payload: &Value) -> Option<String
         SIBLING => {
             let parent = path.rsplit_once('/')?.0;
             let kind = payload.pointer(parent)?["kind"].as_str()?;
-            Some(format!("atoll.{kind}"))
+            Some(if schema == "atoll.scene" {
+                format!("atoll.{kind}")
+            } else {
+                kind.to_owned()
+            })
         }
         SETTING => {
             let name = path.split('/').nth(2)?;
             let target = payload
                 .pointer(&format!("/settings_schema/{name}"))?
                 .get("target")?;
-            Some(format!("atoll.{}", target.as_str()?))
+            Some(target.as_str()?.to_owned())
         }
         // A scene has the same field for poses, clip names and sounds.
         _ if schema == "atoll.scene" && path.ends_with("/value") => {
@@ -277,6 +331,22 @@ mod tests {
     }
 
     #[test]
+    fn declared_references_follow_nested_arrays_and_escaped_properties_only() {
+        let refs = json!({"/steps/*/a~1b/*/maps":"atoll.map", "/steps/*/id":"game.place"});
+        let payload = json!({"steps":[{"a/b":[{"maps":["one","two"]}],"id":"start"}]});
+        assert_eq!(
+            declared(&refs, "/steps/0/a~1b/0/maps/1", &payload),
+            Some("atoll.map")
+        );
+        assert_eq!(declared(&refs, "/steps/0/id", &payload), Some("game.place"));
+        assert_eq!(declared(&refs, "/steps/0/id/0", &payload), None);
+        assert_eq!(
+            declared(&refs, "/steps/0/id", &json!({"steps":{"0":{"id":"x"}}})),
+            None
+        );
+    }
+
+    #[test]
     fn a_kind_beside_the_id_decides_where_the_type_leaves_it_open() {
         let scene = json!({"tracks":[
             {"kind":"actor","actor":{"kind":"mob","id":"x"},"cues":[{"tick":0,"value":"walk"}]},
@@ -286,10 +356,14 @@ mod tests {
         assert_eq!(at("/tracks/0/actor/id").as_deref(), Some("atoll.mob"));
         assert_eq!(at("/tracks/0/cues/0/value"), None);
         assert_eq!(at("/tracks/1/cues/0/value").as_deref(), Some("atoll.sound"));
-        let game = json!({"dependencies":[{"id":"x","kind":"tab_list"}],
-            "settings_schema":{"start_kit":{"kind":"reference","target":"kit"},"seats":{"kind":"integer"}}});
+        let game = json!({"dependencies":[{"id":"x","kind":"custom.board"}],
+            "settings_schema":{"start_kit":{"kind":"reference","target":"atoll.kit"},"seats":{"kind":"integer"}}});
         let at = |path| family("atoll.game", path, &game);
-        assert_eq!(at("/dependencies/0/id").as_deref(), Some("atoll.tab_list"));
+        assert_eq!(
+            game_families(&game).collect::<Vec<_>>(),
+            ["custom.board", "atoll.kit"]
+        );
+        assert_eq!(at("/dependencies/0/id").as_deref(), Some("custom.board"));
         assert_eq!(at("/settings/start_kit").as_deref(), Some("atoll.kit"));
         assert_eq!(at("/settings/seats"), None);
     }

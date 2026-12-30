@@ -1,6 +1,8 @@
 //! Things in an order. Each has the name of what it is. People move them by
 //! dragging or with the two arrow buttons, which work with the keyboard.
 
+use std::collections::BTreeSet;
+
 use atoll_ui::{Button, ButtonVariant, ControlSize, Glyph};
 use dioxus::prelude::*;
 use serde_json::Value;
@@ -8,13 +10,28 @@ use serde_json::Value;
 use super::at;
 use crate::kraken::editor::fields::Form;
 
-pub(in crate::kraken::editor) fn moved(rows: &[Value], from: usize, to: usize) -> Vec<Value> {
+pub(in crate::kraken::editor) fn moved<T: Clone>(rows: &[T], from: usize, to: usize) -> Vec<T> {
     let mut rows = rows.to_vec();
     if from < rows.len() && to < rows.len() {
         let row = rows.remove(from);
         rows.insert(to, row);
     }
     rows
+}
+
+// Prefer the permanent row ID. Keep a local identity for closed objects
+// without an ID field, scalars and any duplicate the author still has to fix.
+fn row_keys(rows: &[Value], order: &[usize]) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    rows.iter()
+        .zip(order)
+        .map(|(row, key)| {
+            row["id"]
+                .as_str()
+                .filter(|id| !id.is_empty() && seen.insert(*id))
+                .map_or_else(|| format!("row-{key}"), |id| format!("id-{id}"))
+        })
+        .collect()
 }
 
 /// Where the selection lands when one row is taken out and optionally
@@ -51,9 +68,16 @@ pub(in crate::kraken::editor) fn Rows(
     follow: Option<Follow>,
 ) -> Element {
     let mut body = form.body;
+    let writable = form.writable;
     let mut lifted = use_signal(|| None::<usize>);
     let rows = at(&form, &path).as_array().cloned().unwrap_or_default();
     let count = rows.len();
+    let mut order = use_signal(Vec::<usize>::new);
+    let mut positions = order.read().clone();
+    positions.truncate(count);
+    let next = positions.iter().max().map_or(0, |key| key + 1);
+    positions.extend((next..).take(count - positions.len()));
+    let keys = row_keys(&rows, &positions);
     let id = form.id(&path);
     let change = {
         let path = path.clone();
@@ -63,19 +87,42 @@ pub(in crate::kraken::editor) fn Rows(
     };
     let shift = {
         let rows = rows.clone();
+        let positions = positions.clone();
         use_callback(move |(from, to): (usize, usize)| {
-            if from < rows.len() && to < rows.len() {
+            if writable && from < rows.len() && to < rows.len() {
                 if let Some((selected, choose)) = follow {
                     choose.call(after_move(selected, from, Some(to)));
                 }
+                order.set(moved(&positions, from, to));
                 change.call(moved(&rows, from, to));
+            }
+        })
+    };
+    let remove = {
+        let rows = rows.clone();
+        use_callback(move |index: usize| {
+            if !writable || index >= rows.len() || rows.len() <= least {
+                return;
+            }
+            let mut keys = positions.clone();
+            keys.remove(index);
+            order.set(keys);
+            if let Some(remove) = on_remove {
+                remove.call(index);
+            } else {
+                if let Some((selected, choose)) = follow {
+                    choose.call(after_move(selected, index, None));
+                }
+                let mut remaining = rows.clone();
+                remaining.remove(index);
+                change.call(remaining);
             }
         })
     };
     rsx! {
         div { id:"{id}", class:"k-stack ce-rows",
             for index in 0..count {
-                div { key:"{index}", class:"ce-row", role:"group", aria_label:names.get(index).cloned().unwrap_or_default(),
+                div { key:"{keys[index]}", class:"ce-row", role:"group", aria_label:names.get(index).cloned().unwrap_or_default(),
                     "data-lifted":(lifted()==Some(index)).to_string(),
                     ondragover:move |event| if lifted().is_some() { event.prevent_default() },
                     ondrop:move |event| {
@@ -85,7 +132,7 @@ pub(in crate::kraken::editor) fn Rows(
                             if from != index { shift.call((from,index)); }
                         }
                     },
-                    if count > 1 {
+                    if writable && count > 1 {
                         span { class:"ce-grip", draggable:"true", aria_hidden:"true", title:"Drag to move",
                             ondragstart:move |_| lifted.set(Some(index)), ondragend:move |_| lifted.set(None), "⠿" }
                     }
@@ -102,18 +149,7 @@ pub(in crate::kraken::editor) fn Rows(
                         if count > least {
                             Button { id:"{id}-remove-{index}", label:"Remove {names.get(index).cloned().unwrap_or_default()}", icon:Glyph::Close, icon_only:true,
                                 variant:ButtonVariant::Quiet, size:ControlSize::Small,
-                                on_press:{
-                                    let mut rows = rows.clone();
-                                    move |_| if let Some(remove) = on_remove {
-                                        remove.call(index);
-                                    } else if index < rows.len() {
-                                        if let Some((selected, choose)) = follow {
-                                            choose.call(after_move(selected, index, None));
-                                        }
-                                        rows.remove(index);
-                                        change.call(rows.clone());
-                                    }
-                                } }
+                                on_press:move |_| remove.call(index) }
                         }
                     }
                 }
@@ -133,6 +169,18 @@ pub(in crate::kraken::editor) fn Rows(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn unkeyed_rows_keep_separate_local_keys_while_they_move() {
+        let rows = [json!({"id":"first"}), json!({}), json!({})];
+        let order = [0, 1, 2];
+        let keys = row_keys(&rows, &order);
+        assert_ne!(keys[1], keys[2]);
+        assert_eq!(
+            row_keys(&moved(&rows, 2, 0), &moved(&order, 2, 0)),
+            moved(&keys, 2, 0)
+        );
+    }
 
     #[test]
     fn the_selection_follows_the_row_even_when_another_moves_across_it() {

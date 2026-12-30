@@ -212,6 +212,9 @@ async fn load(
     if !history {
         let id = schema["id"].as_str().unwrap_or_default();
         families.extend(references::families(id).into_iter().map(str::to_owned));
+        if id == "atoll.game" {
+            families.extend(references::game_families(&entry["payload"]).map(str::to_owned));
+        }
         if id == "atoll.menu" {
             // These links point back to the menu. The figure owns the action.
             families.extend(["atoll.npc".to_owned(), "atoll.hologram".to_owned()]);
@@ -261,7 +264,7 @@ async fn load(
         None
     };
     let base = if id.is_empty() {
-        fields::seed(&schema["json_schema"], &schema["json_schema"])
+        fields::seed(&schema, &schema["json_schema"], "")
     } else {
         entry["payload"].clone()
     };
@@ -1296,7 +1299,8 @@ fn Editor(doc: Document, history: bool) -> Element {
     let last_error = failure()
         .filter(|(version, _)| *version == tick)
         .map(|(_, e)| e);
-    let mut todo = todo(&family, &errors, &document);
+    let mut todo = fields::reference_summary(&definition, &errors, &document)
+        .or_else(|| todo(&family, &errors, &document));
     // Nothing is red before somebody did something wrong at that place.
     let mut errors = errors
         .into_iter()
@@ -1368,6 +1372,7 @@ fn Editor(doc: Document, history: bool) -> Element {
         def: definition.clone(),
         body,
         errors: Rc::new(errors),
+        writable,
         raw: false,
     };
     let title = if new && saved.key.is_empty() {
