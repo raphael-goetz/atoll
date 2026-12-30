@@ -14,7 +14,7 @@ use atoll_world::{
 
 use crate::{
     Error, Pass, Result, TileId,
-    resources::{self, Model, Quad, Resources, Texture},
+    resources::{self, Model, Quad, Resources, Texture, Tints},
     wire::{self, Detail, Face, Material, Sample, Vertex},
 };
 
@@ -118,7 +118,7 @@ struct Neighborhood {
 struct Cell<'a> {
     state: Option<&'a BlockState>,
     model: Option<Arc<Model>>,
-    biome: &'a str,
+    biome: Tints,
     light: u8,
     stored_light: u8,
     present: bool,
@@ -298,7 +298,7 @@ impl Neighborhood {
                         continue;
                     };
                     cell.state = Some(state);
-                    cell.biome = section
+                    let biome = section
                         .biomes
                         .as_ref()
                         .or(section.noise_biomes.as_ref())
@@ -309,7 +309,11 @@ impl Neighborhood {
                         y,
                         chunk.position[1] * 16 + i32::from(bz),
                     );
-                    cell.model = Some(resources.block(state, hash));
+                    let model = resources.block(state, hash);
+                    if model.quads.iter().any(|q| q.tinted || q.water) {
+                        cell.biome = resources.tints(biome, &state.name, palette(biome));
+                    }
+                    cell.model = Some(model);
                 }
             }
         }
@@ -328,11 +332,20 @@ fn tint(biome: &str, water: bool) -> [u8; 3] {
     if water { water_color } else { plants }
 }
 
-fn colored(quad: &Quad, biome: &str) -> [u8; 3] {
+fn palette(biome: &str) -> Tints {
+    Tints {
+        plants: tint(biome, false),
+        water: tint(biome, true),
+    }
+}
+
+fn colored(quad: &Quad, biome: Tints) -> [u8; 3] {
     if let Some(dye) = quad.dye {
         dye
-    } else if quad.tinted || quad.water {
-        tint(biome, quad.water)
+    } else if quad.water {
+        biome.water
+    } else if quad.tinted {
+        biome.plants
     } else {
         [255; 3]
     }
@@ -360,7 +373,7 @@ fn face(
 
 // Front-to-back compositing. A glass/water column retains the top height and
 // light while showing the solid bed beneath. Empty space never creates a floor.
-fn composite(sample: &mut Sample, top: f32, quad: &Quad, biome: &str, light: u8) {
+fn composite(sample: &mut Sample, top: f32, quad: &Quad, biome: Tints, light: u8) {
     let color = quad.texture.average;
     let a = u32::from(sample.rgba[3]);
     let b = (255 - a) * u32::from(color[3]) / 255;
@@ -442,7 +455,7 @@ impl Builder {
         quad: &Quad,
         origin: [f32; 3],
         placement: u16,
-        biome: &str,
+        biome: Tints,
         shades: [Shade; 4],
         asset: &str,
     ) -> Result<()> {
@@ -556,7 +569,7 @@ impl Builder {
         let [x, y, z] = p.position.xyz;
         let origin = [x.rem_euclid(32.) as f32, y as f32, z.rem_euclid(32.) as f32];
         for quad in &model.quads {
-            self.draw(quad, origin, slot, "", [Shade::flat(0xf0); 4], id)?;
+            self.draw(quad, origin, slot, palette(""), [Shade::flat(0xf0); 4], id)?;
             let index = (origin[2] as usize).min(31) * 32 + (origin[0] as usize).min(31);
             let sample = &mut self.product.columns[index];
             let height = origin[1] + top(quad);
@@ -564,7 +577,7 @@ impl Builder {
                 && (sample.flags & wire::OCCUPIED == 0 || height > sample.height)
             {
                 sample.rgba = [0; 4];
-                composite(sample, height, quad, "", 0xf0);
+                composite(sample, height, quad, palette(""), 0xf0);
             }
         }
         Ok(())

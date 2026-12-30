@@ -2,6 +2,8 @@
 //! Atoll's compiler has already applied project overlays and generated carriers.
 
 pub(crate) mod archive;
+mod biome;
+pub(crate) use biome::Tints;
 mod entities;
 mod geometry;
 mod state;
@@ -169,6 +171,7 @@ pub(crate) struct Resources {
     registry: Registry,
     palette: bool,
     programs: BTreeMap<String, Programs>,
+    biomes: BTreeMap<String, Option<biome::Colors>>,
     memory: Memory,
 }
 
@@ -221,6 +224,7 @@ impl Resources {
             registry,
             palette: vanilla.is_none(),
             programs: BTreeMap::new(),
+            biomes: BTreeMap::new(),
             memory: Memory::default(),
         })
     }
@@ -228,6 +232,7 @@ impl Resources {
     /// Cache pressure in a previously rendered tile must never change this tile.
     pub(crate) fn start_tile(&mut self) {
         self.programs.clear();
+        self.biomes.clear();
         self.memory.evict();
         self.assets.start_tile();
     }

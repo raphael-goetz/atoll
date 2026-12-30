@@ -669,3 +669,34 @@ fn bell_fills_its_mount_but_does_not_replace_a_pack_model() {
     let mut resources = Resources::new(Some(&vanilla), Some(&custom), None).unwrap();
     assert_eq!(resources.block(&bell, 0).quads.len(), 1);
 }
+
+#[test]
+fn climate_selects_grass_and_leaves_and_preserves_water_overrides() {
+    let path = "data/minecraft/worldgen/biome/meadow.json";
+    let grass = "assets/minecraft/textures/colormap/grass.png";
+    let client = archive(
+        &[(
+            path,
+            json!({"temperature":1.0, "downfall":0.0, "effects":{
+                "foliage_color":"#132353", "water_color":"#0fa555"
+            }}),
+        )],
+        &[(grass, rgba(&[[10, 11, 12, 255], [101, 102, 103, 255]]))],
+    );
+    let mut res = Resources::new(Some(&client), None, None).unwrap();
+    let tints = res.tints(
+        "minecraft:meadow",
+        "minecraft:short_grass",
+        Tints::default(),
+    );
+    assert_eq!(tints.plants, [101, 102, 103]);
+    assert_eq!(tints.water, [15, 165, 85]);
+    let leaves = res.tints("minecraft:meadow", "minecraft:oak_leaves", Tints::default());
+    assert_eq!(leaves.plants, [19, 35, 83]);
+    let deps = res.dependencies().unwrap();
+    assert!(deps.iter().any(|(file, _)| file == path));
+    assert!(deps.iter().any(|(file, _)| file == grass));
+    res.start_tile();
+    res.tints("minecraft:meadow", "minecraft:oak_leaves", Tints::default());
+    assert_eq!(deps, res.dependencies().unwrap());
+}

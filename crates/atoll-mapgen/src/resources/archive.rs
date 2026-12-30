@@ -169,7 +169,11 @@ impl Assets {
                 .name_for_index(index)
                 .ok_or_else(invalid)?
                 .map_err(|_| invalid())?;
-            if !wanted(&name) {
+            let climate = vanilla
+                && name.starts_with("data/minecraft/worldgen/biome/")
+                && name.ends_with(".json")
+                && name.len() <= 256;
+            if !climate && !wanted(&name) {
                 continue;
             }
             let name = name.into_owned();
