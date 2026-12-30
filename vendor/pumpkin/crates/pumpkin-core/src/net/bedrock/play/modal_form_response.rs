@@ -4,6 +4,15 @@ use std::collections::VecDeque;
 
 const MENU_ID: u32 = 1 << 30;
 
+// A proxy can keep the phone connected across backend changes. Never restart
+// the menu sequence at zero on each login. Independent processes start at
+// independent offsets. Each client still accepts only its own pending IDs.
+fn allocate_menu_id() -> u32 {
+    use std::sync::{LazyLock, atomic::AtomicU32};
+    static NEXT: LazyLock<AtomicU32> = LazyLock::new(|| AtomicU32::new(rand::random()));
+    MENU_ID | (NEXT.fetch_add(1, Ordering::Relaxed) & (MENU_ID - 1))
+}
+
 // Several dialogs can be in flight while the client reports a busy screen.
 // Keep only recent requests and consume each answer (including cancel) once.
 #[derive(Default)]
@@ -39,7 +48,7 @@ impl BedrockClient {
     /// A separate range lets a late reply to a retired menu be ignored
     /// without forwarding it to a plugin or invalidating the connection.
     pub fn next_menu_form(&self) -> u32 {
-        MENU_ID | (self.next_form_id.fetch_add(1, Ordering::Relaxed) & (MENU_ID - 1))
+        allocate_menu_id()
     }
 
     // Called on the primary writer after outgoing hooks and translation.
@@ -114,7 +123,19 @@ impl BedrockClient {
 
 #[cfg(test)]
 mod tests {
-    use super::PendingForms;
+    use super::{MENU_ID, PendingForms, allocate_menu_id};
+
+    #[test]
+    fn a_replacement_connection_does_not_restart_the_menu_sequence() {
+        let old = allocate_menu_id();
+        let current = allocate_menu_id();
+        assert_ne!(old, current);
+        assert_eq!(current & MENU_ID, MENU_ID);
+        let pending = PendingForms::default();
+        pending.record(current);
+        assert!(!pending.take(old));
+        assert!(pending.take(current));
+    }
 
     #[test]
     fn a_form_reply_belongs_to_one_visit_and_can_only_be_used_once() {
