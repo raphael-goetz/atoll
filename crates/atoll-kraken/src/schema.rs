@@ -174,7 +174,9 @@ impl Schema {
             })
     }
 
-    pub(crate) fn validate_shape(&self, payload: &Value) -> Result<()> {
+    /// Validate a JSON value offline against this schema. This checks shape
+    /// only. A host must check any references and permissions separately.
+    pub fn validate_shape(&self, payload: &Value) -> Result<()> {
         Self::validate_payload(&self.validator()?, payload)
     }
 
