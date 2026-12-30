@@ -13,7 +13,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::Context;
@@ -32,6 +32,7 @@ use atoll_types::{InstanceId, Timestamp};
 use serde_json::json;
 use tokio::{
     net::TcpListener,
+    sync::broadcast,
     time::{sleep, timeout},
 };
 use uuid::Uuid;
@@ -267,6 +268,23 @@ struct Pair {
     entity: i32,
 }
 
+// Two overworlds require a trip through an empty dimension. A spawn from
+// either server must follow both replies, even on an unplanned fallback.
+async fn next_spawn(events: &mut broadcast::Receiver<bedrock::Event>) -> Result {
+    let mut dimensions = Vec::new();
+    loop {
+        match events.recv().await? {
+            bedrock::Event::DimensionAcknowledged(id) => dimensions.push(id),
+            bedrock::Event::Spawned => {
+                assert_eq!(dimensions, [1, 0]);
+                return Ok(());
+            }
+            bedrock::Event::Disconnected(reason) => return Err(reason.into()),
+            _ => {}
+        }
+    }
+}
+
 impl Pair {
     async fn join(edge: &Edge, address: SocketAddr, lobby: &Server) -> Result<Self> {
         let (java, bed) = tokio::join!(
@@ -327,9 +345,9 @@ impl Pair {
         Ok(())
     }
 
-    async fn walk(&mut self, server: &Server) -> Result {
-        let west = server.spawn_x - 1.;
-        let east = server.spawn_x + 1.;
+    async fn walk(&mut self, server: &Server, distance: f64) -> Result {
+        let west = server.spawn_x - distance;
+        let east = server.spawn_x + distance;
         self.java.move_to(west, 64., 0.5).await?;
         self.bed
             .wait_until(
@@ -361,6 +379,17 @@ impl Pair {
         .await
     }
 
+    async fn departed(&mut self) -> Result {
+        self.java
+            .wait_for(
+                |e| matches!(e, BotEvent::EntitiesRemoved(ids) if ids.contains(&self.entity)),
+                WAIT,
+            )
+            .await
+            .context("Java loses the departing Bedrock player")?;
+        Ok(())
+    }
+
     async fn travel(
         &mut self,
         edge: &Edge,
@@ -371,14 +400,21 @@ impl Pair {
         // Send Bedrock ahead so both clients can check that the other has
         // left, before the Java connection follows into the new world.
         let replica = &to.backend.replica;
-        edge.switches.switch(self.player, replica).await?;
-        self.java
-            .wait_for(
-                |e| matches!(e, BotEvent::EntitiesRemoved(ids) if ids.contains(&self.entity)),
-                WAIT,
-            )
-            .await
-            .context("Java loses the departing Bedrock player")?;
+        // Measure the client's spawn notification independently of the
+        // control plane's proof. Neither event implies the other arrived.
+        let mut events = self.bed.events().resubscribe();
+        let start = Instant::now();
+        let arrived = async {
+            next_spawn(&mut events).await?;
+            Result::Ok(start.elapsed())
+        };
+        let (moved, seen) = tokio::join!(
+            edge.switches.switch(self.player, replica),
+            timeout(WAIT, arrived),
+        );
+        moved.context("Bedrock arrival proof")?;
+        let bedrock = seen.context("Bedrock sees destination spawn")??;
+        self.departed().await?;
         self.bed
             .wait_until(
                 |s| {
@@ -391,11 +427,26 @@ impl Pair {
             )
             .await
             .context("Bedrock clears the previous world's actors and list")?;
-        edge.switches.switch(self.java.uuid(), replica).await?;
+        let mut events = self.java.events().resubscribe();
+        let start = Instant::now();
+        let arrived = async {
+            while !matches!(events.recv().await?, BotEvent::Reconfigured { .. }) {}
+            Result::Ok(start.elapsed())
+        };
+        let (moved, seen) = tokio::join!(
+            edge.switches.switch(self.java.uuid(), replica),
+            timeout(WAIT, arrived),
+        );
+        moved.context("Java arrival proof")?;
+        let java = seen.context("Java confirms destination position")??;
+        eprintln!(
+            "Switch to x={} took {:.1?} for Bedrock and {:.1?} for Java",
+            to.spawn_x, bedrock, java,
+        );
         seated(edge, seats, to).await?;
         until(|| from.engine.online_players().is_empty()).await?;
         self.together(to).await?;
-        self.walk(to).await
+        self.walk(to, 1.).await
     }
 }
 
@@ -467,11 +518,13 @@ async fn bedrock_walks_past_java_and_returns_on_the_same_connection() -> Result 
         );
         assert!(!game.refuse.load(Ordering::SeqCst));
         seated(&edge, &seats, &lobby).await?;
-        pair.walk(&lobby).await?;
+        pair.walk(&lobby, 1.).await?;
         pair.travel(&edge, &seats, &lobby, &game).await?;
         pair.travel(&edge, &seats, &game, &lobby).await?;
 
         // A loss after cutover needs fresh fallback and one seat per player.
+        let mut events = pair.bed.events().resubscribe();
+        let start = Instant::now();
         game.lose_proof.store(true, Ordering::SeqCst);
         assert_eq!(
             edge.switches
@@ -480,20 +533,22 @@ async fn bedrock_walks_past_java_and_returns_on_the_same_connection() -> Result 
             Err(SwitchError::Unavailable)
         );
         assert!(!game.lose_proof.load(Ordering::SeqCst));
+        timeout(WAIT, next_spawn(&mut events))
+            .await
+            .context("game spawn before proof loss")??;
+        timeout(WAIT, next_spawn(&mut events))
+            .await
+            .context("return to lobby after proof loss")??;
+        pair.departed().await?;
         seated(&edge, &seats, &lobby).await?;
         until(|| game.engine.online_players().is_empty()).await?;
         pair.together(&lobby).await?;
-        pair.bed.move_to(2.5, 64., 0.5).await?;
-        pair.java
-            .wait_for(
-                |e| {
-                    matches!(e, BotEvent::EntityMoved { uuid, position, .. }
-                if *uuid == pair.player && (position[0] - 2.5).abs() < 0.1)
-                },
-                WAIT,
-            )
-            .await
-            .context("Java sees movement after fallback")?;
+        eprintln!(
+            "Both players see each other after lost proof in {:.1?}",
+            start.elapsed()
+        );
+        // Different positions rule out a stale observation from the last visit.
+        pair.walk(&lobby, 2.).await?;
         assert!(
             edge.metrics
                 .render_prometheus()

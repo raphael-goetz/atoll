@@ -2,6 +2,7 @@
 
 use glam::DVec3;
 
+use crate::atlas::Atlas;
 pub use crate::camera::Ray;
 use crate::tile::{Detail, Face, TERRAIN, Tile, TileId};
 
@@ -38,6 +39,18 @@ pub fn pick_complete<'a>(
     clip: Option<f64>,
     missing: impl IntoIterator<Item = TileId>,
 ) -> Option<Hit> {
+    pick_with_atlas(ray, tiles, clip, missing, None)
+}
+
+/// Pick with the authorized report's sprite alpha. Use the same atlas as
+/// the rendered meshes, including for cursor-centered zoom.
+pub fn pick_with_atlas<'a>(
+    ray: Ray,
+    tiles: impl IntoIterator<Item = &'a Tile>,
+    clip: Option<f64>,
+    missing: impl IntoIterator<Item = TileId>,
+    atlas: Option<&Atlas>,
+) -> Option<Hit> {
     let origin = DVec3::from(ray.origin);
     let direction = DVec3::from(ray.direction).try_normalize()?;
     let mut best = f64::INFINITY;
@@ -63,7 +76,9 @@ pub fn pick_complete<'a>(
                         continue;
                     }
                     let point = local + distance * direction;
-                    if clip.is_some_and(|y| point.y > y) || !visible(d, pass, face, corners, u, v) {
+                    if clip.is_some_and(|y| point.y > y)
+                        || !visible(d, pass, face, corners, u, v, atlas)
+                    {
                         continue;
                     }
                     best = distance;
@@ -153,33 +168,42 @@ fn triangle(origin: DVec3, dir: DVec3, a: DVec3, b: DVec3, c: DVec3) -> Option<[
     (v >= 0. && u + v <= 1. && distance > 1e-7).then_some([distance, u, v])
 }
 
-fn visible(d: &Detail, pass: usize, face: &Face, corners: [usize; 3], u: f64, v: f64) -> bool {
+fn visible(
+    d: &Detail,
+    pass: usize,
+    face: &Face,
+    corners: [usize; 3],
+    u: f64,
+    v: f64,
+    atlas: Option<&Atlas>,
+) -> bool {
     if pass == 0 {
         return true;
     }
     let Some(sprite) = d.materials.get(usize::from(face.material)) else {
         return false;
     };
+    let uv = [0, 1].map(|i| {
+        let [a, b, c] = corners.map(|j| f64::from(face.vertices[j].uv[i]));
+        (a * (1. - u - v) + b * u + c * v).rem_euclid(1.)
+    });
     let alpha = if sprite.vanilla_path.is_some() {
-        sprite.average[3]
+        // A swatch has only mean coverage. Sparse nonempty cutouts remain
+        // visible in the offline view or when an ID was not in this report.
+        let Some(alpha) = atlas.and_then(|atlas| atlas.alpha(&sprite.id, uv)) else {
+            return sprite.average[3] != 0;
+        };
+        alpha
     } else {
         let [x, y] = [0, 1].map(|i| {
-            let [a, b, c] = corners.map(|j| f64::from(face.vertices[j].uv[i]));
-            let uv = (a * (1. - u - v) + b * u + c * v).rem_euclid(1.);
-            usize::from(sprite.rect[i]) + (uv * f64::from(sprite.rect[i + 2])) as usize
+            usize::from(sprite.rect[i]) + (uv[i] * f64::from(sprite.rect[i + 2])) as usize
         });
         d.atlas
             .get(4 * (y * usize::from(d.size[0]) + x) + 3)
             .copied()
             .unwrap_or(0)
     };
-    // Match the cutout shader. A swatch represents the average coverage
-    // of the entire sprite, so even sparse nonempty cutouts remain visible.
-    if pass == 1 && sprite.rect[2] != 0 {
-        alpha >= 128
-    } else {
-        alpha != 0
-    }
+    if pass == 1 { alpha >= 128 } else { alpha != 0 }
 }
 
 #[cfg(test)]
@@ -242,6 +266,39 @@ mod tests {
             });
             assert_eq!(pick(down(), [&tile], None).unwrap().block[1], block_y);
         }
+    }
+
+    #[test]
+    fn atlas_cutouts_expose_only_the_background_under_the_hole()
+    -> Result<(), crate::atlas::AtlasError> {
+        let (atlas, id) = crate::atlas::tests::fixture([2, 1], &[0, 0, 0, 127, 0, 0, 0, 128])?;
+        let mut leaves = floor(5.);
+        for v in &mut leaves.vertices {
+            v.uv = [v.position[0], v.position[2]];
+        }
+        let tile = Tile::Detail(Detail {
+            grid: [-1, 0],
+            passes: [vec![floor(0.)], vec![leaves], vec![]],
+            materials: vec![Material {
+                id,
+                rect: [0; 4],
+                average: [75, 120, 45, 128],
+                vanilla_path: Some("assets/test/textures/block/leaves.png".into()),
+            }],
+            ..Detail::default()
+        });
+        for (x, expected) in [(-31.75, -1), (-31.25, 4)] {
+            let mut ray = down();
+            ray.origin[0] = x;
+            assert_eq!(pick(ray, [&tile], None).unwrap().block[1], 4);
+            assert_eq!(
+                pick_with_atlas(ray, [&tile], None, [], Some(&atlas))
+                    .unwrap()
+                    .block[1],
+                expected
+            );
+        }
+        Ok(())
     }
 
     #[test]

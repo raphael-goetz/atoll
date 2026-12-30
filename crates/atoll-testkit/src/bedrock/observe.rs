@@ -117,6 +117,8 @@ pub enum Event {
     Terrain,
     /// The server indicated that the world is ready.
     Spawned,
+    /// The client finished sending ChangeDimensionAck for this dimension.
+    DimensionAcknowledged(i32),
     /// The server ended the connection.
     Disconnected(String),
     /// The server requested a new connection. Tests decide whether to follow it.

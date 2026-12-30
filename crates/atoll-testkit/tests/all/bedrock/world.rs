@@ -11,7 +11,7 @@ struct Pair {
     terrain: Terrain,
 }
 
-fn near(a: [f64; 3], b: [f64; 3]) -> bool {
+pub(super) fn near(a: [f64; 3], b: [f64; 3]) -> bool {
     a.into_iter().zip(b).all(|(a, b)| (a - b).abs() < 0.01)
 }
 
@@ -204,6 +204,7 @@ async fn track_world(server: &RunningEngine, address: SocketAddr) -> Result<()> 
         .context("Java sees the jump and landing")?;
     for (pos, name) in [
         ([1, 70, 1], "chest"),
+        ([6, 70, 1], "chest"),
         ([2, 70, 2], "stone"),
         ([2, 70, 1], "ladder"),
         ([-3, 70, -3], "water"),
@@ -214,12 +215,19 @@ async fn track_world(server: &RunningEngine, address: SocketAddr) -> Result<()> 
             .await?;
         pair.block(pos, name).await?;
     }
-    pair.bed.use_item_on([1, 70, 1], 1).await?;
-    pair.bed
-        .wait_until(|s| s.window.is_some_and(|w| w.position == [1, 70, 1]), WAIT)
+    // At x=0.5 the far chest is just beyond survival reach including the
+    // server's one-block tolerance. The first open must be the nearby chest.
+    pair.bed.use_item_on([6, 70, 1], 1).await?;
+    pair.bed.use_item_on([1, 70, 1], 2).await?;
+    let first = pair
+        .bed
+        .wait_for(|e| matches!(e, bedrock::Event::Window(Some(_))), WAIT)
         .await
         .context("chest open")?;
-    let window = pair.bed.state().window.context("chest")?;
+    let bedrock::Event::Window(Some(window)) = first else {
+        unreachable!()
+    };
+    ensure!(window.position == [1, 70, 1], "opened {window:?}");
     pair.bed.close_window(i32::from(window.id)).await?;
     pair.bed
         .wait_until(|s| s.window.is_none(), WAIT)
@@ -380,6 +388,36 @@ async fn bedrock_moves_and_drops_the_same_stack_as_java() -> Result<()> {
 async fn bedrock_and_java_take_the_same_damage_and_knockback() -> Result<()> {
     scenario(async |server, address| {
         let mut pair = Pair::join(server, address).await?;
+        // A teleport alone doesn't put the player on the ground. Each player
+        // looks at the other and takes one grounded step towards them.
+        pair.java.look(-90., 0.).await?;
+        pair.bed.look(90., 0.).await?;
+        let west = [-0.25, 70., 0.5];
+        let east = [1.25, 70., 0.5];
+        pair.java.step(west, -90., 0., true).await?;
+        pair.bed.step(east, 90., 0., true).await?;
+        // Fists recharge at 1.6 attacks per second on this 20 TPS server.
+        // The players signed in at different ticks. Compare two full hits.
+        let charged = server.metrics().tick_count + 13;
+        timeout(WAIT, async {
+            loop {
+                let players = server.online_players();
+                let at = |id, pos| {
+                    players
+                        .iter()
+                        .any(|p| p.uuid == id && near([p.x, p.y, p.z], pos))
+                };
+                if server.metrics().tick_count >= charged
+                    && at(pair.java.uuid(), west)
+                    && at(pair.bed.uuid(), east)
+                {
+                    return Ok::<_, anyhow::Error>(());
+                }
+                server.commands().try_enqueue(|_| ())?.wait().await?;
+            }
+        })
+        .await
+        .context("fighters did not reach their starting positions with a charged attack")??;
         // Fight in both directions. Each player takes one unarmed hit.
         pair.java.attack(pair.bed.entity_id()).await?;
         let mut bed_damage = None;
@@ -402,7 +440,7 @@ async fn bedrock_and_java_take_the_same_damage_and_knockback() -> Result<()> {
                 WAIT,
             )
             .await
-            .context("Bedrock damage and knockback")?;
+            .with_context(|| format!("Bedrock damage {bed_damage:?}, motion {bed_motion:?}"))?;
         pair.bed.attack(pair.java.entity_id()).await?;
         let mut java_damage = None;
         let mut java_motion = None;
@@ -427,7 +465,7 @@ async fn bedrock_and_java_take_the_same_damage_and_knockback() -> Result<()> {
                 WAIT,
             )
             .await
-            .context("Java damage and knockback")?;
+            .with_context(|| format!("Java damage {java_damage:?}, motion {java_motion:?}"))?;
         ensure!(
             bed_damage == java_damage,
             "damage {bed_damage:?} vs {java_damage:?}"
@@ -460,6 +498,20 @@ async fn bedrock_and_java_return_after_death() -> Result<()> {
             )
             .await
             .context("Bedrock death")?;
+        pair.java
+            .wait_for(
+                |e| matches!(e, BotEvent::Player(PlayerPacket::Respawn { .. })),
+                WAIT,
+            )
+            .await
+            .context("Java respawn packet")?;
+        pair.bed
+            .wait_for(
+                |e| matches!(e, bedrock::Event::Respawn { state: 1, .. }),
+                WAIT,
+            )
+            .await
+            .context("Bedrock ready to spawn")?;
         pair.java
             .wait_for(
                 |e| matches!(e,BotEvent::Player(PlayerPacket::Health{health,..}) if *health==20.),
@@ -621,10 +673,20 @@ async fn bedrock_and_java_land_after_the_same_fall() -> Result<()> {
         let BotEvent::Player(PlayerPacket::Health { health, .. }) = health else {
             unreachable!()
         };
-        pair.bed
-            .wait_until(|s| s.health == health, WAIT)
+        let bed = pair
+            .bed
+            .wait_for(|e| matches!(e, bedrock::Event::Health(h) if *h < 20.), WAIT)
             .await
             .context("Bedrock fall damage")?;
+        ensure!(
+            health == 16.,
+            "expected four damage on Java, got {}",
+            20. - health
+        );
+        ensure!(
+            bed == bedrock::Event::Health(health),
+            "first health after the fall was {health} on Java and {bed:?} on Bedrock"
+        );
         pair.leave().await
     })
     .await
@@ -648,7 +710,6 @@ async fn bedrock_and_java_can_walk_inside_a_small_border() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "world/weather.rs only broadcasts weather changes to Java"]
 async fn bedrock_and_java_receive_rain_after_joining() -> Result<()> {
     scenario(async |server, address| {
         let mut pair = Pair::join(server, address).await?;
@@ -664,6 +725,36 @@ async fn bedrock_and_java_receive_rain_after_joining() -> Result<()> {
             .wait_until(|s| s.rain > 0., WAIT)
             .await
             .context("Bedrock rain")?;
+        server.run_console_command("weather thunder").await?;
+        pair.java
+            .wait_for(
+                |event| matches!(event, BotEvent::Weather { thunder: true, level } if *level > 0.),
+                WAIT,
+            )
+            .await
+            .context("Java thunder")?;
+        pair.bed
+            .wait_until(|s| s.thunder > 0., WAIT)
+            .await
+            .context("Bedrock thunder")?;
+        server.run_console_command("weather clear").await?;
+        let mut cleared = [false; 2];
+        pair.java
+            .wait_for(
+                |event| {
+                    if let BotEvent::Weather { thunder, level } = event {
+                        cleared[usize::from(*thunder)] = *level == 0.;
+                    }
+                    cleared == [true; 2]
+                },
+                WAIT,
+            )
+            .await
+            .context("Java clear sky")?;
+        pair.bed
+            .wait_until(|s| s.rain == 0. && s.thunder == 0., WAIT)
+            .await
+            .context("Bedrock clear sky")?;
         pair.leave().await
     })
     .await

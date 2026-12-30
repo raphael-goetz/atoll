@@ -56,7 +56,9 @@ either map without changing the other.
 **It worked if the new map appears by name in Maps.** Open it to look
 around. A picture may take longer. Atoll draws one at a time when the
 servers have room. If the main branch has more than 1,024 chunks of
-terrain (sections of the world), choose **Make a picture**.
+terrain (sections of the world), choose **Make a picture**. Editors can
+also make a picture for an archived map or remake one for an older
+version that Atoll has kept. This leaves the world unchanged.
 
 ![Map toolbar with Move, Markers, Compare, Cut, Comments and Fit](../../crates/atoll-site/pictures/studio-map.webp)
 
@@ -65,6 +67,72 @@ terrain (sections of the world), choose **Make a picture**.
 Hiding the inspector keeps your marker edits on the page. Save them before
 leaving the map, reloading or signing out. A browser crash or an expired
 session can lose changes that are still in memory.
+
+### Show real blocks
+
+An installation owner or administrator can turn on **Real blocks in map
+pictures** in **Settings**. It starts off. The choice applies to every
+network, including map cards, comparisons and the 3D view.
+
+1. Choose **Change block textures**.
+2. Choose **Minecraft on this computer** to use your own Java Edition
+   client. Leave the path blank to search the launcher's usual folder on
+   the computer running Atoll. If Studio is on a different computer, use
+   a full path on the Atoll host. Choose the client JAR for the version
+   shown in Settings.
+3. If you prefer **Get them from Mojang**, read the
+   [Minecraft EULA](https://www.minecraft.net/eula) and tick the box if
+   you agree. An API token or AI client cannot accept it for you.
+4. Choose **Review change** and confirm. Atoll redraws eligible pictures
+   one at a time in the background. When you turn on real blocks, each
+   card keeps its old colors until its new picture is ready. Choose
+   **Show at night** in the 3D view to dim the sky.
+
+Only signed-in staff with access to the whole map can open these pictures.
+Atoll leaves the textures out of world exports and resource packs. To stop
+sharing them, select **Off** and confirm. Old picture links stop working
+immediately. A picture someone already saved stays on their computer.
+
+If the Minecraft folder was missing, restore it and choose **Check again**
+in Settings. Atoll will retry failed automatic pictures and keep completed
+ones for the same client and game version. After an upgrade, the launcher
+search looks for the version shown in Settings. If you entered a path and
+the file moved or changed, choose the new file.
+
+With a signed-in staff session, `atoll ops call map.pictures.get` shows
+the source and required version. The change operation is
+`map.pictures.configure`. API keys and AI clients cannot receive the
+permission to manage this setting.
+
+### Draw a private PNG
+
+Use your own Minecraft Java client JAR and a world ZIP or a closed world
+folder. This works offline even when the Studio setting is off.
+
+```sh
+atoll map picture --world harbor.zip --client client.jar --corner \
+  --width 1600 --height 900 --output harbor.png
+atoll map picture --world harbor.zip --client client.jar --eye 8 65.62 20 \
+  --yaw 180 --pitch -10 --fov 70 --night --output entrance.png
+```
+
+The automatic camera looks in from above a corner. For an exact view,
+give the eye position in blocks, including the height above the floor.
+Yaw 0 looks south and 90 looks west. Positive pitch looks down. The
+vertical field of view is in degrees. Daylight and 1280 × 720 are the
+defaults. Use a new filename each time and keep the result private.
+
+For a saved branch, sign in with `atoll auth login`, then stop Atoll so
+the command can open the same installation. Replace `--world harbor.zip`
+with `--network net_... --map map_... --branch main`. Supply `--data-dir`
+if you use a different data folder. Your saved staff session must still
+have permission to read the map.
+
+The camera draws up to 1,024 detail tiles in one dimension, with at most
+4,096 pixels per side and 4,194,304 pixels in total. It checks a five-minute
+rendering deadline between tiles and during drawing. Glass and water show
+the nearest transparent layer. Signs omit writing and banners omit patterns.
+Player heads use a default skin.
 
 ## From the command line
 

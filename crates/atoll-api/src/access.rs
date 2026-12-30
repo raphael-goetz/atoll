@@ -448,6 +448,7 @@ pub(super) async fn guard(
 ) -> Response {
     let trace = OperationId::generate();
     let path = request.uri().path();
+    let picture = path.starts_with("/v1/maps/") || path.starts_with("/v1/operations/tiles.");
     let operation = path
         .strip_prefix("/v1/operations/")
         .and_then(|name| api.registry.descriptor(name))
@@ -516,6 +517,8 @@ pub(super) async fn guard(
         .is_some()
     {
         "private, no-cache, immutable"
+    } else if picture && response.status().is_success() {
+        "private, no-store"
     } else {
         "no-store"
     };

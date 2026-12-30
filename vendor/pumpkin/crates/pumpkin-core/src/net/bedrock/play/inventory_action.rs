@@ -198,6 +198,11 @@ impl BedrockClient {
                 // Actions are already applied to the inventory screen handler above.
             }
             TransactionData::UseItem(data) => {
+                if data.action_type.0 == 0
+                    && !player.can_interact_with_block_at(&data.block_position, 1.0)
+                {
+                    return;
+                }
                 let face = match data.block_face {
                     0 => BlockDirection::Down,
                     2 => BlockDirection::North,
@@ -207,12 +212,15 @@ impl BedrockClient {
                     _ => BlockDirection::Up,
                 };
                 let world = player.world();
-                let block = world.get_block(&data.block_position);
                 let Some(server) = world.server.upgrade() else {
                     return;
                 };
 
                 if player.gamemode.load() == GameMode::Spectator {
+                    if data.action_type.0 != 0 {
+                        return;
+                    }
+                    let block = world.get_block(&data.block_position);
                     if let Some(factory) = server.block_registry.get_screen_handler_factory(
                         block,
                         player,
@@ -227,14 +235,13 @@ impl BedrockClient {
 
                 if data.action_type.0 == 0 {
                     // Click block
+                    let block = world.get_block(&data.block_position);
                     let hand = match data.hand {
                         HandSlot::Mainhand => Hand::Right,
                         HandSlot::Offhand => Hand::Left,
                     };
                     if forwarded {
-                        if data.block_face > 5
-                            || !player.can_interact_with_block_at(&data.block_position, 1.0)
-                        {
+                        if data.block_face > 5 {
                             return;
                         }
                         let event = PlayerInteractEvent::new(
@@ -581,6 +588,15 @@ impl BedrockClient {
                     }}
                 }
             }
+            TransactionData::UseItemOnEntity(data) if data.action_type.0 == 1 => {
+                // The shared melee path always uses the main hand.
+                if data.hand == HandSlot::Mainhand
+                    && let Ok(id) = i32::try_from(data.target_entity_runtime_id.0)
+                    && let Some(server) = player.world().server.upgrade()
+                {
+                    crate::entity::combat::attack_entity(player, id, &server);
+                }
+            }
             TransactionData::UseItemOnEntity(data) => {
                 if forwarded && player.gamemode.load() == GameMode::Spectator {
                     return;
@@ -589,7 +605,6 @@ impl BedrockClient {
                     // Bedrock does not distinguish an entity hit position here. ItemInteract is
                     // therefore exposed as the general Interact action rather than InteractAt.
                     0 | 2 => ActionType::Interact,
-                    1 => ActionType::Attack,
                     action => {
                         tracing::warn!("invalid UseItemOnEntity action type {action}");
                         return;
@@ -614,19 +629,6 @@ impl BedrockClient {
                     return;
                 };
 
-                use crate::net::java::play::attack::is_invalid_attack_target;
-                if forwarded
-                    && action == ActionType::Attack
-                    && (data.hand != HandSlot::Mainhand
-                        || is_invalid_attack_target(player, target.as_ref())
-                        || !crate::item::hooks::allow(
-                            player,
-                            &crate::item::hooks::ItemAction::Attack(target_runtime_id),
-                            &player.inventory().held_item(),
-                        ))
-                {
-                    return;
-                }
                 let mut event = PlayerInteractEntityEvent::new(
                     player,
                     target.clone(),
@@ -735,25 +737,8 @@ impl BedrockClient {
                             player.inventory().set_stack_in_hand(hand, stack);
                         }
                     }
-                    ActionType::Attack => {
-                        if forwarded {
-                            let pvp = &server.advanced_config.pvp;
-                            if action != ActionType::Attack
-                                || !pvp.enabled
-                                || is_invalid_attack_target(player, event.target.as_ref())
-                                || world
-                                    .get_player_by_id(event.target.get_entity().entity_id)
-                                    .is_some_and(|victim| {
-                                        victim.living_entity.health.load() <= 0.0
-                                            || (pvp.protect_creative
-                                                && victim.gamemode.load() == GameMode::Creative)
-                                    })
-                            {
-                                return;
-                            }
-                        }
-                        player.attack(&event.target);
-                    }
+                    // A use event cannot bypass the checks for an attack.
+                    ActionType::Attack => return,
                 }
             }
             TransactionData::ReleaseItem(_data) => {

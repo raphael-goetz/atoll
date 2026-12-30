@@ -49,6 +49,7 @@ const OTHER: &str = "
     kraken.schemas kraken.search_version
     packs.archives packs.builds packs.index packs.scopes
     mapgen.cache mapgen.observed mapgen.vanilla_clients
+    ops.map_picture_settings ops.map_build_generation ops.map_attempt_generation
     ops.games ops.lobby_drafts ops.lobby_worlds ops.map_builds ops.map_preview_attempts ops.map_render_roots uploads.staged_worlds
     world.active_instances world.by_scope world.closing world.collection_epoch
     world.instance_pins world.maps world.retained world.scopes
@@ -65,6 +66,7 @@ const WRITERS: &[(&str, usize, &str)] = &[
     ("atoll/src/backup.rs", 1, "backup key"),
     ("atoll/src/games/mod.rs", 2, "isolated trial"),
     ("atoll/src/games/project.rs", 2, "guest starter"),
+    ("atoll/src/picture.rs", 1, "private map picture"),
     ("atoll/src/session.rs", 3, "local login"),
     ("atoll/src/up/seed.rs", 1, "bootstrap"),
     ("atoll/src/up/status.rs", 1, "health"),
@@ -78,7 +80,7 @@ const WRITERS: &[(&str, usize, &str)] = &[
     (
         "atoll-nethernet/src/identity.rs",
         1,
-        "Bedrock server identity",
+        "Bedrock listener identity key",
     ),
     ("atoll-node/src/access.rs", 2, "console"),
     ("atoll-node/src/artifacts.rs", 2, "instance configuration"),
@@ -147,8 +149,8 @@ const WRITERS: &[(&str, usize, &str)] = &[
 // The two recovery keys are downloads which the browser of an owner makes. The
 // host never receives them. {name}-{n} is a free folder that the setup of
 // backups suggests; the encrypted copies in it follow the rules of `backup`.
-// The proxy and the loopback test listener each store a server signing key.
-// Neither key contains player records.
+// bedrock.key identifies the proxy listener. The embedded test listener
+// keeps its own test-nethernet.der inside its engine data directory.
 const KINDS: &str = "
     atoll.redb backup.key atoll-backup.json assistant.key identity.key
     bedrock.key test-nethernet.der
@@ -158,6 +160,7 @@ const KINDS: &str = "
     atoll.toml node.toml proxy.toml pumpkin.toml capacity.toml lobby.toml
     Cargo.toml Cargo.lock rust-toolchain.toml {name}.toml {value}.toml
     pictures icon.svg banner.gif banner-slogan.png
+    Roaming .minecraft versions {GAME_VERSION}.jar version.json
     up.json identity.json status.json launch.json diagnostics.log
     server.log stdout.log stderr.log instance-{instance_id}-generation-{generation}.log
     live.json item-deliveries-v1.json atoll-blocks.json atoll-furniture.json atoll-mobs.json

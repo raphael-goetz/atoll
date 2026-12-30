@@ -163,7 +163,8 @@ fn server_key(cpk: &Value) -> Result<PublicKey> {
     }
     let mut point = [0; 97];
     point[0] = 4;
-    for (name, coordinate) in ["x", "y"].into_iter().zip(point[1..].chunks_exact_mut(48)) {
+    let (coordinates, _) = point[1..].as_chunks_mut::<48>();
+    for (name, coordinate) in ["x", "y"].into_iter().zip(coordinates) {
         let value = URL.decode(field(cpk, name)?)?;
         if value.len() != coordinate.len() {
             return Err(invalid());

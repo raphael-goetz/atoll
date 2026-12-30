@@ -172,7 +172,7 @@ impl Grid {
 
 /// Light of the built chunks and those next to them. All others have an open
 /// sky, see [`ChunkLight::open`].
-pub(super) fn bake<T>(
+pub(crate) fn bake<T>(
     chunks: &BTreeMap<[i32; 2], BTreeMap<i32, Box<[T; 4096]>>>,
     light: impl Fn(&T) -> Light,
 ) -> BTreeMap<[i32; 2], ChunkLight> {

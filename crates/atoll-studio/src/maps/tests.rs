@@ -23,6 +23,53 @@ use crate::route_tests::{change, interact, open, serve_raw, settle};
 
 const WORLD: &str = "minecraft:overworld";
 
+#[test]
+fn only_a_real_preview_requests_textures_and_pins_the_map_revision_and_report() {
+    let selection = Selection {
+        map: "bridge".into(),
+        branch: "main".into(),
+        revision: "a".repeat(64),
+    };
+    let mut report: Report = serde_json::from_value(json!({
+        "revision": selection.revision, "report": "b".repeat(64),
+        "tiles": [], "diagnostics": []
+    }))
+    .unwrap();
+    assert!(report.matches(&selection));
+    assert!(report.atlas_request(&selection).is_none());
+
+    let digest = "c".repeat(64);
+    report.atlas = Some(digest.clone());
+    assert!(report.matches(&selection));
+    let (url, expected) = report.atlas_request(&selection).unwrap();
+    assert_eq!(
+        url,
+        format!(
+            "/v1/maps/bridge/{}/atlas/{}",
+            selection.revision, report.report
+        )
+    );
+    assert_eq!(expected, digest);
+    assert!(!url.contains(&digest));
+    assert!(!report.matches(&Selection {
+        revision: "d".repeat(64),
+        ..selection.clone()
+    }));
+    assert!(!report.matches(&Selection {
+        map: "../other".into(),
+        ..selection.clone()
+    }));
+    for invalid in [
+        String::new(),
+        "a".repeat(63),
+        "A".repeat(64),
+        "/".repeat(64),
+    ] {
+        report.atlas = Some(invalid);
+        assert!(!report.matches(&selection));
+    }
+}
+
 // One uncompressed Anvil section starting at Y=64. The bridge and the floor
 // share a footprint, making an incorrect surface-only pick easy to detect.
 fn bridge_region() -> Vec<u8> {
@@ -230,6 +277,7 @@ async fn rendered_revision_opens_in_studio_and_serves_verified_tiles_only_in_sco
         })
         .await;
         assert!(view.contains("Clipped above Y 67"));
+        assert!(!view.contains("map-lighting"));
         assert!(!view.contains("Practice"));
         interact(&mut dom, "map-open-versions", None);
         assert!(dioxus::ssr::render(&dom).contains("Practice"));

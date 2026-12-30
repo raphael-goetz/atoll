@@ -1016,6 +1016,12 @@ impl<'a> Session<'a> {
     }
 
     async fn recover(&mut self, failed_config: bool) -> Result<(), ProxyError> {
+        // Recovery can run inside an already nested move and configuration.
+        // Keep a second admission and relay off the worker's call stack.
+        Box::pin(self.recover_lobby(failed_config)).await
+    }
+
+    async fn recover_lobby(&mut self, failed_config: bool) -> Result<(), ProxyError> {
         let proxy = self.play.proxy;
         self.registration.moving();
         proxy.metrics.fallbacks.increment(1);
@@ -1070,7 +1076,7 @@ impl<'a> Session<'a> {
                     self.ip,
                     self.registration.bedrock.as_deref(),
                 );
-                match self.play.apart(prepare).await? {
+                match self.play.apart(Box::pin(prepare)).await? {
                     Ok((target, _)) => target,
                     Err(ProxyError::Refused(reason)) => {
                         return self.play.disconnect(&reason).await;
