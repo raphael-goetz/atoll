@@ -17,7 +17,10 @@ use atoll_kraken::{
     operations::{DiffTarget, PackSnapshot},
 };
 use atoll_pack::{
-    compiler::{AssetSource, CompileOptions, CompiledPack, PackLayer, PackManifest, compile},
+    compiler::{
+        AssetSource, CompileOptions, CompiledPack, PackLayer, PackManifest, compile,
+        compile_release,
+    },
     host::PreparedBuild,
 };
 use atoll_store::{BlobError, BlobId, BlobStore, Storage, Store};
@@ -319,7 +322,42 @@ fn check(site: &Site, source: DiffTarget, target: Target) -> Result<CheckResult,
     let staged = source.staged.as_ref().map(|(info, _)| info);
     let (summary, diagnostics) = if let Some(info) = staged.or(source.reusable.as_ref()) {
         let m = manifest(&site.store, info.manifest)?;
-        (Some(summary(&m, source.parent.as_ref())), vec![])
+        // Inspect the saved differences, even after rollback. A replacement
+        // file in today's library must never change an earlier finding.
+        let mut diagnostics = Vec::new();
+        if let Some(meta) = &m.bedrock {
+            for (i, id) in m.content_revisions.keys().enumerate() {
+                if let Some(messages) = meta.warnings.get(id) {
+                    for message in messages {
+                        diagnostics.push(issue(
+                            &source.snapshot,
+                            Some(*id),
+                            format!("/entries/{i}/definition/data"),
+                            message.clone(),
+                        ));
+                    }
+                }
+            }
+        } else if let Some(omission) = &m.bedrock_omission {
+            let warning = &omission.warning;
+            let entry = entry_index(&warning.path)
+                .and_then(|i| m.content_revisions.keys().nth(i))
+                .copied();
+            diagnostics.push(issue(
+                &source.snapshot,
+                entry,
+                warning.path.clone(),
+                warning.message.clone(),
+            ));
+        } else if target == pinned() {
+            diagnostics.push(issue(
+                &source.snapshot,
+                None,
+                "/bedrock".into(),
+                "This older release has only a Java pack.".into(),
+            ));
+        }
+        (Some(summary(&m, source.parent.as_ref())), diagnostics)
     } else {
         let Compiled { pack, issues, .. } = compile_inputs(site, &source, target)?;
         (
@@ -379,7 +417,7 @@ impl Site {
     }
 }
 
-/// Build and publish the Java pack of a release that a server group follows.
+/// Build and publish the packs of a release that a server group follows.
 /// The release has passed Kraken's review, and players cannot join a server
 /// that runs it before its pack is public. An existing build is kept, and a
 /// restored release gets the one its content had before. Each
@@ -794,6 +832,14 @@ fn asset_hash(digest: BlobId) -> Result<AssetHash, ApiError> {
     digest.to_string().parse().map_err(|_| unavailable())
 }
 
+fn entry_index(path: &str) -> Option<usize> {
+    path.strip_prefix("/entries/")?
+        .split('/')
+        .next()?
+        .parse()
+        .ok()
+}
+
 fn compile_inputs(site: &Site, inputs: &Inputs, target: Target) -> Result<Compiled, ApiError> {
     #[cfg(test)]
     tests::asked().insert(site.scope.clone());
@@ -877,22 +923,31 @@ fn compile_inputs(site: &Site, inputs: &Inputs, target: Target) -> Result<Compil
     };
     let mut options = CompileOptions::new(target);
     options.previous = inputs.reserved.as_ref().map(|m| &m.allocations);
-    let (pack, findings) = match compile(&content, &assets, options) {
+    let result = if target == pinned() {
+        let empty = Default::default();
+        let previous = inputs
+            .reserved
+            .as_ref()
+            .and_then(PackManifest::bedrock_allocations);
+        compile_release(&content, &assets, options, previous.unwrap_or(&empty))
+    } else {
+        compile(&content, &assets, options)
+    };
+    let (pack, findings) = match result {
         Ok(mut pack) => {
             let issues = std::mem::take(&mut pack.warnings);
             (Some(pack), issues)
         }
         Err(e) => (None, e.diagnostics),
     };
+    // Keep the rejection payload bounded. A successful check reports every
+    // affected entry, including ones beyond the first page of the library.
+    let limit = if pack.is_some() { findings.len() } else { 32 };
     let issues = findings
         .into_iter()
-        .take(32)
+        .take(limit)
         .map(|finding| {
-            let entry = finding
-                .path
-                .strip_prefix("/entries/")
-                .and_then(|p| p.split('/').next())
-                .and_then(|s| s.parse::<usize>().ok())
+            let entry = entry_index(&finding.path)
                 .and_then(|i| content.entries.get(i))
                 .map(|e| e.id);
             let mut message = finding.message;
