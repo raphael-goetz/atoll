@@ -209,8 +209,7 @@ fn Controls(
     let actions = use_context::<Actions>();
     let earlier = game.earlier_ghost_house();
     let template = template.filter(|_| !earlier);
-    let minimum =
-        form::minimum(&game.values).max(game.source_map.as_ref().map_or(1, |s| s.minimum));
+    let (minimum, maximum) = Room::limits(&game);
     let mut pressed = use_signal(|| Main::Nothing);
     // Keep the header and links mounted across verification. Only allocate
     // the form and its editable count after both host reads have succeeded.
@@ -218,13 +217,20 @@ fn Controls(
     if verified && fields.read().is_none() {
         fields.set(Some((
             Signal::new(Edit::from_game(&game)),
-            Signal::new(actions.minimum.peek().unwrap_or(minimum).to_string()),
+            Signal::new(
+                actions
+                    .minimum
+                    .peek()
+                    .unwrap_or(minimum)
+                    .clamp(minimum, maximum)
+                    .to_string(),
+            ),
         )));
     }
     let (edit, needed) = fields.read().unzip();
     let room = needed.map(|needed| Room {
         minimum,
-        maximum: form::places(&game.values).clamp(u64::from(minimum), 16) as u32,
+        maximum,
         needed,
     });
     use_effect(use_reactive((&game, &edit), move |(game, edit)| {
@@ -488,6 +494,13 @@ struct Room {
 }
 
 impl Room {
+    fn limits(game: &Game) -> (u32, u32) {
+        let minimum =
+            form::minimum(&game.values).max(game.source_map.as_ref().map_or(1, |s| s.minimum));
+        let maximum = form::places(&game.values).clamp(u64::from(minimum), 16) as u32;
+        (minimum, maximum)
+    }
+
     fn selected(self) -> Option<u32> {
         (self.needed)()
             .parse::<u32>()
@@ -814,6 +827,23 @@ mod tests {
         assert_eq!(main_button(&game, false, false), Main::Nothing);
         game.live = open("first", "first").live;
         assert_eq!(main_button(&game, false, true), Main::Nothing);
+    }
+
+    #[test]
+    fn opening_respects_the_saved_map_and_the_ghost_setting() {
+        let mut game = game();
+        game.template = "ghost-house".into();
+        game.values = json!({"players":8, "numbers":{"house":0}});
+        assert_eq!(Room::limits(&game), (2, 8));
+        game.source_map = Some(
+            serde_json::from_value(json!({
+                "map":"wing","branch":"main","revision":"first","minimum":4,"newer":true
+            }))
+            .unwrap(),
+        );
+        assert_eq!(Room::limits(&game), (4, 8));
+        game.values["numbers"]["house"] = json!(1);
+        assert_eq!(Room::limits(&game), (4, 8));
     }
 
     #[test]
