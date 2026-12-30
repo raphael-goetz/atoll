@@ -10516,22 +10516,23 @@ impl EntityBase for Player {
         client: &crate::net::bedrock::BedrockClient,
         send: &mut dyn FnMut(bytes::Bytes),
     ) {
-        let (player_list, add_player) = self.bedrock_spawn_packets();
+        let (player_list, mut add_player) = self.bedrock_spawn_packets();
+        add_player.carried_item = client.item_descriptor(&self.inventory.held_item());
         let main_hand = pumpkin_protocol::bedrock::client::CMobEquipment {
             target_runtime_id: (self.entity_id() as u64).into(),
-            item: (&self.inventory.held_item()).into(),
+            item: add_player.carried_item.clone(),
             slot: 0,
             selected_slot: 0,
             container_id: 0,
         };
         let off_hand = pumpkin_protocol::bedrock::client::CMobEquipment {
             target_runtime_id: (self.entity_id() as u64).into(),
-            item: (&self.inventory.get_slot(PlayerInventory::OFF_HAND_SLOT)).into(),
+            item: client.item_descriptor(&self.inventory.get_slot(PlayerInventory::OFF_HAND_SLOT)),
             slot: 0,
             selected_slot: 0,
             container_id: 119,
         };
-        let armor = self.living_entity.bedrock_armor_packet(&[]);
+        let armor = self.living_entity.bedrock_armor_for(client, &[]);
         for data in [
             client.serialize_packet(&player_list),
             client.serialize_packet(&add_player),

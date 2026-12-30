@@ -1447,7 +1447,7 @@ impl TrackedEntity {
             let stack = gear.equipment.get(&slot).unwrap_or(ItemStack::EMPTY);
             if !stack.is_empty()
                 && let Ok(data) =
-                    client.serialize_packet(&living.bedrock_hand_packet(stack, container_id))
+                    client.serialize_packet(&living.bedrock_hand_for(client, stack, container_id))
             {
                 send(data, BedrockUpdate::Hand(container_id), &[slot]);
             }
@@ -1464,7 +1464,7 @@ impl TrackedEntity {
                 .get(slot)
                 .is_some_and(|stack| !stack.is_empty())
         }) && let Ok(data) =
-            client.serialize_packet(&living.bedrock_armor_from_equipment(&gear, &[]))
+            client.serialize_packet(&living.bedrock_armor_from_equipment(&gear, &[], Some(client)))
         {
             send(data, BedrockUpdate::Armor, &armor);
         }
@@ -1814,6 +1814,19 @@ impl TrackedEntity {
             return;
         }
         World::broadcast_java_players(packet, seen_by.values().map(|viewer| &viewer.player));
+    }
+
+    pub(crate) fn send_equipment_to_viewers<P: BClientPacket + Sync>(
+        &self,
+        packet: impl Fn(&crate::net::bedrock::BedrockClient) -> P,
+    ) {
+        for viewer in self.bedrock_viewers() {
+            if viewer.bedrock_spawn_queued.load(Ordering::Acquire)
+                && let Some(client) = viewer.player.client.bedrock()
+            {
+                self.send_bedrock_viewer(&viewer, &packet(client), || Some(()));
+            }
+        }
     }
 
     pub fn send_to_tracking_players_bedrock<P: BClientPacket + Sync>(

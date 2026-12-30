@@ -5578,7 +5578,10 @@ impl World {
 
                 let be_mob_equipment = pumpkin_protocol::bedrock::client::CMobEquipment {
                     target_runtime_id: (existing_player.entity_id() as u64).into(),
-                    item: (&held_item).into(),
+                    item: player.client.bedrock().map_or_else(
+                        || (&held_item).into(),
+                        |client| client.item_descriptor(&held_item),
+                    ),
                     slot: 0,
                     selected_slot: 0,
                     container_id: 0,
@@ -5724,28 +5727,15 @@ impl World {
             .collect();
         let je_packet = CSetEquipment::new(from.entity_id().into(), equipment);
 
-        let be_mob_equipment = pumpkin_protocol::bedrock::client::CMobEquipment {
-            target_runtime_id: (from.entity_id() as u64).into(),
-            item: (&held_item).into(),
-            slot: 0,
-            selected_slot: 0,
-            container_id: 0,
-        };
-        let be_offhand_equipment = pumpkin_protocol::bedrock::client::CMobEquipment {
-            target_runtime_id: (from.entity_id() as u64).into(),
-            item: (&from.inventory.get_slot(
+        self.send_to_tracking_players(from.get_entity(), &je_packet);
+        if let Some(tracked) = self.entity_tracker.get_tracked_entity(from.entity_id()) {
+            let offhand = from.inventory.get_slot(
                 pumpkin_inventory::player::player_inventory::PlayerInventory::OFF_HAND_SLOT,
-            ))
-                .into(),
-            slot: 0,
-            selected_slot: 0,
-            container_id: 119,
-        };
-        let be_armor_equipment = from.living_entity.bedrock_armor_packet(&[]);
-
-        self.send_to_tracking_players_editioned(from.get_entity(), &je_packet, &be_mob_equipment);
-        self.send_to_tracking_players_bedrock(from.get_entity(), &be_offhand_equipment);
-        self.send_to_tracking_players_bedrock(from.get_entity(), &be_armor_equipment);
+            );
+            tracked.send_equipment_to_viewers(|c| from.living_entity.bedrock_hand_for(c, &held_item, 0));
+            tracked.send_equipment_to_viewers(|c| from.living_entity.bedrock_hand_for(c, &offhand, 119));
+            tracked.send_equipment_to_viewers(|c| from.living_entity.bedrock_armor_for(c, &[]));
+        }
     }
 
     pub fn send_world_info(&self, player: &Arc<Player>) {
@@ -5888,7 +5878,7 @@ impl World {
             return;
         }
 
-        let (player_list, add_player) = subject.bedrock_spawn_packets();
+        let (player_list, mut add_player) = subject.bedrock_spawn_packets();
         let remove = CRemoveActor::new(VarLong(subject.entity_id().into()));
 
         let Some(tracked) = self.entity_tracker.get_tracked_entity(subject.entity_id()) else {
@@ -5898,6 +5888,7 @@ impl World {
             if tracked.is_seen_by(&recipient.gameprofile.id)
                 && let ClientPlatform::Bedrock(client) = recipient.client.as_ref()
             {
+                add_player.carried_item = client.item_descriptor(&subject.inventory.held_item());
                 client.send_packet(&remove).await;
                 client.send_packet(&player_list).await;
                 client.send_packet(&add_player).await;
