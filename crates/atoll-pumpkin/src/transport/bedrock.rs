@@ -139,6 +139,19 @@ impl Incoming {
 
 static PLAYER_LOADS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 
+async fn load_slot<'a>(
+    link: &mut Link<TcpStream>,
+    workers: &'a tokio::sync::Semaphore,
+) -> Option<tokio::sync::SemaphorePermit<'a>> {
+    // The pack exchange is complete. There can be no more input until
+    // StartGame. The engine's output channel alone cannot detect proxy EOF.
+    tokio::select! {
+        biased;
+        _ = link.receive() => None,
+        permit = workers.acquire() => permit.ok(),
+    }
+}
+
 // add_player reads the world, player file and advancements synchronously. Once
 // registration starts, always collect its result and run the disconnect path
 // even if shutdown or the seat deadline wins during the read.
@@ -221,7 +234,7 @@ impl Accepted {
             {
                 return None;
             }
-            PLAYER_LOADS.acquire().await.ok()
+            load_slot(&mut link, &PLAYER_LOADS).await
         };
         let slot = tokio::select! {
             () = server.stop_token.cancelled() => None,
@@ -379,6 +392,43 @@ mod tests {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let client = TcpStream::connect(listener.local_addr()?).await?;
         Ok((client, listener.accept().await?.0))
+    }
+
+    #[tokio::test]
+    async fn a_vanished_proxy_does_not_wait_for_a_player_load() -> io::Result<()> {
+        let seat = seat()?;
+        let (client, socket) = pair().await?;
+        let key: [u8; 32] = rand::random();
+        let header = Header {
+            player: seat.player,
+            name: ".Visitor".into(),
+            verified: false,
+            xuid: 0,
+            address: client.local_addr()?,
+            client_data: "{}".into(),
+            entity: 1 << 30,
+            epoch: seat.epoch,
+            expires_at: seat.expires_at,
+            spectator: false,
+            dimension: None,
+            tables: TABLES,
+            resources: None,
+        };
+        let (proxy, (mut link, _)) = tokio::try_join!(
+            Link::connect(client, &key, &header),
+            Link::accept(socket, &key)
+        )?;
+        let workers = tokio::sync::Semaphore::new(1);
+        assert!(load_slot(&mut link, &workers).await.is_some());
+        let busy = workers.acquire().await.map_err(io::Error::other)?;
+        drop(proxy);
+        let slot = tokio::time::timeout(Duration::from_secs(5), load_slot(&mut link, &workers))
+            .await
+            .map_err(io::Error::other)?;
+        assert!(slot.is_none());
+        drop(busy);
+        assert!(load_slot(&mut link, &workers).await.is_none());
+        Ok(())
     }
 
     #[tokio::test]
