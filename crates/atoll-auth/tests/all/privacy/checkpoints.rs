@@ -4,7 +4,11 @@
 use std::{fs, path::PathBuf};
 
 use atoll_ai::triage::{Assessment, Label, Uncertainty};
-use atoll_control::{Queued, admission::Authority, settlement::ledger};
+use atoll_control::{
+    Queued,
+    admission::Authority,
+    settlement::{ledger, records},
+};
 use atoll_moderation::{
     appeals, cases,
     decisions::{self, Confirmation},
@@ -211,6 +215,7 @@ impl Records {
                 conversation(tx, f, now)?;
                 moderation(tx, f, now, &mut private)?;
                 part_balances(tx, f, now)?;
+                part_records(tx, f, now)?;
                 Ok(())
             })
             .unwrap();
@@ -295,6 +300,14 @@ impl Records {
         assert!(money.iter().any(|row| row["balance"] == 10));
         assert!(money.iter().any(|row| row["amount"] == 10));
         assert!(money.iter().all(|row| row["currency"] == "test:tokens"));
+        let progress = sections["part_records"].as_array().unwrap();
+        assert_eq!(progress.len(), 2);
+        assert!(progress.iter().any(|row| row["value"]["points"] == 2));
+        assert!(
+            progress
+                .iter()
+                .any(|row| row["key"].is_null() && row["value"].is_null())
+        );
         assert_eq!(sections["maps"][0]["activity"], "comment");
         assert_eq!(sections["assets"][0]["use"], "model");
         assert_eq!(sections["uploads"][0]["bytes"], 12);
@@ -320,6 +333,8 @@ impl Records {
             .read(|tx| {
                 assert!(!atoll_social::privacy::discover(tx, network, f.reference)?);
                 assert!(atoll_social::privacy::discover(tx, network, f.other)?);
+                assert!(!records::discover(tx, network, f.reference)?);
+                assert!(records::discover(tx, network, f.other)?);
                 assert!(!ledger::privacy::discover(
                     tx,
                     network,
@@ -388,6 +403,31 @@ impl Records {
         assert_eq!(saved["pieces"][0]["owner"], json!(uuid::Uuid::nil()));
         assert_eq!(saved["pieces"][1]["owner"], OTHER);
     }
+}
+
+fn part_records(tx: &mut WriteTx, f: &Fixture, at: Timestamp) -> atoll_store::Result<()> {
+    let network = f.game.subject().network;
+    let item = serde_json::from_value(json!({
+        "kind":"state", "id":"test.progress", "file":"state.json", "retention_days":30,
+        "key":[{"name":"member","kind":"player"},{"name":"stage","kind":"number"}]
+    }))?;
+    let definition = serde_json::from_value(json!({
+        "version":1, "players":["/helper"],
+        "json_schema":{
+            "type":"object", "additionalProperties":false,
+            "properties":{"points":{"type":"integer"},"helper":{"type":"string"}}
+        }
+    }))?;
+    let state = records::State::new(network, "test.part", &item, &definition)?;
+    for (member, stage, value) in [
+        (f.reference, 1, json!({"points":2})),
+        (f.other, 1, json!({"points":3})),
+        (f.other, 2, json!({"points":4, "helper":f.reference})),
+    ] {
+        let row = state.get(tx, &json!({"member":member, "stage":stage}))?;
+        state.change(tx, &row, Some(value), None, at)?;
+    }
+    Ok(())
 }
 
 fn part_balances(tx: &mut WriteTx, f: &Fixture, at: Timestamp) -> atoll_store::Result<()> {

@@ -1,11 +1,39 @@
 //! Network services use opaque player references. Erasure of a linked staff
 //! account alone must never remove an unrelated player's data after restore.
 
-use atoll_control::settlement::ledger::privacy as money;
+use atoll_control::settlement::{ledger::privacy as money, records};
 use atoll_types::ApiError;
 use serde_json::Value;
 
 use super::{Retention, Source, handlers::project_rows, unavailable};
+
+pub(super) fn state() -> Source {
+    Source {
+        name: "part_records",
+        tables: records::TABLES,
+        discover: |tx, who| Ok(records::discover(tx, who.subject.network, who.reference)?),
+        export: |tx, who, limits| {
+            let rows = records::export(tx, who.subject.network, who.reference, limits.now)?;
+            Ok((!rows.is_empty()).then_some(Value::Array(rows)))
+        },
+        // The owner resolves marked fields on this snapshot, including
+        // shared records whose key and value must stay out of the archive.
+        redact: |_, rows| {
+            project_rows(
+                rows,
+                &["part", "state", "key", "schema", "value", "changed_at"],
+            )
+        },
+        erase: |tx, who, limits, _| {
+            if !limits.account_only() {
+                records::erase(tx, who.subject.network, who.reference)?;
+            }
+            Ok(())
+        },
+        preview: |tx, limits| Ok(records::expired(tx, limits.now)?),
+        retain: |tx, limits| Ok(records::retain(tx, limits.now)?),
+    }
+}
 
 // Balances are live state. Movement history follows the network history
 // policy, including the exact cutoff, at the clock resolution of the ledger.
