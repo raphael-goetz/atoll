@@ -207,6 +207,10 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
             "audit.export",
             "audit.retention",
             "backups.manage",
+            // A part can keep running unattended and can debit record
+            // accounts. Require explicit delegation beyond the owner.
+            "clock.schedule",
+            "money.move",
         ]
         .map(String::from),
     );
@@ -371,6 +375,8 @@ mod tests {
             assert_eq!(has(name, "webhooks.private"), name == "owner");
             assert_eq!(has(name, "assistant.private"), name == "owner");
             assert_eq!(has(name, "ops.production"), name == "owner");
+            assert_eq!(has(name, "clock.schedule"), name == "owner");
+            assert_eq!(has(name, "money.move"), name == "owner");
             assert!(
                 BUILTINS[name]
                     .capabilities
