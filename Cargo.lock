@@ -823,6 +823,7 @@ dependencies = [
  "base64 0.22.1",
  "blake3",
  "getrandom 0.4.4",
+ "jsonschema",
  "reqwest 0.13.5",
  "ring",
  "schemars",
