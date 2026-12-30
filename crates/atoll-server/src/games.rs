@@ -61,6 +61,7 @@ struct Sample {
     owner: Option<(u32, u32)>,
     inputs: Vec<atoll_game_host::MatchInput>,
     captured: BTreeMap<Uuid, i32>,
+    combat_pending: bool,
     downs: BTreeMap<Uuid, i32>,
     watchers: BTreeSet<(Uuid, i32)>,
     returned: BTreeMap<Uuid, PlayerAction>,
@@ -941,12 +942,7 @@ impl MatchGames {
                     .filter_map(|(id, owner, ready, delivery)| {
                         let (generation, ctx) = ctx.pin_match(id)?;
                         let actions = ctx.game_actions(id)?;
-                        let (inputs, captured) = if ready {
-                            actions.capture(owner)
-                        } else {
-                            actions.tick_deferred(owner);
-                            Default::default()
-                        };
+                        let (inputs, captured, combat_pending) = actions.capture(owner, ready);
                         Some((
                             id,
                             Sample {
@@ -955,6 +951,7 @@ impl MatchGames {
                                 owner,
                                 inputs,
                                 captured,
+                                combat_pending,
                                 downs: actions.pending_downs(),
                                 watchers: actions.watchers(),
                                 returned: returned.remove(&id).unwrap_or_default(),
@@ -1043,21 +1040,33 @@ impl MatchGames {
             // connection for the same account has already arrived. Joining
             // will discard private effects intended for the old connection.
             let mut prior = BTreeMap::new();
-            if !gone.is_empty() && sample.active(game)
-                && (!game.ready_for_input_batch() || !sample.inputs.is_empty())
+            let waiting = sample.combat_pending && sample.active(game);
+            if waiting || (!gone.is_empty() && sample.active(game))
             {
                 prior = members.handles.iter().map(|(id, m)| (id.0, m.entity)).collect();
-                game.inputs(sample.inputs.iter()
+                let combat = sample.inputs.iter()
                     .filter(|event| sample.combat_for(event, &prior))
-                    .filter_map(|event| sample.input(event.clone(), &prior)));
+                    .filter_map(|event| sample.input(event.clone(), &prior));
+                if waiting {
+                    game.continue_combat(combat, &gone);
+                } else {
+                    game.inputs(combat);
+                }
             }
-            if !game.players_left(&gone) {
-                // This boundary has no fuel for the remaining callbacks.
-                // Retain the roster for replay before reconsidering leaves.
-                game.tick();
+            if waiting || !game.players_left(&gone) {
+                // Retain the roster until every pending blow has run.
+                if !waiting {
+                    game.tick();
+                }
                 if game.finish_sample(true) {
                     ticked += 1;
-                    effects.extend(sample.batches(*id, game, &prior, &BTreeMap::new()));
+                    if let MatchStatus::Ended(reason) = game.status() {
+                        warn!(match_id = id.0, %reason, "match game stopped");
+                        game.take_effects();
+                        self.retire(*id);
+                    } else {
+                        effects.extend(sample.batches(*id, game, &prior, &BTreeMap::new()));
+                    }
                 }
                 continue;
             }
@@ -1506,10 +1515,19 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn a_last_blow_scores_on_the_departing_seat_and_cannot_reach_its_replacement()
-    -> anyhow::Result<()> {
-        use atoll_game_host::{Capability, MatchInput, testing};
+    fn seat(uuid: Uuid, name: &str, entity: i32) -> MatchPlayer {
+        MatchPlayer {
+            uuid,
+            name: name.into(),
+            entity,
+            health: [20.; 2],
+            look: [0., 0., 1.],
+            position: [0.; 3],
+        }
+    }
+
+    async fn last_tick(id: MatchId, player: Uuid, other: Uuid) -> anyhow::Result<Arc<MatchGames>> {
+        use atoll_game_host::{Capability, testing};
         let binary = std::env::current_exe()?;
         let target = binary.ancestors()
             .find(|dir| dir.join(".rustc_info.json").exists())
@@ -1522,25 +1540,25 @@ mod tests {
         let mut manifest = GameManifest::new("last-hit", "1").with_setting("round_ticks", "1");
         manifest.capabilities.extend(Capability::ALL);
         games.host().activate(manifest, &fs::read(guests.play)?)?;
-        let id = MatchId(1);
         games.attach(id, 1, "last-hit")?;
-        let player = Uuid::from_u128(1);
-        let other = Uuid::from_u128(2);
-        let attacker = Some(other);
-        let seat = |uuid, name: &str, entity| MatchPlayer {
-            uuid,
-            name: name.into(),
-            entity,
-            health: [20.; 2],
-            look: [0., 0., 1.],
-            position: [0.; 3],
-        };
         let before = Sample {
             players: vec![seat(player, "Runner", 1), seat(other, "Chaser", 2)],
             ..Sample::default()
         };
         games.run(&HashMap::from([(id, before)]));
         assert!(games.start_round(id));
+        Ok(games)
+    }
+
+    #[tokio::test]
+    async fn a_last_blow_scores_on_the_departing_seat_and_cannot_reach_its_replacement()
+    -> anyhow::Result<()> {
+        use atoll_game_host::MatchInput;
+        let id = MatchId(1);
+        let player = Uuid::from_u128(1);
+        let other = Uuid::from_u128(2);
+        let attacker = Some(other);
+        let games = last_tick(id, player, other).await?;
         let after = Sample {
             owner: Some((1, 0)),
             players: vec![seat(player, "Runner", 3)],
@@ -1562,6 +1580,38 @@ mod tests {
                     if *to == player && matches!(text.as_str(), "hit" | "down")));
             }
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_deadline_waits_for_the_seventeenth_hit_even_when_its_attacker_has_left()
+    -> anyhow::Result<()> {
+        use atoll_game_host::MatchInput;
+        let id = MatchId(1);
+        let player = Uuid::from_u128(1);
+        let other = Uuid::from_u128(2);
+        let games = last_tick(id, player, other).await?;
+        let tick = games.lock()[&id].tick_count();
+        let step = |inputs, combat_pending| {
+            let sample = Sample {
+                owner: Some((1, 0)),
+                players: vec![seat(player, "Runner", 1)],
+                captured: [(player, 1), (other, 2)].into(),
+                inputs,
+                combat_pending,
+                ..Sample::default()
+            };
+            games.run(&HashMap::from([(id, sample)]));
+        };
+        step(vec![MatchInput::Hit { player, attacker: None, damage: 1. }; 16], true);
+        assert_eq!(games.lock()[&id].tick_count(), tick);
+        assert!(games.results.waiting().is_empty());
+        step(vec![MatchInput::Hit { player, attacker: Some(other), damage: 2. }], false);
+        assert_eq!(games.lock()[&id].tick_count(), tick + 1);
+        let results = games.results.waiting();
+        assert_eq!(results.len(), 1);
+        let result = results[0].result.as_ref().context("missing verdict")?;
+        assert_eq!(result.winner.as_deref(), Some("pursuer"));
         Ok(())
     }
 

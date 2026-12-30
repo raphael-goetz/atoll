@@ -101,8 +101,8 @@ const INPUTS_PER_TICK: usize = 16;
 const BACKLOG: usize = 64;
 const PLAYER_SHARE: usize = 8;
 
-/// Ordinary inputs share a bounded FIFO. Death notifications have their own
-/// lane, including deaths confirmed only after checking for a totem.
+/// The bounded queue favours hits when clicks would delay or displace one.
+/// Death notifications have reserved space, including after a totem check.
 #[derive(Default)]
 struct Inputs {
     owner: Option<(u32, u32)>,
@@ -172,22 +172,34 @@ impl Inputs {
         }
         self.sequence += 1;
         let producer = Self::producer(&event);
+        let hit = matches!(event, MatchInput::Hit { .. });
         if !self.has_share(producer) {
-            return;
-        }
-        if self.ordinary.len() == BACKLOG {
-            // Make room for a quieter player, but never displace another
-            // player's only pending click. Keep the oldest events first.
-            let current = self.shares.get(&producer).copied().unwrap_or_default();
-            let Some((&largest, _)) = self
-                .shares
-                .iter()
-                .max_by_key(|(_, n)| **n)
-                .filter(|(_, n)| **n > current + 1)
-            else {
+            // A hand can produce both a block click and an item use. Never
+            // let those fill the attacker's entire allowance at hit time.
+            if !hit || self.departing.contains_key(&producer) {
+                return;
+            }
+            let Some(index) = self.ordinary.iter().rposition(|(_, id, input)| {
+                *id == producer && !matches!(input, MatchInput::Hit { .. })
+            }) else {
                 return;
             };
-            let Some(index) = self.ordinary.iter().rposition(|(_, id, _)| *id == largest) else {
+            self.remove(index);
+        }
+        if self.ordinary.len() == BACKLOG {
+            // A quieter player can displace the busiest player's newest
+            // click. An accepted hit takes priority over any click.
+            let current = self.shares.get(&producer).copied().unwrap_or_default();
+            let Some((index, _)) = self
+                .ordinary
+                .iter()
+                .enumerate()
+                .filter(|(_, (_, id, input))| {
+                    !matches!(input, MatchInput::Hit { .. })
+                        && (hit || self.shares[id] > current + 1)
+                })
+                .max_by_key(|(_, (_, id, _))| self.shares[id])
+            else {
                 return;
             };
             self.remove(index);
@@ -256,7 +268,9 @@ impl Inputs {
     }
 
     fn in_combat(&self, id: Uuid) -> bool {
-        self.downs.iter().any(|d| d.player == id || d.attacker == Some(id))
+        self.downs
+            .iter()
+            .any(|d| d.player == id || d.attacker == Some(id))
             || self.ordinary.iter().any(|(_, _, event)| {
                 matches!(event, MatchInput::Hit { player, attacker, .. }
                     if *player == id || *attacker == Some(id))
@@ -274,9 +288,22 @@ impl Inputs {
         captured
     }
 
-    fn drain_ordinary(&mut self, count: usize, batch: &mut Vec<MatchInput>) {
-        for _ in 0..count {
-            let Some((seq, event)) = self.remove(0) else {
+    fn combat_pending(&self) -> bool {
+        !self.downs.is_empty()
+            || self
+                .ordinary
+                .iter()
+                .any(|(_, _, input)| matches!(input, MatchInput::Hit { .. }))
+    }
+
+    fn drain_through(&mut self, after: u64, hits_only: bool, batch: &mut Vec<MatchInput>) {
+        while batch.len() < INPUTS_PER_TICK {
+            let Some(index) = self.ordinary.iter().position(|(seq, _, event)| {
+                *seq <= after && (!hits_only || matches!(event, MatchInput::Hit { .. }))
+            }) else {
+                break;
+            };
+            let Some((seq, event)) = self.remove(index) else {
                 break;
             };
             if let MatchInput::Hit { player, .. } = &event
@@ -313,8 +340,12 @@ impl Inputs {
             .sum::<usize>();
         let backlog = self.ordinary.len() + reserved > INPUTS_PER_TICK;
         while let Some(down) = self.downs.front() {
-            if batch.len() + cost(down) > INPUTS_PER_TICK {
-                break;
+            // Keep combat in capture order, even when it spans several
+            // boundaries. A confirmed lethal pair must stay together.
+            let size = cost(down);
+            self.drain_through(down.after, backlog, &mut batch);
+            if batch.len() + size > INPUTS_PER_TICK {
+                return batch;
             }
             let Some(Reserved {
                 after,
@@ -326,22 +357,14 @@ impl Inputs {
             else {
                 break;
             };
-            // Preserve capture order unless clicks would defer a downed player.
+            // An overtaken pre-death click cannot act after revival.
             if backlog {
-                // This notification overtakes ordinary input. Never deliver
-                // a pre-death action or hit as if it happened after revival.
                 let earlier = self.ordinary.partition_point(|(seq, ..)| *seq <= after);
                 for index in (0..earlier).rev() {
-                    let (_, producer, event) = &self.ordinary[index];
-                    if *producer == player
-                        || matches!(event, MatchInput::Hit { player: victim, .. } if *victim == player)
-                    {
+                    if self.ordinary[index].1 == player {
                         self.remove(index);
                     }
                 }
-            } else {
-                let earlier = self.ordinary.partition_point(|(seq, ..)| *seq <= after);
-                self.drain_ordinary(earlier, &mut batch);
             }
             if let Some(damage) = damage {
                 batch.push(MatchInput::Hit {
@@ -352,8 +375,10 @@ impl Inputs {
             }
             batch.push(MatchInput::Down { player, attacker });
         }
-        let count = self.ordinary.len().min(INPUTS_PER_TICK - batch.len());
-        self.drain_ordinary(count, &mut batch);
+        if backlog {
+            self.drain_through(self.sequence, true, &mut batch);
+        }
+        self.drain_through(self.sequence, false, &mut batch);
         batch
     }
 }
@@ -509,7 +534,7 @@ impl GamePlayers {
         world: &Arc<World>,
         owner: Option<(u32, u32)>,
         ready: bool,
-    ) -> (Vec<MatchInput>, BTreeMap<Uuid, i32>) {
+    ) -> (Vec<MatchInput>, BTreeMap<Uuid, i32>, bool) {
         let retired = lock(&self.retired);
         if *retired {
             return Default::default();
@@ -565,9 +590,9 @@ impl GamePlayers {
             } else {
                 state.inputs.captured_sessions()
             };
-            (inputs, sessions)
+            (inputs, sessions, state.inputs.combat_pending())
         } else {
-            Default::default()
+            (Vec::new(), BTreeMap::new(), state.inputs.combat_pending())
         }
     }
 

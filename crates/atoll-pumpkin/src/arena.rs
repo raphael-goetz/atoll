@@ -419,22 +419,21 @@ impl MatchActions<'_> {
         inputs
     }
 
-    /// Drain inputs with the connection identities recorded by their hooks.
+    /// Sample the input queue, its connection identities and whether combat
+    /// remains. Leave events queued when the guest is still replaying a batch.
     pub fn capture(
         &self,
         owner: Option<(u32, u32)>,
-    ) -> (Vec<atoll_types::play::MatchInput>, BTreeMap<Uuid, i32>) {
-        let captured = self.players.capture(&self.world, owner, true);
+        ready: bool,
+    ) -> (
+        Vec<atoll_types::play::MatchInput>,
+        BTreeMap<Uuid, i32>,
+        bool,
+    ) {
+        let captured = self.players.capture(&self.world, owner, ready);
         // Pair late viewers after pending equipment and moves have been charged.
         self.presentation.tick(&self.world);
         captured
-    }
-
-    /// Advance the same clocks without draining another batch. Observations
-    /// stay with the same round and build until the guest catches up.
-    pub fn tick_deferred(&self, owner: Option<(u32, u32)>) {
-        self.players.poll(&self.world, owner, false);
-        self.presentation.tick(&self.world);
     }
 
     /// Connections actually seated as watchers by this game.
