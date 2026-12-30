@@ -1,143 +1,67 @@
 # Find your way around the code
 
-You'll follow a Studio button all the way to a Minecraft server and find
-the first file and test for a change of your own.
+You'll follow a Studio button to the server and find the file and test for
+a change of your own.
 
-**You need** Git, a [copy of the source](first-change.md) and a text editor.
-Open a terminal in the folder with [Cargo.toml](../../Cargo.toml).
-You can take this tour without compiling anything or starting a network.
+**You need** Git, a [copy of Atoll](first-change.md#start-a-branch) and a text
+editor. Open the folder with [Cargo.toml](../../Cargo.toml). You can leave
+Atoll stopped.
 
-## What did I clone?
-
-| Folder | What's in it |
+| I want to… | Start here |
 | --- | --- |
-| `crates/` | The Rust libraries and programs. A crate is a library or program that Rust compiles as a unit. |
-| `xtask/` | Rust tools for jobs like building this book and compiling game templates. |
-| `vendor/pumpkin/` | The copy of Pumpkin, the Minecraft server engine, that Atoll builds against. |
-| `docs/` | This guide, the design decisions and the requirements. |
-| `packaging/` | Files for distributing Atoll, including service and container settings. |
+| Change some text | [Edit the sign-in help](first-change.md) |
+| Add a game template | [Copy Parkour and change one rule](add-a-template.md) |
+| Give games a new ability | [Add a call to the game SDK](add-a-game-ability.md) |
+| Add a page to Studio | [Make a Backup history tab](add-a-studio-page.md) |
 
-Start at [`run` in up.rs](../../crates/atoll/src/up.rs). The `atoll up`
-command starts the **control plane**, which keeps track of the servers you
-want, the **proxy**, which accepts Minecraft connections, and the web server.
-The web server sends [Studio](../../crates/atoll-studio/src/main.rs) to
-your browser. The browser runs it.
+## What starts when I run Atoll?
 
-[`Node::start`](../../crates/atoll/src/up/agent.rs) starts another copy
-of `atoll` as the **node**, the program that starts and watches servers on
-this machine. It starts one [`atoll-server`](../../crates/atoll-server/src/main.rs)
-process for each server it's asked to run. The first is the lobby.
+Open [`run` in up.rs](../../crates/atoll/src/up.rs). Each box below names
+a **crate**, a Rust library or program under `crates/`. Follow the arrows
+to see who calls whom when you ask for another server.
 
-One arena server can run several matches.
-[`MatchGames`](../../crates/atoll-server/src/games.rs) uses
-[atoll-game-host](../../crates/atoll-game-host/src/lib.rs) to run a separate
-copy of the game for each match. Each game is a small compiled WebAssembly
-program called a **component**. For the full picture, see the
-[architecture](../architecture/overview.md) and [crate map](../architecture/crate-map.md).
+```text
+[atoll-studio] --> [atoll-client] -- HTTP --> [atoll-api]
+                                                   ^  |
+[atoll-node] ------ asks for work -----------------+  v
+     |                                          [atoll-ops]
+     | starts                                         |
+     v                                                v
+[atoll-server] --> [atoll-game-host]           [atoll-control]
+```
 
-## What happens when I press a button?
+The [control plane](how-it-fits.md#start-in-the-lobby) records which servers
+you want. The [node](../../crates/atoll/src/up/agent.rs) starts one process
+per server, beginning with the lobby. Minecraft players connect through the
+[proxy](../../crates/atoll-proxy/src/lib.rs). In an arena,
+[`MatchGames`](../../crates/atoll-server/src/games.rs) runs a separate copy
+of the compiled game, a WebAssembly **component**, for each match.
 
-Follow **Servers** → a group → **⋯** → **Set a temporary count**.
-A group is a set of copies of the same server. Each copy is an **instance**.
-Picture one copy running and room for another. You want two copies for one hour.
+See the [crate map](../architecture/crate-map.md) for other libraries,
+[`xtask/`](../../xtask/src/main.rs) for build tools and
+[`packaging/`](../../packaging/) for distribution files.
 
-1. Find `menu` in [detail.rs](../../crates/atoll-studio/src/instances/detail.rs).
-   Look for `Action::Count`. The menu offers it on the group page when you
-   have access to `group.scale`, no update is pending and the group uses
-   `ReadyBuffer`. That's the rule that keeps spare copies ready as demand
-   changes. A group with a fixed count won't show this menu item.
-2. In [groups.rs](../../crates/atoll-studio/src/instances/groups.rs), find
-   **What will happen** in `ScaleDialog`. Follow `on_press` to `submit`.
-   With **How many should run?** set to 2 and **1 hour** selected,
-   `scale_input` sets `replicas` to 2 and `expires_at` to one hour from now.
-   The proposal gives you the name to search for.
+## Follow a button press
 
-   ```rust
-   on_review.call(Proposal {
-       title: format!("Set {} to {count}", group.name),
-       operation: "group.scale",
-       input,
-       scope: scope.clone(),
-       destructive: false,
-   });
-   ```
+In **Servers**, a group holds copies of one server. Each copy is an
+**instance**. Imagine asking for two copies for one hour. Follow the
+operation, a named action shared by Studio, the terminal, HTTP and MCP tools.
 
-3. An **operation** is a named action with inputs, a result and a permission.
-   In [instances.rs](../../crates/atoll-studio/src/instances.rs), `BoundChange`
-   calls `checked_plan` to ask what the operation would do. `ReviewPanel`
-   shows the plan in [`Confirm`](../../crates/atoll-studio/src/confirm.rs).
-   When you confirm, Studio sends the same input with the plan ID and
-   digest, a fingerprint of what you reviewed.
-4. Follow `plan` and `apply` to [`Client::invoke`](../../crates/atoll-client/src/lib.rs).
-   Both send `POST /v1/operations/group.scale`. The request mode tells them
-   apart. In [atoll-api](../../crates/atoll-api/src/lib.rs), `router` maps
-   `/v1/operations/{name}` to `call`, which passes the name to `invoke`.
-5. In [control.rs in atoll-ops](../../crates/atoll-ops/src/control.rs), find
-   `"group.scale"` in the registry, the list of operations. Its row pairs
-   `ScaleGroup` with the permission `network.scale`.
-   [`Registry::dispatch_with_input`](../../crates/atoll-ops/src/lib.rs)
-   checks that permission before calling the handler.
-6. In `control.rs`, follow the `preview` method on `Write` to
-   [`ScaleGroup` in commands.rs](../../crates/atoll-control/src/commands.rs).
-   It checks which group you can change and sets `group.manual` on a
-   working copy. `plan_group` works out which servers to start or stop.
-   At this point Atoll can save a plan without changing the group.
-7. On confirmation, [`WriteServices::apply`](../../crates/atoll-ops/src/mutation.rs)
-   checks permission again and compares a fresh preview with the plan.
-   The handler calls [`Prepared::commit`](../../crates/atoll-control/src/repository.rs).
-   Look for `tx.put(DESIRED`. The new count and assignments go into
-   `control.desired` in the same transaction as the audit entry and receipt.
-8. In [`Agent::tick`](../../crates/atoll-node/src/lib.rs) the node asks for
-   work with `node.assignments`. [`Poll`](../../crates/atoll-control/src/queries.rs)
-   reads its assignments. Follow `run_instance` in the node to
-   [`Processes::start`](../../crates/atoll-node/src/local.rs), then
-   [`supervise`](../../crates/atoll-node/src/monitor.rs) to see the monitor
-   launch the server. The node's `report` method sends progress back with
-   `node.report`.
-9. Back in `instances.rs`, `outcome` says “Atoll accepted the new count.”
-   That reply can arrive before the server starts. In `detail.rs`, `Server`
-   refreshes the page after a successful change. Its `load` function
-   reads the group with `group.get` and the copies with `instance.list`.
-   [`Copies`](../../crates/atoll-studio/src/instances/overview.rs) shows
-   the individual servers.
+1. Find **Set a temporary count** in [the group menu](../../crates/atoll-studio/src/instances/detail.rs) for groups that keep spare copies ready (`ReadyBuffer`).
+2. In [`ScaleDialog`](../../crates/atoll-studio/src/instances/groups.rs), `scale_input` sets `replicas` and `expires_at` for `group.scale`.
+3. [Studio](../../crates/atoll-studio/src/instances.rs) asks for a plan through [`Client::invoke`](../../crates/atoll-client/src/lib.rs).
+4. The [operation registry](../../crates/atoll-ops/src/control.rs) checks `network.scale` before [`ScaleGroup`](../../crates/atoll-control/src/commands.rs) previews the change.
+5. When you [confirm](../../crates/atoll-studio/src/confirm.rs), [apply](../../crates/atoll-ops/src/mutation.rs) rechecks access and the plan, then [saves the assignments](../../crates/atoll-control/src/repository.rs).
+6. [`Agent::tick`](../../crates/atoll-node/src/lib.rs) picks up the work, [starts the server](../../crates/atoll-node/src/monitor.rs) and reports progress to [Studio](../../crates/atoll-studio/src/instances/overview.rs).
 
 **It worked if you can explain why Studio can accept two copies while only
-one is running.** The group's `manual.replicas` records the request.
-The second instance's `phase` tells you how far it got.
+one is running.** Compare the requested count (`manual.replicas`) with
+each copy's `phase`.
 
-## I want to change … Where do I start?
-
-For a change to one game, try its [Rules tab](make-a-game.md#change-the-rules-later)
-before changing the template for everyone.
-
-| I want to change … | Crate | Start here |
-| --- | --- | --- |
-| The text of the `/play` chat command | `atoll-proxy` | [session/games.rs](../../crates/atoll-proxy/src/session/games.rs), `list` |
-| The join message that names open games in the lobby | `atoll-proxy` | [session/games.rs](../../crates/atoll-proxy/src/session/games.rs), `greet` and `hint` |
-| What players see when the lobby is full | `atoll-proxy` | [session/lobby.rs](../../crates/atoll-proxy/src/session/lobby.rs), `refused` |
-| How often players can send chat messages | `atoll-chat` | [limits.rs](../../crates/atoll-chat/src/limits.rs), `Limiter::charge` |
-| What happens when a player joins Parkour | `atoll-game-sdk` | [examples/parkour.rs](../../crates/atoll-game-sdk/examples/parkour.rs), `player_joined` |
-| The default number of runs in the Parkour template | `atoll-ops` | [games/template.rs](../../crates/atoll-ops/src/games/template.rs), `Template::numbers`, row `"runs"` |
-| What the template's test bots try | `atoll-ops` | [games/template.rs](../../crates/atoll-ops/src/games/template.rs), `scenario_for` |
-| The files a new game project gets | `atoll` | [games/project.rs](../../crates/atoll/src/games/project.rs), `create` |
-| How a custom mob walks around blocks | `atoll-pumpkin` | [mobs/body.rs](../../crates/atoll-pumpkin/src/mobs/body.rs), `Body::step` |
-| Which fields a custom item can have | `atoll-content` | [items/mod.rs](../../crates/atoll-content/src/items/mod.rs), `Item` |
-| How Atoll builds a resource pack | `atoll-pack` | [compiler/mod.rs](../../crates/atoll-pack/src/compiler/mod.rs), `compile` |
-| How many server copies a queue needs | `atoll-control` | [scaling/forecast.rs](../../crates/atoll-control/src/scaling/forecast.rs), `Forecast::target` |
-| How the node starts a server process | `atoll-node` | [monitor.rs](../../crates/atoll-node/src/monitor.rs), `Launch::server` |
-| Who may change the server count | `atoll-ops` | [control.rs](../../crates/atoll-ops/src/control.rs), the permission beside `"group.scale"` |
-| Which permissions a built-in role gets | `atoll-auth` | [roles.rs](../../crates/atoll-auth/src/roles.rs), `BUILTINS` |
-| How an operation appears to AI tools over MCP (Model Context Protocol) | `atoll-mcp` | [lib.rs](../../crates/atoll-mcp/src/lib.rs), `tool` |
-| How Tern, the Studio assistant, shows a plan | `atoll-studio` | [assistant.rs](../../crates/atoll-studio/src/assistant.rs), `plan_view` |
-| The picture on a map card | `atoll-studio` | [map_picture.rs](../../crates/atoll-studio/src/map_picture.rs), `MapPicture` |
-| How the 3D map zooms | `atoll-mapview` | [camera.rs](../../crates/atoll-mapview/src/camera.rs), `Camera::zoom` |
-| A button used throughout Studio | `atoll-ui` | [controls.rs](../../crates/atoll-ui/src/controls.rs), `Button` |
-| Studio's colors | `atoll-ui` | [design/tokens.json](../../design/tokens.json), `theme.dark` and `theme.light`. Check the [style guide](../style-guide/README.md). |
-
-## How do I search?
+## Find the code and its tests
 
 Run these from the repository root. `git grep` searches tracked files.
-`-F` treats a dot or question mark as text. `-w` matches a whole word.
+Use `-F` for exact text and `-w` for a whole word.
 
 ```sh
 git grep -n -F '"group.scale"' -- crates/atoll-ops/src
@@ -147,80 +71,54 @@ git grep -n -F 'scale_input(' -- crates/atoll-studio/src
 git grep -n -w ScaleGroup -- crates
 ```
 
-1. Look at the first result in `control.rs`. Operation names have a dot
-   between parts, as in `group.scale` or `group.scaling.set`. Each part
-   starts with a lowercase letter and can also contain digits and underscores.
-   The file imports `atoll_control` as `domain`. Replace the underscore
-   with a hyphen to find the crate folder, `atoll-control`.
-2. Search for a sentence to find a field or an error. If a number or a
-   player name changes, search for the words beside it.
-3. Search for calls to the helper. Here `groups.rs` and its test share a
-   parent module, [instances.rs](../../crates/atoll-studio/src/instances.rs).
-   Follow `mod tests` to [instances/tests.rs](../../crates/atoll-studio/src/instances/tests.rs).
-   Leaving out `expires_at` breaks `only_ready_buffers_need_an_expiring_scale_request`.
-4. Search for the type to find other users, including integration tests
-   under `tests/`. In `atoll-ops`, [tests/all/main.rs](../../crates/atoll-ops/tests/all/main.rs)
-   includes `control.rs` with `mod control`. For a whole Studio page, look in
-   [route_tests/servers.rs](../../crates/atoll-studio/src/route_tests/servers.rs).
-   These tests open a URL in a test version of Studio and check the page.
+1. In `control.rs`, follow `domain::ScaleGroup` to the import. Rust spells
+   the folder name `atoll-control` as `atoll_control`.
+2. Compare the field label in `groups.rs` with the error in `commands.rs`.
+   For a changing name or number, search for the words beside it.
+3. Follow `scale_input(` to [the Studio test](../../crates/atoll-studio/src/instances/tests.rs)
+   `only_ready_buffers_need_an_expiring_scale_request`.
+4. Look under `tests/` for uses of `ScaleGroup` outside its crate.
+   [tests/all/main.rs](../../crates/atoll-ops/tests/all/main.rs) includes
+   [the operation tests](../../crates/atoll-ops/tests/all/control.rs) with `mod control`.
 
 **It worked if you found where Studio sets the time and where Atoll
-rejects a request without it.** In [the operation tests](../../crates/atoll-ops/tests/all/control.rs),
-`ready_buffer_counts_allocations_and_only_accepts_temporary_overrides`
-checks that the server refuses a missing time and keeps the original rule
-when the temporary count is valid.
+rejects a request without it.** Look for
+`ready_buffer_counts_allocations_and_only_accepts_temporary_overrides`.
 
-## If you come from Java plugins
+## Where does my change go?
 
-[Paper plugins](from-paper.md) don't load here. For a game, start with
-the [game SDK](../../crates/atoll-game-sdk/src/game.rs), the Rust library
-that your rules use to talk to the server.
-
-| In a Java plugin | In Atoll |
+| I want to change… | Start in |
 | --- | --- |
-| Plugin | A [game component](game-rules.md) for match rules. Network features live in the platform's Rust crates. |
-| `onEnable` | `Game::new` creates the game for one match. `Game::round_started` runs each round. |
-| Event listener | `Game::player_joined` for joins, `Game::input` for events like using an item. |
-| Command | For a network command, follow `player_command` in [the proxy](../../crates/atoll-proxy/src/session/games.rs). |
-| `config.yml` | `Ctx::setting` reads game settings. Your [game project](../../crates/atoll/src/games/project.rs) uses `game.json` for local tests. Set the network game's rules in Studio. |
-| Permission | Staff roles grant operation permissions. Game code requests separate [permissions for host calls](game-rules.md#what-the-game-can-ask-for). |
-| Scheduler | With the `timers` permission, `Ctx::after` schedules a callback in ticks. Handle the tag in `Game::timer`. |
-| NMS (server internals) | [atoll-pumpkin](../../crates/atoll-pumpkin/src/lib.rs) wraps the engine. A game can use only the [game interface](../../crates/atoll-game-sdk/wit/game.wit). |
-| BungeeCord messages | To move a player, trusted platform code calls [`SwitchHandle::switch`](../../crates/atoll-proxy/src/control.rs). Games can't send arbitrary proxy messages. |
+| The `/play` list or lobby greeting | [atoll-proxy](../../crates/atoll-proxy/src/session/games.rs) · `list`, `greet`, `hint` |
+| Chat limits | [atoll-chat](../../crates/atoll-chat/src/limits.rs) · `Limiter::charge` |
+| What happens when someone joins Parkour | [atoll-game-sdk](../../crates/atoll-game-sdk/examples/parkour.rs) · `player_joined` |
+| Template defaults or bot routes | [atoll-ops](../../crates/atoll-ops/src/games/template.rs) · `numbers`, `scenario_for` |
+| Files copied by `atoll game new` | [atoll](../../crates/atoll/src/games/project.rs) · `create` |
+| An item's fields or resource pack | [atoll-content](../../crates/atoll-content/src/items/mod.rs) · `Item`, [atoll-pack](../../crates/atoll-pack/src/compiler/mod.rs) · `compile` |
+| How many copies a queue needs | [atoll-control](../../crates/atoll-control/src/scaling/forecast.rs) · `Forecast::target` |
+| Staff permissions | [atoll-auth](../../crates/atoll-auth/src/roles.rs) · `BUILTINS` |
+| How Tern shows a plan | [atoll-studio](../../crates/atoll-studio/src/assistant.rs) · `plan_view` |
+| A shared button | [atoll-ui](../../crates/atoll-ui/src/controls.rs) · `Button` |
 
-## Hands off or ask first
+Coming from [Java plugins](from-paper.md)? Use the [game SDK](../../crates/atoll-game-sdk/src/game.rs)
+for match rules. `Game::new` starts a match, `Game::input` handles events
+and `Ctx::after` schedules a timer. See [the game permissions](game-rules.md#what-the-game-can-ask-for).
 
-- Discuss engine changes before editing `vendor/pumpkin/`. Keep engine
-  details in `atoll-pumpkin` and Java packets in [atoll-wire](../../crates/atoll-wire/src/lib.rs).
-  Record each agreed patch in the [patch log](../../vendor/PATCHES.md).
-- Keep GPL code out of the entire dependency trees of `atoll-types`,
-  `atoll-client` and `atoll-game-sdk`. See the [license checks](../development/ci.md#fast-checks).
-- Edit the inputs to generated files. [`cargo xtask tokens`](../../xtask/src/tokens.rs)
-  turns the design colors and other values into [tokens.css](../../design/tokens.css).
-  The [`openapi_snapshot` test](../../crates/atoll-api/tests/openapi.rs) generates
-  [openapi.json](../api/openapi.json) from the registry when `ATOLL_BLESS_OPENAPI=1`.
-  Review the API change before updating that file.
-- For game calls, the [SDK](../../crates/atoll-game-sdk/src/lib.rs) and
-  [host](../../crates/atoll-game-host/src/lib.rs) generate Rust bindings
-  from [game.wit](../../crates/atoll-game-sdk/wit/game.wit) at compile time.
-  Start with [Give games a new ability](add-a-game-ability.md).
-- Discuss changes to stored formats first. Check [how older data will load](../architecture/store-versions.md)
-  and how to upgrade it. [`Store` in embedded.rs](../../crates/atoll-store/src/embedded.rs)
-  implements `migrate` for versioned tables.
+## Before you edit
 
-## Where is my network's data?
-
-[`atoll up`](../../crates/atoll/src/bootstrap.rs) uses `~/.atoll/control`
-by default. If you passed `--data-dir`, start there instead.
-
-| Under that folder | What writes it |
-| --- | --- |
-| `atoll.redb` | `atoll-store` saves records such as the group and its assignments here. |
-| `blobs/` | [atoll-store](../../crates/atoll-store/src/blob.rs) saves large files by a hash of their contents. |
-| `node/dev/instances/<id>/<generation>/` | [atoll-node](../../crates/atoll-node/src/local.rs) gives each launch of an instance a number called its generation. Its monitor writes `status.json`, `stdout.log` and `stderr.log` here. |
-| `proxy/sanctions/` and `proxy/content/` | [atoll-proxy](../../crates/atoll-proxy/src/sanctions/replica.rs) caches moderation decisions and uses [atoll-kraken](../../crates/atoll-kraken/src/client/cache.rs) to cache published content. |
-| `build/` | [atoll-build](../../crates/atoll-build/src/host.rs) works on open building projects here. Saved versions go into the store. |
+- Follow [the contribution rules](../../CONTRIBUTING.md#where-the-code-goes)
+  for Pumpkin patches and [license checks](../development/ci.md#fast-checks).
+- Edit [design tokens](../../design/tokens.json) and run `cargo xtask tokens`.
+  For API changes, [review the snapshot](test-a-change.md#review-a-changed-snapshot)
+  before setting `ATOLL_BLESS_OPENAPI=1`.
+- Discuss [changes to stored data](../architecture/store-versions.md) first.
+  Under `~/.atoll/control` or your `--data-dir`, [atoll-store](../../crates/atoll-store/src/blob.rs)
+  keeps records in `atoll.redb` and large files in `blobs/`.
 
 > **Careful.** Never edit the data folder by hand. It contains credentials
-> and files that belong together. Use **Servers** in Studio to read logs,
-> and [back up](backups.md) and [restore](restore.md) the network as a unit.
+> and files that belong together. Read logs in **Servers**. [Back up](backups.md)
+> and [restore](restore.md) the network as a unit.
+
+## Next
+
+[Make your first change](first-change.md) to the Studio sign-in page.
