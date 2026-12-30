@@ -4,7 +4,8 @@
 use std::collections::{HashMap, HashSet};
 
 use atoll_store::{BlobId, ReadTransaction, Table, WriteTransaction, WriteTx};
-use atoll_types::{ApiError, InstanceId, NetworkId, NodeId, PlayerId, Timestamp};
+use atoll_types::{ApiError, InstanceId, NetworkId, NodeId, PlayerId, ReleaseId, Timestamp};
+use atoll_world::{MapId, MapReleaseId, MapStore};
 use serde::{Deserialize, Serialize};
 
 use super::{GameRecord, privacy::identity};
@@ -22,6 +23,40 @@ struct Start {
     started: bool,
     players: HashSet<BlobId>,
     builds: HashMap<BlobId, BlobId>,
+    // Older starts can still finalize their statistics. Never infer a
+    // historical release from the current assignment or a channel head.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    arena: Option<ArenaPin>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub(super) struct ArenaPin {
+    pub(super) content: ReleaseId,
+    pub(super) world: MapId,
+    pub(super) release: MapReleaseId,
+    pub(super) manifest: BlobId,
+}
+
+fn arena_pin(
+    tx: &impl ReadTransaction,
+    a: &Assignment,
+    manifest: &crate::Manifest,
+) -> Result<Option<ArenaPin>, ApiError> {
+    let Some(content) = manifest
+        .content_release
+        .filter(|_| manifest.distro != "dev")
+    else {
+        return Ok(None);
+    };
+    Ok(MapStore::instance_pin(tx, a.id, a.generation)?
+        .filter(|pin| pin.ready)
+        .map(|pin| ArenaPin {
+            content,
+            world: pin.map,
+            release: pin.release,
+            // A private lighting bake must still address the reviewed world.
+            manifest: pin.source(),
+        }))
 }
 
 fn key(desired: &Desired, a: &Assignment, slot: u32) -> Key {
@@ -77,6 +112,7 @@ fn begin(
         started: queued,
         players: HashSet::new(),
         builds: HashMap::from([(build, pin)]),
+        arena: arena_pin(tx, a, manifest)?,
     }))
 }
 
@@ -146,6 +182,10 @@ pub(crate) fn console(
             }
         }
     } else {
+        if !start.started {
+            // A live rollout may have happened since the first placement.
+            start.arena = arena_pin(tx, a, desired.manifest(a.template_id, a.revision)?)?;
+        }
         start.started = true;
     }
     start.at = line.accepted_at;
@@ -209,7 +249,7 @@ pub(super) fn check(
     node: NodeId,
     record: &GameRecord,
     now: Timestamp,
-) -> Result<BlobId, ApiError> {
+) -> Result<(BlobId, Option<ArenaPin>), ApiError> {
     let stored = tx.get(STARTS, &key)?;
     if stored.is_none()
         && record.round == 1
@@ -248,6 +288,7 @@ pub(super) fn check(
         .parse::<BlobId>()
         .ok()
         .and_then(|build| start.builds.get(&build).copied())
+        .map(|pin| (pin, start.arena))
         .ok_or_else(|| invalid("records", "Report the build assigned to this match"))
 }
 

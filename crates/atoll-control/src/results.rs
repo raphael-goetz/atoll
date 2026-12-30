@@ -6,7 +6,10 @@
 //! response or a crash never creates a second result. `game.results.list`
 //! reads them back.
 
+mod delivery;
 pub(crate) mod starts;
+
+pub use delivery::{ROUND_CONFIRMED, RoundNotice};
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -317,7 +320,7 @@ pub struct ResultsReceipt {
 
 pub(crate) struct PendingResults {
     network: NetworkId,
-    rows: Vec<StoredResult>,
+    rows: Vec<(StoredResult, Option<starts::ArenaPin>)>,
 }
 
 impl PendingResults {
@@ -326,11 +329,13 @@ impl PendingResults {
         let original = crate::queues::load(tx, self.network)?;
         let mut book = original.clone();
         let mut changed = false;
-        for row in &self.rows {
-            if retired(tx, self.network, &row.record.key)? || erasures.expired(&row.record) {
+        for (reported, arena) in &self.rows {
+            if retired(tx, self.network, &reported.record.key)?
+                || erasures.expired(&reported.record)
+            {
                 continue;
             }
-            let mut row = row.clone();
+            let mut row = reported.clone();
             erasures.scrub(self.network, &mut row.record);
             // Some(0) requires absence: a concurrent duplicate cannot overwrite.
             tx.put(
@@ -339,6 +344,11 @@ impl PendingResults {
                 &row,
                 Some(0),
             )?;
+            if let Some(arena) = arena
+                && reported.record.winner == row.record.winner
+            {
+                delivery::capture(tx, self.network, &row, *arena)?;
+            }
             changed |= book.finish_game(&row);
             starts::retire_queue(
                 tx,
@@ -446,6 +456,7 @@ impl Change for ReportResults {
                 continue;
             }
             let contributions = record.placements.len() + record.stats.len();
+            let had_winner = record.winner.is_some();
             let mut record = record.clone();
             erasures.scrub(self.network_id, &mut record);
             if let Some(stored) = tx.get(RESULTS, &(self.network_id, record.key.clone()))? {
@@ -468,7 +479,7 @@ impl Change for ReportResults {
                 duplicates += 1;
                 continue;
             }
-            let pin = starts::check(
+            let (pin, arena) = starts::check(
                 tx,
                 (self.network_id, instance, generation, record.match_id),
                 self.node_id,
@@ -481,16 +492,21 @@ impl Change for ReportResults {
                     "Report the name and version of the assigned game",
                 ));
             }
-            rows.push(StoredResult {
-                development: state.desired.group(assignment.group_id)?.kind
-                    == crate::GroupKind::Dev,
-                group_id: assignment.group_id,
-                instance_id: self.instance_id,
-                generation,
-                recorded_at: now,
-                record,
-                concealed: 0,
-            });
+            // Erasure of a winning player must not become evidence of a draw.
+            let arena = arena.filter(|_| record.winner.is_some() == had_winner);
+            rows.push((
+                StoredResult {
+                    development: state.desired.group(assignment.group_id)?.kind
+                        == crate::GroupKind::Dev,
+                    group_id: assignment.group_id,
+                    instance_id: self.instance_id,
+                    generation,
+                    recorded_at: now,
+                    record,
+                    concealed: 0,
+                },
+                arena,
+            ));
         }
         let receipt = ResultsReceipt {
             stored: u32::try_from(rows.len()).unwrap_or(u32::MAX),
@@ -680,6 +696,7 @@ pub mod privacy {
         RETIRED.name,
         ERASURES.name,
         super::starts::TABLE,
+        super::delivery::TABLE,
     ];
 
     const ERASURES: Table<NetworkId, Fences> = Table::new("control.round_erasures", 1);
@@ -930,6 +947,7 @@ pub mod privacy {
                 None,
             )?;
             tx.delete(RESULTS, key, Some(*version))?;
+            super::delivery::retire(tx, key.0, &key.1)?;
         }
         let mut count = expired.len() + super::starts::retain(tx, cutoff)?;
         for (network, mut row) in tx.scan(ERASURES)? {
@@ -1003,7 +1021,7 @@ pub mod privacy {
 mod tests {
     use super::*;
 
-    fn example(now: Timestamp) -> StoredResult {
+    pub(super) fn example(now: Timestamp) -> StoredResult {
         let instance_id = InstanceId::generate();
         let digest = "f".repeat(64);
         StoredResult {
@@ -1088,7 +1106,7 @@ mod tests {
         let network = NetworkId::generate();
         let pending = PendingResults {
             network,
-            rows: vec![row.clone()],
+            rows: vec![(row.clone(), None)],
         };
         let who = privacy::Subject {
             network,
@@ -1148,7 +1166,7 @@ mod tests {
         store.write(|tx| {
             PendingResults {
                 network,
-                rows: vec![stored.clone()],
+                rows: vec![(stored.clone(), None)],
             }
             .commit(tx)?;
             privacy::restore_selectors(tx, network, &approved.selectors(), now)?;
@@ -1158,7 +1176,7 @@ mod tests {
                 pending.record.winner = Some(label.into());
                 PendingResults {
                     network,
-                    rows: vec![pending],
+                    rows: vec![(pending, None)],
                 }
                 .commit(tx)?;
             }
@@ -1219,7 +1237,7 @@ mod tests {
             privacy::erase(tx, &who, erased)?;
             PendingResults {
                 network,
-                rows: vec![old.clone(), new.clone()],
+                rows: vec![(old.clone(), None), (new.clone(), None)],
             }
             .commit(tx)?;
             let scrubbed = tx
@@ -1251,7 +1269,7 @@ mod tests {
             for scope in [network, other] {
                 PendingResults {
                     network: scope,
-                    rows: vec![late.clone()],
+                    rows: vec![(late.clone(), None)],
                 }
                 .commit(tx)?;
             }
