@@ -506,6 +506,7 @@ async fn mixed_visit(
     .await?
     .with_authority(seats.clone());
     let (proxy, api) = authenticated(proxy, &node, &store, root.path()).await?;
+    let proxy = proxy.with_chat(node.network, Default::default())?;
     let (edge, address) = listen(proxy, root.path()).await?;
     let run = async {
         let entry = bedrock::server_info(address).await?;
