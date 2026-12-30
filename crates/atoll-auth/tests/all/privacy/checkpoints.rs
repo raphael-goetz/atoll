@@ -7,7 +7,7 @@ use atoll_ai::triage::{Assessment, Label, Uncertainty};
 use atoll_control::{
     Queued,
     admission::Authority,
-    settlement::{Answer, Caller, DeliveryRequest, Trigger, ledger, receipts, records},
+    settlement::{Answer, Caller, DeliveryRequest, Trigger, clock, ledger, receipts, records},
 };
 use atoll_moderation::{
     appeals, cases,
@@ -217,6 +217,7 @@ impl Records {
                 part_balances(tx, f, now)?;
                 part_records(tx, f, now)?;
                 part_receipts(tx, f, now)?;
+                part_alarms(tx, f, now)?;
                 Ok(())
             })
             .unwrap();
@@ -296,6 +297,7 @@ impl Records {
         assert_eq!(sections["console"].as_array().unwrap().len(), 1);
         assert!(sections["console"][0]["accepted_at"].is_string());
         assert_eq!(sections["edits"][0]["state"], "done");
+        assert_eq!(sections["part_alarms"], json!({"pending":2}));
         let money = sections["part_ledger"].as_array().unwrap();
         assert_eq!(money.len(), 2);
         assert!(money.iter().any(|row| row["balance"] == 10));
@@ -338,6 +340,8 @@ impl Records {
             .read(|tx| {
                 assert!(!atoll_social::privacy::discover(tx, network, f.reference)?);
                 assert!(atoll_social::privacy::discover(tx, network, f.other)?);
+                assert_eq!(clock::alarms_for_player(tx, network, f.reference)?, 0);
+                assert_eq!(clock::alarms_for_player(tx, network, f.other)?, 1);
                 assert!(!records::discover(tx, network, f.reference)?);
                 assert!(records::discover(tx, network, f.other)?);
                 assert!(!receipts::discover(tx, network, f.reference)?);
@@ -410,6 +414,26 @@ impl Records {
         assert_eq!(saved["pieces"][0]["owner"], json!(uuid::Uuid::nil()));
         assert_eq!(saved["pieces"][1]["owner"], OTHER);
     }
+}
+
+fn part_alarms(tx: &mut WriteTx, f: &Fixture, at: Timestamp) -> atoll_store::Result<()> {
+    let network = f.game.subject().network;
+    let deadline = u64::try_from(at.into_jiff().as_millisecond()).unwrap() + 86_400_000;
+    for (name, body) in [
+        ("hidden-first".to_owned(), json!([f.reference, f.other])),
+        (format!("hidden-{}", f.reference), json!("hidden-body")),
+        ("hidden-other".to_owned(), json!(f.other)),
+    ] {
+        clock::set(
+            tx,
+            network,
+            "test.part",
+            &name,
+            Some(deadline),
+            &body.to_string(),
+        )?;
+    }
+    Ok(())
 }
 
 fn part_receipts(tx: &mut WriteTx, f: &Fixture, at: Timestamp) -> atoll_store::Result<()> {

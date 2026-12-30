@@ -299,6 +299,7 @@ pub(super) fn builtins() -> Vec<Source> {
                     + atoll_ops::privacy::prune_history(tx, cutoff)?)
             },
         },
+        super::parts::alarms(),
         super::parts::ledger(),
         super::parts::deliveries(),
         super::parts::state(),

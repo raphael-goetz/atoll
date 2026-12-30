@@ -1,11 +1,37 @@
 //! Network services use opaque player references. Erasure of a linked staff
 //! account alone must never remove an unrelated player's data after restore.
 
-use atoll_control::settlement::{ledger::privacy as money, receipts, records};
+use atoll_control::settlement::{clock, ledger::privacy as money, receipts, records};
 use atoll_types::ApiError;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::{Retention, Source, handlers::project_rows, unavailable};
+
+pub(super) fn alarms() -> Source {
+    Source {
+        name: "part_alarms",
+        tables: clock::TABLES,
+        discover: |tx, who| {
+            Ok(clock::alarms_for_player(tx, who.subject.network, who.reference)? > 0)
+        },
+        export: |tx, who, _| {
+            let count = clock::alarms_for_player(tx, who.subject.network, who.reference)?;
+            Ok((count > 0).then_some(Value::from(count)))
+        },
+        // Alarm names and bodies can both include other players.
+        redact: |_, count| Ok(json!({"pending": count.as_u64().ok_or_else(unavailable)?})),
+        erase: |tx, who, limits, _| {
+            if !limits.account_only() {
+                clock::erase_player(tx, who.subject.network, who.reference)?;
+            }
+            Ok(())
+        },
+        // The clock stores only outstanding work. A past deadline means
+        // delivery is due. Cancellation or acknowledgement removes the row.
+        preview: |_, _| Ok(0),
+        retain: |_, _| Ok(0),
+    }
+}
 
 pub(super) fn deliveries() -> Source {
     Source {
@@ -128,7 +154,6 @@ mod tests {
     use atoll_control::settlement::ledger::Ledger;
     use atoll_store::{Storage, Store};
     use atoll_types::{NetworkId, PlayerId, Timestamp, players::PlayerRef};
-    use serde_json::json;
     use std::time::Duration;
 
     #[test]
