@@ -56,6 +56,7 @@ struct Visit<'a> {
     game: &'a Server,
     seats: &'a Authority,
     edge: &'a Edge,
+    publish: &'a mut DirectoryPublisher,
     address: SocketAddr,
     pack: &'a CompiledPack,
 }
@@ -75,9 +76,8 @@ async fn mixed_in(
     let store = Store::open(root.path().join("control"))?;
     let (node, first, second) = assignments(&store)?;
     let key = secret()?;
-    let mut lobby = Server::start_in(&root.path().join("lobby"), &key, first, 0, settings).await?;
-    let mut game = Server::start(&root.path().join("game"), &key, second, 32).await?;
-    game.backend.lobby = false;
+    let lobby = Server::start_in(&root.path().join("lobby"), &key, first, 0, settings).await?;
+    let game = Server::start(&root.path().join("game"), &key, second, 32).await?;
     let release = ReleaseId::generate();
     let pack = compile_release(
         &content(&store)?,
@@ -91,11 +91,10 @@ async fn mixed_in(
     let host = PackHost::new(store.clone());
     host.stage("test", release, &pack)?;
     host.publish("test", release, JAVA)?;
-    for server in [&mut lobby, &mut game] {
-        server.backend.release = Some(release.to_string());
+    for server in [&lobby, &game] {
         let (items, blocks) = pack.manifest.registries(&pack.registry)?;
         let items = Arc::new(items);
-        if writable && server.backend.lobby {
+        if writable && server.backend.instance == lobby.backend.instance {
             server.engine.install_blocks(atoll_pumpkin::BlockContent {
                 registry: Arc::new(blocks),
                 items: Arc::clone(&items),
@@ -111,12 +110,16 @@ async fn mixed_in(
             .await?;
     }
     timeout(WAIT, report(&node, &store, [&lobby, &game])).await??;
-    let directory = StaticDirectory::new(vec![lobby.backend.clone(), game.backend.clone()])?;
-    let packs = if web {
+    let (mut publish, directory) =
+        DirectoryPublisher::new(Snapshot::new(1, vec![lobby.backend.clone()])?);
+    let mut packs = if web {
         PackConfig::new(host, "test", "https://packs.example".parse()?)
     } else {
         PackConfig::game_port(host, "test")
     };
+    // Keep the advertised assignments identical to the control plane's
+    // unpinned test templates. The whole lobby group shares one real pack.
+    packs.lobby_pack = Some((lobby.backend.group.context("missing lobby group")?, release));
     let seats = Authority::managed(store.clone(), node.network);
     let proxy = Proxy::new(
         offline(),
@@ -127,6 +130,7 @@ async fn mixed_in(
     .await?
     .with_authority(seats.clone())
     .with_packs(packs)?;
+    let (proxy, api) = authenticated(proxy, &node, &store, root.path()).await?;
     let (edge, address) = listen(proxy, root.path()).await?;
     let run = async {
         let pair = Pair::join(&edge, address, &lobby).await?;
@@ -135,6 +139,7 @@ async fn mixed_in(
             lobby: &lobby,
             game: &game,
             edge: &edge,
+            publish: &mut publish,
             seats: &seats,
             address,
             pack: &pack,
@@ -152,6 +157,7 @@ async fn mixed_in(
         result = refresh => result,
     };
     drop(edge);
+    api.abort();
     timeout(WAIT, game.engine.shutdown()).await??;
     timeout(WAIT, lobby.engine.shutdown()).await??;
     result
@@ -291,6 +297,10 @@ async fn the_opening_world_registers_the_same_release_for_both_players() -> Resu
         ready(engine, &visit.pair).await?;
         seated(visit.edge, visit.seats, visit.lobby).await?;
         let names = visit.pair.bed.state().item_names.clone();
+        visit.publish.replace(Snapshot::new(
+            2,
+            vec![visit.lobby.backend.clone(), visit.game.backend.clone()],
+        )?)?;
         visit
             .pair
             .travel(visit.edge, visit.seats, visit.lobby, visit.game)

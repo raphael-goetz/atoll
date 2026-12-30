@@ -399,6 +399,30 @@ impl Pair {
     }
 }
 
+async fn authenticated(
+    proxy: Proxy,
+    node: &Node,
+    store: &Store,
+    root: &Path,
+) -> Result<(Proxy, tokio::task::JoinHandle<std::io::Result<()>>)> {
+    let (router, token) = local_authority(store.clone(), node.network, InstanceId::generate());
+    let control = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let endpoint = format!("http://{}", control.local_addr()?);
+    let api = tokio::spawn(async move { axum::serve(control, router).await });
+    let edge = proxy
+        .with_sanctions(EdgeConfig {
+            network: node.network,
+            endpoint,
+            token,
+            data_dir: root.join("edge"),
+            freshness: Duration::from_secs(15),
+            address_key: [31; 32],
+            channels: Default::default(),
+        })
+        .await?;
+    Ok((edge, api))
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bedrock_walks_past_java_and_returns_on_the_same_connection() -> Result {
     let root = tempfile::tempdir()?;
@@ -412,10 +436,6 @@ async fn bedrock_walks_past_java_and_returns_on_the_same_connection() -> Result 
     game.backend.lobby = false;
     timeout(WAIT, report(&node, &store, [&lobby, &game])).await??;
     let seats = Authority::managed(store.clone(), node.network);
-    let (router, token) = local_authority(store.clone(), node.network, InstanceId::generate());
-    let control = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-    let endpoint = format!("http://{}", control.local_addr()?);
-    let api = tokio::spawn(async move { axum::serve(control, router).await });
     let (mut publish, directory) =
         DirectoryPublisher::new(Snapshot::new(1, vec![lobby.backend.clone()])?);
     let proxy = Proxy::new(
@@ -425,17 +445,8 @@ async fn bedrock_walks_past_java_and_returns_on_the_same_connection() -> Result 
         Arc::new(Sessions::default()),
     )
     .await?
-    .with_authority(seats.clone())
-    .with_sanctions(EdgeConfig {
-        network: node.network,
-        endpoint,
-        token,
-        data_dir: root.path().join("edge"),
-        freshness: Duration::from_secs(15),
-        address_key: [31; 32],
-        channels: Default::default(),
-    })
-    .await?;
+    .with_authority(seats.clone());
+    let (proxy, api) = authenticated(proxy, &node, &store, root.path()).await?;
     let (edge, address) = listen(proxy, root.path()).await?;
     let run = async {
         let mut pair = Pair::join(&edge, address, &lobby).await?;
