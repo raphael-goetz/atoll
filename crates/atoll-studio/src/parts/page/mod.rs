@@ -59,9 +59,57 @@ pub(super) fn screen(
     stale: bool,
 ) -> Element {
     let generation = input["generation"].as_u64().unwrap_or_default();
+    rsx! { PageVersion { address:address.to_owned(),raw:value.clone(),operations,generation,stale } }
+}
+
+/// A generation change elsewhere in the network must not erase a form.
+/// A changed description cannot reinterpret edits made to the old fields.
+/// The enclosing document is still unmounted immediately on a grant change.
+#[derive(Clone)]
+struct Version {
+    generation: u64,
+    raw: Value,
+}
+
+impl Version {
+    fn accepts(&self, raw: &Value, dirty: bool) -> bool {
+        !dirty || self.raw == *raw
+    }
+}
+
+#[component]
+fn PageVersion(
+    address: String,
+    raw: Value,
+    operations: BTreeSet<String>,
+    generation: u64,
+    stale: bool,
+) -> Element {
+    let drafts = use_signal(forms::Drafts::new);
+    let dirty = !drafts.read().is_empty();
+    let mut active = use_signal(|| Version {
+        generation,
+        raw: raw.clone(),
+    });
+    use_effect(use_reactive(
+        (&generation, &raw, &dirty),
+        move |(generation, raw, dirty)| {
+            let advance =
+                active.peek().generation != generation && active.peek().accepts(&raw, dirty);
+            if advance {
+                active.set(Version { generation, raw });
+            }
+        },
+    ));
+    let shown = active.read();
+    let changed = shown.generation != generation;
     rsx! {
+        if changed && !shown.accepts(&raw,dirty) {
+            p { role:"alert", "This page changed. Your edits are still here. Discard them to open the updated page." }
+        }
         for operations in [operations] {
-            View { key:"{generation}", address:address.to_owned(), raw:value.clone(), operations, generation, stale }
+            View { key:"{shown.generation}", address:address.clone(), raw:shown.raw.clone(), operations,
+                generation:shown.generation, stale:stale || changed, drafts }
         }
     }
 }
@@ -73,6 +121,7 @@ fn View(
     generation: u64,
     operations: BTreeSet<String>,
     stale: bool,
+    mut drafts: Signal<forms::Drafts>,
 ) -> Element {
     let session = use_context::<Session>();
     let route = use_route::<Route>();
@@ -86,7 +135,6 @@ fn View(
     let catalog = use_hook(|| Rc::new(data::permitted(&session.catalog.peek(), &operations)));
     let mut report = use_signal(|| Snapshot::from_route(&route));
     let mut request = use_signal(|| None::<Request>);
-    let mut drafts = use_signal(forms::Drafts::new);
     let mut options = use_signal(forms::Options::new);
     let submitted = use_signal(BTreeSet::<String>::new);
     let mut saved = use_signal(|| false);
@@ -142,7 +190,7 @@ fn View(
                 Button { label:"Discard changes", variant:ButtonVariant::Quiet, disabled:pending,
                     on_press:move |_| { drafts.write().clear(); saved.set(false); } }
             }
-            Button { label:"Refresh", variant:ButtonVariant::Quiet, disabled:busy || pending,
+            Button { label:"Refresh", variant:ButtonVariant::Quiet, disabled:stale || busy || pending,
                 on_press:move |_| { report.write().windows.clear(); loading.restart(); } }
         } }
         if dirty { p { role:"status", "Unsaved changes" } }
@@ -350,6 +398,19 @@ impl ViewState<'_> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn unsaved_values_only_follow_an_unchanged_form() {
+        let page = Version {
+            generation: 3,
+            raw: json!({"page":{"version":1},"definitions":{"island":{"version":1}}}),
+        };
+        let mut next = page.raw.clone();
+        assert!(page.accepts(&next, true));
+        next["definitions"]["island"]["version"] = json!(2);
+        assert!(!page.accepts(&next, true));
+        assert!(page.accepts(&next, false));
+    }
 
     #[test]
     fn only_a_newer_receipt_for_the_selected_draft_updates_the_link() {
