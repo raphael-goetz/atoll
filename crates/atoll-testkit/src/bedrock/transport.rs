@@ -34,22 +34,55 @@ async fn body(mut response: reqwest::Response) -> Result<Vec<u8>> {
     Ok(data)
 }
 
+/// The seven fields in a direct NetherNet server-list response.
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerInfo {
+    /// Display name.
+    pub name: String,
+    /// Game version advertised by the server.
+    pub version: String,
+    /// Starting world.
+    pub level: String,
+    /// Bedrock protocol number.
+    pub protocol: i32,
+    /// Current number of players.
+    pub players: u32,
+    /// Configured capacity.
+    pub max_players: u32,
+    /// Game mode, such as 2 for adventure.
+    pub game_type: u32,
+}
+
+fn direct_client() -> Result<reqwest::Client> {
+    Ok(reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?)
+}
+
+/// Read what a player can see before joining, without opening a game connection.
+pub async fn server_info(addr: SocketAddr) -> Result<ServerInfo> {
+    capabilities(&direct_client()?, addr).await
+}
+
 // Retail clients do not make an offer if the capability request fails.
-// Check the whole server-list entry, but still let a version-mismatch test
-// reach the player-facing disconnect during network settings.
-async fn capabilities(http: &reqwest::Client, addr: SocketAddr) -> Result<()> {
+// Check the whole entry but let version-mismatch tests reach network settings.
+async fn capabilities(http: &reqwest::Client, addr: SocketAddr) -> Result<ServerInfo> {
     let response = http.get(format!("http://{addr}/v1/join")).send().await?;
-    let status: serde_json::Value = serde_json::from_slice(&body(response).await?)?;
-    if !["name", "version", "level"]
-        .iter()
-        .all(|key| status[*key].is_string())
-        || !["protocol", "players", "maxPlayers", "gameType"]
-            .iter()
-            .all(|key| status[*key].is_u64())
+    if !response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|kind| {
+            kind.split(';')
+                .next()
+                .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("application/json"))
+        })
     {
-        return Err(Error::Invalid("incomplete Bedrock server list entry"));
+        return Err(Error::Invalid("invalid Bedrock server list content type"));
     }
-    Ok(())
+    Ok(serde_json::from_slice(&body(response).await?)?)
 }
 
 #[derive(Default)]
@@ -105,10 +138,7 @@ impl Link {
         stage: &mut &'static str,
     ) -> Result<Self> {
         *stage = "the server list entry";
-        let http = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?;
+        let http = direct_client()?;
         capabilities(&http, addr).await?;
         *stage = "the local SDP offer";
         let local = if addr.ip().is_loopback() {

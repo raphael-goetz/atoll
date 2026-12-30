@@ -33,6 +33,7 @@ pub use actions::Slot;
 pub use observe::*;
 pub use packs::{Pack, PackPolicy, Packs};
 pub use terrain::Terrain;
+pub use transport::{ServerInfo, server_info};
 
 /// Bedrock network version at the current engine pin.
 pub const PROTOCOL_VERSION: i32 = 2259;

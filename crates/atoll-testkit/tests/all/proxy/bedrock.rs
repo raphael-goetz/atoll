@@ -475,8 +475,17 @@ async fn bedrock_walks_past_java_and_returns_on_the_same_connection() -> Result 
     .await?;
     let (edge, address) = listen(proxy, root.path()).await?;
     let run = async {
+        let entry = bedrock::server_info(address).await?;
+        assert_eq!(entry.name, offline().motd);
+        assert_eq!(entry.level, "Atoll");
+        assert_eq!(entry.protocol, bedrock::PROTOCOL_VERSION);
+        assert_eq!(entry.version, "1.26.71");
+        assert_eq!(entry.game_type, 2);
+        assert_eq!(entry.max_players, offline().max_players);
+        assert_eq!(entry.players, 0);
         let mut pair = Pair::join(&edge, address, &lobby).await?;
         seated(&edge, &seats, &lobby).await?;
+        assert_eq!(bedrock::server_info(address).await?.players, 2);
         pair.together(&lobby).await?;
         publish.replace(Snapshot::new(
             2,
