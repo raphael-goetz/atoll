@@ -63,7 +63,8 @@ pub(super) const CSS: &str = r#"
 .doc-layout { display:grid; align-items:start; margin-inline:auto;
   grid-template-columns:264px minmax(0,720px) 208px; gap:44px;
   padding-block:48px var(--section-space) }
-.doc-side,.doc-toc { position:sticky; top:96px; max-height:calc(100dvh - 136px); scrollbar-width:thin }
+/* Both stick where they begin, so scrolling and another page never move them. */
+.doc-side,.doc-toc { position:sticky; top:120px; max-height:calc(100dvh - 160px); scrollbar-width:thin }
 .doc-side { display:flex; flex-direction:column; gap:24px; z-index:2 }
 .doc-menu,.doc-toc { overflow:auto; overscroll-behavior:contain; padding:4px; margin:-4px }
 .doc-menu summary { display:flex; align-items:center; justify-content:space-between; padding:12px; background:var(--card); border:1px solid var(--card-edge) }
