@@ -377,10 +377,12 @@ pub(super) fn Gallery() -> Element {
     )
     .is_empty();
     use_effect(move || {
+        // pending() only peeks. Subscribe to the answer before checking it
+        // so an early press wakes up when the first list arrives.
         if requested()
+            && matches!(&*library.read(), Some(Ok(_)))
             && !library.pending()
             && since().is_none()
-            && matches!(&*library.read(), Some(Ok(_)))
         {
             requested.set(false);
             new_map.set(true);
