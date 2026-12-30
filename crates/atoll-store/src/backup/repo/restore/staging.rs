@@ -21,11 +21,7 @@ fn prefix(name: &OsStr) -> String {
 }
 
 fn exclusive(dir: &File) -> Result<(), BackupError> {
-    match dir.try_lock() {
-        Ok(()) => Ok(()),
-        Err(fs::TryLockError::WouldBlock) => Err(BackupError::TargetBusy),
-        Err(fs::TryLockError::Error(error)) => Err(error.into()),
-    }
+    directory::Lease::Exclusive.acquire(dir, BackupError::TargetBusy)
 }
 
 fn existing(parent: &File, name: &OsStr) -> Result<Option<File>, BackupError> {
@@ -38,6 +34,10 @@ fn existing(parent: &File, name: &OsStr) -> Result<Option<File>, BackupError> {
         Err(error) => return Err(error.into()),
     };
     exclusive(&dir)?;
+    // A competing restore may have replaced the empty target while we waited.
+    if !directory::same(&dir, &directory::child(parent, name, false)?)? {
+        return Err(BackupError::TargetBusy);
+    }
     if !directory::names(&dir)?.is_empty() {
         return Err(BackupError::TargetNotEmpty);
     }
