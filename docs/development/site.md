@@ -154,7 +154,8 @@ once more. To take the pages offline, use **Settings → Pages** and set
    Guide pages load only the reader from `voyage/`. Press `/` to focus search
    and check that the browser requests the guide index only then. Press a page
    in the list beside the text. Only the text changes, and the browser requests
-   that one page. Go back and check that you are where you were reading. Check that
+   that one page. Go back and check that you are where you were reading. Go to the
+   home page and the press kit. The header stays where it is. Check that
    the host added no other scripts. Turn scripts off and confirm the text,
    pictures and links still work.
 7. Open the browser’s developer tools and check that the site has set no cookie.
@@ -186,6 +187,25 @@ early unless the browser saves data. The browser loads the address the normal
 way if the page cannot be read, takes longer than three seconds, or needs
 another program or style sheet than the open one. **Learn Atoll** has another
 layout and always loads normally.
+
+**Moving between all other pages.** These pages load normally. The shared style
+sheet asks the browser to fade the content for 140 milliseconds and to leave the
+header where it is, so the header has the same contents and the same width on
+every page. Browsers without this feature switch at once, and so do all browsers
+for people who ask for less motion.
+
+**First paint.** Nothing changes its place after the first paint.
+
+- A control that needs a program is in the HTML at its final size. Search and
+  Copy are hidden only where scripts are off. If somebody types before the
+  program is ready, the program reads the field when it starts.
+- On the home page an element with the class `live` waits unseen in its place
+  until the demos run. One with the class `static` shows the words of the still
+  page until then. If the two differ in size, put them into one element with the
+  class `swap`.
+- Every picture has a width and a height or lies in a box with a fixed shape.
+- The three fonts load together with the style sheet. If the large text font is
+  late, that visit keeps the system font.
 
 **Scenes.** The site draws still pictures with [Voyage](../../crates/atoll-voyage/README.md)
 and [Tide](../../crates/atoll-tide/README.md). The browser uses the same Rust
