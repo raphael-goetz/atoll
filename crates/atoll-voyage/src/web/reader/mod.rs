@@ -7,7 +7,7 @@ mod navigation;
 mod outline;
 mod search;
 
-use crate::page::{Result, copies, on};
+use crate::page::{Result, copies, listen, on};
 use outline::Outline;
 use std::{cell::RefCell, rc::Rc};
 use web_sys::{Document, Element, Window};
@@ -18,19 +18,16 @@ pub(super) fn install(window: &Window, doc: &Document) -> Result<()> {
     finder::install(window, doc)?;
     root.set_attribute("data-reader", "on")?;
 
-    // Avoid scrollIntoView: it can also move the article away from a deep link.
-    if let Some(current) = doc.query_selector("a[aria-current=page]")? {
-        let mut ancestor = current.parent_element();
-        while let Some(panel) = ancestor {
-            if panel == root || panel.tag_name() == "BODY" {
-                break;
-            }
-            if panel.client_height() > 0 && panel.scroll_height() > panel.client_height() {
-                reveal(&panel, &current);
-                break;
-            }
-            ancestor = panel.parent_element();
-        }
+    // The style sheet opens the list at the current page. Help out where the
+    // browser could not. On a phone the list is closed until somebody opens it.
+    if let Some(list) = doc.query_selector(".doc-menu")? {
+        let menu = list.clone();
+        let place = move || match menu.query_selector("[aria-current=page]")? {
+            Some(entry) => middle(&entry),
+            None => Ok(()),
+        };
+        place()?;
+        listen(&list, "toggle", place)?;
     }
 
     let outline = Rc::new(RefCell::new(Outline::new(doc, &root)));
@@ -47,6 +44,7 @@ pub(super) fn install(window: &Window, doc: &Document) -> Result<()> {
 }
 
 /// Bring an entry of the page list to its middle, unless it is in sight.
+/// Unlike scrollIntoView, this never moves the page behind the list.
 fn middle(entry: &Element) -> Result<()> {
     if let Some(list) = entry.closest(".doc-menu")? {
         let (row, panel) = (

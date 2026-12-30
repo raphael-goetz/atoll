@@ -77,6 +77,16 @@ pub(super) const CSS: &str = r#"
   padding:7px 10px; text-decoration:none; font:400 .875rem/1.5 var(--font-body) }
 :is(.chapters,.doc-toc) a:is(:hover,:focus-visible) { color:var(--text); background:var(--surface) }
 :is(.chapters,.doc-toc) a[aria-current] { color:var(--text); border-color:var(--tag-blue); background:var(--raised) }
+/* The list opens with the current page in its middle, before the first paint.
+   Browsers that cannot do that hold it there with a snap point for a moment. */
+@supports (scroll-initial-target:nearest) {
+  html:not([data-reader=on]) .chapters [aria-current] { scroll-initial-target:nearest; scroll-margin-block-start:calc(50dvh - 134px) }
+}
+@supports not (scroll-initial-target:nearest) {
+  .chapters [aria-current] { scroll-snap-align:center; scroll-margin-block:0 }
+  .site .doc-menu { animation:open-at-page .3s!important }
+  @keyframes open-at-page { from,to { scroll-snap-type:y mandatory } }
+}
 @media (width >= 1024px) {
   @supports selector(details::details-content) {
     .doc-menu summary { display:none }
