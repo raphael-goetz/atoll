@@ -4,7 +4,7 @@ mod pages;
 mod records;
 mod references;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use jsonschema::{Retrieve, Uri};
 use serde::de::DeserializeOwned;
@@ -95,10 +95,23 @@ pub(crate) fn documents(
         })
         .collect();
     let mut local = Documents::default();
-    let mut addresses: BTreeSet<_> = dependencies
-        .iter()
-        .flat_map(|d| d.documents.pages.values().map(|p| p.address.clone()))
-        .collect();
+    let mut addresses = BTreeMap::new();
+    for dep in dependencies {
+        for (line, item) in &dep.manifest.provide {
+            if let Some(page) = dep.documents.pages.get(&item.id)
+                && let Some(previous) = addresses.insert(page.address.clone(), item.id.as_str())
+            {
+                errors.push(Problem::new(
+                    &format!("{}/part.toml", dep.manifest.id),
+                    *line,
+                    format!(
+                        "The address {} already belongs to {previous}. Give {} its own address",
+                        page.address, item.id
+                    ),
+                ));
+            }
+        }
+    }
     let exports: BTreeMap<_, _> = direct
         .iter()
         .flat_map(|d| &d.manifest.provide)
@@ -198,8 +211,14 @@ pub(crate) fn documents(
                 };
                 let mut report = issue(item, data, errors);
                 page.validate(&mut report);
-                if !addresses.insert(page.address.clone()) {
-                    report("address", "Give this page its own address");
+                if let Some(previous) = addresses.insert(page.address.clone(), id) {
+                    report(
+                        "address",
+                        &format!(
+                            "The address {} already belongs to {previous}. Give this page its own address",
+                            page.address
+                        ),
+                    );
                 }
                 local.pages.insert(id.to_owned(), page);
             }
