@@ -87,3 +87,15 @@ fn a_refund_names_the_receipt_instead_of_setting_a_new_price() {
     assert!(matches!(owner, AccountOwner::RecordHandle(_)));
     assert_ne!(sale, refund);
 }
+
+#[test]
+fn an_alarm_can_be_moved_and_cancelled_by_name() {
+    use atoll_game_sdk::service::Wake;
+    let alarm = |at| Wake {
+        name: "closing".into(),
+        at,
+        body: "{}".into(),
+    };
+    assert_eq!(alarm(Some(10)).name, alarm(None).name);
+    assert_ne!(alarm(Some(10)), alarm(Some(20)));
+}

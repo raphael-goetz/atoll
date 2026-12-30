@@ -131,6 +131,16 @@ interface handler {
         receipt: string,
     }
 
+    /// One durable alarm per part and name. Setting a new time replaces it,
+    /// omitting the time cancels it. Deliver atoll.clock.wake once at or
+    /// after the UTC millisecond deadline, even with no players online.
+    /// The alarm is changed in the same transaction as the other effects.
+    record wake {
+        name: string,
+        at: option<u64>,
+        body: string,
+    }
+
     record action {
         operation: string,
         input: string,
@@ -148,6 +158,7 @@ interface handler {
         pay(payment),
         transfer(transfer),
         reverse(reversal),
+        wake(wake),
         notify(string),
         request(action),
         publish(publication),
