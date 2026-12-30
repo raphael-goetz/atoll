@@ -79,6 +79,24 @@ pub mod service {
     pub use bindings::exports::atoll::service::handler::*;
 }
 
+/// Callable match steps with typed settings and ports declared by the part.
+pub mod steps {
+    /// Bindings of the match-steps world, including the match imports.
+    #[allow(missing_docs, unreachable_pub, clippy::all)]
+    pub mod bindings {
+        wit_bindgen::generate!({
+            path: "wit",
+            world: "match-steps",
+            pub_export_macro: true,
+            export_macro_name: "__export_steps_world",
+            default_bindings_module: "atoll_game_sdk::steps::bindings",
+        });
+    }
+
+    pub use bindings::__export_steps_world as export;
+    pub use bindings::exports::atoll::game::steps::Guest;
+}
+
 /// Generated bindings of the `interactive-game` world. Prefer the re-exports at the crate root.
 #[allow(missing_docs, unreachable_pub, clippy::all)]
 pub mod bindings {
