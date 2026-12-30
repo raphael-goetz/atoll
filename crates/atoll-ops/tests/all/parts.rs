@@ -1166,7 +1166,17 @@ async fn editorial_restore_keeps_absent_providers_read_only_and_named()
     let text = cms.get_by_key(&"test.first:hello".parse()?, None)?.unwrap();
     let rule = cms.create("hub:one".parse()?, "demo.rule", 1, json!({}))?;
     n.change("part.disable", json!({"id":"demo.rules"})).await?;
+    let digest = cms.export_history()?.digest;
+    // The first export from an older network only has the installer index.
+    // The disabled provider's identity must survive that path too.
+    use atoll_store::{Table, WriteTransaction};
+    const OWNERS: Table<NetworkId, Value> = Table::new("kraken.part_providers", 1);
+    n.store.write(|tx| {
+        tx.delete(OWNERS, &n.network, None)?;
+        Ok(())
+    })?;
     let original = cms.export_history()?;
+    assert_eq!(original.digest, digest);
     let bytes = serde_json::to_vec(&original)?;
     let dir = tempfile::tempdir()?;
     let store = Store::open(dir.path())?;

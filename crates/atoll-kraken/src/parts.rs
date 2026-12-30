@@ -160,16 +160,15 @@ impl PartTypes {
         visible: bool,
     ) -> Result<()> {
         let before = versions(tx, network)?;
-        if let Some(row) = tx.get(PROVIDERS, &network)? {
-            for (family, origin) in &self.owners {
-                if let Some(owner) = row.value.owners.get(family)
-                    && owner != origin
-                {
-                    return Err(ApiError::new(
-                        ErrorCode::Conflict,
-                        format!("Rename {family} because it belongs to {owner}."),
-                    ));
-                }
+        let providers = ownership::providers(tx, network, &before)?;
+        for (family, origin) in &self.owners {
+            if let Some(owner) = providers.owners.get(family)
+                && owner != origin
+            {
+                return Err(ApiError::new(
+                    ErrorCode::Conflict,
+                    format!("Rename {family} because it belongs to {owner}."),
+                ));
             }
         }
         // A byte-identical version still belongs to the network. Accepting
@@ -272,10 +271,7 @@ impl PartTypes {
             after.entry(id.clone()).or_default();
         }
         crate::install(tx, network, &self.schemas, true)?;
-        let mut providers = tx
-            .get(PROVIDERS, &network)?
-            .map(|r| r.value)
-            .unwrap_or_default();
+        let mut providers = ownership::providers(tx, network, &before)?;
         providers.owners.extend(self.owners.clone());
         providers
             .absent

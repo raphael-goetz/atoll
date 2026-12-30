@@ -1,10 +1,8 @@
 //! Provider metadata travels with editorial history. The installed files and
 //! the right to activate them belong to the destination network alone.
 use super::{VERSIONS, Versions, versions};
-use crate::{ContentKey, DraftId, RevisionRef, storage};
-use crate::{Result, Schema};
-use atoll_store::BlobId;
-use atoll_store::{ReadTransaction, Table, WriteTransaction};
+use crate::{ContentKey, DraftId, Result, RevisionRef, Schema, storage};
+use atoll_store::{BlobId, ReadTransaction, Table, WriteTransaction};
 use atoll_types::{ApiError, ContentId, ErrorCode, NetworkId};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -86,6 +84,37 @@ pub(crate) struct Providers {
 
 pub(crate) const PROVIDERS: Table<NetworkId, Providers> = Table::new("kraken.part_providers", 1);
 
+// Before ownership was exported, the installer alone kept the provider
+// name. Use only confirmed managed families, never an arbitrary catalogue
+// match. This also covers a first export while a part is switched off.
+pub(super) fn providers(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    managed: &Versions,
+) -> Result<Providers> {
+    let mut providers = tx
+        .get(PROVIDERS, &network)?
+        .map(|row| row.value)
+        .unwrap_or_default();
+    if managed
+        .keys()
+        .any(|name| !providers.owners.contains_key(name))
+        && let Some(set) = tx.get(atoll_store::parts::SETS, &network)?
+    {
+        for (origin, part) in set.value.parts {
+            for (name, (kind, _)) in part.exports {
+                if kind == "type" && managed.contains_key(&name) {
+                    providers
+                        .owners
+                        .entry(name)
+                        .or_insert_with(|| origin.clone());
+                }
+            }
+        }
+    }
+    Ok(providers)
+}
+
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Contributions {
     versions: Versions,
@@ -96,10 +125,7 @@ pub(crate) struct Contributions {
 impl Contributions {
     pub(crate) fn export(tx: &impl ReadTransaction, network: NetworkId) -> Result<Option<Self>> {
         let mut versions = versions(tx, network)?;
-        let providers = tx
-            .get(PROVIDERS, &network)?
-            .map(|r| r.value)
-            .unwrap_or_default();
+        let providers = providers(tx, network, &versions)?;
         versions.extend(providers.absent);
         let texts = tx
             .get(IMPORTS, &network)?
