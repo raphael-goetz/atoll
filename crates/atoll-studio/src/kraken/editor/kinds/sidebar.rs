@@ -183,7 +183,7 @@ fn Sidebar(page: Page) -> Element {
         aside { class:"ce-preview-column k-stack", aria_label:"Sidebar with example values",
             words::LanguageTabs { form:form.clone() }
             div { class:"ce-sky ce-screen", "data-theme":"dark",
-                div { class:"ce-board",
+                div { class:"ce-scoreboard",
                     screen::Line { form:form.clone(), path:"/title", label:"Title", selected, writable, {words::drawn(&title)} }
                     for (index,source) in texts {
                         div { key:"{index}", draggable:(writable && count > 1 && selected()!=line(index)).to_string(),
