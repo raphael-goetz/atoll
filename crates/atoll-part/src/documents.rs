@@ -106,4 +106,6 @@ impl Definition {
 }
 
 #[cfg(unix)]
+mod strict;
+#[cfg(unix)]
 pub(crate) mod validate;

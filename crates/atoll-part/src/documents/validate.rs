@@ -37,7 +37,7 @@ pub(crate) fn json<T: DeserializeOwned>(
     data: &[u8],
     errors: &mut Vec<Problem>,
 ) -> Option<T> {
-    match serde_json::from_slice(data) {
+    match super::strict::from_slice(data) {
         Ok(value) => Some(value),
         Err(e) => {
             errors.push(Problem::new(file, e.line(), format!("Check the JSON. {e}")));
