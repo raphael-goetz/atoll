@@ -46,6 +46,10 @@ fn content(store: &Store) -> Result<ContentSet> {
             }}},
             {"id":id(2)?,"key":"atoll:ghost","schema_version":1,"definition":{"kind":"rig","data":{
                 "model":{"path":"demo:ghost.bbmodel","hash":ghost}
+            }}},
+            {"id":id(3)?,"key":"atoll:cap","schema_version":1,"definition":{"kind":"item","data":{
+                "display_name":[{"text":"Cap"}],"model":{"path":"demo:token.json","hash":icon},
+                "material":"minecraft:paper","components":{"max_stack_size":1,"equippable":{"slot":"head"}}
             }}}
         ]
     }))?)
@@ -634,6 +638,151 @@ async fn failed_and_interrupted_downloads_release_their_own_seats() -> Result {
         assert_ne!(broken.offer.session, gone.offer.session);
         seated(visit.edge, visit.seats, visit.lobby).await?;
         visit.pair.walk(visit.lobby).await
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn both_players_can_wear_a_cap_and_java_can_pick_up_the_bedrock_drop() -> Result {
+    use atoll_content::EquipmentSlot;
+    use atoll_pumpkin::items::GivenStack;
+    use bedrock::Slot::{Armor, Inventory};
+
+    let settings = EngineConfig {
+        world: atoll_pumpkin::WorldKind::Flat,
+        ..Default::default()
+    };
+    mixed_in(true, true, settings, async |mut visit| {
+        let pair = &mut visit.pair;
+        let engine = &visit.lobby.engine;
+        ready(engine, pair).await?;
+        let java = pair.java.uuid();
+        let other = pair.java.entity_id();
+        let cap = id(3)?;
+        engine
+            .item_giver()
+            .give_all(
+                java,
+                &[GivenStack {
+                    item: cap,
+                    count: 1,
+                    slot: None,
+                    worn: Some(EquipmentSlot::Head),
+                }],
+            )
+            .await?;
+        pair.bed
+            .wait_until(
+                |s| {
+                    s.armor
+                        .get(&other)
+                        .and_then(|gear| gear.first())
+                        .and_then(|head| s.item_name(head))
+                        == Some("atoll:cap")
+                },
+                WAIT,
+            )
+            .await
+            .context("Bedrock sees the cap on the Java player")?;
+        let worn = engine.give_item(pair.player, cap, 1).await?.stack;
+        pair.bed
+            .wait_until(
+                |s| s.inventory().first().and_then(|i| s.item_name(i)) == Some("atoll:cap"),
+                WAIT,
+            )
+            .await?;
+        let equip = pair.bed.move_stack(Inventory(0), Armor(0), 1).await?;
+        pair.bed
+            .wait_for(
+                |e| matches!(e, bedrock::Event::StackResponse(r) if r.contains(&(equip, 0))),
+                WAIT,
+            )
+            .await?;
+        assert_eq!(engine.inventory(pair.player)?.get(&39), Some(&worn));
+        assert_eq!(engine.inventory(java)?.get(&39), Some(&worn));
+        pair.bed
+            .wait_until(
+                |s| {
+                    s.containers
+                        .get(&120)
+                        .and_then(|gear| gear.first())
+                        .and_then(|i| s.item_name(i))
+                        == Some("atoll:cap")
+                },
+                WAIT,
+            )
+            .await?;
+
+        let token = engine.give_item(pair.player, id(0)?, 2).await?.stack;
+        pair.bed
+            .wait_until(
+                |s| {
+                    s.inventory()
+                        .first()
+                        .is_some_and(|i| i.count == 2 && s.item_name(i) == Some("atoll:token"))
+                },
+                WAIT,
+            )
+            .await?;
+        let denied = pair.bed.swap_slots(Inventory(0), Armor(0)).await?;
+        pair.bed
+            .wait_for(
+                |e| matches!(e, bedrock::Event::StackResponse(r) if r.contains(&(denied, 1))),
+                WAIT,
+            )
+            .await?;
+        let before = engine.inventory(pair.player)?;
+        assert_eq!(before.get(&39), Some(&worn));
+        assert_eq!(before.get(&0), Some(&token));
+
+        pair.bed.look(0., 0.).await?;
+        pair.bed.drop_stack(2).await?;
+        pair.bed
+            .wait_until(
+                |s| {
+                    s.entities.values().any(|e| {
+                        e.kind == "minecraft:item"
+                            && e.item.as_ref().is_some_and(|i| {
+                                i.count == 2 && s.item_name(i) == Some("atoll:token")
+                            })
+                    })
+                },
+                WAIT,
+            )
+            .await
+            .context("Bedrock sees its own dropped stack")?;
+        // Follow the moving stack until the engine's pickup delay expires.
+        timeout(WAIT, async {
+            loop {
+                if engine.inventory(java)?.values().any(|i| i == &token)
+                    && engine.item_entities().is_empty()
+                {
+                    return Result::Ok(());
+                }
+                if let Some(([x, y, z], _)) =
+                    engine.item_entities().iter().find(|(_, s)| s == &token)
+                {
+                    pair.java.move_to(*x, *y, *z).await?;
+                }
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await??;
+        assert!(engine.item_entities().is_empty());
+        assert_eq!(engine.inventory(pair.player)?.len(), 1);
+        pair.bed
+            .wait_until(
+                |s| {
+                    s.entities
+                        .get(&other)
+                        .and_then(|e| e.item.as_ref())
+                        .is_some_and(|i| i.count == 2 && s.item_name(i) == Some("atoll:token"))
+                },
+                WAIT,
+            )
+            .await
+            .context("Bedrock sees the same stack now in the Java player's hand")?;
+        Ok(())
     })
     .await
 }
