@@ -60,6 +60,11 @@ impl Client {
         gate: &Gate,
         mut waiting: Option<&mut Waiting<'_>>,
     ) -> Result<(), ProxyError> {
+        if matches!(self.link, Peer::Bedrock(_)) {
+            // ChangeDimension needs the next spawn. The Bedrock client drains
+            // old input up to that acknowledgement in configure().
+            return Ok(());
+        }
         // A pending required replacement belongs to the world being left.
         // Retire it before the transition so late reports cannot activate it
         // during cutover. Already applied layers remain available for reuse.
@@ -167,6 +172,17 @@ impl Client {
             biased;
             () = revoked(&mut target.admission) => Err(ProxyError::Denied),
             result = async {
+                if let Peer::Bedrock(client) = &mut self.link {
+                    let deadline = Instant::now() + VERIFY_PATIENCE;
+                    loop {
+                        match target.gate.arrive(registration, client.locale()).await {
+                            Err(ProxyError::Unverified) if target.server.is_none() && Instant::now() < deadline => sleep(PAUSE).await,
+                            result => break result?,
+                        }
+                    }
+                    let backend = target.server.as_mut().map(|server| &mut server.link);
+                    return timeout(self.limit, client.configure(backend)).await.map_err(|_| ProxyError::Timeout)?;
+                }
                 match &mut target.server {
                     Some(server) => self.configure_backend(server, &mut target.gate, registration).await,
                     None => self.configure_limbo(&mut target.gate, registration).await,

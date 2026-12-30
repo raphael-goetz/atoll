@@ -3,7 +3,6 @@
 
 use atoll_control::queues::Entrance;
 use atoll_routing::{Purpose, seats::SeatError};
-use atoll_wire::limbo;
 use tokio::time::{Instant, sleep};
 
 use super::{AUTHORITY_PATIENCE, Play, Session};
@@ -84,7 +83,6 @@ impl Play<'_> {
         // connection alive while normal admission waits for a free seat.
         self.enqueue(registration.member()?, Entrance::Address(String::new()))
             .await?;
-        let line = limbo::status(reason.message(self.german()))?;
-        self.client.link.send(line).await
+        self.client.link.status(reason.message(self.german())).await
     }
 }

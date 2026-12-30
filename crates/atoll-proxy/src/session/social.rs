@@ -5,7 +5,6 @@ use atoll_types::{
     players::SessionEpoch,
     social::{FriendAction, InviteId, Visibility},
 };
-use atoll_wire::limbo;
 use std::{collections::BTreeSet, future::pending};
 use tokio::sync::mpsc;
 
@@ -180,7 +179,7 @@ impl Play<'_> {
         }
         let message = self.notices.messages(&inbox);
         if !message.is_empty() {
-            self.client.link.send(limbo::status(&message)?).await?;
+            self.client.link.status(&message).await?;
         }
         if let Some(follow) = inbox.follow
             && self.notices.leader != Some(follow.request.leader_epoch)

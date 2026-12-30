@@ -10,6 +10,8 @@ use crate::ProxyError;
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ProxyConfig {
+    /// Optional public Bedrock endpoint. Omitted by default.
+    pub bedrock: Option<crate::BedrockConfig>,
     /// Listen on loopback by default. Port zero requests an ephemeral port.
     #[serde(deserialize_with = "address")]
     pub listen: SocketAddr,
@@ -39,6 +41,7 @@ pub struct ProxyConfig {
 impl Default for ProxyConfig {
     fn default() -> Self {
         Self {
+            bedrock: None,
             listen: (Ipv4Addr::LOCALHOST, 25565).into(),
             online_mode: true,
             motd: "Atoll".into(),

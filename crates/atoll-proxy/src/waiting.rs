@@ -318,7 +318,14 @@ impl<'a> Waiting<'a> {
             self.update(client, locale).await?;
         }
         let token = rand::random();
-        client.send(limbo::keep_alive(token)?).await?;
+        match client {
+            Peer::Bedrock(client) => {
+                client
+                    .send(&atoll_wire::bedrock::world::keep_alive(token as u64)?)
+                    .await?
+            }
+            _ => client.send(limbo::keep_alive(token)?).await?,
+        }
         client.idle();
         self.challenge = Some(token);
         self.pulse = Instant::now() + HEARTBEAT;
@@ -356,10 +363,13 @@ impl<'a> Waiting<'a> {
             Some(Err(_)) => return Ok(Pulse::Lost),
         };
         let release = position.may_try && Instant::now() >= self.next_attempt;
-        if let Some(text) = message(&position, locale.starts_with("de_"), !self.returning())
-            && self.last_message.as_ref() != Some(&text)
+        if let Some(text) = message(
+            &position,
+            client.locale(locale).starts_with("de_"),
+            !self.returning(),
+        ) && self.last_message.as_ref() != Some(&text)
         {
-            client.send(limbo::status(&text)?).await?;
+            client.status(&text).await?;
             self.last_message = Some(text);
         }
         self.position = Some(position);

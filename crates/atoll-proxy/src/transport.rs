@@ -235,7 +235,7 @@ impl Link {
 /// alive across select branches, including a cutover in the middle of a
 /// length prefix. Reserve before reading so a stalled consumer applies
 /// backpressure as soon as its single bounded batch is full.
-pub(crate) struct Peer {
+pub(crate) struct JavaPeer {
     // A terminal live denial may cancel a pending write. In that case the
     // only safe action is to close, never append to a partial frame.
     interrupted: bool,
@@ -302,7 +302,7 @@ async fn read_batches(
     }
 }
 
-impl Peer {
+impl JavaPeer {
     fn start(link: Link, cache: Option<ChunkCache>) -> Self {
         let Link {
             input,
@@ -419,9 +419,151 @@ impl Peer {
     }
 }
 
-impl Drop for Peer {
+impl Drop for JavaPeer {
     fn drop(&mut self) {
         self.reader.abort();
+    }
+}
+
+/// Both editions use one session driver. Only the Java transport has
+/// configuration phases, cached frames and stream ciphers.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "keep the common Java path allocation-free"
+)]
+pub(crate) enum Peer {
+    Java(JavaPeer),
+    Bedrock(Box<crate::bedrock::Client>),
+    Managed(Box<crate::bedrock::Game>),
+}
+
+impl Peer {
+    fn start(link: Link, cache: Option<ChunkCache>) -> Self {
+        Self::Java(JavaPeer::start(link, cache))
+    }
+
+    pub(crate) fn playing(&self) -> bool {
+        match self {
+            Self::Java(peer) => peer.playing(),
+            Self::Bedrock(client) => client.playing(),
+            Self::Managed(_) => true,
+        }
+    }
+
+    pub(crate) fn locale<'a>(&'a self, java: &'a str) -> &'a str {
+        match self {
+            Self::Bedrock(client) => client.locale(),
+            _ => java,
+        }
+    }
+
+    pub(crate) fn transition(&mut self, phase: Phase) -> Result<(), ProxyError> {
+        match self {
+            Self::Java(peer) => peer.transition(phase),
+            _ => Err(ProxyError::Backend),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn fill_pending(&mut self) -> Result<(), ProxyError> {
+        match self {
+            Self::Java(peer) => peer.fill_pending().await,
+            _ => Err(ProxyError::Backend),
+        }
+    }
+
+    pub(crate) async fn receive(&mut self) -> Result<Vec<u8>, ProxyError> {
+        match self {
+            Self::Java(peer) => peer.receive().await,
+            Self::Bedrock(client) => client.receive().await,
+            Self::Managed(game) => game.receive().await,
+        }
+    }
+
+    pub(crate) async fn receive_batch(&mut self) -> Result<Batch, ProxyError> {
+        match self {
+            Self::Java(peer) => peer.receive_batch().await,
+            _ => Ok(VecDeque::from([Ok(self.receive().await?.into())])),
+        }
+    }
+
+    pub(crate) async fn send_batch(&mut self, packets: Vec<RelayFrame>) -> Result<(), ProxyError> {
+        match self {
+            Self::Java(peer) => peer.send_batch(packets).await,
+            _ => Err(ProxyError::Backend),
+        }
+    }
+
+    pub(crate) async fn send(&mut self, packet: Vec<u8>) -> Result<(), ProxyError> {
+        match self {
+            Self::Java(peer) => peer.send(packet).await,
+            Self::Managed(game) => game.send(&packet).await,
+            // A Java-only producer must never put bytes on the Bedrock connection.
+            Self::Bedrock(_) => Err(ProxyError::Backend),
+        }
+    }
+
+    pub(crate) async fn status(&mut self, text: &str) -> Result<(), ProxyError> {
+        match self {
+            Self::Bedrock(client) => {
+                client
+                    .send(&atoll_wire::bedrock::world::message(text)?)
+                    .await
+            }
+            _ => self.send(atoll_wire::limbo::status(text)?).await,
+        }
+    }
+
+    pub(crate) async fn line(
+        &mut self,
+        pieces: &[atoll_wire::limbo::Piece],
+    ) -> Result<(), ProxyError> {
+        use atoll_wire::limbo::Piece;
+        if matches!(self, Self::Bedrock(_)) {
+            let mut text = String::new();
+            for piece in pieces {
+                match piece {
+                    Piece::Text(part) => text.push_str(part),
+                    Piece::Run { label, command } => {
+                        text.push_str(label);
+                        text.push_str(" (");
+                        text.push_str(command);
+                        text.push(')');
+                    }
+                }
+            }
+            self.status(&text).await
+        } else {
+            self.send(atoll_wire::limbo::line(pieces)?).await
+        }
+    }
+
+    pub(crate) async fn dismiss(&mut self, packet: Vec<u8>) -> Result<(), ProxyError> {
+        match self {
+            Self::Java(peer) => peer.dismiss(packet).await,
+            _ => Err(ProxyError::Backend),
+        }
+    }
+
+    pub(crate) fn dismissed(&self) -> bool {
+        match self {
+            Self::Java(peer) => peer.dismissed(),
+            Self::Bedrock(client) => client.dismissed,
+            Self::Managed(_) => false,
+        }
+    }
+
+    pub(crate) async fn before_disconnect(&mut self) -> Result<(), ProxyError> {
+        if let Self::Java(peer) = self {
+            peer.before_disconnect().await?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn idle(&mut self) {
+        if let Self::Java(peer) = self {
+            peer.idle();
+        }
     }
 }
 
