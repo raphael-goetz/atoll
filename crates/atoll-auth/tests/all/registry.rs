@@ -986,6 +986,20 @@ async fn delegated_grants_are_bounded_by_current_issuer_policy() {
 }
 
 #[tokio::test]
+async fn picture_settings_cannot_be_delegated_even_without_a_network_scope() {
+    let f = Fixture::new();
+    for kind in ["api", "agent"] {
+        let input = json!({
+            "kind":kind, "label":"pictures", "capabilities":["maps.pictures.manage"],
+            "expires_at": atoll_types::Timestamp::now()
+                .checked_add(std::time::Duration::from_secs(300)).unwrap()
+        });
+        let error = f.plan(&f.owner, "token.create", &input).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::Forbidden, "{kind}");
+    }
+}
+
+#[tokio::test]
 async fn an_auditor_cannot_delegate_reading_content_or_the_history() {
     let f = Fixture::new();
     let (id, password) = f.account("auditor").await;

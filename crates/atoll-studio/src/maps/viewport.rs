@@ -8,6 +8,8 @@ use atoll_ui::{
 
 use super::*;
 
+pub(super) const LOADING_TEXTURES: &str = "Loading block textures…";
+
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct View {
     pub camera: Signal<Camera>,
@@ -21,9 +23,24 @@ pub(super) struct View {
     pub progress: Signal<[usize; 4]>,
     pub retry: Signal<bool>,
     pub terrain: Signal<bool>,
-    pub graphics_error: Signal<Option<String>>,
+    pub night: Signal<bool>,
+    /// Keep a failed canvas out of the way until a retry or a new report.
+    pub graphics_error: Signal<Option<(String, String)>>,
     /// The blocks that exist in the shown dimension, once they are loaded.
     pub blocks: Signal<Option<(String, Extent)>>,
+}
+
+#[component]
+fn Lighting(mut night: Signal<bool>) -> Element {
+    rsx! {
+        Button {
+            id:"map-lighting",
+            label:if night() { "Show in daylight" } else { "Show at night" },
+            icon:if night() { Glyph::Sun } else { Glyph::Moon },
+            icon_only:true, variant:ButtonVariant::Quiet, size:ControlSize::Small,
+            on_press:move |_| night.toggle(),
+        }
+    }
 }
 
 /// Lowest and highest corner in blocks.
@@ -274,6 +291,7 @@ pub(super) fn Viewer(
         progress: use_signal(|| [0; 4]),
         retry: use_signal(|| false),
         terrain: use_signal(|| true),
+        night: use_signal(|| false),
         graphics_error: use_signal(|| None),
         blocks: use_signal(|| None),
     };
@@ -358,7 +376,11 @@ pub(super) fn Viewer(
     let active = tool().filter(|choice| tools.contains(&Some(*choice)));
     let show_markers = active == Some(Tool::Markers);
     let show_comparison = active == Some(Tool::Compare) && !changes.read().is_empty();
-    let failed_graphics = view.graphics_error.read().is_some();
+    let error = (view.graphics_error)()
+        .filter(|(id, _)| page.report.as_ref().is_some_and(|r| r.report == *id));
+    let failed_graphics = error.is_some();
+    let loading_textures =
+        has_terrain && !failed_graphics && view.status.read().as_str() == LOADING_TEXTURES;
     let save_target = selection.clone();
     let on_open_revision = move |revision| {
         let next = Selection {
@@ -388,10 +410,16 @@ pub(super) fn Viewer(
             if has_terrain && !failed_graphics {
                 Button { id:"map-fit", label:"Fit", icon:Glyph::FullScreen, variant:ButtonVariant::Quiet,
                     size:ControlSize::Small, on_press:move |_| on_fit.call(()) }
+                if page.report.as_ref().is_some_and(|r| r.atlas.is_some()) {
+                    Lighting { night:view.night }
+                }
             }
         }
-                if current.clip.is_some() || view.block.read().is_some() {
+                if loading_textures || current.clip.is_some() || view.block.read().is_some() {
                     div { class:"map-readout ui-row",
+                        if loading_textures {
+                            span { class:"ui-caption", role:"status", {LOADING_TEXTURES} }
+                        }
                         if let Some(y) = current.clip {
                             span { class:"ui-caption", "Clipped above Y {y}" }
                         }
@@ -401,21 +429,24 @@ pub(super) fn Viewer(
                     }
                 }
                 if let Some(report) = &page.report {
-                    if failed_graphics {
-                        FlatPreview { selection:selection.clone(), error:(view.graphics_error)().unwrap_or_default(),
+                    if let Some((_, message)) = error {
+                        FlatPreview { selection:selection.clone(), error:message,
                             on_retry:move |_| view.graphics_error.set(None) }
-                    } else if has_terrain {
-                        for data in [report.clone()] {
-                            Canvas { key:"{data.report}/{dim}", selection:selection.clone(), report:data,
-                                view, on_fit,
-                                if show_markers || view.block.read().is_some() || show_comparison {
-                                    markers::Overlay { changes:if show_comparison {changes()} else {Rc::default()},
-                                        metadata:if show_markers { preview().or_else(||page.metadata.clone()).unwrap_or_default() } else { Rc::default() },
-                                        shown:shown(), selected:(view.block)(), camera:current, aspect:(view.aspect)(), dimension:dim.clone() }
+                    } else if has_terrain || (report.atlas.is_some() && !report.tiles.is_empty()) {
+                        // Visiting an empty dimension must not discard the shared atlas.
+                        div { hidden:!has_terrain,
+                            for data in [report.clone()] {
+                                Canvas { key:"{data.report}", selection:selection.clone(), report:data,
+                                    view, on_fit, on_refresh,
+                                    if show_markers || view.block.read().is_some() || show_comparison {
+                                        markers::Overlay { changes:if show_comparison {changes()} else {Rc::default()},
+                                            metadata:if show_markers { preview().or_else(||page.metadata.clone()).unwrap_or_default() } else { Rc::default() },
+                                            shown:shown(), selected:(view.block)(), camera:current, aspect:(view.aspect)(), dimension:dim.clone() }
+                                    }
                                 }
                             }
                         }
-                        if failed>0 || limited>0 || (wanted>0 && loaded<wanted) {
+                        if has_terrain && (failed>0 || limited>0 || (wanted>0 && loaded<wanted)) {
                             div { class:"ui-row map-progress",
                                 if failed>0 {
                                     StatusPill { status:Status::Failed, label:"{format_number(failed)} tiles unavailable" }
@@ -428,7 +459,8 @@ pub(super) fn Viewer(
                                 }
                             }
                         }
-                    } else {
+                    }
+                    if !has_terrain && !failed_graphics {
                         div { class:"map-placeholder", role:"status",
                             p { "Build and save some terrain in this dimension to see it here." }
                         }
@@ -436,7 +468,7 @@ pub(super) fn Viewer(
                 } else {
                     div { class:"map-placeholder",
                         render::Status { selection:selection.clone(), report:None, picture:page.picture,
-                            writable:!page.record.archived && allowed(session, "map.render"), on_refresh }
+                            writable:page.picture.can_make() && allowed(session, "map.render"), on_refresh }
                     }
                 }
             }
@@ -525,7 +557,7 @@ pub(super) fn Viewer(
 fn FlatPreview(selection: Selection, error: String, on_retry: EventHandler<()>) -> Element {
     rsx! {
         div { class:"map-flat ui-stack",
-            p { role:"status", "This browser couldn’t draw the 3D view, so here’s the map from above." }
+            p { role:"status", "The 3D view couldn’t load, so here’s the map from above." }
             Thumbnail { map:selection.map, revision:selection.revision, isometric:false }
             div { class:"ui-row",
                 Button { label:"Try 3D again", on_press:on_retry }
@@ -538,6 +570,21 @@ fn FlatPreview(selection: Selection, error: String, on_retry: EventHandler<()>) 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lighting_starts_in_daylight_and_switches_both_ways() {
+        let mut dom = VirtualDom::new(|| {
+            let night = use_signal(|| false);
+            rsx! { Lighting { night } }
+        });
+        dom.rebuild_in_place();
+        assert!(dioxus::ssr::render(&dom).contains("aria-label=\"Show at night\""));
+        crate::route_tests::interact(&mut dom, "map-lighting", None);
+        assert!(dioxus::ssr::render(&dom).contains("aria-label=\"Show in daylight\""));
+        crate::route_tests::interact(&mut dom, "map-lighting", None);
+        assert!(dioxus::ssr::render(&dom).contains("aria-label=\"Show at night\""));
+    }
+
     #[test]
     fn first_view_fits_all_corners_on_desktop_and_phone() {
         let min = [-40., 59., -40.];
@@ -604,7 +651,7 @@ mod tests {
                 serde_json::json!({"dimensions": {"minecraft:overworld": {"bounds": bounds}}}),
             )),
             report: None,
-            picture: Picture::Manual,
+            picture: Picture::Manual(false),
         };
         let chunks = page(serde_json::json!({"min": [-512, 0, -256], "max": [255, 255, 255]}));
         let dim = "minecraft:overworld";
@@ -652,7 +699,7 @@ mod tests {
     }
 }
 
-// Key this component by report and dimension. Dioxus drops the frame task,
+// Key this component by report. Dioxus drops the frame task,
 // requests, signals and canvas together on navigation or a replacement render.
 #[component]
 pub(super) fn Canvas(
@@ -660,6 +707,7 @@ pub(super) fn Canvas(
     report: Rc<Report>,
     view: View,
     on_fit: EventHandler<()>,
+    on_refresh: Option<EventHandler<()>>,
     children: Element,
 ) -> Element {
     #[cfg(target_arch = "wasm32")]
@@ -672,16 +720,18 @@ pub(super) fn Canvas(
             spawn(async move {
                 view.status.set("Preparing graphics…".into());
                 view.progress.set([0; 4]);
-                if let Err(message) = browser::run(target, report, session, view).await {
+                let id = report.report.clone();
+                if let Err(message) = browser::run(target, report, session, view, on_refresh).await
+                {
                     view.block.set(None);
                     view.pick.set(None);
                     view.zoom.set(None);
-                    view.graphics_error.set(Some(message));
+                    view.graphics_error.set(Some((id, message)));
                 }
             });
         }
         #[cfg(not(target_arch = "wasm32"))]
-        let _ = (&target, &report);
+        let _ = (&target, &report, on_refresh);
     };
     rsx! {
         camera::Canvas { camera:view.camera, zoom:view.zoom, aspect:view.aspect,

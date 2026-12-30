@@ -28,6 +28,7 @@ pub(super) struct Maps {
 struct Preview {
     thumbnail: BlobId,
     isometric: Option<BlobId>,
+    atlas: Option<BlobId>,
     tiles: Vec<Tile>,
 }
 
@@ -190,6 +191,7 @@ impl Maps {
             let report: Preview = document(data, id)?;
             blobs.extend([id, report.thumbnail]);
             blobs.extend(report.isometric);
+            blobs.extend(report.atlas);
             blobs.extend(report.tiles.into_iter().map(|tile| tile.blob));
         }
         let mut visited = HashSet::new();

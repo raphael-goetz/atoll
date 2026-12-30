@@ -146,6 +146,7 @@ const LINES: &[(&str, &str)] = &[
     ("map.dependencies.update", "changed what a map needs"),
     ("map.import", "started a map import"),
     ("map.metadata.update", "changed a map’s markers or details"),
+    ("map.pictures.configure", "changed the map picture settings"),
     ("map.release.configure", "changed how a map is checked"),
     ("map.release.publish", "published a map"),
     ("map.rename", "renamed a map"),

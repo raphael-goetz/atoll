@@ -27,6 +27,8 @@ if a server stays offline.
 
 ### For everybody
 
+- [Real blocks in map pictures](maps.md#show-real-blocks) is off by default. Owners and administrators can enable it for staff, or use `atoll map picture` to draw a private PNG offline.
+
 - **Back up before updating.** Atoll builds a list of who can answer
   conversations or moderate in each network. Older versions cannot open
   the updated store. To go back, [restore a compatible backup](../architecture/store-versions.md)

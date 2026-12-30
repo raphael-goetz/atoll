@@ -46,14 +46,14 @@ impl TileId {
     }
 }
 
-/// A sprite in the tile's atlas or an offline swatch for a vanilla texture.
+/// A tile sprite or a reference to the authorized report's shared atlas.
 #[derive(Debug, Deserialize)]
 pub struct Material {
     /// Sprite dependency digest.
     pub id: String,
     /// Pixel origin and size without any gutter.
     pub rect: [u16; 4],
-    /// Local resource hint only. Never fetch this path.
+    /// Archive resource hint only. Match by ID and never fetch this path.
     pub vanilla_path: Option<String>,
     /// Representative straight-alpha sRGB color.
     pub average: [u8; 4],
@@ -334,7 +334,7 @@ struct Position {
     xyz: [f64; 3],
 }
 
-fn parse_digest(text: &str) -> Result<blake3::Hash, DecodeError> {
+pub(crate) fn parse_digest(text: &str) -> Result<blake3::Hash, DecodeError> {
     if text.bytes().any(|b| b.is_ascii_uppercase()) {
         return Err(Digest);
     }
