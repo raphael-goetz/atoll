@@ -381,9 +381,10 @@ Review and publish each listed **Content import** draft in development.
 when only its dependents have drafts. A draft can change only pack files.
 Review shows the files to add, replace or remove.
 
-Switching off a part hides its types from new forms. New submissions omit
-its files. Existing reviews and releases keep their pinned files, even if
-the pack is built later. A switch that replaces the part's own import
+Switching off a part hides its types from new forms. New submissions inherit
+the released files until the removal draft is published. Existing reviews
+and releases keep their pinned files, even if the pack is built later.
+A switch that replaces the part's own import
 closes its previous review. Unchanged imported translations are proposed
 for retirement. Translations edited by the network stay with the network.
 

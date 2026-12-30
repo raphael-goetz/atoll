@@ -2215,6 +2215,49 @@ async fn uninstall_reproposes_a_discarded_pack_removal() -> Result<(), Box<dyn s
 }
 
 #[tokio::test]
+async fn a_new_submission_inherits_the_released_pack_until_removal_is_published()
+-> Result<(), Box<dyn std::error::Error>> {
+    let n = Network::new();
+    let cms = atoll_kraken::Kraken::new(n.store.clone(), n.network);
+    n.change("part.install", n.upload(&labels())).await?;
+    let first = editing_import(&n.store, n.network)?;
+    let publish = async |draft: &atoll_kraken::Draft| -> Result<(), ApiError> {
+        let review = n
+            .change(
+                "kraken.review.request",
+                json!({"draft_id":draft.id,"expected":draft.edit_version}),
+            )
+            .await?;
+        n.change(
+            "kraken.release.publish",
+            json!({"draft_id":draft.id,"candidate":review["candidate"]}),
+        )
+        .await?;
+        Ok(())
+    };
+    publish(&first).await?;
+    let original = cms.active_release("dev")?.unwrap();
+    assert!(!original.artifacts.is_empty());
+    n.change("part.disable", json!({"id":"test.labels"}))
+        .await?;
+    let removal = editing_import(&n.store, n.network)?;
+    let note = n
+        .change("part.install", n.upload(&words("note", "")))
+        .await?;
+    let draft = cms.draft(serde_json::from_value(note["draft_id"].clone())?)?;
+    publish(&draft).await?;
+    assert_eq!(
+        cms.active_release("dev")?.unwrap().artifacts,
+        original.artifacts
+    );
+    publish(&removal).await?;
+    let final_release = cms.active_release("dev")?.unwrap();
+    assert!(final_release.artifacts.is_empty());
+    assert_eq!(final_release.content.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
 async fn pack_only_reviews_name_every_change_and_refuse_an_empty_release()
 -> Result<(), Box<dyn std::error::Error>> {
     use atoll_kraken::Kraken;
