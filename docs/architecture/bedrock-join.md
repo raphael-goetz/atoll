@@ -71,8 +71,9 @@ successive builds. These changes rule out aliasing either preview to 2259.
 
 Each admitted POST produces one `Bedrock join` event when the seat is
 confirmed or the attempt ends. `steps_ms` is the elapsed time since the
-previous step. `elapsed_ms` includes the final wait. A failure includes a
-fixed explanation. No user text, account, address, offer or token enters
+previous step. A final `failed` entry shows how long the unfinished step
+took. `elapsed_ms` covers the entire attempt. The reason is a fixed
+explanation. No user text, account, address, offer or token enters
 the event. Traffic dropped at the pre-HTTP limit and server-list checks
 cannot be identified as joins. Studio keeps the latest eight failures in
 the running host. A restart clears the list.
