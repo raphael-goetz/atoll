@@ -1,0 +1,327 @@
+use atoll_kraken::RevisionRef;
+use atoll_store::{Storage, Store};
+use atoll_types::{ContentId, ReleaseId};
+use serde_json::json;
+
+use super::*;
+
+fn state(network: NetworkId, name: &str, columns: &[(&str, KeyKind)], players: &[&str]) -> State {
+    let item = Contribution {
+        id: name.into(),
+        file: "records.json".into(),
+        kind: Kind::State {
+            key: columns
+                .iter()
+                .map(|&(name, kind)| Key {
+                    name: name.into(),
+                    kind,
+                    definition: (kind == KeyKind::Entry).then(|| "garden.plot".into()),
+                })
+                .collect(),
+            retention_days: 1,
+        },
+    };
+    let schema = serde_json::from_value(json!({
+        "version":1, "json_schema":{"type":"object"}, "players": players
+    }))
+    .unwrap();
+    State::new(network, "garden.team", &item, &schema).unwrap()
+}
+
+#[test]
+fn deletion_and_restart_never_reopen_an_earlier_version() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let record = state(NetworkId::generate(), "garden.tally", &[], &[]);
+    let now = Timestamp::now();
+    let key = json!({});
+    let (missing, initial, deleted) = {
+        let store = Store::open(temp.path())?;
+        let missing = store.read(|tx| record.get(tx, &key))?;
+        assert_eq!(missing.version, 0);
+        let initial = store.write(|tx| {
+            record.change(tx, &missing, Some(Value::Null), None, now)?;
+            record.get(tx, &key)
+        })?;
+        assert_eq!(initial.value, Some(Value::Null));
+        assert!(initial.version > 0);
+        let deleted = store.write(|tx| {
+            record.change(tx, &initial, None, None, now)?;
+            record.get(tx, &key)
+        })?;
+        assert_eq!(deleted.value, None);
+        assert!(deleted.version > initial.version);
+        (missing, initial, deleted)
+    };
+    let store = Store::open(temp.path())?;
+    store.read(|tx| {
+        assert!(missing.recheck(tx).is_err());
+        assert!(initial.recheck(tx).is_err());
+        deleted.recheck(tx)
+    })?;
+    // The audit failure after a successful change rolls the entire writer back.
+    let failed: Result<()> = store.write(|tx| {
+        record.change(tx, &deleted, Some(json!(1)), None, now)?;
+        Err(Error::Io(std::io::ErrorKind::StorageFull.into()))
+    });
+    assert!(matches!(failed, Err(Error::Io(_))));
+    let recreated = store.write(|tx| {
+        deleted.recheck(tx)?;
+        record.change(tx, &deleted, Some(json!(2)), None, now)?;
+        record.get(tx, &key)
+    })?;
+    assert!(recreated.version > deleted.version);
+    assert_eq!(recreated.identity(), initial.identity());
+    assert!(
+        store
+            .write(|tx| record.change(tx, &deleted, Some(json!(3)), None, now))
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn two_prepared_creations_cannot_both_claim_an_absent_record() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let store = Store::open(temp.path())?;
+    let network = NetworkId::generate();
+    let record = state(
+        network,
+        "garden.harvest",
+        &[("owner", KeyKind::Player)],
+        &[],
+    );
+    let owner = PlayerRef::generate();
+    let key = json!({"owner":owner});
+    let missing = store.read(|tx| record.get(tx, &key))?;
+    let commit = |crop: &str| {
+        store.write(|tx| {
+            record.change(
+                tx,
+                &missing,
+                Some(json!({"crop":crop})),
+                None,
+                Timestamp::now(),
+            )
+        })
+    };
+    let (a, b) = std::thread::scope(|scope| {
+        let a = scope.spawn(|| commit("potatoes"));
+        let b = scope.spawn(|| commit("carrots"));
+        (a.join().unwrap(), b.join().unwrap())
+    });
+    let winner = match (a, b) {
+        (Ok(()), Err(Error::Conflict { expected: 0, .. })) => "potatoes",
+        (Err(Error::Conflict { expected: 0, .. }), Ok(())) => "carrots",
+        results => panic!("expected exactly one creation: {results:?}"),
+    };
+    store.read(|tx| {
+        let rows = export(tx, network, owner, Timestamp::now())?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["value"]["crop"], winner);
+        Ok(())
+    })
+}
+
+#[test]
+fn pages_follow_declared_columns_and_guard_even_empty_ranges() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let store = Store::open(temp.path())?;
+    let record = state(
+        NetworkId::generate(),
+        "garden.rank",
+        &[
+            ("zone", KeyKind::Text),
+            ("place", KeyKind::Number),
+            ("alias", KeyKind::Text),
+        ],
+        &[],
+    );
+    let now = Timestamp::now();
+    let key =
+        |zone: &str, place: u64, alias: &str| json!({"alias": alias, "place": place, "zone": zone});
+    let save = |tx: &mut WriteTx, key: Value| {
+        let row = record.get(tx, &key)?;
+        record.change(tx, &row, Some(json!({})), None, now)
+    };
+    let prefix = json!({"zone":"x!"});
+    let empty = store.read(|tx| record.page(tx, &prefix, 2, None))?;
+    store.write(|tx| {
+        for (place, alias) in [(10, ""), (u64::MAX, "y"), (2, "a!"), (2, "a")] {
+            save(tx, key("x!", place, alias))?;
+        }
+        save(tx, key("x!!", 1, "other"))?;
+        Ok(())
+    })?;
+    let first = store.read(|tx| {
+        assert!(empty.recheck(tx).is_err());
+        assert!(record.page(tx, &json!({"place":2}), 2, None).is_err());
+        assert!(record.page(tx, &prefix, 257, None).is_err());
+        assert!(record.get(tx, &key("x", 1, &"é".repeat(49))).is_err());
+        assert!(
+            record
+                .get(tx, &json!({"zone":"x","place":-1,"alias":"a"}))
+                .is_err()
+        );
+        record.page(tx, &prefix, 2, None)
+    })?;
+    assert_eq!(first.rows.len(), 2);
+    assert_eq!(first.rows[0].key, key("x!", 2, "a"));
+    assert_eq!(first.rows[1].key, key("x!", 2, "a!"));
+    let cursor = first.next_cursor.as_deref();
+    assert!(cursor.is_some());
+    store.write(|tx| {
+        save(tx, key("x", 1, "unrelated"))?;
+        first.recheck(tx)?;
+        assert!(record.page(tx, &json!({"zone":"x"}), 2, cursor).is_err());
+        let next = record.page(tx, &prefix, 2, cursor)?;
+        assert_eq!(next.rows.len(), 2);
+        assert_eq!(next.rows[0].key, key("x!", 10, ""));
+        assert_eq!(next.rows[1].key, key("x!", u64::MAX, "y"));
+        assert!(next.next_cursor.is_none());
+        save(tx, key("x!", 1, "before"))?;
+        assert!(first.recheck(tx).is_err());
+        assert!(record.page(tx, &prefix, 2, cursor).is_err());
+        Ok(())
+    })
+}
+
+#[test]
+fn several_records_share_one_enrolment_and_keep_its_first_release() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let store = Store::open(temp.path())?;
+    let network = NetworkId::generate();
+    let now = Timestamp::now();
+    let player = PlayerRef::generate();
+    let pins = Pins {
+        release: ReleaseId::generate(),
+        root: RevisionRef {
+            id: ContentId::generate(),
+            revision: 1,
+        },
+        family: "garden.plot".into(),
+    };
+    let columns = [("plot", KeyKind::Entry), ("owner", KeyKind::Player)];
+    let record = state(network, "garden.harvest", &columns, &[]);
+    let other = state(network, "garden.planting", &columns, &[]);
+    let key = json!({"plot":pins.root.id,"owner":player});
+    let (a, b) = store.read(|tx| Ok((record.get(tx, &key)?, other.get(tx, &key)?)))?;
+    assert!(!a.enrolment.is_empty());
+    assert_eq!(a.enrolment, b.enrolment);
+    assert_ne!(a.identity(), b.identity());
+    let change = |tx: &mut WriteTx, s: &State, row: &Row, pin: &Pins| {
+        s.change(tx, row, Some(json!({})), Some(pin), now)
+    };
+    store.write(|tx| change(tx, &record, &a, &pins))?;
+    let mut revised = pins.clone();
+    revised.release = ReleaseId::generate();
+    revised.root.revision += 1;
+    assert!(store.write(|tx| change(tx, &other, &b, &revised)).is_err());
+    store.write(|tx| {
+        assert_eq!(
+            retained_releases(tx, network)?,
+            BTreeSet::from([pins.release])
+        );
+        change(tx, &other, &b, &pins)?;
+        assert_eq!(enrolments(tx, network, player)?, vec![pins.clone()]);
+        let saved = record.get(tx, &key)?;
+        assert_eq!(saved.pins.as_ref(), Some(&pins));
+        record.change(tx, &saved, None, None, now)?;
+        assert_eq!(enrolments(tx, network, player)?, vec![pins.clone()]);
+        assert_eq!(
+            retained_releases(tx, network)?,
+            BTreeSet::from([pins.release])
+        );
+        erase(tx, network, player)?;
+        assert!(enrolments(tx, network, player)?.is_empty());
+        assert!(retained_releases(tx, network)?.is_empty());
+        assert!(!discover(tx, network, player)?);
+        assert!(other.get(tx, &key)?.value.is_none());
+        Ok(())
+    })
+}
+
+#[test]
+fn a_non_player_record_holds_its_graph_until_expiry() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let store = Store::open(temp.path())?;
+    let network = NetworkId::generate();
+    let record = state(network, "garden.stock", &[("plot", KeyKind::Entry)], &[]);
+    let now = Timestamp::now();
+    let pins = Pins {
+        release: ReleaseId::generate(),
+        root: RevisionRef {
+            id: ContentId::generate(),
+            revision: 1,
+        },
+        family: "garden.plot".into(),
+    };
+    let key = json!({"plot":pins.root.id});
+    store.write(|tx| {
+        let initial = record.get(tx, &key)?;
+        assert!(initial.enrolment.is_empty());
+        record.change(tx, &initial, Some(json!(1)), Some(&pins), now)?;
+        let saved = record.get(tx, &key)?;
+        record.change(tx, &saved, Some(json!(2)), None, now)?;
+        assert!(retained_releases(tx, NetworkId::generate())?.is_empty());
+        assert_eq!(
+            retained_releases(tx, network)?,
+            BTreeSet::from([pins.release])
+        );
+        Ok(())
+    })?;
+    let deadline = now.checked_add(Duration::from_secs(86_400)).unwrap();
+    store.write(|tx| {
+        assert_eq!(retain(tx, deadline)?, 1);
+        assert!(retained_releases(tx, network)?.is_empty());
+        Ok(())
+    })
+}
+
+#[test]
+fn privacy_follows_marked_lists_escaped_fields_and_changes_without_a_component() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let store = Store::open(temp.path())?;
+    let network = NetworkId::generate();
+    let outside = NetworkId::generate();
+    let now = Timestamp::now();
+    let owner = PlayerRef::generate();
+    let visitor = PlayerRef::generate();
+    let make = |n| {
+        state(
+            n,
+            "garden.members",
+            &[("owner", KeyKind::Player)],
+            &["/groups/*/visitors", "/groups/*/team~1lead"],
+        )
+    };
+    let record = make(network);
+    let key = json!({"owner":owner});
+    let both = json!({"groups":[{"team/lead":owner,"visitors":[visitor, visitor]}]});
+    store.write(|tx| {
+        for s in [&record, &make(outside)] {
+            let row = s.get(tx, &key)?;
+            s.change(tx, &row, Some(both.clone()), None, now)?;
+        }
+        let rows = export(tx, network, visitor, now)?;
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].get("key").is_none());
+        assert!(rows[0].get("value").is_none());
+        let row = record.get(tx, &key)?;
+        let own = json!({"groups":[{"team/lead":owner}]});
+        record.change(tx, &row, Some(own.clone()), None, now)?;
+        assert!(!discover(tx, network, visitor)?);
+        assert_eq!(export(tx, network, owner, now)?[0]["value"], own);
+        erase(tx, outside, visitor)?;
+        assert!(!discover(tx, outside, owner)?);
+        assert!(discover(tx, network, owner)?);
+        let deadline = now.checked_add(Duration::from_secs(86_400)).unwrap();
+        assert_eq!(expired(tx, now)?, 0);
+        assert_eq!(expired(tx, deadline)?, 1);
+        assert!(export(tx, network, owner, deadline)?.is_empty());
+        assert_eq!(retain(tx, deadline)?, 1);
+        assert_eq!(retain(tx, deadline)?, 0);
+        assert!(!discover(tx, network, owner)?);
+        assert!(record.get(tx, &key)?.version > row.version);
+        Ok(())
+    })
+}
