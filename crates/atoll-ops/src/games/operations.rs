@@ -416,21 +416,30 @@ fn own_map(
     Ok(own.then_some(record.map))
 }
 
-/// Profile of the game's map as long as it has this world.
-fn profile_before(
+// A discarded draft can leave another profile configured on this copy.
+// Only the immutable release pinned by the restored game can be reused.
+fn matching_release(
     tx: &impl ReadTransaction,
     maps: &MapStore,
     ctx: &Context,
     known: Option<&Record>,
     world: BlobId,
-) -> Result<Option<(BlobId, ValidationProfile)>, ApiError> {
+    profile: &ValidationProfile,
+) -> Result<Option<MapRelease>, ApiError> {
     let Some(record) = known.filter(|record| record.world == world) else {
         return Ok(None);
     };
-    Ok(maps
-        .release_index(tx, &ctx.principal.scope, &ctx.principal.id, record.map)?
-        .profile
-        .map(|profile| (profile.digest, profile.profile)))
+    let release = maps.map_release(
+        tx,
+        &ctx.principal.scope,
+        &ctx.principal.id,
+        record.map,
+        record.map_release,
+    )?;
+    Ok(
+        (release.candidate.revision == world && release.profile.profile == *profile)
+            .then_some(release),
+    )
 }
 
 /// The map release that a plan approves, if its apply will write one.
@@ -444,8 +453,16 @@ fn planned_release(
 ) -> Result<Value, ApiError> {
     let maps = MapStore::new(ctx.service::<WriteServices>()?.store.clone());
     let own = own_map(tx, &maps, ctx, known, world)?;
-    let before = profile_before(tx, &maps, ctx, known.filter(|_| own.is_some()), world)?;
-    if before.is_some_and(|(_, before)| profile(ctx, component, seed).is_ok_and(|p| p == before)) {
+    if matching_release(
+        tx,
+        &maps,
+        ctx,
+        known.filter(|_| own.is_some()),
+        world,
+        &profile(ctx, component, seed)?,
+    )?
+    .is_some()
+    {
         return Ok(Value::Null);
     }
     Ok(json!({
@@ -553,17 +570,14 @@ fn publish_on(
 ) -> Result<MapRelease, ApiError> {
     let scope = &ctx.principal.scope;
     let who = &ctx.principal.id;
-    let before = maps.release_index(tx, scope, who, map)?.profile;
-    let same = before
-        .as_ref()
-        .is_some_and(|before| before.profile == *profile);
-    if let Some(record) = known
-        && same
-        && record.world == world
-    {
-        return Ok(maps.map_release(tx, scope, who, map, record.map_release)?);
+    if let Some(release) = matching_release(tx, maps, ctx, known, world, profile)? {
+        return Ok(release);
     }
-    if !same {
+    let before = maps.release_index(tx, scope, who, map)?.profile;
+    if before
+        .as_ref()
+        .is_none_or(|before| before.profile != *profile)
+    {
         maps.configure(
             tx,
             scope,

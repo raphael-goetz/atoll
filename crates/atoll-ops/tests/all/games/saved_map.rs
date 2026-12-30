@@ -333,6 +333,36 @@ async fn discarding_a_map_change_restores_the_published_selection_and_next_scaff
 }
 
 #[tokio::test]
+async fn discarding_a_seed_change_reuses_the_original_release_on_the_same_copy() {
+    let f = Fixture::new().await;
+    let key = json!({"key":"night"});
+    let mut setup = house("night");
+    setup["map"] = saved(&f);
+    f.change("game.scaffold", setup).await;
+    let tested = f.test("night").await;
+    f.change("game.publish", key.clone()).await;
+    let mut changed = house("night");
+    changed["seed"] = json!(2);
+    let next = f.change("game.scaffold", changed.clone()).await;
+    let draft = &next["draft_id"];
+    f.change(
+        "kraken.draft.discard",
+        json!({
+            "draft_id":draft, "expected":f.version(draft).await
+        }),
+    )
+    .await;
+    let preview = async |input| f.call("game.scaffold", Mode::DryRun, &input).await.unwrap();
+    assert!(preview(house("night")).await["changes"]["map_release"].is_null());
+    assert!(preview(changed).await["changes"]["map_release"].is_object());
+    let restored = f.change("game.scaffold", house("night")).await;
+    assert_eq!(restored["entries"], json!([]));
+    let game = f.read("game.get", key).await;
+    assert_eq!(game["candidate"], tested["report"]["candidate"]);
+    assert_eq!(game["releasable"], true);
+}
+
+#[tokio::test]
 async fn development_rooms_follow_the_saved_roster_and_seed_in_both_directions() {
     let f = Fixture::new().await;
     let node = f.servers(false).await;
