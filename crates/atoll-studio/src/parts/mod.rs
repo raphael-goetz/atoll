@@ -1,2 +1,69 @@
 //! Installed pages and recipes. All labels and values are plain text.
+mod index;
 mod recipe;
+
+use atoll_ui::{
+    Button,
+    page::{PageHead, Trouble, Waiting},
+};
+use dioxus::prelude::*;
+pub(crate) use index::{Index, Target, use_directory};
+use serde_json::Value;
+
+use crate::{Route, instances::read, live, workspace::Session};
+use index::{Directory, GET};
+
+/// Resolve the address again on every visit. Never trust a title, permission
+/// or operation name from a link, history or a different network.
+#[component]
+pub(crate) fn Open() -> Element {
+    let directory = use_context::<Directory>();
+    let route = use_route::<Route>();
+    let state = directory.data.read();
+    let Some(index) = &state.value else {
+        return if state.error.is_some() {
+            rsx! { Trouble { title:"Couldn’t open this page", body:"Check your connection and try again.", on_retry:directory.refresh } }
+        } else {
+            rsx! { Waiting { what:"pages" } }
+        };
+    };
+    let Some(item) = index.find(&route) else {
+        return rsx! { PageHead { title:"Page unavailable", summary:rsx! {
+            "This page is off or you don’t have permission to see it."
+        } } };
+    };
+    let generation = index.generation;
+    let input = item.request(generation);
+    rsx! {
+        if let Some(last_success) = state.stale_since() {
+            live::RefreshNotice { last_success, on_retry:directory.refresh }
+        }
+        Document { key:"{route}", input, title:item.title.clone(), stale:state.error.is_some() }
+    }
+}
+
+#[component]
+fn Document(input: Value, title: String, stale: bool) -> Element {
+    let session = use_context::<Session>();
+    let directory = use_context::<Directory>();
+    let (mut data, since) =
+        live::reads::use_kept(use_reactive((&input,), move |(input,)| async move {
+            read::<Value>(&(session.client)(), GET, &input).await
+        }));
+    let result = data.read();
+    let retry = move |_| {
+        directory.refresh.call(());
+        data.restart();
+    };
+    rsx! {
+        {live::reads::warning(since, "this page")}
+        match result.as_ref() {
+            None => rsx! { Waiting { what:title } },
+            Some(Err(_)) => rsx! { Trouble { title:"Couldn’t open this page",
+                body:"Check that the part is still available and try again.", on_retry:retry } },
+            Some(Ok(_)) => rsx! { PageHead { title }
+                if stale || since().is_some() { Button { label:"Refresh", on_press:retry } }
+            },
+        }
+    }
+}
