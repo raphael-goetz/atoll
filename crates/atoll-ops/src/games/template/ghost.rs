@@ -6,10 +6,11 @@ mod bots;
 #[path = "../../../../atoll-game-sdk/examples/ghost-house/assets.rs"]
 mod assets;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use atoll_kraken::builtin::Game;
-use atoll_world::{GameField, MapMetadata, Position};
+use atoll_types::game::{PlaceKind, check_places};
+use atoll_world::{GameField, MapMetadata};
 
 use super::{Issue, KitItem, Number, NumberGroup, Values, number, stack};
 
@@ -148,76 +149,24 @@ fn numbered<'a, T>(items: &'a BTreeMap<String, T>, group: &str) -> Vec<&'a str> 
     numbered.into_iter().map(|(_, id)| id).collect()
 }
 
-fn coordinates(id: &str, position: &Position) -> Result<[f64; 3], Issue> {
-    let [x, y, z] = position.xyz;
-    if position.dimension != "minecraft:overworld"
-        || !(x.abs() <= 29_999_984.0 && z.abs() <= 29_999_984.0 && (-64.0..320.0).contains(&y))
-    {
-        return Err(Issue::new(
-            "/map",
-            format!("Move {id} inside the Overworld."),
-        ));
-    }
-    Ok(position.xyz)
-}
-
 fn places(settings: &mut Settings, map: &MapMetadata) -> Result<(), Issue> {
-    let mut blocks = BTreeSet::new();
-    for (group, kind, min, max) in [
-        ("haunted", "spawn", 4, 16),
-        ("ghost", "spawn", 3, 12),
-        ("lock", "objective", 12, 32),
-        ("lamp", "objective", 1, 160),
-        ("candle", "objective", 0, 24),
-        ("door", "objective", 0, 24),
-        ("sound_outside", "marker", 0, 8),
-        ("sound_upstairs", "marker", 0, 8),
-        ("sound_cellar", "marker", 0, 8),
-    ] {
-        let ids = sites(map, group);
-        let path = format!("/map/{kind}s");
-        if ids.len() < min {
-            return Err(missing(group, kind, min - ids.len()));
-        }
-        if ids.len() > max {
-            return Err(Issue::new(
-                path,
-                format!("Use at most {max} {kind}s named {group}_…"),
-            ));
-        }
-        if group == "lock" {
-            let count = ids
-                .iter()
-                .filter(|&&id| !map.markers.contains_key(id))
-                .count();
-            if count > 0 {
-                return Err(missing("lock", "marker", count));
-            }
-        }
-
+    let rules = super::Template::GhostHouse.map_places();
+    let metadata = serde_json::to_value(map)
+        .map_err(|_| Issue::new("/map", "Cannot read the map description."))?;
+    check_places(&rules, &metadata).map_err(|e| Issue::new("/map", e.to_string()))?;
+    for rule in rules {
+        let group = rule.name.as_str();
         let mut points = Vec::new();
-        for (i, id) in ids.into_iter().enumerate() {
-            if id != format!("{group}_{}", i + 1) {
-                return Err(Issue::new(
-                    path,
-                    format!("Number {group}_… from 1 without gaps."),
-                ));
-            }
-            if kind == "objective" {
-                points.push(fixture(map, group, id, &mut blocks)?);
-            } else {
-                let position = if kind == "spawn" {
-                    &map.spawns[id].position
-                } else {
-                    &map.markers[id].position
-                };
-                let [x, y, z] = coordinates(id, position)?;
-                let point = format!("{x} {y} {z}");
-                if points.contains(&point) {
-                    return Err(Issue::new(path, format!("Give {id} its own position.")));
+        for id in sites(map, group) {
+            let [x, y, z] = match rule.kind {
+                PlaceKind::Spawn => map.spawns[id].position.xyz,
+                PlaceKind::Marker => map.markers[id].position.xyz,
+                PlaceKind::Objective => {
+                    points.push(fixture(map, group, id));
+                    continue;
                 }
-                points.push(point);
-            }
+            };
+            points.push(format!("{x} {y} {z}"));
         }
         rows(settings, group, points);
     }
@@ -230,72 +179,30 @@ fn places(settings: &mut Settings, map: &MapMetadata) -> Result<(), Issue> {
     Ok(())
 }
 
-fn fixture(
-    map: &MapMetadata,
-    group: &str,
-    id: &str,
-    blocks: &mut BTreeSet<[i32; 3]>,
-) -> Result<String, Issue> {
+// The contract above guarantees a paired, adjacent marker for every lock.
+fn fixture(map: &MapMetadata, group: &str, id: &str) -> String {
     let obj = &map.objectives[id];
-    let path = format!("/map/objectives/{id}");
-    if obj.kind != group {
-        return Err(Issue::new(
-            format!("{path}/kind"),
-            format!("Set the kind of {id} to {group}."),
-        ));
-    }
-    let block = |p| coordinates(id, p).map(|xyz| xyz.map(|v| v.floor() as i32));
-    let [x, y, z] = block(&obj.position)?;
-    if !blocks.insert([x, y, z]) {
-        return Err(Issue::new(path, format!("Give {id} its own block.")));
-    }
+    let block = |p: &atoll_world::Position| p.xyz.map(|v| v.floor() as i32);
+    let [x, y, z] = block(&obj.position);
     let mut point = format!("{x} {y} {z}");
     if group == "lock" {
-        let [u, v, w] = block(&map.markers[id].position)?;
-        point.push_str(match [u - x, v - y, w - z] {
-            [1, -1 | 0, 0] => " E",
-            [-1, -1 | 0, 0] => " W",
-            [0, -1 | 0, 1] => " S",
-            [0, -1 | 0, -1] => " N",
-            _ => {
-                return Err(Issue::new(
-                    format!("/map/markers/{id}"),
-                    format!("Put the {id} marker on the floor in front of its vault."),
-                ));
-            }
+        let [u, _, w] = block(&map.markers[id].position);
+        point.push_str(if u > x {
+            " E"
+        } else if u < x {
+            " W"
+        } else if w > z {
+            " S"
+        } else {
+            " N"
         });
     } else if group == "lamp"
-        && let Some(field) = obj.fields.get("on")
+        && let Some(GameField::Text(on)) = obj.fields.get("on")
     {
-        let issue = || {
-            Issue::new(
-                format!("{path}/fields/on"),
-                format!("Name the block state for {id} as text."),
-            )
-        };
-        let GameField::Text(on) = field else {
-            return Err(issue());
-        };
-        if on.is_empty()
-            || on.len() > 256
-            || !on
-                .bytes()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"_:/.-[]=,".contains(&c))
-        {
-            return Err(issue());
-        }
         point.push(' ');
         point.push_str(on);
     }
-    Ok(point)
-}
-
-fn missing(group: &str, kind: &str, count: usize) -> Issue {
-    let plural = if count == 1 { "" } else { "s" };
-    Issue::new(
-        format!("/map/{kind}s"),
-        format!("Add {count} more {kind}{plural} named {group}_…"),
-    )
+    point
 }
 
 // Split only between whole places. Keep the unsuffixed first row even
@@ -356,6 +263,7 @@ mod tests {
                     | "haunted_4"
             )
         });
+        map.players.max = 7;
         map.markers.retain(|id, _| id.starts_with("lock_"));
         let mut lamp = map.objectives["lamp_1"].clone();
         map.objectives.retain(|_, o| o.kind == "lock");
@@ -391,11 +299,15 @@ mod tests {
             map.markers.remove(&format!("lock_{i}"));
         }
         let check = |map: &MapMetadata| places(&mut Settings::new(), map).unwrap_err();
-        assert_eq!(check(&map).message, "Add 3 more markers named lock_…");
+        assert!(check(&map).message.contains("3 problems with lock_…"));
         map.objectives.retain(|_, obj| obj.kind != "lock");
-        assert_eq!(check(&map).message, "Add 12 more objectives named lock_…");
+        assert!(check(&map).message.contains("12 key blocks (lock_…)"));
         map.spawns.retain(|name, _| !name.starts_with("ghost_"));
-        assert_eq!(check(&map).message, "Add 3 more spawns named ghost_…");
+        let all = check(&map).message;
+        assert!(
+            all.contains("3 ghost starts (ghost_…)") && all.contains("12 key blocks"),
+            "{all}"
+        );
     }
 
     #[test]
@@ -407,16 +319,20 @@ mod tests {
             "on".into(),
             GameField::Text("minecraft:sea_lantern;0 0 0".into()),
         );
-        assert_eq!(
-            places(&mut Settings::new(), &map).unwrap_err().path,
-            "/map/objectives/lamp_1/fields/on"
+        assert!(
+            places(&mut Settings::new(), &map)
+                .unwrap_err()
+                .message
+                .contains("on field of lamp_1")
         );
         let lamp = map.objectives.get_mut("lamp_1").unwrap();
         lamp.fields.clear();
         lamp.position = lock;
-        assert_eq!(
-            places(&mut Settings::new(), &map).unwrap_err().path,
-            "/map/objectives/lamp_1"
+        assert!(
+            places(&mut Settings::new(), &map)
+                .unwrap_err()
+                .message
+                .contains("different block")
         );
     }
 }

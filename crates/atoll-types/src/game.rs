@@ -57,6 +57,70 @@ pub struct PlaceRequirement {
 #[error("{0}")]
 pub struct PlaceProblems(String);
 
+#[derive(Default)]
+struct Examples {
+    total: usize,
+    messages: Vec<String>,
+}
+
+impl Examples {
+    fn push(&mut self, message: String) {
+        self.total += 1;
+        if self.messages.len() < 2 {
+            self.messages.push(message);
+        }
+    }
+
+    fn finish(self, name: &str, problems: &mut Vec<String>) {
+        if self.total > self.messages.len() {
+            problems.push(format!(
+                "fix {} problems with {name}_… (for example, {})",
+                self.total,
+                self.messages.join(", ")
+            ));
+        } else {
+            problems.extend(self.messages);
+        }
+    }
+}
+
+// One state per place, with the same resource and property grammar as a
+// platform block. Whitespace and semicolons are guest record delimiters.
+fn readable_state(state: &str) -> bool {
+    if state.len() > 256 {
+        return false;
+    }
+    let segment = |s: &str| {
+        s.bytes().any(|b| b != b'.')
+            && s.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b))
+    };
+    let token = |s: &str| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    };
+    let name = if let Some((name, props)) = state.split_once('[') {
+        let Some(props) = props.strip_suffix(']') else {
+            return false;
+        };
+        let mut keys = BTreeSet::new();
+        for field in props.split(',') {
+            let Some((key, value)) = field.split_once('=') else {
+                return false;
+            };
+            if !token(key) || !token(value) || keys.len() == 16 || !keys.insert(key) {
+                return false;
+            }
+        }
+        name
+    } else {
+        state
+    };
+    name.split_once(':')
+        .is_some_and(|(namespace, path)| segment(namespace) && path.split('/').all(segment))
+}
+
 fn block(entry: &Value) -> Option<[i32; 3]> {
     let point = &entry["position"];
     let [x, y, z] = point["xyz"].as_array()?.as_slice() else {
@@ -83,30 +147,41 @@ impl PlaceRequirement {
 
     /// Number of usable, distinct places in this family.
     pub fn count(&self, metadata: &Value) -> usize {
-        self.inspect(metadata, &mut Vec::new(), &mut BTreeSet::new())
+        self.inspect(
+            metadata,
+            &mut Examples::default(),
+            &mut BTreeSet::new(),
+            &|_| true,
+        )
     }
 
     fn inspect(
         &self,
         metadata: &Value,
-        problems: &mut Vec<String>,
+        problems: &mut Examples,
         positions: &mut BTreeSet<[i32; 3]>,
+        standing: &impl Fn([i32; 3]) -> bool,
     ) -> usize {
         let collection = &metadata[self.kind.collection()];
         let prefix = format!("{}_", self.name);
         let mut count = 0;
+        let mut numbers = BTreeSet::new();
         for (id, entry) in collection.as_object().into_iter().flatten() {
             let Some(number) = id.strip_prefix(&prefix) else {
                 continue;
             };
-            if number.is_empty()
-                || number.starts_with('0')
-                || !number.bytes().all(|n| n.is_ascii_digit())
-                || number.parse::<u32>().is_err()
-            {
-                problems.push(format!("rename {id} using {prefix}1, {prefix}2 and so on"));
+            let Some(n) = number
+                .parse::<usize>()
+                .ok()
+                .filter(|n| *n != 0 && n.to_string() == number)
+            else {
+                let short: String = id.chars().take(48).collect();
+                problems.push(format!(
+                    "rename {short} using {prefix}1, {prefix}2 and so on"
+                ));
                 continue;
-            }
+            };
+            numbers.insert(n);
             let Some([x, y, z]) = block(entry) else {
                 problems.push(bounds(id));
                 continue;
@@ -125,8 +200,7 @@ impl PlaceRequirement {
             if self.kind == PlaceKind::Objective
                 && self.name == "lamp"
                 && let Some(on) = entry["fields"].get("on")
-                && (on["type"] != "text"
-                    || on["value"].as_str().is_none_or(|s| s.trim().is_empty()))
+                && (on["type"] != "text" || on["value"].as_str().is_none_or(|s| !readable_state(s)))
             {
                 problems.push(format!(
                     "set the on field of {id} to a block state as text or remove it"
@@ -148,12 +222,23 @@ impl PlaceRequirement {
                     ));
                     continue;
                 }
+                if !standing([u, v, w]) {
+                    problems.push(format!(
+                        "give the standing marker {id} solid ground and two clear blocks"
+                    ));
+                    continue;
+                }
             }
             if !positions.insert([x, y, z]) {
                 problems.push(format!("move {id} to a different block"));
                 continue;
             }
             count += 1;
+        }
+        if let Some(gap) = (1..=numbers.len()).find(|n| !numbers.contains(n)) {
+            problems.push(format!(
+                "number {prefix}… from 1 without gaps (missing {prefix}{gap})"
+            ));
         }
         count
     }
@@ -166,6 +251,15 @@ fn bounds(id: &str) -> String {
 /// Check the contract returned by `game.template.list`. The current saved-map
 /// templates use neutral starts. The host checks terrain and access separately.
 pub fn check_places(places: &[PlaceRequirement], metadata: &Value) -> Result<(), PlaceProblems> {
+    check_places_with(places, metadata, |_| true)
+}
+
+/// Apply the same rules with a host-provided terrain check for each standing marker.
+pub fn check_places_with(
+    places: &[PlaceRequirement],
+    metadata: &Value,
+    standing: impl Fn([i32; 3]) -> bool,
+) -> Result<(), PlaceProblems> {
     let mut missing = Vec::new();
     let mut problems = Vec::new();
     let mut spawns = BTreeSet::new();
@@ -177,7 +271,9 @@ pub fn check_places(places: &[PlaceRequirement], metadata: &Value) -> Result<(),
             PlaceKind::Objective => &mut objectives,
             PlaceKind::Marker => &mut markers,
         };
-        let count = place.inspect(metadata, &mut problems, positions);
+        let mut examples = Examples::default();
+        let count = place.inspect(metadata, &mut examples, positions, &standing);
+        examples.finish(&place.name, &mut problems);
         let label = &place.label;
         let name = &place.name;
         if count < place.min {
@@ -269,6 +365,52 @@ mod tests {
     }
 
     #[test]
+    fn lamp_names_and_state_text_are_checked_without_listing_thousands_of_errors() {
+        let lamp = PlaceRequirement {
+            name: "lamp".into(),
+            label: "lamp".into(),
+            kind: PlaceKind::Objective,
+            min: 1,
+            max: 160,
+            paired: false,
+            description: String::new(),
+        };
+        let rules = &[lamp];
+        let point = json!({"dimension":"minecraft:overworld","xyz":[0,64,0]});
+        let mut map = json!({"objectives":{"lamp_2":{"kind":"lamp","position":point}}});
+        assert!(
+            check_places(rules, &map)
+                .unwrap_err()
+                .to_string()
+                .contains("missing lamp_1")
+        );
+        for bad in [
+            "minecraft:bad state",
+            "lamp[",
+            "minecraft:lamp[x=]",
+            "minecraft:lamp[x=1,x=2]",
+            "minecraft:lamp;0",
+        ] {
+            map["objectives"]["lamp_2"]["fields"]["on"] = json!({"type":"text","value":bad});
+            assert!(
+                check_places(rules, &map)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("on field"),
+                "{bad}"
+            );
+        }
+        for n in 1..=3000 {
+            map["objectives"][format!("lamp_{n}")] = json!({"position":point,"kind":"wrong"});
+        }
+        let message = check_places(rules, &map).unwrap_err().to_string();
+        assert!(
+            message.contains("3000 problems") && message.len() < 300,
+            "{message}"
+        );
+    }
+
+    #[test]
     fn unusable_starts_and_lights_share_one_message() {
         let spawn = PlaceRequirement {
             name: "haunted".into(),
@@ -326,6 +468,10 @@ mod tests {
         map["objectives"]["lock_1"]["kind"] = json!("lock");
         let rules = &[lock];
         assert!(check_places(rules, &map).is_ok());
+        let blocked = check_places_with(rules, &map, |_| false)
+            .unwrap_err()
+            .to_string();
+        assert!(blocked.contains("lock_1") && blocked.contains("lock_2"));
         map["markers"]["lock_1"] = point(350);
         map["objectives"]["lock_1"]["position"] = point(351)["position"].clone();
         assert!(check_places(rules, &map).is_ok());
