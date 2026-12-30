@@ -241,7 +241,7 @@ pub(super) struct Face {
 pub(super) struct Faces(
     pub Signal<BTreeMap<String, Face>>,
     // Failed reads may use the key. An outstanding read has no name yet.
-    Signal<BTreeSet<String>>,
+    pub Signal<BTreeSet<String>>,
 );
 
 impl Faces {

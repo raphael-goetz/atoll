@@ -1827,7 +1827,7 @@ mod tests {
         use super::super::controls::{Changes, Faces};
         let faces = use_signal(BTreeMap::new);
         let draft = use_signal(String::new);
-        use_context_provider(|| Faces(faces));
+        use_context_provider(|| Faces(faces, Signal::new(Default::default())));
         use_context_provider(|| Changes(draft));
     }
 
