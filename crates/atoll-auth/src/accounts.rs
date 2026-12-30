@@ -225,7 +225,9 @@ impl atoll_ops::moderation_staff::StaffAccounts for crate::Authenticator {
     }
 
     fn supports(&self, network: NetworkId, account: AccountId) -> Result<bool, ApiError> {
-        self.holds(network, account, recipients::Duty::Support)
+        Ok(self.store.read(|tx| {
+            Ok(recipients::eligible(tx, network, recipients::Duty::Support, account)?.is_some())
+        })?)
     }
 }
 

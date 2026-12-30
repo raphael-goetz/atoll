@@ -123,6 +123,23 @@ fn caller(ctx: &Context) -> Result<(NetworkId, AccountId), ApiError> {
     Ok((network, ctx.principal.id.parse().map_err(|_| forbidden())?))
 }
 
+/// The account, if it can take on this duty in the network now. Whoever still
+/// has a temporary password can only choose another one. The pickers and the
+/// operation behind them ask the same question.
+pub(super) fn eligible(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    duty: Duty,
+    id: AccountId,
+) -> Result<Option<Account>, ApiError> {
+    let Some(row) = tx.get(ACCOUNTS, &id)? else {
+        return Ok(None);
+    };
+    let scope = Scope::Network(network);
+    let grants = roles::grants(tx, &row.value.assignments, Some(&scope))?;
+    Ok((active(&row.value) && duty.held(&grants)).then_some(row.value))
+}
+
 fn candidate(
     tx: &impl ReadTransaction,
     network: NetworkId,
@@ -134,19 +151,9 @@ fn candidate(
     if actor == id && matches!(duty, Duty::Moderation) {
         return Ok(None);
     }
-    let Some(row) = tx.get(ACCOUNTS, &id)? else {
+    let Some(person) = eligible(tx, network, duty, id)? else {
         return Ok(None);
     };
-    let person = row.value;
-    if !active(&person)
-        || !duty.held(&roles::grants(
-            tx,
-            &person.assignments,
-            Some(&Scope::Network(network)),
-        )?)
-    {
-        return Ok(None);
-    }
     // Never fall back to a login handle, even for an unusable display name.
     let display_name = if actor == id {
         "You".into()

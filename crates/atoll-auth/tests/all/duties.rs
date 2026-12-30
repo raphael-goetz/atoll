@@ -12,7 +12,7 @@ use atoll_auth::{
     players::{PlayerSession, Subject},
     registry,
 };
-use atoll_moderation::cases;
+use atoll_moderation::{cases, support};
 use atoll_ops::{Call, Context, Mode, Plan, Principal, PrincipalKind, Registry};
 use atoll_store::{Storage, Store, Table, WriteTransaction};
 use atoll_types::{
@@ -218,6 +218,49 @@ async fn duties_are_separately_assignable_and_support_is_network_scoped() {
             assert!(matches!(result, Err(e) if e.code == ErrorCode::Forbidden));
         }
     }
+}
+
+#[tokio::test]
+async fn a_conversation_only_goes_to_somebody_who_can_answer_it() {
+    let f = Fixture::new().await;
+    let global = f.staff(&f.owner, None);
+    let owner = f.staff(&f.owner, Some(f.network));
+    let ticket = f
+        .store
+        .write(|tx| {
+            let (player, key) = (PlayerRef::generate(), OperationId::generate());
+            let now = Timestamp::now();
+            let sent = support::send(tx, f.network, player, key, "Help", support::Via::Game, now)?;
+            Ok(sent.ticket)
+        })
+        .unwrap();
+    let password = OperationId::generate().to_string();
+    let newcomer = json!({"handle":"newcomer", "display_name":"Newcomer", "password":password});
+    let id = change(&f.registry, &global, "account.create", newcomer).await;
+    let role = json!({"account_id":id, "scope":Scope::Network(f.network), "role":"supporter"});
+    change(&f.registry, &global, "role.assign", role).await;
+    // Until the newcomer has chosen a password, neither the list nor the
+    // operation takes the account.
+    let offered = async || {
+        let people: Vec<Value> = f.read(&owner, "support.responders", json!({})).await;
+        people.iter().any(|person| person["id"] == id)
+    };
+    let assign = json!({"id":ticket, "expected_revision":1, "assignee":id});
+    assert!(!offered().await);
+    let plan = Call {
+        input: assign.clone(),
+        mode: Mode::Plan,
+        plan_id: None,
+    };
+    let refused = f
+        .registry
+        .dispatch(&owner.fresh(), "support.assign", plan)
+        .await;
+    assert!(matches!(refused, Err(e) if e.code == ErrorCode::InvalidInput));
+    f.auth.reset_password("newcomer", &password).unwrap();
+    assert!(offered().await);
+    let receipt = change(&f.registry, &owner, "support.assign", assign).await;
+    assert_eq!(receipt["assignee"], id);
 }
 
 #[tokio::test]

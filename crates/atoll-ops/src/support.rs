@@ -320,7 +320,7 @@ fn plan_step(
             ErrorCode::InvalidInput,
             "This account cannot answer support conversations here",
         )
-        .with_guidance("Choose an active staff account with support.respond in this network."));
+        .with_guidance("Choose an active staff account with support.respond in this network. Whoever has a temporary password must choose their own first."));
     }
     let mut changes = json!({"ticket": id, "action": step.action(), "from": ticket.state});
     if let Step::Assign(assignee) = step {
