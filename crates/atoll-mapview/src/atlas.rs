@@ -165,7 +165,7 @@ impl Atlas {
         let index = |i, j| ((y + j) * stride + x + i) * 4;
         // Filter premultiplied colors to avoid dark halos around leaves.
         // Keep only the original alpha on the CPU after the GPU upload.
-        for (i, texel) in sprite.data.chunks_exact(4).enumerate() {
+        for (i, texel) in sprite.data.as_chunks::<4>().0.iter().enumerate() {
             let (mut u, mut v) = (i % width, i / width);
             if width > height {
                 std::mem::swap(&mut u, &mut v);

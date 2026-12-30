@@ -47,7 +47,7 @@ impl Cards {
         let mut bytes = Vec::with_capacity(MAX_BYTES);
         bytes.extend(HEADER);
         for frame in &self.0 {
-            for group in frame.pixels.chunks_exact(8) {
+            for group in frame.pixels.as_chunks::<8>().0 {
                 let masks = bytes.len();
                 bytes.extend([0, 0]);
                 for (i, p) in group.iter().enumerate() {
@@ -74,7 +74,7 @@ impl Cards {
         let mut bytes = data.strip_prefix(HEADER).ok_or(Error::Format)?;
         let mut cards = Self::new(low, high);
         for frame in &mut cards.0 {
-            for group in frame.pixels.chunks_exact_mut(8) {
+            for group in frame.pixels.as_chunks_mut::<8>().0 {
                 let [solid, sheet] = take::<2>(&mut bytes)?;
                 for (i, p) in group.iter_mut().enumerate() {
                     if solid & (1 << i) != 0 {

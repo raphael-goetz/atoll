@@ -305,7 +305,7 @@ mod tests {
         assert_eq!(rects, [[0x8000, 0, 2, 1], [45, 0, 0, 0], [8, 2, 16, 16]]);
         let (vertices, _) = batch(&tile, 0, 1, &mut Vec::new(), Some(&rects));
         assert_eq!(vertices.len(), QUAD);
-        for v in vertices.chunks_exact(32) {
+        for v in vertices.as_chunks::<32>().0 {
             assert_eq!(&v[20..24], &[80, 140, 212, 0x3e]);
             assert_eq!(&v[24..32], &[0, 128, 0, 0, 2, 0, 1, 0]);
         }
