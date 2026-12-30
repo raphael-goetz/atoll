@@ -37,7 +37,7 @@ license = "MIT OR Apache-2.0"
 redistribution = "Keep the SDK license texts and artwork provenance"
 approved = true
 [asset.objects]
-"crates/atoll-game-sdk/examples" = "4a1458520d5b95b2caae50e05e8cecc9700b1498"
+"crates/atoll-game-sdk/examples" = "1271c894e0ffb09ab0b1cdc290a893ead2d015ef"
 
 [[asset]]
 id = "generated-compatibility-tables"
