@@ -125,6 +125,20 @@ fn team_state(active: usize) -> String {
     }
 }
 
+fn retry_summary<T: 'static>(
+    id: &'static str,
+    (mut reading, since): crate::live::reads::Read<T>,
+) -> Element {
+    rsx! {
+        if since().is_some() {
+            div { class:"ui-row",
+                kept::RefreshNotice { since }
+                Button { id, label:"Try again", on_press:move |_| reading.restart() }
+            }
+        }
+    }
+}
+
 #[component]
 fn Index(client: Signal<Client>, accounts: bool, allowed: Vec<Section>) -> Element {
     let session = use_context::<Session>();
@@ -140,7 +154,7 @@ fn Index(client: Signal<Client>, accounts: bool, allowed: Vec<Section>) -> Eleme
             && offers(&grants, "discord.get");
         (network.is_some() && tern, network.is_some() && discord)
     });
-    let (connections, _) = crate::live::reads::use_display(
+    let connections = crate::live::reads::use_display(
         move || session.query("assistant.status", json!({"summary":connections_access()})),
         move || async move {
             let mut lines = Vec::new();
@@ -172,7 +186,7 @@ fn Index(client: Signal<Client>, accounts: bool, allowed: Vec<Section>) -> Eleme
             })
         },
     );
-    let (who, _) = crate::live::reads::use_display(
+    let who = crate::live::reads::use_display(
         move || session.query("network.access.get", json!({"summary":true})),
         move || async move {
             if network.is_none() || !offers(&session.catalog.read(), "network.access.get") {
@@ -194,7 +208,7 @@ fn Index(client: Signal<Client>, accounts: bool, allowed: Vec<Section>) -> Eleme
         .filter(|join| join.friends.is_some())
         .map(|join| (join.open, joining::state(join)));
     // While nobody else reaches this computer, that comes before who may join.
-    let joining = match (place, who().and_then(Result::ok).flatten()) {
+    let joining = match (place, (who.0)().and_then(Result::ok).flatten()) {
         (Some((false, place)), _) | (Some((true, place)), None) => place.to_owned(),
         (_, Some(who)) => who,
         (None, None) => "Who can join".into(),
@@ -215,6 +229,7 @@ fn Index(client: Signal<Client>, accounts: bool, allowed: Vec<Section>) -> Eleme
         nav { class:"settings-index", aria_label:"Settings",
             if allowed.contains(&Section::Joining) {
                 Row { title:"Joining", href:link(Section::Joining), detail:joining }
+                {retry_summary("retry-joining", who)}
             }
             if allowed.contains(&Section::Team) {
                 if accounts {
@@ -224,7 +239,8 @@ fn Index(client: Signal<Client>, accounts: bool, allowed: Vec<Section>) -> Eleme
                 }
             }
             if let Some(part) = first(&[Section::Tern, Section::Integrations]) {
-                Row { title:"Connections", href:link(part), detail:connections().map(|r| r.unwrap_or_else(|_| "Connection status unavailable".into())) }
+                Row { title:"Connections", href:link(part), detail:(connections.0)().map(|r| r.unwrap_or_else(|_| "Connection status unavailable".into())) }
+                {retry_summary("retry-connections", connections)}
             }
             if let Some(part) = first(&[Section::Networks, Section::About, Section::Retention]) {
                 Row { title:"This installation", href:link(part), detail:networks }
@@ -243,7 +259,7 @@ fn Index(client: Signal<Client>, accounts: bool, allowed: Vec<Section>) -> Eleme
 #[component]
 fn TeamSummary(client: Signal<Client>, href: String) -> Element {
     let session = use_context::<Session>();
-    let (people, _) = crate::live::reads::use_display(
+    let people = crate::live::reads::use_display(
         move || session.query("account.list", json!({"summary":true})),
         move || async move {
             crate::live::wait_until_visible().await;
@@ -253,7 +269,10 @@ fn TeamSummary(client: Signal<Client>, href: String) -> Element {
             ))
         },
     );
-    rsx! { Row { title:"Team", href, detail:people().and_then(Result::ok) } }
+    rsx! {
+        Row { title:"Team", href, detail:(people.0)().and_then(Result::ok) }
+        {retry_summary("retry-team", people)}
+    }
 }
 
 #[component]

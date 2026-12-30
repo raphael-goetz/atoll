@@ -369,6 +369,46 @@ async fn a_revoked_player_directory_does_not_return_after_an_offline_retry() {
 }
 
 #[tokio::test]
+async fn settings_marks_old_summaries_and_offers_a_retry_when_the_network_read_fails() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (client, host) = serve(&store, Limits::default()).await;
+    let id = sample_network(&client, &store).await;
+    let route = Route::Settings {
+        network: Some(id.to_string()),
+    };
+    let mut dom = mount(client, route.clone());
+    loaded(&mut dom, "Tern is off").await;
+    visit(&mut dom, &Route::groups(Some(id)));
+    let (scope, mut session) = workspace(&dom);
+    let online = (session.client)();
+    // Only the network reads fail. Installation discovery still succeeds.
+    session.client.set(
+        Client::new("http://127.0.0.1:0")
+            .unwrap()
+            .with_scope(Scope::Network(id)),
+    );
+    dom.in_scope(scope, || router().push(route));
+    assert!(frame(&mut dom).contains("Tern is off"));
+    let old = settle(&mut dom, "missed settings refresh", |s| {
+        ready(s, "retry-connections")
+    })
+    .await;
+    assert!(
+        old.contains("Tern is off")
+            && old.contains("The first missed update was")
+            && old.contains("Try again")
+    );
+    session.client.set(online);
+    interact(&mut dom, "retry-connections", None);
+    settle(&mut dom, "fresh settings", |s| {
+        s.contains("Tern is off") && !s.contains("retry-connections")
+    })
+    .await;
+    host.abort();
+}
+
+#[tokio::test]
 async fn late_reads_cannot_replace_the_newest_answer_or_a_different_page() {
     let tmp = tempfile::tempdir().unwrap();
     let store = Store::open(tmp.path()).unwrap();
