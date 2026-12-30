@@ -63,7 +63,7 @@ pub(super) fn Editor(
             }
             if kind != Kind::Region {
                 TextField {
-                    id: "map-entry-title", label: if kind == Kind::Spawn { "Purpose" } else { "Label" },
+                    id: "map-entry-title", label: match kind { Kind::Spawn => "Purpose", Kind::Objective => "Kind", _ => "Label" },
                     value: current.title, error: error("title"), on_edit: move |v| draft.write().title = v,
                 }
             }
@@ -81,6 +81,7 @@ pub(super) fn Editor(
                     Kind::Region => "Pick two opposite corners or type coordinates. Bounds include both blocks and round down.",
                     Kind::Marker => "Pick a block to mark its center or enter an exact point.",
                     Kind::Spawn => "Pick a floor block to place feet above it or enter the exact feet position.",
+                    Kind::Objective => "Pick the block itself or enter its coordinates.",
                 }
             }
             if available.is_none() {
@@ -132,7 +133,15 @@ pub(super) fn Editor(
                     TextField { id: "map-entry-pitch", label: "Pitch (degrees)", value: current.pitch,
                         error: error("pitch"), on_edit: move |v| draft.write().pitch = v }
                 }
-            } else {
+            } else if let Some(side) = current.stand {
+                Select { id:"map-entry-stand", label:"Where can a player stand?", value:side,
+                    options:vec![
+                        Choice::new("north","North (−Z)"), Choice::new("south","South (+Z)"),
+                        Choice::new("west","West (−X)"), Choice::new("east","East (+X)"),
+                    ],
+                    error:error("stand"),on_select:move |side| draft.write().stand = Some(side) }
+                p { class:"ui-field-help", "This adds the standing marker one block lower on that side. You can move it later." }
+            } else if kind == Kind::Region {
                 TextField { id: "map-entry-priority", label: "Priority", value: current.priority,
                     error: error("priority"), on_edit: move |v| draft.write().priority = v }
             }

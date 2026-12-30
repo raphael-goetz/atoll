@@ -127,7 +127,7 @@ impl ReloadInput {
                         "Select this game's network",
                     ));
                 }
-                let known = record(tx, network_id, key)?;
+                let known = record(ctx, tx, network_id, key)?;
                 if !known
                     .servers
                     .is_some_and(|s| s.group_id == group_id && s.template_id == template_id)

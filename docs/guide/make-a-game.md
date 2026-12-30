@@ -26,6 +26,64 @@ These three cards show how many people can play. Parkour starts with one, Captur
 | **Ring** | Push the other team out of the ring and win the most rounds. |
 | **Ghost House** | Turn keys to light the manor and fight the ghosts, or hunt the haunted. See the [example in development](ghost-house.md). |
 
+## Use a map of your own
+
+Ghost House can use a world you built or have permission to use. The other
+templates build their own maps. You need permission to copy the whole map,
+including protected regions, and to publish the game's copy.
+
+1. [Add the world under Maps](maps.md). For an imported world, open it in
+   [Build](building.md) and save it once so a game server can load it.
+2. Open the branch in **Maps**. Under **Markers, spawns and regions**, select
+   **Ghost House** in **Places for a game**. Pick a block and use **Add** in
+   the checklist. Studio fills in the name and kind. For a key block, choose
+   which side a player can stand on. Stage each edit, set **Maximum players
+   on this map**, then choose **Review changes** and **Save revision**.
+3. In **Games** → **New game**, choose **Ghost House** and **Next: name it**.
+   Under **Which map?**, choose **One of my maps**. Select the branch you
+   saved. Choose an incomplete map to see what it still needs.
+4. Choose **Next: who plays**. Keep the player count within the map's
+   limits. Choose **Make the game** and wait for the bot test.
+5. [Open the game](#open-the-game) when the tests pass.
+
+Atoll uses a separate copy of the saved version for each game. Later saves
+leave the game and its running rounds alone. To take a newer version, open
+**Rules**, select the updated map and choose **Save rules**. Test it
+before opening the game. For a game that is already open, **Update for
+players** can save, test and publish the change together. To switch back,
+choose **Template map** instead. Opening an earlier game version also
+restores the map it used.
+
+### Places for Ghost House
+
+Number each group from 1, for example `ghost_1`, `ghost_2` and `ghost_3`.
+Use separate blocks in the overworld, with X and Z each between −100 and
+100 and Y between 1 and 200. Leave two clear blocks above solid ground
+for every start. Use neutral starts and no teams. The map needs at least
+as many player starts as its maximum player count.
+
+| Name | Kind | Count | Where to put it |
+| --- | --- | --- | --- |
+| `haunted_N` | Spawn | 4–16 | Where the haunted can run and hide. |
+| `ghost_N` | Spawn | 3–12 | Where ghosts and the house start, far from the haunted. |
+| `lock_N` | Objective of kind `lock` and a marker with the same name | 12–32 pairs | Put the objective on a hidden key block and the marker where a player stands beside it. |
+| `lamp_N` | Objective of kind `lamp` | 1–160 | A lamp that is off in the saved world. |
+| `candle_N` | Objective of kind `candle` | 0–24 | A candle that can go out near a ghost. |
+| `door_N` | Objective of kind `door` | 0–24 | A door that can slam shut. |
+| `sound_outside_N`, `sound_upstairs_N`, `sound_cellar_N` | Marker | 0–8 each | Where noises come from outside, upstairs or in the cellar. |
+
+For a custom lamp, its optional text field `on` names the lit block state.
+The default is `minecraft:redstone_lamp[lit=true]`.
+
+A match can load up to 8 MiB, 256 region files and 4,096 saved chunks and files. With map
+lighting, the stored overworld must fit in 24 by 24 chunks, including gaps.
+If the map is too large, import just the playable part.
+
+For `game.scaffold`, include `"map": {"map": "<map ID>", "branch": "main"}`.
+You can add `revision` from `map.metadata` inside that object to check the
+exact save. Omit `map` on later edits to keep that version. Send the branch
+again to take its latest save, or send `"map": "template"` to switch back.
+
 ## Name it and test it
 
 1. Choose **Next: name it**.

@@ -149,7 +149,8 @@ fn GamePage(
     let session = use_context::<Session>();
     let actions = use_context::<Actions>();
     let history = use_history(&game, actions.changed);
-    let minimum = form::minimum(&game.values);
+    let minimum =
+        form::minimum(&game.values).max(game.source_map.as_ref().map_or(1, |s| s.minimum));
     let room = Room {
         minimum,
         maximum: form::places(&game.values).clamp(u64::from(minimum), 16) as u32,
@@ -679,6 +680,11 @@ fn GameMap(game: Game, focus_map: bool) -> Element {
     }));
     rsx! {
         div { id:"game-map",tabindex:-1,
+            if game.source_map.as_ref().is_some_and(|s| s.newer) && allowed(session,"game.scaffold") {
+                p { class:"games-note", "There’s a newer version of this map. "
+                    Link { to:game_route(session.network,&game.key,"rules"), "Choose it in Rules" }
+                }
+            }
             match &*pin_read {
                 Some(Ok(Some(pin))) => rsx! {
                     atoll_ui::page::PageLink { class:"games-map-link",href:pin.route(session.network).to_string(),title:"Open map",

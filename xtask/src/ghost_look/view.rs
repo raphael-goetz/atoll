@@ -1,5 +1,13 @@
 //! Orthographic proof of the actual boxes and UVs, without a client or GPU.
-use super::{art::*, model::Model};
+use super::{
+    art::*,
+    ghost,
+    model::{
+        Cuboid, Model,
+        Side::{self, *},
+    },
+    props,
+};
 
 type V = [f64; 3];
 
@@ -29,17 +37,27 @@ impl Camera {
 
 // One potentially visible face per axis. The first point is its UV origin.
 // Invert the projected UV basis once per face, then depth-test the samples.
-struct View<'a> {
+struct View {
     img: Image,
     depth: Vec<f64>,
-    texture: &'a Image,
     camera: Camera,
     night: bool,
 }
 
-impl View<'_> {
-    fn face(&mut self, corners: [V; 3], tile: usize, light: f64) {
-        let [[x, y, z], a, b] = corners.map(|p| self.camera.project(p));
+impl View {
+    fn face(&mut self, corners: [V; 3], part: &Cuboid, side: Side, light: f64) {
+        let Some((texture, [u0, v0, u1, v1])) = part.face(side) else {
+            return;
+        };
+        let [cx, cy, _] = part.centre();
+        let (sin, cos) = part.angle.to_radians().sin_cos();
+        let [[x, y, z], a, b] = corners.map(|[x, y, z]| {
+            self.camera.project([
+                cx + cos * (x - cx) - sin * (y - cy),
+                cy + sin * (x - cx) + cos * (y - cy),
+                z,
+            ])
+        });
         let (ax, ay, bx, by) = (a[0] - x, a[1] - y, b[0] - x, b[1] - y);
         let det = ax * by - ay * bx;
         if det.abs() < 0.001 {
@@ -50,7 +68,6 @@ impl View<'_> {
         let top = (y + ay.min(0.) + by.min(0.)).floor().max(0.) as i32;
         let right = (x + ax.max(0.) + bx.max(0.)).ceil() as i32;
         let bottom = (y + ay.max(0.) + by.max(0.)).ceil() as i32;
-        let width = self.texture.w / 4;
         for j in top..bottom.min(size) {
             for i in left..right.min(size) {
                 let (dx, dy) = (i as f64 + 0.5 - x, j as f64 + 0.5 - y);
@@ -64,21 +81,24 @@ impl View<'_> {
                 if *old >= distance {
                     continue;
                 }
-                *old = distance;
-                let texel = self.texture.at(
-                    tile as i32 % 4 * width + (u * width as f64) as i32,
-                    tile as i32 / 4 * width + (v * width as f64) as i32,
+                let texel = texture.pixel(
+                    u0 + (u * f64::from(u1 - u0)) as i32,
+                    v0 + (v * f64::from(v1 - v0)) as i32,
                 );
-                self.img.set(i, j, mix(rgb(0x040810), texel, light));
+                if texel[3] != 0 {
+                    *old = distance;
+                    self.img.set(i, j, mix(rgb(0x040810), texel, light));
+                }
             }
         }
     }
 
     fn draw(&mut self, model: &Model) {
         for part in &model.cubes {
-            let near = self.camera.near;
-            let [nx, ny, nz] = part.turn.map_or(near, |turn| turn.vector(near, true));
-            let world = |face: [V; 3]| part.turn.map_or(face, |turn| face.map(|p| turn.point(p)));
+            // Rotate the sight line into the local frame of the rotated box.
+            let (sin, cos) = part.angle.to_radians().sin_cos();
+            let [dx, dy, nz] = self.camera.near;
+            let (nx, ny) = (cos * dx + sin * dy, cos * dy - sin * dx);
             let [x, y, z] = part.from;
             let [a, b, c] = part.to;
             let side = if nx > 0. {
@@ -98,31 +118,47 @@ impl View<'_> {
             };
             let glow = f64::from(part.light) / 15.;
             let ambient = if self.night { 0.12 } else { 1. };
-            self.face(world(side), part.tile, (0.64_f64 * ambient).max(glow));
-            self.face(world(front), part.tile, (0.91_f64 * ambient).max(glow));
+            self.face(
+                side,
+                part,
+                if nx > 0. { East } else { West },
+                (0.64_f64 * ambient).max(glow),
+            );
+            self.face(
+                front,
+                part,
+                if nz > 0. { South } else { North },
+                (0.91_f64 * ambient).max(glow),
+            );
             let brightness = if ny > 0. { ambient } else { ambient * 0.52 };
-            self.face(world(cap), part.tile, brightness.max(glow));
+            self.face(
+                cap,
+                part,
+                if ny > 0. { Up } else { Down },
+                brightness.max(glow),
+            );
         }
     }
 }
 
-pub(super) fn render(model: &Model, texture: &Image, size: i32, yaw: f64, ghost: bool) -> Image {
-    proof(model, texture, size, yaw, ghost, false)
+pub(super) fn item(model: &Model, size: i32, yaw: f64, pitch: f64, zoom: f64) -> Image {
+    Camera::new(size, yaw, pitch, [8.; 3], zoom).render(model, false)
+}
+
+// Follow the head display transform. The origin of the item is its centre,
+// the viewer is level with the midpoint of a 32-unit player.
+pub(super) fn worn(model: &Model, size: i32, yaw: f64, zoom: f64, night: bool) -> Image {
+    let scale = 0.625 * ghost::HEAD_SCALE;
+    let centre = 8. + (16. - 28. - 0.625 * ghost::HEAD_Y) / scale;
+    Camera::new(size, yaw, 0., [8., centre, 8.], zoom * scale).render(model, night)
 }
 
 // Compare the projected sizes on a 900-pixel-high view with 70° vertical FOV.
 // The dark proof approximates the emission floor independently of the client.
-pub(super) fn distances(model: &Model, texture: &Image) -> Image {
+pub(super) fn distances(model: &Model) -> Image {
     let apparent = |blocks: f64| {
-        let px = 450. / (35_f64.to_radians().tan() * blocks);
-        proof(
-            model,
-            texture,
-            (px * 37. / 16.).round() as i32,
-            0.,
-            true,
-            true,
-        )
+        let zoom = 450. / (35_f64.to_radians().tan() * blocks * 16.);
+        worn(model, (zoom * 40.).round() as i32, 0., zoom, true)
     };
     let near = apparent(3.);
     let far = apparent(20.);
@@ -137,34 +173,44 @@ pub(super) fn distances(model: &Model, texture: &Image) -> Image {
     })
 }
 
-fn proof(model: &Model, texture: &Image, size: i32, yaw: f64, ghost: bool, night: bool) -> Image {
-    let (sy, cy) = yaw.to_radians().sin_cos();
-    let (sp, cp) = (if ghost { 0.064_f64 } else { 0.19_f64 }).sin_cos();
-    let camera = Camera {
-        right: [-cy, 0., -sy],
-        down: [sy * sp, -cp, -cy * sp],
-        near: [sy * cp, sp, -cy * cp],
-        centre: if ghost { [8., 0., 7.] } else { [8., 8., 8.] },
-        size: size as f64,
-        zoom: size as f64 / if ghost { 37. } else { 20. },
-    };
-    let mut view = View {
-        img: Image::draw(size, size, |x, y| {
-            if night {
-                return rgb(0x040810);
-            }
-            let u = x as f64 / size as f64 - 0.5;
-            let v = y as f64 / size as f64;
-            let haze = (1. - (u * 1.65).hypot((v - 0.4) * 1.3)).max(0.);
-            let ground = mix(rgb(0x070810), rgb(0x22363b), haze + grain(x, y) * 0.024);
-            let shadow = 1. - (u * 3.0).hypot((v - 0.949) * 29.);
-            mix(ground, rgb(0x010209), shadow)
-        }),
-        depth: vec![f64::NEG_INFINITY; (size * size) as usize],
-        texture,
-        camera,
-        night,
-    };
-    view.draw(model);
-    view.img
+// Orthographic grip checks. First-person views include a 45-degree arm
+// turn. Third-person views look across the fist from either side.
+pub(super) fn held(model: &Model, key: &str, first: bool, left: bool) -> Image {
+    let grip = props::grip(key, first, left);
+    let sign = if left { -1. } else { 1. };
+    let yaw = if first { 180. + 45. * sign } else { 55. * sign };
+    let mut camera = Camera::new(240, yaw + grip.yaw, 12., grip.pivot, 8. * grip.scale);
+    let (s, c) = grip.roll.to_radians().sin_cos();
+    for axis in [&mut camera.right, &mut camera.down, &mut camera.near] {
+        let [x, y, z] = *axis;
+        *axis = [c * x + s * y, c * y - s * x, z];
+    }
+    camera.render(model, false)
+}
+
+impl Camera {
+    fn new(size: i32, yaw: f64, pitch: f64, centre: V, zoom: f64) -> Self {
+        let (sy, cy) = yaw.to_radians().sin_cos();
+        let (sp, cp) = pitch.to_radians().sin_cos();
+        Self {
+            right: [-cy, 0., -sy],
+            down: [sy * sp, -cp, -cy * sp],
+            near: [sy * cp, sp, -cy * cp],
+            centre,
+            size: f64::from(size),
+            zoom,
+        }
+    }
+
+    fn render(self, model: &Model, night: bool) -> Image {
+        let size = self.size as i32;
+        let mut view = View {
+            img: Image::draw(size, size, |_, _| [0; 4]),
+            depth: vec![f64::NEG_INFINITY; (size * size) as usize],
+            camera: self,
+            night,
+        };
+        view.draw(model);
+        view.img
+    }
 }

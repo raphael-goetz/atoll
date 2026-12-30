@@ -1,71 +1,67 @@
-//! One description of the boxes for the editable project, Java item and proof views.
+//! The Java item, editable project and software views share these face layouts.
+use std::collections::BTreeMap;
+
+use anyhow::Result;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
-#[derive(Clone, Copy)]
-pub(super) enum Axis {
-    X,
-    Z,
-}
+use super::art::Tile;
 
 #[derive(Clone, Copy)]
-pub(super) struct Turn {
-    axis: Axis,
-    degrees: f64,
-    pivot: [f64; 3],
+pub(super) enum Side {
+    North,
+    South,
+    West,
+    East,
+    Up,
+    Down,
+}
+use Side::*;
+
+#[derive(Clone, Copy)]
+pub(super) struct Patch {
+    pub(super) tile: &'static Tile,
+    u: i32,
+    v: i32,
 }
 
-impl Turn {
-    pub(super) fn vector(self, mut v: [f64; 3], inverse: bool) -> [f64; 3] {
-        let [a, b] = match self.axis {
-            Axis::X => [1, 2],
-            Axis::Z => [0, 1],
-        };
-        let angle = self.degrees.to_radians();
-        let (s, c) = if inverse { -angle } else { angle }.sin_cos();
-        (v[a], v[b]) = (c * v[a] - s * v[b], s * v[a] + c * v[b]);
-        v
-    }
-
-    pub(super) fn point(self, p: [f64; 3]) -> [f64; 3] {
-        let v = self.vector(std::array::from_fn(|i| p[i] - self.pivot[i]), false);
-        std::array::from_fn(|i| v[i] + self.pivot[i])
+impl Tile {
+    pub(super) const fn at(&'static self, u: i32, v: i32) -> Patch {
+        Patch { tile: self, u, v }
     }
 }
 
 pub(super) struct Cuboid {
-    pub(super) name: &'static str,
+    name: &'static str,
     pub(super) from: [f64; 3],
     pub(super) to: [f64; 3],
-    pub(super) tile: usize,
+    faces: [Option<Patch>; 6],
     pub(super) light: u8,
-    pub(super) turn: Option<Turn>,
+    pub(super) angle: f64,
 }
 
 impl Cuboid {
-    pub(super) fn tilt(&mut self, axis: Axis, degrees: f64) {
-        let pivot = std::array::from_fn(|i| (self.from[i] + self.to[i]) / 2.);
-        self.turn = Some(Turn {
-            axis,
-            degrees,
-            pivot,
-        });
+    pub(super) fn centre(&self) -> [f64; 3] {
+        std::array::from_fn(|i| (self.from[i] + self.to[i]) * 0.5)
     }
 
-    // Swing from the top of a hanging strip or finger, returning its new tip.
-    pub(super) fn hang(&mut self, axis: Axis, degrees: f64) -> [f64; 3] {
-        let pivot = [
-            (self.from[0] + self.to[0]) / 2.,
-            self.to[1],
-            (self.from[2] + self.to[2]) / 2.,
-        ];
-        let turn = Turn {
-            axis,
-            degrees,
-            pivot,
+    pub(super) fn paint(&mut self, side: Side, patch: Patch) {
+        self.faces[side as usize] = Some(patch);
+    }
+
+    pub(super) fn omit(&mut self, side: Side) {
+        self.faces[side as usize] = None;
+    }
+
+    pub(super) fn face(&self, side: Side) -> Option<(&'static Tile, [i32; 4])> {
+        let Patch { tile, u, v } = self.faces[side as usize]?;
+        let [w, h, d] = std::array::from_fn(|i| (self.to[i] - self.from[i]).round() as i32);
+        let (width, height) = match side {
+            North | South => (w, h),
+            West | East => (d, h),
+            Up | Down => (w, d),
         };
-        self.turn = Some(turn);
-        turn.point([pivot[0], self.from[1], pivot[2]])
+        Some((tile, [u, v, u + width, v + height]))
     }
 }
 
@@ -79,28 +75,38 @@ impl Model {
         &mut self,
         name: &'static str,
         from: [f64; 3],
-        to: [f64; 3],
-        tile: usize,
+        size: [i32; 3],
+        patch: Patch,
     ) -> &mut Cuboid {
         self.cubes.push_mut(Cuboid {
             name,
             from,
-            to,
-            tile,
+            to: std::array::from_fn(|i| from[i] + f64::from(size[i])),
+            faces: [Some(patch); 6],
             light: 0,
-            turn: None,
+            angle: 0.,
         })
     }
 
-    // Each atlas has four columns and four rows. Blockbench uses the project's
-    // pixel grid, Java uses 16 units regardless of the resolution.
+    pub(super) fn textures(&self) -> BTreeMap<&'static str, &'static Tile> {
+        self.cubes
+            .iter()
+            .flat_map(|part| part.faces.into_iter().flatten())
+            .map(|p| (p.tile.name, p.tile))
+            .collect()
+    }
+
     fn elements(&self, editor: bool) -> Vec<Value> {
+        let indices: BTreeMap<_, _> = self
+            .textures()
+            .into_keys()
+            .enumerate()
+            .map(|(index, name)| (name, index))
+            .collect();
         self.cubes
             .iter()
             .enumerate()
             .map(|(i, part)| {
-                let [u, v] = [(part.tile % 4) * 4, (part.tile / 4) * 4];
-                let unit = if editor { 8 } else { 1 };
                 let mut element = json!({"from": part.from, "to": part.to});
                 if editor {
                     element["uuid"] = json!(uuid(i));
@@ -112,52 +118,69 @@ impl Model {
                 if part.light > 0 {
                     element["light_emission"] = json!(part.light);
                 }
-                if let Some(Turn {
-                    axis,
-                    degrees,
-                    pivot,
-                }) = part.turn
-                {
+                if part.angle != 0. {
+                    let pivot = part.centre();
                     if editor {
                         element["origin"] = json!(pivot);
-                        element["rotation"] = match axis {
-                            Axis::X => json!([degrees, 0, 0]),
-                            Axis::Z => json!([0, 0, degrees]),
-                        };
+                        element["rotation"] = json!([0, 0, part.angle]);
                     } else {
-                        let name = match axis {
-                            Axis::X => "x",
-                            Axis::Z => "z",
-                        };
-                        element["rotation"] = json!({"origin":pivot,"axis":name,"angle":degrees});
+                        element["rotation"] = json!({"origin":pivot,"axis":"z","angle":part.angle});
                     }
                 }
-                let face = json!({"uv":[u*unit,v*unit,(u+4)*unit,(v+4)*unit],
-                "texture": if editor {json!(0)} else {json!("#surface")}});
-                for side in ["up", "down", "north", "south", "east", "west"] {
-                    element["faces"][side] = face.clone();
+                for (name, side) in [
+                    ("north", North),
+                    ("south", South),
+                    ("west", West),
+                    ("east", East),
+                    ("up", Up),
+                    ("down", Down),
+                ] {
+                    if let Some((tile, uv)) = part.face(side) {
+                        let texture = if editor {
+                            json!(indices[tile.name])
+                        } else {
+                            json!(format!("#{}", tile.name))
+                        };
+                        element["faces"][name] = json!({"uv":uv, "texture":texture});
+                    }
                 }
                 element
             })
             .collect()
     }
 
-    pub(super) fn java(&self, atlas: &str, display: Value) -> Value {
-        json!({"textures":{"surface":format!("ghost_house:item/{atlas}"),"particle":"#surface"},
-               "elements":self.elements(false), "display":display})
+    pub(super) fn java(&self, display: Value) -> Value {
+        let mut textures = json!({});
+        for name in self.textures().keys() {
+            textures[name] = json!(format!("ghost_house:item/{name}"));
+        }
+        let first = self
+            .cubes
+            .first()
+            .and_then(|part| part.faces[North as usize])
+            .map(|p| p.tile.name);
+        if let Some(name) = first {
+            textures["particle"] = json!(format!("#{name}"));
+        }
+        json!({"textures":textures, "elements":self.elements(false), "display":display})
     }
 
-    pub(super) fn project(&self, png: &[u8], display: Value) -> Value {
-        json!({
+    pub(super) fn project(&self, display: Value) -> Result<Value> {
+        let mut textures = Vec::new();
+        for (i, (name, tile)) in self.textures().into_iter().enumerate() {
+            let png = tile.image().png()?;
+            textures.push(json!({"uuid":uuid(self.cubes.len() + i),"id":i.to_string(),
+                "name":format!("{name}.png"), "width":16,"height":16,
+                "uv_width":16,"uv_height":16,"internal":true,
+                "source":format!("data:image/png;base64,{}", STANDARD.encode(png))}));
+        }
+        Ok(json!({
             "meta":{"format_version":"4.10","model_format":"java_block","box_uv":false},
-            "name":"The mourner","resolution":{"width":128,"height":128},
-            "textures":[{"uuid":uuid(self.cubes.len()),"id":"0","name":"shroud.png",
-                "width":128,"height":128,"uv_width":128,"uv_height":128,"internal":true,
-                "source":format!("data:image/png;base64,{}", STANDARD.encode(png))}],
-            "elements":self.elements(true),
+            "name":"Ghost","resolution":{"width":16,"height":16},
+            "textures":textures, "elements":self.elements(true),
             "outliner": (0..self.cubes.len()).map(uuid).collect::<Vec<_>>(),
             "display":display
-        })
+        }))
     }
 }
 

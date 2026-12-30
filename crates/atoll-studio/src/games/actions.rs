@@ -187,7 +187,11 @@ impl Review {
             Change::Make {minimum, ..} => {
                 let places=form::places(&self.input["values"]);
                 let mut lines = vec![
-                    format!("Atoll will make {name} and its map. Players can’t join yet."),
+                    if self.input["map"].is_object() {
+                        format!("Atoll will make {name} with a copy of the saved map. Players can’t join yet.")
+                    } else {
+                        format!("Atoll will make {name} and its map. Players can’t join yet.")
+                    },
                     format!("Places per round: {places}. The countdown can start with {minimum} when you open the game."),
                 ];
                 if self.auto_test {
@@ -197,6 +201,11 @@ impl Review {
             }
             Change::Save {..} => {
                 let mut lines = vec![format!("Save the rules for {name}. Players keep the published version.")];
+                if self.input["map"].is_object() {
+                    lines.push("The game will use a copy of the selected version. The original map stays as it is.".into());
+                } else if self.input["map"] == "template" {
+                    lines.push("The template will build the map again.".into());
+                }
                 if !self.replaced.is_empty() {
                     lines.push(format!("This replaces changes made in Content: {}.", self.replaced.join(", ")));
                 }
