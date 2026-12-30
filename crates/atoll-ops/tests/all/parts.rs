@@ -1944,6 +1944,56 @@ fn open_imports(
 }
 
 #[tokio::test]
+async fn a_joint_switch_cannot_swap_pack_paths_without_a_first_publishable_draft()
+-> Result<(), Box<dyn std::error::Error>> {
+    let n = Network::new();
+    let cms = with_part_check(
+        atoll_kraken::Kraken::new(n.store.clone(), n.network),
+        n.store.clone(),
+    );
+    let folder = |consumer: bool, locale: &str, release: &str| {
+        let mut files = labels();
+        let mut header = std::str::from_utf8(&files["part.toml"])
+            .unwrap()
+            .replace("en_us", locale);
+        if consumer {
+            header = header
+                .replace("test.labels", "test.signs")
+                .replace("test.caption", "test.sign");
+            header.push_str(r#"require = [{id="test.labels",version="^1"}]"#);
+        }
+        files.insert("part.toml".into(), header.into_bytes());
+        version(&mut files, release);
+        files
+    };
+    for files in [
+        folder(false, "en_us", "1.0.0"),
+        folder(true, "fr_fr", "1.0.0"),
+    ] {
+        n.change("part.install", n.upload(&files)).await?;
+        let draft = editing_import(&n.store, n.network)?;
+        let candidate = cms.submit_draft(draft.id, draft.edit_version)?;
+        cms.publish(draft.id, candidate.digest, draft.author)?;
+    }
+    let update = |locale: &str| {
+        json!({"id":"test.labels",
+        "upload":n.upload(&folder(false, "fr_fr", "1.1.0"))["upload"],
+        "together":[n.upload(&folder(true, locale, "1.1.0"))["upload"]]})
+    };
+    let error = n.refused_plan("part.update", update("en_us")).await;
+    assert!(
+        error.message.contains("test.labels") && error.message.contains("test.signs"),
+        "{error}"
+    );
+    assert_eq!(n.generation(), 2);
+    assert!(open_imports(&n.store, n.network)?.is_empty());
+    // Moving the consumer to a free path first is possible.
+    n.change("part.update", update("de_de")).await?;
+    assert_eq!(n.generation(), 3);
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_joint_pack_update_keeps_the_other_parts_translation_review()
 -> Result<(), Box<dyn std::error::Error>> {
     use atoll_kraken::{DraftStatus, Kraken};

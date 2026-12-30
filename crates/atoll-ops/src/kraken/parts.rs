@@ -6,7 +6,7 @@ use atoll_pack::parts::PartAssets;
 use atoll_part::ActiveSet;
 use atoll_store::{BlobId, BlobStore, ReadTransaction, WriteTx};
 use atoll_types::{ApiError, NetworkId};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Short-lived inputs for a single authorized change of the active set.
 pub struct PartContent {
@@ -66,27 +66,35 @@ impl PartContent {
         })
     }
 
-    pub(crate) fn files_changed(
+    pub(crate) fn file_changes(
         &self,
         tx: &impl ReadTransaction,
-        origin: &str,
-    ) -> Result<bool, ApiError> {
-        // A sibling's new pack must never close this part's text review.
-        let prefix = format!("part/{origin}/");
-        // A discarded draft did not change the release. In particular,
-        // uninstall after a discarded disable must offer removal again.
-        let current = if self.texts[origin].open_import(tx)?.is_some() {
-            PartAssets::active(tx, self.network)?
-        } else {
-            atoll_kraken::parts::published_files(tx, self.network)?
-        };
-        Ok(current
-            .iter()
-            .filter(|(name, _)| name.starts_with(&prefix))
-            .ne(self
-                .files
+    ) -> Result<BTreeSet<String>, ApiError> {
+        let active = PartAssets::active(tx, self.network)?;
+        let published = atoll_kraken::parts::published_files(tx, self.network)?;
+        check_publication_order(&published, &self.files)?;
+        let mut changed = BTreeSet::new();
+        for (origin, texts) in &self.texts {
+            // A discarded draft did not change the release. Preserve an
+            // existing review if its own selected files have not changed.
+            let current = if texts.open_import(tx)?.is_some() {
+                &active
+            } else {
+                &published
+            };
+            let prefix = format!("part/{origin}/");
+            if current
                 .iter()
-                .filter(|(name, _)| name.starts_with(&prefix))))
+                .filter(|(name, _)| name.starts_with(&prefix))
+                .ne(self
+                    .files
+                    .iter()
+                    .filter(|(name, _)| name.starts_with(&prefix)))
+            {
+                changed.insert(origin.clone());
+            }
+        }
+        Ok(changed)
     }
 
     /// After rechecking the installer's generation and rights, apply all
@@ -111,8 +119,9 @@ impl PartContent {
     ) -> Result<BTreeMap<String, Draft>, ApiError> {
         self.types.install(tx, cms, who.clone())?;
         let mut drafts = BTreeMap::new();
+        let changed = self.file_changes(tx)?;
         for (origin, texts) in &self.texts {
-            let files = self.files_changed(tx, origin)?.then_some(&self.files);
+            let files = changed.contains(origin).then_some(&self.files);
             if let Some(draft) =
                 texts.stage_with_files(tx, cms, who.clone(), files, content_author)?
             {
@@ -125,4 +134,47 @@ impl PartContent {
             .install(tx)?;
         Ok(drafts)
     }
+}
+
+// Every import replaces one origin. A target can change hands only after
+// its previous owner has vacated it. A cycle has no first publication.
+fn check_publication_order(
+    published: &BTreeMap<String, BlobId>,
+    selected: &BTreeMap<String, BlobId>,
+) -> Result<(), ApiError> {
+    fn binding(name: &str) -> Option<(&str, &str)> {
+        name.strip_prefix("part/")?.split_once('/')
+    }
+    let owners = published
+        .keys()
+        .filter_map(|name| binding(name))
+        .map(|(origin, path)| (path, origin))
+        .collect::<BTreeMap<_, _>>();
+    let mut waiting = BTreeMap::<&str, BTreeSet<&str>>::new();
+    for (origin, path) in selected.keys().filter_map(|name| binding(name)) {
+        if let Some(&owner) = owners.get(path)
+            && owner != origin
+        {
+            waiting.entry(origin).or_default().insert(owner);
+        }
+    }
+    while !waiting.is_empty() {
+        let ready = waiting.iter().find_map(|(&origin, prerequisites)| {
+            prerequisites
+                .iter()
+                .all(|owner| !waiting.contains_key(*owner))
+                .then_some(origin)
+        });
+        let Some(origin) = ready else {
+            let names = waiting.keys().copied().collect::<Vec<_>>().join(", ");
+            return Err(ApiError::new(
+                atoll_types::ErrorCode::Conflict,
+                format!(
+                    "The parts {names} cannot exchange pack paths in separate drafts. Publish a move to a free path first."
+                ),
+            ));
+        };
+        waiting.remove(origin);
+    }
+    Ok(())
 }

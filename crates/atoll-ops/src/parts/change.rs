@@ -584,8 +584,9 @@ impl Proposal {
         }
         let mut text_review = BTreeMap::new();
         if let Some(content) = &self.content {
+            let changed_files = content.file_changes(tx)?;
             for (origin, texts) in &content.texts {
-                let files_changed = content.files_changed(tx, origin)?;
+                let files_changed = changed_files.contains(origin);
                 texts.check_install(tx, &cms, files_changed)?;
                 let Some(row) = texts.superseded(tx, files_changed)? else {
                     continue;
