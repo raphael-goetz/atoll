@@ -185,6 +185,7 @@ impl Effect {
                 | A::Heal { player, .. }
                 | A::Hold { player, .. }
                 | A::Push { player, .. }
+                | A::Leap { player, .. }
                 | A::Effect { player, .. }
                 | A::Watch { player, .. }
                 | A::Revive { player, .. }

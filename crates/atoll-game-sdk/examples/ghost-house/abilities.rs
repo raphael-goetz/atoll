@@ -70,7 +70,6 @@ pub(super) struct Power {
     hidden: bool,
     checked: Option<u64>,
     glide: Option<Vec3>,
-    landing: Option<(f64, bool)>,
 }
 
 pub(super) fn status(seat: &Seat, now: u64) -> String {
@@ -95,10 +94,6 @@ pub(super) fn immune(s: &Seat, now: u64) -> bool {
 
 pub(super) fn rushing(s: &Seat, now: u64) -> bool {
     s.kind == Some(Kind::Rush) && now < s.power.until
-}
-
-pub(super) fn leaping(s: &Seat, now: u64) -> bool {
-    s.kind == Some(Kind::Leap) && now < s.power.until
 }
 
 // Global hiding removes the tracked body, including worn and held items.
@@ -191,7 +186,6 @@ pub(super) fn restore(ctx: &Ctx, seat: &Seat) {
     match seat.kind {
         Some(Kind::Sprint) => check(ctx, ctx.effect(seat.id, Status::Speed, left, 4)),
         Some(Kind::Rush | Kind::Mist) => check(ctx, ctx.effect(seat.id, Status::Speed, left, 2)),
-        Some(Kind::Leap) => check(ctx, ctx.effect(seat.id, Status::JumpBoost, left, 10)),
         _ => {}
     }
 }
@@ -256,14 +250,7 @@ fn move_player(ctx: &Ctx, s: &mut Seat, leap: bool) -> Result<bool, HostError> {
         if ctx.free_way(s.pos, velocity, 1.0)? == s.pos {
             return Ok(false);
         }
-        // Jump Boost adds ten blocks of safe fall distance in the engine.
-        ctx.effect(s.id, Status::JumpBoost, 60, 10)?;
-        if let Err(error) = ctx.push(s.id, velocity) {
-            check(ctx, ctx.effect(s.id, Status::JumpBoost, 0, 1));
-            return Err(error);
-        }
-        s.power.until = ctx.tick() + 60;
-        s.power.landing = Some((s.pos.y, false));
+        ctx.leap(s.id, velocity)?;
     } else {
         let mut end = ctx.free_way(s.pos, look, 10.)?;
         if end == s.pos && look.y < 0. && look.x.hypot(look.z) > 0.001 {
@@ -383,15 +370,6 @@ pub(super) fn tick(ctx: &Ctx, r: &mut Round) {
         }
         if s.power.delayed && after_hit(ctx, s) {
             s.power.delayed = false;
-        }
-        if let Some((previous, descending)) = s.power.landing {
-            if ctx.tick() >= s.power.until || (descending && s.pos.y >= previous) {
-                s.power.landing = None;
-                s.power.until = 0;
-                check(ctx, ctx.effect(s.id, Status::JumpBoost, 0, 1));
-            } else {
-                s.power.landing = Some((s.pos.y, s.pos.y < previous));
-            }
         }
         if ctx.tick() >= s.power.until {
             reveal(ctx, s);

@@ -294,7 +294,7 @@ impl Arena {
                 Action::Heal { player, amount } if player == bot.uuid => {
                     body.health = (body.health + amount).min(body.maximum);
                 }
-                Action::Push { player, velocity }
+                Action::Push { player, velocity } | Action::Leap { player, velocity }
                     if player == bot.uuid && !body.held && !body.down =>
                 {
                     for (axis, by) in bot.at.iter_mut().zip(velocity) {
@@ -666,6 +666,7 @@ pub(super) fn describe_action(bots: &[Bot], action: &Action) -> (MomentKind, Str
         } => format!("{} has {current}/{maximum} health", name(player)),
         Action::Heal { player, amount } => format!("{} heals {amount} points", name(player)),
         Action::Push { player, velocity } => format!("push {} by {velocity:?}", name(player)),
+        Action::Leap { player, velocity } => format!("{} leaps by {velocity:?}", name(player)),
         Action::Hold { player, still } => format!("hold {} {}", name(player), change(still)),
         Action::Hide {
             player,

@@ -194,7 +194,7 @@ fn protected(r: &Round, i: usize, attacker: Option<PlayerId>, now: u64) -> bool 
                 let a = &r.seats[j];
                 !a.active() || s.ghost == a.ghost || abilities::immune(a, now)
             }),
-            None => abilities::leaping(s, now),
+            None => false,
         }
 }
 

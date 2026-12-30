@@ -726,6 +726,9 @@ impl GamePlayers {
             });
             player.request_respawn();
         } else if self.reserve_delivery(1) {
+            if let Some(actor) = self.state().get_mut(&player) {
+                actor.condition.end_leap(&player);
+            }
             player.request_teleport(at, 0., 0.);
         } else {
             return false;
@@ -917,10 +920,20 @@ impl GamePlayers {
             PlayerAction::Push {
                 player,
                 velocity: [x, y, z],
+            }
+            | PlayerAction::Leap {
+                player,
+                velocity: [x, y, z],
             } => {
                 let Some(player) = online(player) else {
                     return false;
                 };
+                if matches!(action, A::Leap { .. }) {
+                    if player.living_entity.is_dead_or_dying() || y <= 0. {
+                        return false;
+                    }
+                    self.state().actor(&player).condition.leap(&player);
+                }
                 player.set_velocity(Vector3::new(x, y, z));
                 if y > 0.
                     && let Some(client) = player.client.java()
@@ -1061,6 +1074,7 @@ impl PlayerPolicy for GamePlayers {
         let mut state = self.state();
         if let Some(actor) = state.get_mut(victim) {
             actor.deferred.remove(&Change::Health);
+            actor.condition.end_leap(victim);
             actor.condition.after_death();
         }
         if state.inputs.owner.is_none() || self.attached(victim).is_none() {

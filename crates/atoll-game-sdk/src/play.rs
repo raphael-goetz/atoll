@@ -264,6 +264,15 @@ impl Ctx {
         )
     }
 
+    /// Push upward and prevent fall damage on the resulting landing (`condition`).
+    /// Velocity is in blocks per tick and must have a positive vertical component.
+    pub fn leap(&self, player: PlayerId, velocity: Vec3) -> Result<(), HostError> {
+        call!(
+            host::condition::leap(player, velocity),
+            self.mock.record(Action::Leap(player, velocity))
+        )
+    }
+
     /// Hold a player still or release them (`condition`).
     pub fn hold(&self, player: PlayerId, still: bool) -> Result<(), HostError> {
         call!(
@@ -509,6 +518,8 @@ mod native {
         Heal(PlayerId, f32),
         /// [`Ctx::push`]
         Push(PlayerId, Vec3),
+        /// [`Ctx::leap`]
+        Leap(PlayerId, Vec3),
         /// [`Ctx::hold`]
         Hold(PlayerId, bool),
         /// [`Ctx::hide`]

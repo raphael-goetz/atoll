@@ -582,6 +582,14 @@ impl condition::Host for MatchState {
         self.player_action(Action::Push { player, velocity })
     }
 
+    fn leap(&mut self, player: u32, velocity: Vec3) -> Checked {
+        self.group(Capability::Condition)?;
+        let player = self.living_member(player)?;
+        let velocity = [velocity.x, velocity.y, velocity.z];
+        valid(velocity[1] > 0. && velocity.iter().all(|v| v.abs() <= 3.9))?;
+        self.player_action(Action::Leap { player, velocity })
+    }
+
     fn hold(&mut self, player: u32, still: bool) -> Checked {
         self.group(Capability::Condition)?;
         let player = self.member(player)?;
@@ -1107,6 +1115,26 @@ mod tests {
     }
 
     #[test]
+    fn a_leap_is_one_condition_effect_bound_to_the_living_player() {
+        let mut game = state(1);
+        let launch = |game: &mut MatchState| condition::Host::leap(game, 1, vector([0.3, 1., 0.]));
+        assert!(matches!(launch(&mut game), Err(Denied)));
+        game.granted.insert(Capability::Condition);
+        launch(&mut game).unwrap();
+        let [effect @ Effect::Player(Action::Leap { player, velocity })] =
+            game.data.effects.as_slice()
+        else {
+            panic!("expected one launch")
+        };
+        assert_eq!(*velocity, [0.3, 1., 0.]);
+        assert!(effect.targets_current(|id| id == *player));
+        assert!(!effect.targets_current(|_| false));
+        game.data.play.health.insert(*player, [0., 20.]);
+        assert!(matches!(launch(&mut game), Err(InvalidArgument)));
+        assert_eq!(game.data.effects.len(), 1);
+    }
+
+    #[test]
     fn a_required_weapon_must_belong_to_the_match_and_name_a_player() {
         let mut game = state(1);
         let require = |g: &mut MatchState, player, item: Option<&str>| {
@@ -1363,6 +1391,8 @@ mod tests {
         for result in [
             condition::Host::heal(&mut g, 1, f32::NAN),
             condition::Host::push(&mut g, 1, vector([0.0, 0.0, f64::INFINITY])),
+            condition::Host::leap(&mut g, 1, vector([0.0, 0.0, 0.2])),
+            condition::Host::leap(&mut g, 1, vector([f64::NAN, 1.0, 0.0])),
             condition::Host::set_health(
                 &mut g,
                 1,

@@ -320,6 +320,8 @@ interface condition {
     heal: func(player: player-id, amount: f32) -> result<_, host-error>;
     /// Set velocity in blocks per tick, from -3.9 to 3.9 on each axis.
     push: func(player: player-id, velocity: vec3) -> result<_, host-error>;
+    /// Push upward with the same limits and waive fall damage on that landing.
+    leap: func(player: player-id, velocity: vec3) -> result<_, host-error>;
     /// Freeze movement until false or cleanup.
     hold: func(player: player-id, still: bool) -> result<_, host-error>;
 }

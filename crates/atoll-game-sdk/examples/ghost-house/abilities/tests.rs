@@ -119,9 +119,15 @@ fn a_wall_stops_the_glide_and_a_blocked_launch_costs_nothing() {
     assert!(
         calls
             .iter()
-            .any(|a| matches!(a, Action::Push(id, v) if *id == jumper && v.x > 1. && v.y > 1.))
+            .any(|a| matches!(a, Action::Leap(id, v) if *id == jumper && v.x > 1. && v.y > 1.))
     );
-    assert!(calls.contains(&Action::Effect(jumper, Status::JumpBoost, 60, 10)));
+    // Only the engine knows whether a hit came from this landing.
+    g.on_input(atoll_game_sdk::InputEvent::Hit(atoll_game_sdk::HitInfo {
+        player: jumper,
+        attacker: None,
+        damage: 4.,
+    }));
+    assert_eq!(state(&g).seats[1].hp.current, 16.);
     g.tick(now + 2);
     assert!(
         g.mock()

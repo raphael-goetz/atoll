@@ -350,6 +350,75 @@ async fn falling_and_locked_bodies_do_not_use_up_the_flight_grace_period() -> Re
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_leap_protects_only_its_landing_even_on_a_long_descent() -> Result {
+    let f = Fixture::new().await?;
+    let bot = f.bot(4.)?;
+    let player = bot.player.as_ref();
+    let living = &player.living_entity;
+    living.entity.on_ground.store(true, Relaxed);
+    f.apply(PlayerAction::Leap {
+        player: bot.id(),
+        velocity: [0.2, 1., 0.],
+    });
+    assert_eq!(living.entity.velocity.load().y, 1.);
+    // The client has not received the velocity yet.
+    for _ in 0..5 {
+        player.tick(&f.server);
+        f.game.expire(player);
+    }
+    living.entity.on_ground.store(false, Relaxed);
+    // Descend for longer than both the impulse grace and a three-second potion.
+    for _ in 0..100 {
+        player.tick(&f.server);
+        f.game.expire(player);
+    }
+    assert!(player.damage(player, 2., DamageType::LAVA));
+    let after_lava = living.health.load();
+    assert!(after_lava < 20.);
+    assert!(!living.handle_fall_damage(player, 80., 1.));
+    assert_eq!(living.health.load(), after_lava);
+    // A second fall already hurts before the next game callback.
+    assert!(living.handle_fall_damage(player, 10., 1.));
+    assert!(living.health.load() < after_lava);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn harmless_landings_and_cleanup_end_only_the_games_own_leap() -> Result {
+    let f = Fixture::new().await?;
+    let bot = f.bot(4.)?;
+    let player = bot.player.as_ref();
+    let living = &player.living_entity;
+    let launch = || {
+        living.entity.on_ground.store(false, Relaxed);
+        f.apply(PlayerAction::Leap {
+            player: bot.id(),
+            velocity: [0., 1., 0.],
+        });
+        f.game.expire(player);
+        assert!(living.is_ignoring_fall_damage_from_current_impulse());
+    };
+    launch();
+    living.entity.on_ground.store(true, Relaxed);
+    f.game.expire(player);
+    assert!(!living.is_ignoring_fall_damage_from_current_impulse());
+    launch();
+    living.entity.touching_lava.store(true, Relaxed);
+    f.game.expire(player);
+    assert!(!living.is_ignoring_fall_damage_from_current_impulse());
+    living.entity.touching_lava.store(false, Relaxed);
+    launch();
+    f.game.clear(&f.world, Some(bot.id()));
+    assert!(!living.is_ignoring_fall_damage_from_current_impulse());
+    launch();
+    let other = player.position();
+    living.set_ignore_fall_damage_from_current_impulse(true, other);
+    f.game.clear(&f.world, None);
+    assert_eq!(living.current_impulse_impact_pos.load(), Some(other));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn upward_pushes_renew_flight_grace_only_for_the_pushed_player() -> Result {
     let f = Fixture::new().await?;
     let bot = f.bot(4.)?;

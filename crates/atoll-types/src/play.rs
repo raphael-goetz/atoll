@@ -413,6 +413,13 @@ pub enum PlayerAction {
         /// Blocks per tick along each axis.
         velocity: [f64; 3],
     },
+    /// Launch a player upward without fall damage on that landing.
+    Leap {
+        /// Affected player.
+        player: Uuid,
+        /// Blocks per tick along each axis, with positive vertical speed.
+        velocity: [f64; 3],
+    },
     /// Acquire or release a movement lock.
     Hold {
         /// Affected player.
