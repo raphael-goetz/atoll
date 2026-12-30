@@ -72,6 +72,7 @@ fn web_and_game_port_share_private_staging_and_identical_published_bytes() {
     host.stage("net", release, &pack).unwrap();
     assert!(host.open(meta.pack.blake3).unwrap().is_none());
     assert!(host.bedrock_index("net", release).is_err());
+    assert!(host.bedrock_document("net", release).is_err());
     assert!(host.bedrock_transfer("net", release, None).is_err());
     let mut roots = store.read(retained_blobs).unwrap();
     assert!(roots.remove(&meta.index.blake3));
@@ -99,6 +100,16 @@ fn web_and_game_port_share_private_staging_and_identical_published_bytes() {
         host.bedrock_index("net", restored).unwrap(),
         resources.index
     );
+    let document = host.bedrock_document("net", restored).unwrap();
+    assert_eq!(document, host.bedrock_document("net", release).unwrap());
+    let data: serde_json::Value = serde_json::from_slice(&document).unwrap();
+    let (id, model) = pack
+        .manifest
+        .allocations
+        .item_models
+        .first_key_value()
+        .unwrap();
+    assert_eq!(data["models"][model.as_str()], id.to_string());
     let base: PublicBaseUrl = "https://example.org/play".parse().unwrap();
     let cdn = host.bedrock_transfer("net", release, Some(&base)).unwrap();
     assert_eq!(cdn.offer().url, Some(base.pack_url(meta.pack.blake3)));
