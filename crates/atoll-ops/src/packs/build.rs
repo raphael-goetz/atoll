@@ -1290,7 +1290,12 @@ mod tests {
         let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../examples/parts/beacon-quests");
         let set = atoll_part::ActiveSet::from_folders(1, &[folder]).unwrap();
-        let content = PartContent::prepare(f.network, f.store.blobs(), &set)?;
+        let content = PartContent::prepare(
+            f.network,
+            "trail.beacon_quests",
+            Some(f.store.blobs()),
+            &set,
+        )?;
         let author = AccountId::generate();
         let aborted: atoll_store::Result<()> = f.store.write(|tx| {
             content.install(tx, &f.cms, Attribution::account(author))?;
@@ -1323,7 +1328,12 @@ mod tests {
 
         // The first actual build happens *after* the installer removed this part.
         let set = atoll_part::ActiveSet::from_folders(2, &[]).unwrap();
-        let empty = PartContent::prepare(f.network, f.store.blobs(), &set)?;
+        let empty = PartContent::prepare(
+            f.network,
+            "trail.beacon_quests",
+            Some(f.store.blobs()),
+            &set,
+        )?;
         let removal = f
             .store
             .write(|tx| Ok(empty.install(tx, &f.cms, Attribution::account(author))?))?

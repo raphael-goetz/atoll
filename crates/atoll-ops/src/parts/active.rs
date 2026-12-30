@@ -169,13 +169,14 @@ pub fn active(store: &Store, network: NetworkId) -> Result<ActiveSet, ApiError> 
         let checked = check(store, tx, network, &set, None, None)?;
         Ok((set, checked))
     })?;
-    assemble(store, &set, checked)
+    assemble(store, &set, checked, BTreeMap::new())
 }
 
 pub(super) fn assemble(
     store: &Store,
     set: &InstalledSet,
     checked: Vec<Checked>,
+    pending: BTreeMap<BlobId, Vec<u8>>,
 ) -> Result<ActiveSet, ApiError> {
     let grants = set
         .parts
@@ -192,7 +193,11 @@ pub(super) fn assemble(
         .clone()
         .with_max_bytes(atoll_part::BUNDLE_LIMIT);
     ActiveSet::from_checked(set.generation, checked, &grants, move |hash| {
-        blobs.get(hash.parse().ok()?).ok()
+        let digest = hash.parse().ok()?;
+        pending
+            .get(&digest)
+            .cloned()
+            .or_else(|| blobs.get(digest).ok())
     })
     .map_err(problems)
 }

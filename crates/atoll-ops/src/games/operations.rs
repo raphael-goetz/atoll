@@ -278,6 +278,14 @@ pub(super) fn open_draft(
     })
 }
 
+fn schema_version(schema: &str) -> u32 {
+    if schema == GAME {
+        atoll_kraken::builtin::GAME_VERSION
+    } else {
+        VERSION
+    }
+}
+
 fn missing_schemas(
     tx: &impl ReadTransaction,
     cms: &Kraken,
@@ -286,7 +294,7 @@ fn missing_schemas(
     let batch = DraftBatch::load(tx, cms, None)?;
     let extras = bundled.then_some([FONT, HUD, SOUND]).into_iter().flatten();
     for schema in [GAME, MAP, KIT, REWARD, ITEM].into_iter().chain(extras) {
-        match batch.schema(tx, schema, VERSION) {
+        match batch.schema(tx, schema, schema_version(schema)) {
             Ok(_) => {}
             Err(error) if error.code == ErrorCode::NotFound => return Ok(true),
             Err(error) => return Err(error),
@@ -469,13 +477,14 @@ fn propose(
     schema: &str,
     payload: Value,
 ) -> Result<u64, ApiError> {
-    let definition = batch.schema(tx, schema, VERSION)?;
+    let definition = batch.schema(tx, schema, schema_version(schema))?;
     let row = batch.propose(tx, id, key.clone(), &definition, &payload)?;
     let saved = match batch.pending().get(&id) {
         Some(row) => Some(row.clone()),
         None => batch.lookup(tx, &key)?,
     };
     if let Some(saved) = saved
+        && saved.schema_version == row.schema_version
         && saved.digest == row.digest
         && !saved.tombstone
     {
@@ -1119,8 +1128,8 @@ impl Mutation for Push {
         let mut game = rows
             .get(&game_id)
             .ok_or_else(|| conflict("The entry of this game does not exist"))?
-            .payload()
-            .clone();
+            .game_payload()
+            .into_owned();
         let batch = DraftBatch::load(tx, &cms, draft)?;
         let mut changes = Rows::new();
         let map_key = content_key(&input.key, "map")?;

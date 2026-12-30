@@ -274,6 +274,9 @@ fn stage(
                     return Err(invalid("choose a later schema version"));
                 }
                 next.check_migration(id, row.schema_version)?;
+                if row.schema == crate::builtin::GAME && row.schema_version == 1 {
+                    payload = crate::builtin::game_payload(1, &payload).into_owned();
+                }
                 row.schema_version = version;
             } else if edits.is_empty() {
                 return Err(invalid("provide between 1 and 64 field edits"));
@@ -291,6 +294,12 @@ fn stage(
                     FieldEdit::Remove { .. } => json!({"removed":true}),
                 };
                 fields.push(json!({"path":path,"before":prior,"after":next}));
+            }
+            // An unversioned patch was written against the old form. Expand
+            // its names after applying it, including a whole-document edit.
+            if row.schema == crate::builtin::GAME && row.schema_version == 1 {
+                payload = crate::builtin::game_payload(1, &payload).into_owned();
+                row.schema_version = crate::builtin::GAME_VERSION;
             }
             json!({"id":id, "fields":fields, "schema_version":row.schema_version})
         }
@@ -319,9 +328,17 @@ fn stage(
             // Never silently downgrade the current schema.
             row.schema_version = head.as_ref().ok_or_else(missing)?.schema_version;
             payload = cms.payload(old.digest)?;
+            if row.schema == crate::builtin::GAME && old.schema_version == 1 {
+                payload = crate::builtin::game_payload(1, &payload).into_owned();
+                row.schema_version = row.schema_version.max(crate::builtin::GAME_VERSION);
+            }
             json!({"id":id,"restore_payload_from":revision})
         }
     };
+    if matches!(edit, Edit::Add(_)) && row.schema == crate::builtin::GAME && row.schema_version == 1
+    {
+        return Err(invalid("save games with schema version 2"));
+    }
     if row.key.as_str().len() > 256 {
         return Err(field_error(
             id,
@@ -336,6 +353,9 @@ fn stage(
         || rows.values().any(|r| r.id != id && r.key == row.key)
     {
         return Err(conflict("content key is already in use"));
+    }
+    if parent.is_none() {
+        crate::parts::check_active(tx, n, &row.schema, row.schema_version)?;
     }
     let def = schema(tx, n, &row.schema, row.schema_version)?;
     // Only the trusted world importer can attest terrain and immutable map
@@ -395,6 +415,9 @@ fn stage(
     rows.insert(id, row);
     let store = cms.store.clone();
     Ok(Prepared::new(observed, impact, move |tx| {
+        if let Some(row) = rows.get(&id).filter(|row| row.parent.is_none()) {
+            crate::parts::check_active(tx, n, &row.schema, row.schema_version)?;
+        }
         let digest = atoll_store::Storage::blobs(&store)
             .put(&bytes)
             .map_err(atoll_store::Error::from)?;

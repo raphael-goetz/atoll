@@ -1,8 +1,6 @@
 //! Things in an order. Each has the name of what it is. People move them by
 //! dragging or with the two arrow buttons, which work with the keyboard.
 
-use std::collections::BTreeSet;
-
 use atoll_ui::{Button, ButtonVariant, ControlSize, Glyph};
 use dioxus::prelude::*;
 use serde_json::Value;
@@ -19,24 +17,13 @@ pub(in crate::kraken::editor) fn moved<T: Clone>(rows: &[T], from: usize, to: us
     rows
 }
 
-// Prefer the permanent row ID. Keep a local identity for closed objects
-// without an ID field, scalars and any duplicate the author still has to fix.
-fn row_keys(rows: &[Value], order: &[usize]) -> Vec<String> {
-    let mut seen = BTreeSet::new();
-    rows.iter()
-        .zip(order)
-        .map(|(row, key)| {
-            row["id"]
-                .as_str()
-                .filter(|id| !id.is_empty() && seen.insert(*id))
-                .map_or_else(|| format!("row-{key}"), |id| format!("id-{id}"))
-        })
-        .collect()
-}
-
 /// Where the selection lands when one row is taken out and optionally
 /// put back. Equal rows can still represent different moments or sounds.
-fn after_move(selected: usize, from: usize, to: Option<usize>) -> Option<usize> {
+pub(in crate::kraken::editor) fn after_move(
+    selected: usize,
+    from: usize,
+    to: Option<usize>,
+) -> Option<usize> {
     if selected == from {
         return to;
     }
@@ -65,6 +52,7 @@ pub(in crate::kraken::editor) fn Rows(
     #[props(default)] fresh: Value,
     /// Removes a thing when more has to go than its row.
     on_remove: Option<Callback<usize>>,
+    on_copy: Option<Callback<usize>>,
     follow: Option<Follow>,
 ) -> Element {
     let mut body = form.body;
@@ -72,12 +60,9 @@ pub(in crate::kraken::editor) fn Rows(
     let mut lifted = use_signal(|| None::<usize>);
     let rows = at(&form, &path).as_array().cloned().unwrap_or_default();
     let count = rows.len();
-    let mut order = use_signal(Vec::<usize>::new);
-    let mut positions = order.read().clone();
-    positions.truncate(count);
-    let next = positions.iter().max().map_or(0, |key| key + 1);
-    positions.extend((next..).take(count - positions.len()));
-    let keys = row_keys(&rows, &positions);
+    let keys = (0..count)
+        .map(|i| body.read().row_key(&path, i))
+        .collect::<Vec<_>>();
     let id = form.id(&path);
     let change = {
         let path = path.clone();
@@ -86,36 +71,29 @@ pub(in crate::kraken::editor) fn Rows(
         })
     };
     let shift = {
-        let rows = rows.clone();
-        let positions = positions.clone();
+        let path = path.clone();
         use_callback(move |(from, to): (usize, usize)| {
-            if writable && from < rows.len() && to < rows.len() {
+            if writable && from < count && to < count {
                 if let Some((selected, choose)) = follow {
                     choose.call(after_move(selected, from, Some(to)));
                 }
-                order.set(moved(&positions, from, to));
-                change.call(moved(&rows, from, to));
+                body.write().move_row(&path, from, Some(to));
             }
         })
     };
     let remove = {
-        let rows = rows.clone();
+        let path = path.clone();
         use_callback(move |index: usize| {
-            if !writable || index >= rows.len() || rows.len() <= least {
+            if !writable || index >= count || count <= least {
                 return;
             }
-            let mut keys = positions.clone();
-            keys.remove(index);
-            order.set(keys);
             if let Some(remove) = on_remove {
                 remove.call(index);
             } else {
                 if let Some((selected, choose)) = follow {
                     choose.call(after_move(selected, index, None));
                 }
-                let mut remaining = rows.clone();
-                remaining.remove(index);
-                change.call(remaining);
+                body.write().move_row(&path, index, None);
             }
         })
     };
@@ -147,6 +125,10 @@ pub(in crate::kraken::editor) fn Rows(
                             Button { id:"{id}-down-{index}", label:"Move {names.get(index).cloned().unwrap_or_default()} down", icon:Glyph::ArrowDown, icon_only:true,
                                 variant:ButtonVariant::Quiet, size:ControlSize::Small, on_press:move |_|shift.call((index,index+1)) }
                         }
+                        if let Some(copy) = on_copy {
+                            Button { id:"{id}-copy-{index}", label:"Copy {names.get(index).cloned().unwrap_or_default()}", icon:Glyph::Copy, icon_only:true,
+                                variant:ButtonVariant::Quiet, size:ControlSize::Small, on_press:move |_| copy.call(index) }
+                        }
                         if count > least {
                             Button { id:"{id}-remove-{index}", label:"Remove {names.get(index).cloned().unwrap_or_default()}", icon:Glyph::Close, icon_only:true,
                                 variant:ButtonVariant::Quiet, size:ControlSize::Small,
@@ -173,14 +155,15 @@ mod tests {
 
     #[test]
     fn unkeyed_rows_keep_separate_local_keys_while_they_move() {
-        let rows = [json!({"id":"first"}), json!({}), json!({})];
-        let order = [0, 1, 2];
-        let keys = row_keys(&rows, &order);
-        assert_ne!(keys[1], keys[2]);
-        assert_eq!(
-            row_keys(&moved(&rows, 2, 0), &moved(&order, 2, 0)),
-            moved(&keys, 2, 0)
-        );
+        use crate::kraken::editor::fields::Body;
+        let mut body = Body::new(json!([{"id":"first"}, {}, {}]));
+        let keys = |body: &Body| (0..3).map(|i| body.row_key("", i)).collect::<Vec<_>>();
+        let before = keys(&body);
+        assert_ne!(before[1], before[2]);
+        body.move_row("", 2, Some(0));
+        assert_eq!(keys(&body), moved(&before, 2, 0));
+        body.step(false);
+        assert_eq!(keys(&body), before);
     }
 
     #[test]

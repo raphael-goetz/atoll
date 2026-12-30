@@ -34,60 +34,69 @@ pub(super) struct Body {
     pub payload: Value,
     pub tick: u64,
     pub undo: undo::Stack,
-    // Empty controls stay in the form until the author supplies a value.
-    // Remember only Add actions, never infer an omission from stored data.
-    pub(super) empty: BTreeMap<Vec<Position>, Value>,
-    /// Places that somebody changed. Only they can show a problem in red.
+    pub(super) form: FormState,
+}
+
+// Nothing here is written to Kraken. Keep these paths together with the
+// document in undo history, even if a move exchanges two equal JSON values.
+#[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(super) struct FormState {
+    next: u64,
+    keys: BTreeMap<String, u64>,
+    pub(super) empty: BTreeMap<String, Value>,
     pub(super) touched: BTreeSet<String>,
 }
 
-// Pending controls follow their row through an arbitrary move, undo or
-// deletion. Keep object keys escaped so a slash cannot change the path.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum Position {
-    Field(String),
-    Row(String),
+fn under<'a>(path: &'a str, parent: &str) -> Option<&'a str> {
+    path.strip_prefix(parent)
+        .filter(|tail| tail.is_empty() || tail.starts_with('/'))
 }
 
-fn pending_path(mut parent: &Value, path: &str, value: &Value) -> Vec<Position> {
-    let mut positions = Vec::new();
-    let mut fields = path.split('/').skip(1).peekable();
-    while let Some(field) = fields.next() {
-        let token = format!("/{field}");
-        let child = parent.pointer(&token);
-        // The new row is remembered immediately before it is appended.
-        let row = child.or_else(|| fields.peek().is_none().then_some(value));
-        if parent.is_array()
-            && let Some(id) = row
-                .and_then(|row| row["id"].as_str())
-                .filter(|s| !s.is_empty())
-        {
-            positions.push(Position::Row(id.to_owned()));
-        } else {
-            positions.push(Position::Field(token));
+impl FormState {
+    // IDs belong to list members, never to the entry a member points at.
+    fn index(&mut self, path: &str, value: &Value) {
+        match value {
+            Value::Array(rows) => {
+                for (i, row) in rows.iter().enumerate() {
+                    let at = format!("{path}/{i}");
+                    self.keys.entry(at.clone()).or_insert_with(|| {
+                        self.next += 1;
+                        self.next
+                    });
+                    self.index(&at, row);
+                }
+            }
+            Value::Object(map) => {
+                for (name, field) in map {
+                    self.index(&child(path, name), field);
+                }
+            }
+            _ => {}
         }
-        parent = child.unwrap_or(&Value::Null);
     }
-    positions
-}
 
-fn current_path(mut parent: &Value, positions: &[Position]) -> Option<String> {
-    let mut path = String::new();
-    for position in positions {
-        match position {
-            Position::Field(token) => {
-                path.push_str(token);
-                parent = parent.pointer(token)?;
-            }
-            Position::Row(id) => {
-                let rows = parent.as_array()?;
-                let index = rows.iter().position(|row| row["id"] == id.as_str())?;
-                path.push_str(&format!("/{index}"));
-                parent = &rows[index];
-            }
-        }
+    fn relocate(&mut self, list: &str, from: usize, to: Option<usize>) {
+        let shift = |path: String| {
+            let Some(tail) = under(&path, list).and_then(|s| s.strip_prefix('/')) else {
+                return Some(path);
+            };
+            let (index, rest) = tail.split_at(tail.find('/').unwrap_or(tail.len()));
+            let index = super::controls::list::after_move(index.parse().ok()?, from, to)?;
+            Some(format!("{list}/{index}{rest}"))
+        };
+        self.keys = std::mem::take(&mut self.keys)
+            .into_iter()
+            .filter_map(|(path, key)| Some((shift(path)?, key)))
+            .collect();
+        self.empty = std::mem::take(&mut self.empty)
+            .into_iter()
+            .filter_map(|(path, value)| Some((shift(path)?, value)))
+            .collect();
+        self.touched = std::mem::take(&mut self.touched)
+            .into_iter()
+            .filter_map(shift)
+            .collect();
     }
-    Some(path)
 }
 
 fn needs_input(value: &Value) -> bool {
@@ -102,19 +111,20 @@ fn needs_input(value: &Value) -> bool {
 
 impl Body {
     pub(super) fn new(payload: Value) -> Self {
+        let mut form = FormState::default();
+        form.index("", &payload);
         Self {
             payload,
             tick: 0,
             undo: undo::Stack::default(),
-            empty: BTreeMap::new(),
-            touched: BTreeSet::new(),
+            form,
         }
     }
 
     /// Whether a problem at this place comes from what somebody did there.
     /// A place that was only just opened is still missing, not wrong.
     pub(super) fn wrong(&self, path: &str) -> bool {
-        self.touched.iter().any(|touched| {
+        self.form.touched.iter().any(|touched| {
             touched
                 .strip_prefix(path)
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
@@ -125,12 +135,15 @@ impl Body {
     /// This is no change of its own.
     pub(super) fn settle(&mut self, made: &super::settle::Made) {
         made.fill(&mut self.payload);
-        self.empty.values_mut().for_each(|value| made.fill(value));
+        self.form
+            .empty
+            .values_mut()
+            .for_each(|value| made.fill(value));
         self.undo.change(&|value| made.fill(value));
     }
 
     pub(super) fn step(&mut self, redo: bool) {
-        if self.undo.step(&mut self.payload, redo) {
+        if self.undo.step(&mut self.payload, &mut self.form, redo) {
             self.tick += 1;
         }
     }
@@ -139,9 +152,9 @@ impl Body {
         if self.payload.pointer(path) == Some(&value) {
             return;
         }
-        self.undo.remember(&self.payload);
+        self.undo.remember(&self.payload, &self.form);
         if !path.is_empty() {
-            self.touched.insert(path.to_owned());
+            self.form.touched.insert(path.to_owned());
         }
         if let Some((parent, name)) = path.rsplit_once('/')
             && let Some(map) = self
@@ -153,7 +166,75 @@ impl Body {
         } else if let Some(field) = self.payload.pointer_mut(path) {
             *field = value;
         }
+        if let Some(value) = self.payload.pointer(path) {
+            self.form.index(path, value);
+        }
+        self.form
+            .keys
+            .retain(|p, _| self.payload.pointer(p).is_some());
+        self.form
+            .empty
+            .retain(|p, _| self.payload.pointer(p).is_some());
         self.tick += 1;
+    }
+
+    pub(super) fn row_key(&self, list: &str, index: usize) -> u64 {
+        self.form
+            .keys
+            .get(&format!("{list}/{index}"))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    pub(super) fn move_row(&mut self, list: &str, from: usize, to: Option<usize>) {
+        let Some(Value::Array(rows)) = self.payload.pointer(list) else {
+            return;
+        };
+        if from >= rows.len() || to.is_some_and(|i| i >= rows.len() || i == from) {
+            return;
+        }
+        self.undo.remember(&self.payload, &self.form);
+        if let Some(Value::Array(rows)) = self.payload.pointer_mut(list) {
+            let row = rows.remove(from);
+            if let Some(to) = to {
+                rows.insert(to, row);
+            }
+            self.form.relocate(list, from, to);
+            self.form.touched.insert(list.into());
+            self.tick += 1;
+        }
+    }
+
+    fn copy_row(&mut self, path: &str, from: usize, definition: &Value, schema: &Value) {
+        let Some(Value::Array(mut rows)) = self.payload.pointer(path).cloned() else {
+            return;
+        };
+        let Some(mut row) = rows.get(from).cloned() else {
+            return;
+        };
+        let source = format!("{path}/{from}");
+        let at = format!("{path}/{}", rows.len());
+        let node = resolve(&definition["json_schema"], item(schema, rows.len()), &row).0;
+        if row.is_object() && row_identity(definition, node, &at) {
+            row["id"] = Value::String(super::kinds::fresh_id("row").to_ascii_lowercase());
+        }
+        let pending = self
+            .form
+            .empty
+            .iter()
+            .filter_map(|(name, initial)| {
+                let tail = under(name, &source)?;
+                let initial = if tail.is_empty() && initial == &rows[from] {
+                    &row
+                } else {
+                    initial
+                };
+                Some((format!("{at}{tail}"), initial.clone()))
+            })
+            .collect::<Vec<_>>();
+        rows.push(row);
+        self.set(path, Value::Array(rows));
+        self.form.empty.extend(pending);
     }
 
     /// The same as `set`. The name says that the place is a row of a list.
@@ -166,11 +247,8 @@ impl Body {
     pub(super) fn document(&self) -> Value {
         let mut doc = self.payload.clone();
         let mut arrays = BTreeMap::<String, Vec<usize>>::new();
-        for (position, initial) in &self.empty {
-            let Some(path) = current_path(&self.payload, position) else {
-                continue;
-            };
-            if self.payload.pointer(&path) != Some(initial) {
+        for (path, initial) in &self.form.empty {
+            if self.payload.pointer(path) != Some(initial) {
                 continue;
             }
             let Some((parent, name)) = path.rsplit_once('/') else {
@@ -208,14 +286,13 @@ impl Body {
 
     pub(super) fn remember_empty(&mut self, path: &str, value: &Value) {
         if needs_input(value) {
-            self.empty
-                .insert(pending_path(&self.payload, path, value), value.clone());
+            self.form.empty.insert(path.to_owned(), value.clone());
         }
     }
 
     // The first item property creates its container in the same undo step.
     pub(super) fn add(&mut self, path: &str, value: Value) {
-        self.remember_empty(path, &value);
+        let initial = value.clone();
         if let Some(name) = path.strip_prefix("/components/")
             && !name.contains('/')
             && self.payload["components"].is_null()
@@ -224,16 +301,20 @@ impl Body {
         } else {
             self.set(path, value);
         }
+        self.remember_empty(path, &initial);
     }
 
     pub(super) fn remove(&mut self, parent: &str, name: &str) {
-        self.undo.remember(&self.payload);
+        self.undo.remember(&self.payload, &self.form);
         if let Some(map) = self
             .payload
             .pointer_mut(parent)
             .and_then(Value::as_object_mut)
         {
             map.remove(name);
+            let field = child(parent, name);
+            self.form.empty.retain(|p, _| under(p, &field).is_none());
+            self.form.keys.retain(|p, _| under(p, &field).is_none());
             self.tick += 1;
         }
     }
@@ -1408,8 +1489,15 @@ fn ListFields(form: Form, node: Value, path: String, items: Vec<Value>) -> Eleme
             }
         })
     };
+    let copy = {
+        let path = path.clone();
+        let node = node.clone();
+        let def = form.def.clone();
+        use_callback(move |index| body.write().copy_row(&path, index, &def.schema, &node))
+    };
     rsx! {
-        super::controls::Rows { form:form.clone(), path:path.clone(), names, row, least:minimum }
+        super::controls::Rows { form:form.clone(), path:path.clone(), names, row, least:minimum,
+            on_copy: (!full && form.writable && super::kinds::find(form.def.id()).is_none()).then_some(copy) }
         if !full {
             div { class: "ui-row",
                 Button { id:format!("{}-add-row",form.id(&path)), label: "Add {singular(&path)}", size: ControlSize::Small,
@@ -1422,9 +1510,9 @@ fn ListFields(form: Form, node: Value, path: String, items: Vec<Value>) -> Eleme
                             initial_row(&form.def.schema, item(&node, list.len()), &at, 0, &mut 1024)
                         };
                         let mut body = body.write();
-                        body.remember_empty(&at, &next);
-                        list.push(next);
+                        list.push(next.clone());
                         body.set(&path,Value::Array(list));
+                        body.remember_empty(&at, &next);
                     }
                 }
             }
@@ -1782,8 +1870,7 @@ mod tests {
         payload["steps"][0]["place"] = json!("marker");
         payload["steps"][1]["map"] = json!("two");
         let mut body = Body::new(payload.clone());
-        let rows = super::super::controls::list::moved(payload["steps"].as_array().unwrap(), 0, 1);
-        body.set("/steps", Value::Array(rows));
+        body.move_row("/steps", 0, Some(1));
         assert_eq!(body.document()["steps"][1]["id"], first);
         assert!(validate(&def, &body.document()).is_empty());
         body.step(false);
@@ -1808,9 +1895,7 @@ mod tests {
         let mut body = Body::new(payload.clone());
         body.add("/steps/0/place", json!(""));
         assert_eq!(body.document(), payload);
-        let moved =
-            super::super::controls::list::moved(body.payload["steps"].as_array().unwrap(), 0, 1);
-        body.set("/steps", Value::Array(moved));
+        body.move_row("/steps", 0, Some(1));
         assert_eq!(
             body.document(),
             json!({"steps":[payload["steps"][1],payload["steps"][0]]})
@@ -1820,6 +1905,58 @@ mod tests {
         body.step(true);
         body.set("/steps/1/place", json!("gate"));
         assert_eq!(body.document()["steps"][1]["place"], "gate");
+    }
+
+    #[test]
+    fn copied_rows_get_fresh_keys_and_keep_nested_pending_fields() {
+        let def = repeated();
+        let list = &def.schema["json_schema"]["properties"]["steps"];
+        let mut body = Body::new(json!({"steps":[{"id":"one","map":"two","nested":[{}]}]}));
+        body.add("/steps/0/nested/0/optional", json!(""));
+        body.copy_row("/steps", 0, &def.schema, list);
+        let copy = body.row_key("/steps/1/nested", 0);
+        assert_ne!(body.row_key("/steps/0/nested", 0), copy);
+        assert_ne!(body.document()["steps"][1]["id"], "one");
+        body.move_row("/steps", 0, None);
+        assert_eq!(body.row_key("/steps/0/nested", 0), copy);
+        assert_eq!(body.document()["steps"][0]["nested"], json!([{}]));
+    }
+
+    #[test]
+    fn equal_reference_rows_keep_explicit_empty_fields_on_copy_move_remove_and_undo() {
+        let mut def = repeated();
+        def.schema["references"]["/steps/*/id"] = json!("game.place");
+        let list = &def.schema["json_schema"]["properties"]["steps"];
+        let saved =
+            json!({"steps":[{"id":"marker","map":"one","place":""},{"id":"marker","map":"one"}]});
+        let mut body = Body::new(saved.clone());
+        let first = body.row_key("/steps", 0);
+        let second = body.row_key("/steps", 1);
+        assert_ne!(first, second);
+        body.add("/steps/1/place", json!(""));
+        assert_eq!(body.payload["steps"][0], body.payload["steps"][1]);
+        assert_eq!(body.document(), saved);
+        body.move_row("/steps", 1, Some(0));
+        assert_eq!(body.row_key("/steps", 0), second);
+        assert_eq!(body.document()["steps"][1], saved["steps"][0]);
+        body.copy_row("/steps", 0, &def.schema, list);
+        let copy = body.row_key("/steps", 2);
+        assert!(copy != first && copy != second);
+        assert_eq!(body.document()["steps"][2], saved["steps"][1]);
+        body.set("/steps/2/id", json!("elsewhere"));
+        body.move_row("/steps", 0, None);
+        assert_eq!(body.row_key("/steps", 1), copy);
+        assert_eq!(body.document()["steps"][0], saved["steps"][0]);
+        body.step(false);
+        assert_eq!(body.row_key("/steps", 2), copy);
+        body.step(false);
+        body.step(false);
+        body.step(false);
+        assert_eq!(body.document(), saved);
+        assert_eq!(body.row_key("/steps", 0), first);
+        body.step(true);
+        assert_eq!(body.row_key("/steps", 0), second);
+        assert!(body.document()["steps"][0].get("place").is_none());
     }
 
     #[test]
@@ -1937,8 +2074,8 @@ mod tests {
         body.add("/model", picker.clone());
         body.add("/components/food", json!({"target":""}));
         body.add("/friend", json!(""));
-        body.remember_empty("/notes/0", &json!(""));
         body.set("/notes", json!([""]));
+        body.remember_empty("/notes/0", &json!(""));
         assert_eq!(body.document(), saved);
         assert_eq!(body.payload["model"], picker);
         body.set("/name", json!("Lucky coin"));

@@ -337,8 +337,20 @@ impl Compiler {
                 if let Some(schema) = self.gameplay_schemas.get(&row.schema)
                     // Every earlier version of these families has the same fields.
                     && row.schema_version <= schema.version
-                    && schema.validate(row.id, &row.payload)? != row.dependencies
                 {
+                    // The spelling of game reference targets depends on the
+                    // version pinned by this release, even during offline recovery.
+                    let mut legacy;
+                    let schema = if row.schema == crate::builtin::GAME && row.schema_version == 1 {
+                        legacy = schema.clone();
+                        legacy.version = row.schema_version;
+                        &legacy
+                    } else {
+                        schema
+                    };
+                    if schema.validate(row.id, &row.payload)? == row.dependencies {
+                        return Ok(row.payload.clone());
+                    }
                     return Err(field_error(
                         row.id,
                         "/schema",

@@ -1,11 +1,16 @@
 # Kraken games and map pins
 
-Use `atoll.game` v1 for the editable contract of a match and `atoll.map` v1
+Use `atoll.game` v2 for the editable contract of a match and `atoll.map` v1
 for a trusted projection of a published world. The
 [game types](../../crates/atoll-kraken/src/builtin/game/mod.rs) have generated
 JSON Schemas. Install them with `Kraken::register_builtins`. Use the usual
 [draft, review and release flow](kraken-operations.md) for games. Replace
 the example IDs and digests with real pins.
+
+Version 2 uses full schema IDs in reference settings and dependencies. A
+version 1 release still reads short names such as `kit` as `atoll.kit`.
+Editing that game expands the names in the new revision. Earlier releases
+keep their original bytes for verification, recovery and rollback.
 
 ## Lobby parkour
 

@@ -450,6 +450,7 @@ mod tests {
         let component = map.payload["component"].clone();
         let mut rows = vec![map.clone()];
         let version = |schema: &str| match schema {
+            GAME => atoll_kraken::builtin::GAME_VERSION,
             MENU => atoll_kraken::builtin::INTERACTION_VERSION,
             NPC => atoll_kraken::builtin::NPC_VERSION,
             HOLOGRAM => atoll_kraken::builtin::HOLOGRAM_VERSION,

@@ -302,7 +302,7 @@ fn Message(page: Page) -> Element {
         if let Some(next) = next {
             let mut body = body.write();
             body.set("", next);
-            body.touched.insert("/text/packaged".into());
+            body.form.touched.insert("/text/packaged".into());
         }
     });
     rsx! {

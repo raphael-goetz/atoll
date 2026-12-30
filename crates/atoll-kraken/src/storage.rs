@@ -322,6 +322,9 @@ pub(crate) fn append_proposed(
         entry.parent.unwrap_or(0),
         head.as_ref().map_or(0, |row| row.value),
     )?;
+    if head.is_none() {
+        crate::parts::check_active(tx, network, &entry.schema, entry.schema_version)?;
+    }
     let previous = if let Some(head) = &head {
         let previous = lookup(tx, network, id, Some(head.value))?.ok_or_else(missing_revision)?;
         if previous.tombstone {

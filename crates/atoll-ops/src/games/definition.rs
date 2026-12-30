@@ -389,6 +389,10 @@ pub(super) struct Row {
 }
 
 impl Row {
+    pub(super) fn game_payload(&self) -> std::borrow::Cow<'_, Value> {
+        atoll_kraken::builtin::game_payload(self.schema_version, &self.payload)
+    }
+
     pub(super) fn payload(&self) -> &Value {
         &self.payload
     }
@@ -584,7 +588,8 @@ fn derive(
         ..issue
     };
     let parts = || -> Result<_, Issue> {
-        let game: Game = decode(game_row)?;
+        let game = Game::deserialize(game_row.game_payload().as_ref())
+            .map_err(|_| Issue::new("", "this game cannot be read"))?;
         let map_row = rows
             .get(&game.map.id)
             .ok_or_else(|| at_game(Issue::new("/map/id", "select a live map")))?;

@@ -186,7 +186,7 @@ pub use canonical::canonical_json;
 #[cfg(not(target_arch = "wasm32"))]
 pub use draft::{Draft, DraftEdit, DraftId, DraftStatus, Review, ReviewDecision};
 #[cfg(not(target_arch = "wasm32"))]
-pub use index::ListFilter;
+pub use index::{ListFilter, REFERENCE_INDEX};
 pub use model::{ContentKey, Dependency, InvalidKey, RevisionRef};
 #[cfg(not(target_arch = "wasm32"))]
 pub use model::{ContentRevision, RevisionMetadata};
@@ -548,6 +548,9 @@ impl<S: Storage> Kraken<S> {
     }
 
     fn authored_schema(&self, id: &str, version: u32) -> Result<Schema> {
+        if id == builtin::GAME && version == 1 {
+            return Err(invalid("save games with schema version 2"));
+        }
         if id == builtin::MAP {
             return Err(
                 builtin::Problem::new("/schema", "import a verified world release").error(),

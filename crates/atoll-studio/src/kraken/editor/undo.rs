@@ -2,7 +2,7 @@
 //! Never apply it to a newer server edit, a different draft or a fresh route.
 use std::collections::VecDeque;
 
-use super::*;
+use super::{fields::FormState, *};
 
 const LIMIT: usize = 48;
 const MAX_BYTES: usize = 4 * 1024 * 1024;
@@ -14,10 +14,10 @@ pub(super) struct Stack {
 }
 
 impl Stack {
-    pub(super) fn remember(&mut self, value: &Value) {
+    pub(super) fn remember(&mut self, value: &Value, form: &FormState) {
         self.future.clear();
         // Keep serialized snapshots to bound memory even for nested documents.
-        let Ok(bytes) = serde_json::to_vec(value) else {
+        let Ok(bytes) = serde_json::to_vec(&(value, form)) else {
             self.past.clear();
             return;
         };
@@ -30,9 +30,10 @@ impl Stack {
     /// Change every step, for something that a save made in the meantime.
     pub(super) fn change(&mut self, change: &dyn Fn(&mut Value)) {
         for bytes in self.past.iter_mut().chain(&mut self.future) {
-            if let Ok(mut value) = serde_json::from_slice::<Value>(bytes) {
+            if let Ok((mut value, mut form)) = serde_json::from_slice::<(Value, FormState)>(bytes) {
                 change(&mut value);
-                if let Ok(next) = serde_json::to_vec(&value) {
+                form.empty.values_mut().for_each(change);
+                if let Ok(next) = serde_json::to_vec(&(value, form)) {
                     *bytes = next;
                 }
             }
@@ -47,7 +48,7 @@ impl Stack {
         !self.future.is_empty()
     }
 
-    pub(super) fn step(&mut self, current: &mut Value, redo: bool) -> bool {
+    pub(super) fn step(&mut self, current: &mut Value, form: &mut FormState, redo: bool) -> bool {
         let next = if redo {
             self.future.last()
         } else {
@@ -56,7 +57,7 @@ impl Stack {
         let Some(next) = next.and_then(|bytes| serde_json::from_slice(bytes).ok()) else {
             return false;
         };
-        let Ok(old) = serde_json::to_vec(current) else {
+        let Ok(old) = serde_json::to_vec(&(&*current, &*form)) else {
             return false;
         };
         if redo {
@@ -66,7 +67,7 @@ impl Stack {
             self.past.pop_back();
             self.future.push(old);
         }
-        *current = next;
+        (*current, *form) = next;
         true
     }
 }
@@ -129,7 +130,7 @@ mod tests {
         };
         let mut stack = Stack::default();
         for n in 0..=LIMIT {
-            stack.remember(&json!(n));
+            stack.remember(&json!(n), &FormState::default());
         }
         assert_eq!(stack.past.len(), LIMIT);
         let same = Handoff::new(&record, stack.clone());

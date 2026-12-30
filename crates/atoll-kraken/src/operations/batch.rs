@@ -164,6 +164,9 @@ impl DraftBatch {
         payload: &Value,
         allows: &dyn Fn(&str) -> bool,
     ) -> Result<(RevisionMetadata, Vec<u8>)> {
+        if schema.id == crate::builtin::GAME && schema.version == 1 {
+            return Err(invalid("save games with schema version 2"));
+        }
         if key.as_str().len() > 256 {
             return Err(invalid("limit the content key to 256 bytes"));
         }
@@ -176,6 +179,9 @@ impl DraftBatch {
         }
         let head = storage::lookup(tx, self.network, id, None)?;
         let parent = head.as_ref().map(|row| row.revision);
+        if parent.is_none() {
+            crate::parts::check_active(tx, self.network, &schema.id, schema.version)?;
+        }
         let pending = self.pending.get(&id);
         if pending.is_some_and(|row| row.parent != parent) {
             return Err(conflict("entry changed since the proposal was opened"));
