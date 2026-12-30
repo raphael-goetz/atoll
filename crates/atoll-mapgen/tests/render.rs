@@ -488,6 +488,30 @@ fn corrupt_unsupported_absent_and_air_are_distinct_through_the_pyramid() -> Resu
     Ok(())
 }
 
+fn client_archive(pack: CompiledPack) -> Result<Vec<u8>> {
+    let mut jar = zip::ZipWriter::new_append(std::io::Cursor::new(pack.zip))?;
+    for (name, value) in [
+        ("version.json", json!({"id": atoll_world::GAME_VERSION})),
+        (
+            "assets/minecraft/blockstates/stone.json",
+            json!({"variants":{"":{"model":"block/stone"}}}),
+        ),
+        (
+            "assets/minecraft/models/block/stone.json",
+            json!({"textures":{"all":"block/stone"}}),
+        ),
+    ] {
+        jar.start_file(name, zip::write::SimpleFileOptions::DEFAULT)?;
+        serde_json::to_writer(&mut jar, &value)?;
+    }
+    jar.start_file(
+        "assets/minecraft/textures/block/stone.png",
+        zip::write::SimpleFileOptions::DEFAULT,
+    )?;
+    jar.write_all(&png([117, 119, 123, 255], false)?)?;
+    Ok(jar.finish()?.into_inner())
+}
+
 #[test]
 fn local_client_pixels_stay_private_and_project_overrides_win() -> Result {
     let dir = tempfile::tempdir()?;
@@ -497,10 +521,7 @@ fn local_client_pixels_stay_private_and_project_overrides_win() -> Result {
     let base = stage(&store, &[(0, &[(4, SOLID)])], &pack(&store, project)?, None)?;
     let client_only = maps.stage_dependencies(base, Dependencies::default())?.id();
     let path = dir.path().join("original-fixture.jar");
-    let mut jar = zip::ZipWriter::new_append(std::io::Cursor::new(pack(&store, COLOR)?.zip))?;
-    jar.start_file("version.json", zip::write::SimpleFileOptions::DEFAULT)?;
-    serde_json::to_writer(&mut jar, &json!({"id": atoll_world::GAME_VERSION}))?;
-    fs::write(&path, jar.finish()?.into_inner())?;
+    fs::write(&path, client_archive(pack(&store, COLOR)?)?)?;
     let config = RenderConfig {
         vanilla: VanillaSource::Local { path },
         ..Default::default()

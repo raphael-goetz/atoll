@@ -237,13 +237,7 @@ impl Assets {
         }
         self.observed.record(path);
         let source = self.files.get(path)?;
-        let mut reader = ImageReader::with_format(Cursor::new(&source.bytes), ImageFormat::Png);
-        let mut limits = Limits::default();
-        limits.max_image_width = Some(2048);
-        limits.max_image_height = Some(2048);
-        limits.max_alloc = Some(32 * MIB as u64);
-        reader.limits(limits);
-        let mut image = reader.decode().ok()?.into_rgba8();
+        let mut image = decode_sprite(&source.bytes)?;
         let mut id = blake3::Hasher::new();
         id.update(source.hash.as_bytes());
         id.update(&[u8::from(source.vanilla)]);
@@ -321,6 +315,16 @@ impl Assets {
         self.textures.insert(path.to_owned(), texture.clone());
         Some(texture)
     }
+}
+
+pub(crate) fn decode_sprite(bytes: &[u8]) -> Option<image::RgbaImage> {
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), ImageFormat::Png);
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(2048);
+    limits.max_image_height = Some(2048);
+    limits.max_alloc = Some(32 * MIB as u64);
+    reader.limits(limits);
+    Some(reader.decode().ok()?.into_rgba8())
 }
 
 #[derive(Deserialize)]

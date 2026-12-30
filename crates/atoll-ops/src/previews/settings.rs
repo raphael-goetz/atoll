@@ -186,11 +186,14 @@ impl Choice {
             Source::Local => {
                 let path = match &self.path {
                     Some(path) => PathBuf::from(path),
-                    None => launcher(env::consts::OS, env::home_dir(), env::var_os("APPDATA").map(PathBuf::from))
-                        .filter(|file| file.is_file())
-                        .ok_or_else(|| invalid("path", format!(
-                            "Atoll could not find Minecraft Java Edition {GAME_VERSION} on this computer. Enter the full path to its client JAR on the computer running Atoll."
-                        )))?,
+                    None => launcher(
+                        env::consts::OS,
+                        env::home_dir(),
+                        env::var_os("APPDATA").map(PathBuf::from),
+                    )
+                    .ok_or_else(|| {
+                        invalid("path", atoll_mapgen::VanillaError::Local.to_string())
+                    })?,
                 };
                 if !path.is_absolute()
                     || path

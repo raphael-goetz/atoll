@@ -54,16 +54,13 @@ pub enum VanillaError {
     #[error("Mojang client downloads require explicit Minecraft EULA acceptance")]
     EulaRequired,
     /// The local client archive could not be read.
-    #[error("Could not read the Minecraft client file. Check its location and permissions.")]
+    #[error(
+        "Choose a readable Minecraft Java Edition {GAME_VERSION} client JAR of at most 96 MiB."
+    )]
     Local,
     /// Replaced after the operator chose the file.
     #[error("The Minecraft client file has changed. Choose it again in Settings.")]
     Replaced,
-    /// The archive is missing the expected release metadata.
-    #[error(
-        "Choose the Minecraft Java Edition {GAME_VERSION} client JAR. This file is missing its version or is for a different version."
-    )]
-    Version,
     /// Network, TLS, response status or deadline failure.
     #[error("cannot download the pinned client from Mojang")]
     Download,
@@ -228,31 +225,66 @@ impl VanillaSource {
 }
 
 fn read_client(path: &std::path::Path) -> Result<Vec<u8>> {
-    let info = path.metadata().map_err(|_| VanillaError::Local)?;
-    if !info.is_file() {
+    // Follow launcher links, but inspect the handle we actually read. Opening
+    // a pipe must not tie up the renderer waiting for a writer on Unix.
+    #[cfg(unix)]
+    let file = {
+        use rustix::fs::{Mode, OFlags, open};
+        let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY;
+        File::from(open(path, flags, Mode::empty()).map_err(|_| VanillaError::Local)?)
+    };
+    #[cfg(not(unix))]
+    let file = File::open(path).map_err(|_| VanillaError::Local)?;
+    let info = file.metadata().map_err(|_| VanillaError::Local)?;
+    if !info.is_file() || info.len() > MAX_JAR {
         return Err(VanillaError::Local);
     }
-    if info.len() > MAX_JAR {
-        return Err(VanillaError::TooLarge);
+    let bytes = bounded(file, info.len(), VanillaError::Local).map_err(|_| VanillaError::Local)?;
+    if bytes.len() as u64 != info.len() || client_resources(&bytes).is_none() {
+        return Err(VanillaError::Local);
     }
-    let file = File::open(path).map_err(|_| VanillaError::Local)?;
-    let bytes = bounded(file, info.len(), VanillaError::Local)?;
-    let mut zip = crate::resources::archive::open(&bytes).map_err(|_| VanillaError::Version)?;
-    let version = zip
-        .by_name("version.json")
-        .map_err(|_| VanillaError::Version)?;
-    #[derive(Deserialize)]
-    struct ReleaseId {
-        id: String,
-    }
-    let release: ReleaseId =
-        serde_json::from_slice(&bounded(version, 64 << 10, VanillaError::Version)?)
-            .map_err(|_| VanillaError::Version)?;
-    if release.id != GAME_VERSION {
-        return Err(VanillaError::Version);
-    }
-    drop(zip);
     Ok(bytes)
+}
+
+// Check one ordinary block all the way from its state to a readable sprite.
+// The client uses weighted variants, including a mirrored stone model.
+fn client_resources(bytes: &[u8]) -> Option<()> {
+    use crate::resources::archive;
+    use serde_json::Value;
+
+    let mut zip = archive::open(bytes).ok()?;
+    let mut document = |name| -> Option<Value> {
+        let file = zip.by_name(name).ok()?;
+        serde_json::from_slice(&bounded(file, 64 << 10, VanillaError::Local).ok()?).ok()
+    };
+    let version = document("version.json")?;
+    if version["id"] != GAME_VERSION {
+        return None;
+    }
+    let state = document("assets/minecraft/blockstates/stone.json")?;
+    let variant = &state["variants"][""];
+    let models = variant
+        .as_array()
+        .map_or_else(|| std::slice::from_ref(variant), Vec::as_slice);
+    if !models.iter().any(|entry| {
+        matches!(
+            entry["model"].as_str(),
+            Some("minecraft:block/stone" | "block/stone")
+        )
+    }) {
+        return None;
+    }
+    let model = document("assets/minecraft/models/block/stone.json")?;
+    let texture = model["textures"]["all"].as_str()?;
+    let block = texture
+        .strip_prefix("minecraft:")
+        .unwrap_or(texture)
+        .strip_prefix("block/")?;
+    let file = zip
+        .by_name(&format!("assets/minecraft/textures/block/{block}.png"))
+        .ok()?;
+    archive::decode_sprite(&bounded(file, 2 << 20, VanillaError::Local).ok()?)?;
+    Some(())
 }
 
 fn verify(bytes: &[u8], size: u64, sha1: &str) -> Result<()> {
@@ -313,6 +345,32 @@ mod tests {
     }
 
     #[test]
+    fn picture_source_rejects_metadata_only_and_conceals_why_a_file_is_unusable() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("client.jar");
+        let message = || VanillaSource::check_local(&path).unwrap_err().to_string();
+        let missing = message();
+        let mut writer = zip::ZipWriter::new(File::create(&path).unwrap());
+        writer
+            .start_file("version.json", zip::write::SimpleFileOptions::DEFAULT)
+            .unwrap();
+        serde_json::to_writer(&mut writer, &json!({"id":GAME_VERSION})).unwrap();
+        drop(writer.finish().unwrap());
+        assert_eq!(message(), missing);
+        std::fs::write(&path, b"not a zip").unwrap();
+        assert_eq!(message(), missing);
+        File::create(&path).unwrap().set_len(MAX_JAR + 1).unwrap();
+        assert_eq!(message(), missing);
+        assert_eq!(
+            VanillaSource::check_local(dir.path())
+                .unwrap_err()
+                .to_string(),
+            missing
+        );
+        assert!(missing.contains(GAME_VERSION));
+    }
+
+    #[test]
     fn disabled_local_and_unaccepted_sources_stay_offline() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
@@ -328,21 +386,68 @@ mod tests {
             VanillaSource::check_local(&path),
             Err(VanillaError::Local)
         ));
-        let archive = |version: &str| {
+        let archive = |version: &str, with_sprite: bool| {
             let mut writer = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
             writer
                 .start_file("version.json", zip::write::SimpleFileOptions::DEFAULT)
                 .unwrap();
             serde_json::to_writer(&mut writer, &json!({"id":version})).unwrap();
+            for (name, value) in [
+                (
+                    "assets/minecraft/blockstates/stone.json",
+                    json!({"variants":{"":[{"model":"minecraft:block/stone"}]}}),
+                ),
+                (
+                    "assets/minecraft/models/block/stone.json",
+                    json!({"textures":{"all":"minecraft:block/stone"}}),
+                ),
+            ] {
+                writer
+                    .start_file(name, zip::write::SimpleFileOptions::DEFAULT)
+                    .unwrap();
+                serde_json::to_writer(&mut writer, &value).unwrap();
+            }
+            if !with_sprite {
+                return writer.finish().unwrap().into_inner();
+            }
+            writer
+                .start_file(
+                    "assets/minecraft/textures/block/stone.png",
+                    zip::write::SimpleFileOptions::DEFAULT,
+                )
+                .unwrap();
+            let mut png = png::Encoder::new(&mut writer, 1, 1).write_header().unwrap();
+            png.write_image_data(&[127]).unwrap();
+            png.finish().unwrap();
             writer.finish().unwrap().into_inner()
         };
-        std::fs::write(&path, archive("unrelated")).unwrap();
+        std::fs::write(&path, archive("unrelated", true)).unwrap();
         assert!(matches!(
             VanillaSource::check_local(&path),
-            Err(VanillaError::Version)
+            Err(VanillaError::Local)
         ));
-        let client = archive(GAME_VERSION);
+        std::fs::write(&path, archive(GAME_VERSION, false)).unwrap();
+        assert!(matches!(
+            VanillaSource::check_local(&path),
+            Err(VanillaError::Local)
+        ));
+        let client = archive(GAME_VERSION, true);
         std::fs::write(&path, &client).unwrap();
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("moved.jar");
+            std::os::unix::fs::symlink(&path, &link).unwrap();
+            assert_eq!(
+                VanillaSource::check_local(&link).unwrap(),
+                BlobId::digest(&client)
+            );
+            let pipe = dir.path().join("pipe");
+            rustix::fs::mkfifoat(rustix::fs::CWD, &pipe, rustix::fs::Mode::RUSR).unwrap();
+            assert!(matches!(
+                VanillaSource::check_local(&pipe),
+                Err(VanillaError::Local)
+            ));
+        }
         let changed = VanillaSource::Pinned {
             path: path.clone(),
             digest: BlobId::digest(b"previous"),
