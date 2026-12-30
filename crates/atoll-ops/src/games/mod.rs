@@ -249,6 +249,9 @@ struct Record {
     candidate_sources: BTreeMap<String, saved_map::Pin>,
     /// Newest first.
     builds: Vec<Build>,
+    /// Roster and seed of each retained development revision.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    dev_rooms: BTreeMap<u64, deploy::DevRoom>,
     servers: Option<Servers>,
     #[serde(default)]
     live: Option<Servers>,

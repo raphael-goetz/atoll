@@ -280,6 +280,62 @@ struct FirstRoom {
     production: bool,
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub(super) struct DevRoom {
+    players: atoll_kraken::builtin::PlayerBounds,
+    seed: u64,
+}
+
+impl From<&Definition> for DevRoom {
+    fn from(game: &Definition) -> Self {
+        Self {
+            players: game.players,
+            seed: game.candidate.seed,
+        }
+    }
+}
+
+struct RoomUpdate {
+    room: atoll_control::queues::RoomPolicy,
+    change: SetQueueSettings,
+    production: bool,
+}
+
+fn room_update(
+    ctx: &Context,
+    tx: &impl ReadTransaction,
+    known: &Record,
+    group: Option<&Group>,
+    requested: Option<DevRoom>,
+) -> Result<Option<RoomUpdate>, ApiError> {
+    let (Some(group), Some(next)) = (group, requested) else {
+        return Ok(None);
+    };
+    if known.template != super::Template::GhostHouse {
+        return Ok(None);
+    }
+    let network_id = kraken::network(ctx)?;
+    let scope = boundary(ctx)?;
+    let current = GetQueueSettings { network_id }.query(tx, scope)?;
+    let Some(previous) = current.policy.rooms.iter().find(|r| r.group == group.id) else {
+        return Ok(None);
+    };
+    let earlier = known.dev_rooms.get(&group.revision).map(|r| r.players);
+    let room = super::launch::development_room(previous, next.players, earlier, next.seed)?;
+    let Some(change) = super::launch::room_change(ctx, tx, network_id, &current, &room)? else {
+        return Ok(None);
+    };
+    let production = ListEnvironments { network_id }
+        .query(tx, scope)?
+        .iter()
+        .any(|e| e.production);
+    Ok(Some(RoomUpdate {
+        room,
+        change,
+        production,
+    }))
+}
+
 // The group ID does not exist until apply. Describe the new room by name
 // in the plan, then bind it to the newly created ID in the same transaction.
 fn first_room(
@@ -377,11 +433,14 @@ impl Mutation for Deploy {
         check_secrets(&input.secrets, &now)?;
         let group = dev_group(ctx, tx, &known)?;
         let room = first_room(ctx, tx, &input.key, &known, &now)?;
+        let update = room_update(ctx, tx, &known, group.as_ref(), Some((&now).into()))?;
         let mut resources = vec![format!("game:{}", input.key)];
         let mut approvals = consent(ctx);
-        if let Some(first) = &room {
+        if room.is_some() || update.is_some() {
             resources.push(network.to_string());
-            if first.production {
+            if room.as_ref().is_some_and(|r| r.production)
+                || update.as_ref().is_some_and(|r| r.production)
+            {
                 approvals.push("ops.production".into());
             }
         }
@@ -424,7 +483,8 @@ impl Mutation for Deploy {
                 "known": hash(&known)?,
                 "candidate": now.digest,
                 "content_release": release,
-                "queue_revision": room.as_ref().map(|first| first.current.revision),
+                "queue_revision": room.as_ref().map(|first| first.current.revision)
+                    .or_else(|| update.as_ref().map(|u| u.change.expected_revision)),
                 "revision": group.as_ref().map(|g| g.revision),
                 "rolling": group.as_ref().and_then(|g| g.rollout.as_ref()).is_some_and(|r| r.running()),
             }),
@@ -434,6 +494,7 @@ impl Mutation for Deploy {
                     "game": input.key,
                     "group": format!("game-{}", input.key),
                     "add_room": room.as_ref().map(|first| &first.room),
+                    "update_room": update.as_ref().map(|u| &u.room),
                     "environment": ENVIRONMENT,
                     "content_release": release,
                     "dynamic_light": now.dynamic_light,
@@ -471,8 +532,11 @@ impl Mutation for Deploy {
         let scope = boundary(ctx)?;
         let time = Timestamp::now();
         let guest = guest_bytes(&input.key, &now)?;
-        let legacy =
-            dev_group(ctx, tx, &known)?.is_some_and(|group| group.kind == GroupKind::Arena);
+        let group = dev_group(ctx, tx, &known)?;
+        let legacy = group
+            .as_ref()
+            .is_some_and(|group| group.kind == GroupKind::Arena);
+        let update = room_update(ctx, tx, &known, group.as_ref(), Some((&now).into()))?;
         let name = format!("game-{}", input.key);
         let template_id = match known.servers {
             Some(servers) => servers.template_id,
@@ -501,7 +565,7 @@ impl Mutation for Deploy {
             .revision;
         let group_id = match known.servers {
             Some(servers) => {
-                roll(ctx, tx, servers.group_id, revision)?;
+                roll(ctx, tx, servers.group_id, revision, update)?;
                 servers.group_id
             }
             None => {
@@ -547,6 +611,12 @@ impl Mutation for Deploy {
         });
         known.builds.insert(0, build.clone());
         known.builds.truncate(MAX_BUILDS);
+        if known.template == super::Template::GhostHouse {
+            known.dev_rooms.insert(revision, (&now).into());
+            known
+                .dev_rooms
+                .retain(|revision, _| known.builds.iter().any(|b| b.revision == *revision));
+        }
         save(tx, network, &input.key, known)?;
         Ok(build)
     }
@@ -689,7 +759,13 @@ fn parse<T: std::str::FromStr>(id: &str) -> Result<T, ApiError> {
 
 /// Move the game's group to another revision. The installation's controller
 /// carries the rollout out and returns to the old revision if a gate fails.
-fn roll(ctx: &Context, tx: &mut WriteTx, group: GroupId, revision: u64) -> Result<(), ApiError> {
+fn roll(
+    ctx: &Context,
+    tx: &mut WriteTx,
+    group: GroupId,
+    revision: u64,
+    update: Option<RoomUpdate>,
+) -> Result<(), ApiError> {
     let network = super::network(ctx)?;
     let scope = boundary(ctx)?;
     let store = &ctx.service::<WriteServices>()?.store;
@@ -699,16 +775,27 @@ fn roll(ctx: &Context, tx: &mut WriteTx, group: GroupId, revision: u64) -> Resul
     }
     .query(tx, scope)?
     .revision;
-    BeginRollout {
+    let rollout = BeginRollout {
         network_id: network,
         group_id: group,
         expected_revision: serving,
         revision,
         settings: settings(),
         following: None,
-    }
-    .preview(tx, store, scope, Timestamp::now())?
-    .commit(tx)?;
+    };
+    let plan = if let Some(update) = update {
+        rollout.preview_arena(
+            tx,
+            store,
+            scope,
+            Timestamp::now(),
+            None,
+            Some(&update.change),
+        )?
+    } else {
+        rollout.preview(tx, store, scope, Timestamp::now())?
+    };
+    plan.commit(tx)?;
     Ok(())
 }
 
@@ -836,12 +923,29 @@ impl Mutation for Rollback {
         if !build.secrets.is_empty() {
             ctx.principal.authorize("secrets.manage", None)?;
         }
+        let update = room_update(
+            ctx,
+            tx,
+            &known,
+            Some(&group),
+            known.dev_rooms.get(&build.revision).copied(),
+        )?;
+        let mut approvals = consent(ctx);
+        let mut resources = vec![format!("game:{}", input.key)];
+        if let Some(u) = &update {
+            resources.push(u.change.network_id.to_string());
+            if u.production {
+                approvals.push("ops.production".into());
+            }
+        }
         Ok(Preview {
-            observed: json!({"known": hash(&known)?, "revision": group.revision}),
+            observed: json!({"known": hash(&known)?, "revision": group.revision,
+                "queue_revision":update.as_ref().map(|u| u.change.expected_revision)}),
             impact: Impact {
-                resources: vec![format!("game:{}", input.key)],
+                resources,
                 changes: json!({
                     "game": input.key,
+                    "update_room": update.as_ref().map(|u| &u.room),
                     "component": {
                         "before": serving(&known, &group),
                         "after": build.component,
@@ -849,7 +953,7 @@ impl Mutation for Rollback {
                     "revision": build.revision,
                     "secrets": build.secrets,
                 }),
-                approvals: consent(ctx),
+                approvals,
                 warnings: vec![
                     "The earlier server starts beside the current one and needs a free port and memory.".into(),
                 ],
@@ -871,7 +975,14 @@ impl Mutation for Rollback {
         let group =
             dev_group(ctx, tx, &known)?.ok_or_else(|| conflict("This game runs on no server"))?;
         let mut build = target(&known.builds, group.revision, input.revision)?;
-        roll(ctx, tx, group.id, build.revision)?;
+        let update = room_update(
+            ctx,
+            tx,
+            &known,
+            Some(&group),
+            known.dev_rooms.get(&build.revision).copied(),
+        )?;
+        roll(ctx, tx, group.id, build.revision, update)?;
         build.deployed_at = Timestamp::now();
         known.builds.retain(|b| b.revision != build.revision);
         known.builds.insert(0, build.clone());

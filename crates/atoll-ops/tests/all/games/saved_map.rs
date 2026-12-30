@@ -234,6 +234,48 @@ async fn discarding_a_map_change_restores_the_published_selection_and_next_scaff
 }
 
 #[tokio::test]
+async fn development_rooms_follow_the_saved_roster_and_seed_in_both_directions() {
+    let f = Fixture::new().await;
+    let node = f.servers(false).await;
+    let network = json!({"network_id": f.network()});
+    let key = json!({"key":"night"});
+    let mut setup = house("night");
+    let first = saved(&f);
+    let mut edit = first.clone();
+    edit["metadata"] = f
+        .read("map.metadata", json!({"map":first["map"],"branch":"main"}))
+        .await["metadata"]
+        .clone();
+    edit["metadata"]["players"]["max"] = json!(1);
+    f.change("map.metadata.update", edit).await;
+    setup["map"] = json!({"map":first["map"],"branch":"main"});
+    f.change("game.scaffold", setup.clone()).await;
+    f.test("night").await;
+    f.change("game.deploy", key.clone()).await;
+    let view = f.read("game.get", key.clone()).await;
+    f.stop(node, &view["group_id"]).await;
+    let room =
+        async || f.read("queue.settings.get", network.clone()).await["policy"]["rooms"][0].clone();
+    assert_eq!(room().await["capacity"], 1);
+    setup["map"] = saved(&f);
+    setup["seed"] = json!(7);
+    f.change("game.scaffold", setup).await;
+    f.test("night").await;
+    f.change("game.deploy", key.clone()).await;
+    let larger = room().await;
+    assert_eq!(larger["capacity"], 8);
+    assert_eq!(larger["shorten_at"], 8);
+    assert_eq!(larger["matchmaking"]["team_size"], 8);
+    assert_eq!(larger["matchmaking"]["seed"], 7);
+    f.change("game.rollback", key).await;
+    let restored = room().await;
+    assert_eq!(restored["capacity"], 1);
+    assert_eq!(restored["matchmaking"]["team_size"], 1);
+    assert_eq!(restored["matchmaking"]["seed"], 1);
+    assert_eq!(restored["matchmaking"]["revision"], 3);
+}
+
+#[tokio::test]
 async fn rolling_back_a_development_build_restores_the_pinned_world_and_checks_its_access() {
     let f = Fixture::new().await;
     let node = f.servers(false).await;
