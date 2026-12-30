@@ -75,7 +75,11 @@ const WRITERS: &[(&str, usize, &str)] = &[
         "offline font metrics",
     ),
     ("atoll-control/src/server_privacy.rs", 3, "world"),
-    ("atoll-nethernet/src/identity.rs", 1, "Bedrock server identity"),
+    (
+        "atoll-nethernet/src/identity.rs",
+        1,
+        "Bedrock server identity",
+    ),
     ("atoll-node/src/access.rs", 2, "console"),
     ("atoll-node/src/artifacts.rs", 2, "instance configuration"),
     ("atoll-node/src/content.rs", 3, "published content"),
