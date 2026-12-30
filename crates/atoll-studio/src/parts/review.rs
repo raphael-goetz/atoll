@@ -5,11 +5,19 @@ use atoll_ui::{Button, Modal};
 use dioxus::prelude::*;
 use serde_json::Value;
 
-use super::index::{Directory, Target};
+use super::index::{Directory, Index, Target};
 use crate::{Route, confirm::Confirm, instances::failure, workspace::Session};
 
 pub(super) const SAVE: &str = "part.recipe.save";
 pub(super) const REPLACE: &str = "part.replace";
+
+/// Keep credential entry in the dedicated settings surface. All other
+/// writes must support the standard plan and explicit apply flow.
+pub(super) fn available(op: &OperationDescriptor) -> bool {
+    crate::console::available(op)
+        && op.name != "secret.set"
+        && (op.risk == Risk::Read || op.supports_plan)
+}
 
 #[derive(Clone, PartialEq)]
 pub(super) struct Request {
@@ -24,7 +32,11 @@ impl Request {
         let Some(index) = &state.value else {
             return false;
         };
-        if state.error.is_some() || index.generation != self.generation {
+        state.error.is_none() && self.granted(index, route, &session.catalog.peek())
+    }
+
+    fn granted(&self, index: &Index, route: &Route, catalog: &[OperationDescriptor]) -> bool {
+        if index.generation != self.generation {
             return false;
         }
         let Some(item) = index.find(route) else {
@@ -38,11 +50,9 @@ impl Request {
             }
         };
         offered
-            && session.catalog.peek().iter().any(|op| {
-                op.name == self.operation
-                    && crate::console::available(op)
-                    && (op.supports_plan || op.risk == Risk::Read)
-            })
+            && catalog
+                .iter()
+                .any(|op| op.name == self.operation && available(op))
     }
 
     fn check_plan(&self, plan: &Plan) -> Result<(), ApiError> {
@@ -128,8 +138,14 @@ pub(super) fn Review(
             request.set(None);
         }
     };
-    let allowed = change.permitted(directory, &route, session);
+    // Observe revocation without resubmitting the plan on each heartbeat.
+    let active = directory.data.read();
     let catalog = session.catalog.read();
+    let allowed = active.error.is_none()
+        && active
+            .value
+            .as_ref()
+            .is_some_and(|index| change.granted(index, &route, &catalog));
     let Some(op) = catalog
         .iter()
         .find(|op| allowed && op.name == change.operation)
@@ -163,10 +179,23 @@ pub(super) fn Review(
     };
     let mut scope = session.scope();
     scope.target.clone_from(&op.name);
-    let sentences: Vec<_> = plan.impact.resources.iter().take(5).cloned().collect();
+    let mut sentences = vec![op.summary.clone()];
+    if !plan.impact.resources.is_empty() {
+        sentences.push(format!(
+            "Affected scope · {}",
+            plan.impact.resources.join(", ")
+        ));
+    }
+    if change.operation == REPLACE {
+        let recipe = change.input["recipe"].as_str().unwrap_or_default();
+        let step = change.input["step"].as_str().unwrap_or_default();
+        let target = change.input["with"].as_str().unwrap_or("the original step");
+        sentences.push(format!("In {recipe}, use {target} for {step}."));
+    }
+    sentences.extend(plan.impact.recovery.iter().cloned());
     rsx! {
-        Confirm { key:"{plan.plan_id}", plan:plan.clone(), action:op.summary.clone(), scope,
-            sentences, destructive:op.risk == Risk::Destructive,
+        Confirm { key:"{plan.plan_id}", plan:plan.clone(), action:format!("Apply {}",op.name), scope,
+            sentences, destructive:matches!(op.risk,Risk::Destructive | Risk::Production),
             connected:session.connected(), on_cancel:close,
             pending:pending().then(|| "Saving".to_owned()), error:error(),
             on_confirm:move |approved:Plan| {
@@ -194,5 +223,70 @@ pub(super) fn Review(
                 });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use atoll_types::{Impact, PlanId, Timestamp};
+    use serde_json::json;
+
+    #[test]
+    fn a_review_needs_both_current_grants_and_the_same_generation() {
+        let mut index: Index = serde_json::from_value(json!({"generation":9,"items":[
+            {"kind":"page","address":"orders","title":"Orders","operations":["garden.order"]},
+            {"kind":"page","address":"stock","title":"Stock","operations":["garden.count"]}
+        ]}))
+        .unwrap();
+        let route = "/parts/orders".parse::<Route>().unwrap();
+        let change = Request {
+            generation: 9,
+            operation: "garden.order".into(),
+            input: json!({}),
+        };
+        let mut ops = [OperationDescriptor {
+            name: "garden.order".into(),
+            version: 1,
+            summary: "Order".into(),
+            description: String::new(),
+            capability: "garden.order".into(),
+            risk: Risk::Production,
+            idempotent: true,
+            supports_plan: true,
+            input_schema: json!({}),
+            output_schema: json!({}),
+        }];
+        assert!(change.granted(&index, &route, &ops));
+        assert!(!change.granted(&index, &"/parts/stock".parse().unwrap(), &ops));
+        assert!(!change.granted(&index, &route, &[]));
+        ops[0].supports_plan = false;
+        assert!(!change.granted(&index, &route, &ops));
+        ops[0].supports_plan = true;
+        index.generation += 1;
+        assert!(!change.granted(&index, &route, &ops));
+    }
+
+    #[test]
+    fn installer_plan_must_name_the_generation_open_in_the_editor() {
+        let request = Request {
+            generation: 9,
+            operation: REPLACE.into(),
+            input: json!({"id":"garden.rules","recipe":"garden.play","step":"count","with":"garden.summer"}),
+        };
+        let mut plan = Plan {
+            plan_id: PlanId::generate(),
+            digest: "review".into(),
+            expires_at: Timestamp::now(),
+            impact: Impact::default(),
+        };
+        assert!(request.check_plan(&plan).is_err());
+        plan.impact.changes = json!({"generation":10});
+        assert_eq!(
+            request.check_plan(&plan).unwrap_err().code,
+            ErrorCode::Conflict
+        );
+        plan.impact.changes = json!({"generation":9});
+        request.check_plan(&plan).unwrap();
     }
 }

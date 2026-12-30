@@ -97,7 +97,7 @@ impl Index {
     fn filter(&mut self, catalog: &[OperationDescriptor]) {
         let offered: BTreeSet<_> = catalog
             .iter()
-            .filter(|op| crate::console::available(op))
+            .filter(|op| super::review::available(op))
             .map(|op| op.name.as_str())
             .collect();
         let mut seen = BTreeSet::new();

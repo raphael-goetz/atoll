@@ -22,7 +22,7 @@ pub(super) type Sources = BTreeMap<String, Kept<Rc<Value>>>;
 pub(super) fn permitted(catalog: &[OperationDescriptor], operations: &BTreeSet<String>) -> Catalog {
     catalog
         .iter()
-        .filter(|op| operations.contains(&op.name) && console::available(op))
+        .filter(|op| operations.contains(&op.name) && super::super::review::available(op))
         .map(|op| (op.name.clone(), op.clone()))
         .collect()
 }
