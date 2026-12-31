@@ -235,7 +235,10 @@ fn check_reads(host: &Host, quest: &Quest) -> anyhow::Result<()> {
     request.caller = Caller::Staff("reviewer".into());
     request.subject = None;
     request.arguments = json!({"quest":quest.pins.root.id});
+    let on_disk = || std::fs::read(host.store.data_dir().join(atoll_store::DATABASE));
+    let before = on_disk()?;
     let page = host.prepare(&request)?;
+    assert!(on_disk()? == before, "a read has written to the disk");
     assert_eq!(
         page.output(),
         &json!({"active":0,"completed":1,"steps":[],"next_cursor":null})

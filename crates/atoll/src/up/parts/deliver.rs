@@ -276,16 +276,7 @@ impl Host {
         if outcomes.is_empty() {
             return Err(failure.unwrap_or_else(unavailable));
         }
-        self.store.write(|tx| {
-            for (id, success) in outcomes {
-                if success {
-                    failures::clear(tx, self.network, &id, active.generation(), None)?
-                } else {
-                    failures::record(tx, self.network, &id, active.generation(), None)?
-                }
-            }
-            Ok(())
-        })?;
+        failures::clicked(&self.store, self.network, active.generation(), &outcomes)?;
         failure.map_or(Ok(messages), Err)
     }
 

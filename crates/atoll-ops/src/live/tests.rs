@@ -248,6 +248,28 @@ async fn installation_and_revocation_change_the_live_catalogue_and_dispatch() {
 }
 
 #[tokio::test]
+async fn lists_and_listeners_check_rights_without_a_commit() {
+    const EVENT: &str = "trail.completed";
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let host = Host::new(&store);
+    host.install(&store).await;
+    let events = || host.registry.public_events(&host.ctx).unwrap();
+    let event = events().remove(EVENT).unwrap();
+    let on_disk = || std::fs::read(dir.path().join(atoll_store::DATABASE)).unwrap();
+    let before = on_disk();
+    for _ in 0..3 {
+        event.check(&host.ctx).unwrap();
+        assert!(events().contains_key(EVENT));
+        assert!(host.visible(READ));
+    }
+    assert!(on_disk() == before, "a check has written to the disk");
+    // Even an empty commit would show.
+    store.write(|_| Ok(())).unwrap();
+    assert!(on_disk() != before);
+}
+
+#[tokio::test]
 async fn part_writes_recheck_grants_confirmation_and_receipts() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();

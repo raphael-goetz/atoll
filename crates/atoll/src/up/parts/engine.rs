@@ -142,7 +142,7 @@ impl Host {
         };
         // Installer authority can change without a new parts generation.
         // Check before disclosing private state and again at acceptance.
-        self.store.write(|tx| plan.check(tx))?;
+        self.store.preview_write(|tx| plan.check(tx))?;
         if let Some(op) = operation {
             effects::validate(&op.input, &request.arguments)?;
         }
@@ -168,7 +168,7 @@ impl Host {
         // Recheck before releasing that output too. Erasure may have
         // removed the saved answer while this snapshot was open.
         if plan.operation {
-            self.store.write(|tx| {
+            self.store.preview_write(|tx| {
                 plan.check(tx)?;
                 if plan.replay && receipts::replay(tx, request)?.is_none() {
                     return Err(denied());

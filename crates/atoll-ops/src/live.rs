@@ -188,7 +188,7 @@ impl Binding {
                 "Check the input against this operation's schema",
             ));
         }
-        store.write(|tx| Ok(self.check(ctx, tx)?))?;
+        store.preview_write(|tx| Ok(self.check(ctx, tx)?))?;
         ctx.check_deadline()?;
         let input = call.input.clone();
         if self.operation.risk != Risk::Read {
@@ -420,7 +420,8 @@ impl Registry {
         if let Some(index) = &index
             && !index.operations.is_empty()
         {
-            ctx.service::<WriteServices>()?.store.write(|tx| {
+            let store = &ctx.service::<WriteServices>()?.store;
+            store.preview_write(|tx| {
                 for op in index.operations.values() {
                     match op.check(ctx, tx) {
                         Ok(()) => parts.push(op.clone()),

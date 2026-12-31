@@ -157,7 +157,7 @@ impl ReadOperation for List {
                 });
             };
             let store = &ctx.service::<WriteServices>()?.store;
-            let items = store.write(|tx| {
+            let items = store.preview_write(|tx| {
                 let set = current(tx, network, active)?;
                 let recipes = ctx.principal.authorize(SEE_PARTS, Some(tx)).is_ok();
                 let mut items = Vec::new();
@@ -296,7 +296,7 @@ fn page(
         })
         .ok_or_else(closed)?;
     let store = &ctx.service::<WriteServices>()?.store;
-    let rights = store.write(|tx| {
+    let rights = store.preview_write(|tx| {
         let set = current(tx, network, active)?;
         let part = set.parts.get(&part.manifest.id).ok_or_else(changed)?;
         Ok(usable(ctx, tx, network, part)?)

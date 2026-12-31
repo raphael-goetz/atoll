@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use atoll_store::{ReadTransaction, Result, Table, WriteTransaction, WriteTx};
+use atoll_store::{ReadTransaction, Result, Storage, Store, Table, WriteTransaction, WriteTx};
 use atoll_types::{ApiError, ErrorCode, NetworkId};
 use serde::{Deserialize, Serialize};
 
@@ -111,6 +111,37 @@ pub fn clear(
     Ok(())
 }
 
+/// Keep whether the last click on each part worked. Usually it did, like the
+/// one before. Then nothing changes and the click costs no second commit.
+pub fn clicked(
+    store: &Store,
+    network: NetworkId,
+    generation: u64,
+    outcomes: &[(String, bool)],
+) -> Result<()> {
+    let news = store.read(|tx| {
+        for (part, success) in outcomes {
+            if !success || contains(tx, network, part, None)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    })?;
+    if !news {
+        return Ok(());
+    }
+    store.write(|tx| {
+        for (part, success) in outcomes {
+            if *success {
+                clear(tx, network, part, generation, None)?;
+            } else {
+                record(tx, network, part, generation, None)?;
+            }
+        }
+        Ok(())
+    })
+}
+
 /// Read a part's status without exposing the event or the retry cursor.
 pub fn health(tx: &impl ReadTransaction, network: NetworkId, part: &str) -> Result<Health> {
     let failures = tx
@@ -164,7 +195,27 @@ pub fn pending(tx: &impl ReadTransaction, network: NetworkId) -> Result<Vec<u64>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use atoll_store::{Error, Storage, Store};
+    use atoll_store::Error;
+
+    #[test]
+    fn a_click_that_works_after_another_one_costs_no_commit() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let network = NetworkId::generate();
+        let click = |success| clicked(&store, network, 1, &[("demo.first".into(), success)]);
+        let failed = || store.read(|tx| failed(tx, network, "demo.first"));
+        let on_disk = || std::fs::read(dir.path().join(atoll_store::DATABASE));
+        click(false)?;
+        assert!(failed()?);
+        click(true)?;
+        assert!(!failed()?);
+        let before = on_disk()?;
+        click(true)?;
+        assert!(on_disk()? == before, "nothing has changed");
+        click(false)?;
+        assert!(failed()?);
+        Ok(())
+    }
 
     #[test]
     fn retries_survive_restart_and_clear_only_the_completed_work() -> Result<()> {

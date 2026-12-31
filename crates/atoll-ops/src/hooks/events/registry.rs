@@ -4,9 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use atoll_part::{ActivePart, ActiveSet, Contribution, Kind, PublicEvent};
-use atoll_store::{
-    BlobId, Event, ReadTransaction, Storage, WriteTransaction, WriteTx, parts::SETS,
-};
+use atoll_store::{BlobId, Event, ReadTransaction, WriteTransaction, WriteTx, parts::SETS};
 use atoll_types::{ApiError, ErrorCode, EventEnvelope, NetworkId, OperationId, Timestamp};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -160,13 +158,14 @@ impl EventDescriptor {
     }
 
     /// Check the live credential, provider and approving account again.
+    /// Every listener asks several times a second, so leave the disk alone.
     pub fn check(&self, ctx: &Context) -> Result<(), ApiError> {
         if self.pin.is_none() {
             return self.check_in(ctx, None);
         }
         ctx.service::<WriteServices>()?
             .store
-            .write(|tx| Ok(self.check_in(ctx, Some(tx))?))?;
+            .preview_write(|tx| Ok(self.check_in(ctx, Some(tx))?))?;
         Ok(())
     }
 
@@ -271,7 +270,7 @@ impl Registry {
         }
         ctx.service::<WriteServices>()?
             .store
-            .write(|tx| Ok(filter(Some(tx))?))
+            .preview_write(|tx| Ok(filter(Some(tx))?))
             .map_err(Into::into)
     }
 }
