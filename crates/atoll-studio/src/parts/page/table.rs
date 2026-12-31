@@ -1,11 +1,42 @@
+use std::collections::BTreeMap;
+
 use atoll_part::page::{Block, Column};
 use atoll_types::ContentId;
-use atoll_ui::{DataTable, ReadState, TableCell, TableColumn, TableRow};
+use atoll_ui::{Choice, DataTable, ReadState, TableCell, TableColumn, TableRow};
 use dioxus::prelude::*;
 use serde_json::Value;
 
 use super::data::{field, text};
-use crate::Route;
+use crate::{Route, kraken::words};
+
+/// The entries that can stand in a column, by the field of that column.
+pub(super) type Held<'a> = BTreeMap<&'a str, &'a [Choice]>;
+
+/// The name of the entry in a cell. One that is gone has none any more.
+fn entry(held: &Held<'_>, row: &Value, column: &Column) -> Option<String> {
+    let known = held.get(column.field.as_str())?;
+    let id = field(row, &column.field)?.as_str()?;
+    let found = known.iter().find(|own| own.id == id);
+    Some(found.map_or_else(|| "Removed".to_owned(), |own| words(&own.label)))
+}
+
+/// The editor of the entry in the first cell.
+fn editor(route: &Route, held: &Held<'_>, row: &Value, first: &Column) -> Option<Route> {
+    let Route::PartPage {
+        network,
+        environment,
+        ..
+    } = route
+    else {
+        return None;
+    };
+    let id = field(row, &first.field)?.as_str()?;
+    let known = held.get(first.field.as_str())?;
+    known.iter().find(|own| own.id == id)?;
+    let network = network.as_deref().and_then(|id| id.parse().ok());
+    let environment = environment.as_deref().unwrap_or("dev");
+    Some(Route::content_of(network, environment, id))
+}
 
 /// Only Kraken resource handles travel through browser history. In particular
 /// the part cannot supply an href, a network, or a redirect in a table cell.
@@ -41,7 +72,7 @@ pub(super) fn select(route: &Route, row: &Value) -> Option<Route> {
     Some(next)
 }
 
-fn cell(value: Option<&Value>) -> TableCell {
+pub(super) fn cell(value: Option<&Value>) -> TableCell {
     match value {
         None => TableCell::Unavailable,
         Some(Value::Number(n)) if n.as_f64().is_some() => {
@@ -56,6 +87,7 @@ pub(super) fn render(
     block: &Block,
     rows: &Value,
     columns: &[Column],
+    held: &Held<'_>,
     empty: &str,
 ) -> Element {
     let (Some(rows), Some((first, rest))) = (rows.as_array(), columns.split_first()) else {
@@ -68,16 +100,21 @@ pub(super) fn render(
         .iter()
         .enumerate()
         .map(|(i, row)| {
-            let target = select(route, row);
+            let target = editor(route, held, row, first).or_else(|| select(route, row));
             TableRow {
                 id: i.to_string(),
-                label: field(row, &first.field).map_or_else(|| "Unavailable".into(), text),
+                label: entry(held, row, first)
+                    .or_else(|| field(row, &first.field).map(text))
+                    .unwrap_or_else(|| "Unavailable".into()),
                 href: target.as_ref().map(ToString::to_string).unwrap_or_default(),
                 selected: target.as_ref() == Some(route),
                 actions: vec![],
                 cells: rest
                     .iter()
-                    .map(|column| cell(field(row, &column.field)))
+                    .map(|column| match entry(held, row, column) {
+                        Some(name) => TableCell::Text(name),
+                        None => cell(field(row, &column.field)),
+                    })
                     .collect(),
             }
         })

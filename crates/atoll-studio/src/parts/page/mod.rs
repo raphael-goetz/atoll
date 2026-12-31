@@ -13,11 +13,11 @@ use std::{
 
 use atoll_part::{
     Definition,
-    page::{Block, Page, Widget},
+    page::{Block, Column, Page, Widget, cell},
 };
 use atoll_types::{ApiError, ErrorCode};
 use atoll_ui::{
-    Button, ButtonVariant,
+    Button, ButtonVariant, TableCell, TableColumn,
     page::{Ago, Figure, PageHead},
 };
 use dioxus::prelude::*;
@@ -25,7 +25,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::review::{Request, Review};
-use crate::{Route, workspace::Session};
+use crate::{Route, kraken::EntryTable, workspace::Session};
 use data::{Catalog, Snapshot, field, invalid, missing, text};
 pub(super) use player::Names;
 
@@ -173,6 +173,8 @@ fn View(
         }
         loading.restart();
     });
+    let about = page.about_player();
+    let mut chosen = use_signal(|| None::<String>);
     let view = ViewState {
         route: &route,
         page,
@@ -206,7 +208,17 @@ fn View(
         if busy {
             p { role:"status", aria_busy:"true", {states.loading.as_deref().unwrap_or("Loading this page…")} }
         }
-        if !busy || loaded {
+        if about {
+            player::PlayerField { id:"part-player", label:"Player", value:chosen(), disabled:stale || pending || dirty,
+                on_choose:move |next:Option<String>| {
+                    if *chosen.peek() != next {
+                        report.write().select_player(next.as_deref());
+                        chosen.set(next);
+                        loading.restart();
+                    }
+                } }
+        }
+        if (!busy || loaded) && (!about || chosen.read().is_some()) {
             div { class:"ui-stack", {view.blocks(&page.blocks)} }
         }
         if pending {
@@ -287,6 +299,56 @@ impl ViewState<'_> {
         self.snapshot.value(alias)
     }
 
+    /// The schema of a column, from the operation that fills the table.
+    fn column(&self, read: &str, rows: Option<&str>, column: &Column) -> Option<&Value> {
+        let op = self.catalog.get(&self.page.reads.get(read)?.operation)?;
+        cell(&op.output_schema, rows, &column.field)
+    }
+
+    /// Every entry of a type, with the numbers that the read has about it.
+    fn entries(
+        &self,
+        block: &Block,
+        schema: &str,
+        (read, rows): (&str, Option<&str>),
+        found: &Value,
+        columns: &[Column],
+    ) -> Result<Element, ApiError> {
+        let (Some((first, rest)), Route::PartPage { network, .. }) =
+            (columns.split_first(), self.route)
+        else {
+            return Err(invalid("This table has no column."));
+        };
+        let network = network.as_deref().and_then(|id| id.parse().ok());
+        let network = network.ok_or_else(|| invalid("Choose a network first."))?;
+        let counts = |column: &Column| {
+            let schema = self.column(read, rows, column);
+            schema.is_some_and(|own| own["type"] == "integer" || own["type"] == "number")
+        };
+        let cells = found.as_array().into_iter().flatten().filter_map(|row| {
+            let id = field(row, &first.field)?.as_str()?.to_owned();
+            let cells = rest.iter().map(|own| table::cell(field(row, &own.field)));
+            Some((id, cells.collect()))
+        });
+        let nothing = rest.iter().map(|column| match counts(column) {
+            true => TableCell::Number(0.0, "0".into()),
+            false => TableCell::Text(String::new()),
+        });
+        let headings = rest.iter().map(|column| TableColumn {
+            label: column.label.clone(),
+            numeric: counts(column),
+            secondary: false,
+        });
+        let environment = self.snapshot.value("context.environment")?;
+        Ok(rsx! {
+            EntryTable { id:format!("part-table-{}", block.id), title:block.label.clone(), network,
+                environment:text(environment), schema, primary:first.label.clone(),
+                columns:headings.collect::<Vec<_>>(), cells:cells.collect::<BTreeMap<_,_>>(),
+                nothing:nothing.collect::<Vec<_>>(),
+                empty:self.page.states.empty.as_deref().unwrap_or("Make the first one here.") }
+        })
+    }
+
     fn block(&self, block: &Block) -> Result<Element, ApiError> {
         let label = &block.label;
         Ok(match &block.widget {
@@ -306,6 +368,7 @@ impl ViewState<'_> {
             Widget::Table {
                 read,
                 rows,
+                entries,
                 columns,
             } => {
                 let mut value = self.result(read)?;
@@ -313,11 +376,21 @@ impl ViewState<'_> {
                     value = field(value, name)
                         .ok_or_else(|| invalid(format!("The field {name} is missing.")))?;
                 }
+                if let Some(schema) = entries {
+                    let read = (read.as_str(), rows.as_deref());
+                    return self.entries(block, schema, read, value, columns);
+                }
+                let held = columns.iter().filter_map(|column| {
+                    let schema = self.column(read, rows.as_deref(), column)?;
+                    let known = self.options.get(schema["x-atoll-type"].as_str()?)?;
+                    Some((column.field.as_str(), known.as_deref().ok()?))
+                });
                 let table = table::render(
                     self.route,
                     block,
                     value,
                     columns,
+                    &held.collect(),
                     self.page.states.empty.as_deref().unwrap_or("No rows yet."),
                 );
                 let turn = self.turn;

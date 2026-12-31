@@ -4,6 +4,7 @@
 mod api;
 mod editor;
 mod explorer;
+mod listing;
 mod models;
 mod names;
 mod packs;
@@ -26,6 +27,8 @@ use serde_json::json;
 use crate::{Route, workspace::Session};
 pub(super) use api::collect;
 pub(super) use editor::{LeavePrompt, register, use_edits, use_guard};
+pub(super) use listing::EntryTable;
+pub(crate) use names::words;
 use names::{kind_name, title};
 use picture::Picture;
 
@@ -218,6 +221,11 @@ impl Route {
             draft: String::new(),
         }
         .route(network, environment)
+    }
+
+    /// The editor of an entry of which a page only knows the ID.
+    pub(super) fn content_of(network: Option<NetworkId>, environment: &str, id: &str) -> Self {
+        Self::content_entry(network, environment, "", 0, id)
     }
 
     /// The page where a proposed change is approved and published.

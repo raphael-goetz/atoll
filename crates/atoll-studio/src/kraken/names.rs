@@ -80,7 +80,7 @@ pub(super) fn game_path(key: &str) -> Option<(&str, &str)> {
     key.strip_prefix("games:")?.split_once('/')
 }
 
-pub(super) fn words(key: &str) -> String {
+pub(crate) fn words(key: &str) -> String {
     if let Some((_, path)) = game_path(key)
         && let Some(item) = path.strip_prefix("item/")
         && let Some(material) = item.split('/').next().filter(|s| !s.is_empty())

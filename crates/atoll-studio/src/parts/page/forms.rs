@@ -7,7 +7,7 @@ use std::{
 
 use atoll_part::{
     Definition,
-    page::{Block, Field, PLAYER, Widget},
+    page::{Block, Field, PLAYER, Page, Widget, cell},
 };
 use atoll_types::{ApiError, ErrorCode, Risk};
 use atoll_ui::Choice;
@@ -176,6 +176,7 @@ fn operation_schema(schema: &Value) -> Definition {
         references: BTreeMap::new(),
         players: vec![],
         migrations: BTreeMap::new(),
+        rhythm: None,
     }
 }
 
@@ -399,6 +400,35 @@ fn choices(family: &str, rows: Vec<Value>, changes: &[Value]) -> Vec<Choice> {
     result
 }
 
+/// The types whose entries stand in a column of a table.
+fn listed(page: &Page, catalog: &Catalog) -> BTreeSet<String> {
+    let mut families = BTreeSet::new();
+    let mut pending: Vec<_> = page.blocks.iter().collect();
+    while let Some(block) = pending.pop() {
+        match &block.widget {
+            Widget::Section { children } | Widget::Details { children } => pending.extend(children),
+            Widget::Table {
+                read,
+                rows,
+                entries: None,
+                columns,
+            } => {
+                let call = page.reads.get(read);
+                let Some(op) = call.and_then(|call| catalog.get(&call.operation)) else {
+                    continue;
+                };
+                families.extend(columns.iter().filter_map(|column| {
+                    let schema = cell(&op.output_schema, rows.as_deref(), &column.field)?;
+                    Some(schema["x-atoll-type"].as_str()?.to_owned())
+                }));
+            }
+            _ => {}
+        }
+    }
+    families.remove(PLAYER);
+    families
+}
+
 /// The same reference index and draft overlay as the Kraken editor. Query
 /// each family once, never once per repeated member.
 pub(super) async fn pickers(
@@ -414,6 +444,7 @@ pub(super) async fn pickers(
         };
         families.extend(form.fields.into_iter().filter_map(|field| field.picker));
     }
+    families.extend(listed(&doc.page, catalog));
     let mut result = Options::new();
     if families.is_empty() {
         return result;
