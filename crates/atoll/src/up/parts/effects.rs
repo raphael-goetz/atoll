@@ -13,7 +13,7 @@ use atoll_kraken::{
 use atoll_part::{ActivePart, Kind};
 use atoll_store::{Result, WriteTransaction, WriteTx};
 use atoll_types::{OperationId, Timestamp};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::{
     access, denied, invalid,
@@ -100,6 +100,34 @@ impl Effects {
 
     pub(super) fn empty(&self) -> bool {
         self.edits.is_empty() && self.actions.is_empty() && self.messages.is_empty()
+    }
+
+    /// Say what the proposal does in the words of the manifest. Leave out
+    /// every name and value that only the guest supplied.
+    pub(super) fn describe(&self) -> Value {
+        let records = self.edits.iter().map(|edit| {
+            json!({
+                "effect": "atoll.change",
+                "state": edit.state.id(),
+                "removed": edit.value.is_none(),
+            })
+        });
+        let actions = self.actions.iter().map(|(_, action)| match action {
+            Action::Pay { slot, reward, .. } => {
+                json!({"effect": "atoll.pay", "slot": slot, "reward": reward})
+            }
+            Action::Transfer { from, amount, .. } => {
+                json!({"effect": "atoll.transfer", "currency": from.currency, "amount": amount})
+            }
+            Action::Reverse(_) => json!({"effect": "atoll.reverse"}),
+            Action::Wake(_) => json!({"effect": "atoll.wake"}),
+            Action::Publish { kind, .. } => json!({"effect": "atoll.publish", "event": kind}),
+        });
+        let messages = self
+            .messages
+            .iter()
+            .map(|key| json!({"effect": "atoll.notify", "message": key}));
+        records.chain(actions).chain(messages).collect()
     }
 
     pub(super) fn notify(&mut self, owner: &ActivePart, id: &str) -> Result<()> {

@@ -124,6 +124,12 @@ pub trait Service: Send + Sync {
 pub trait PreparedDelivery: Send {
     /// For a read or a preview. This is not a payment receipt.
     fn output(&self) -> &Value;
+    /// The proposal for a reviewer, one entry per effect. Name declared
+    /// things and amounts only, never a player, a record key or guest text.
+    fn effects(&self) -> Value;
+    /// The version of every read. A plan binds itself to this state without
+    /// showing it to anyone.
+    fn observed(&self) -> Value;
     /// Recheck authority, evidence and all reads before accepting effects.
     /// Propagate errors to abort the enclosing transaction.
     fn commit(self: Box<Self>, tx: &mut WriteTx) -> atoll_store::Result<Answer>;

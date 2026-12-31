@@ -212,6 +212,14 @@ impl PreparedDelivery for Prepared {
         &self.output
     }
 
+    fn effects(&self) -> Value {
+        self.effects.describe()
+    }
+
+    fn observed(&self) -> Value {
+        json!([self.authorization.observed(), self.reads.observed()])
+    }
+
     fn commit(self: Box<Self>, tx: &mut WriteTx) -> Result<Answer> {
         self.accept(tx, None)
     }

@@ -24,6 +24,22 @@ pub(super) struct Reads {
 }
 
 impl Reads {
+    /// What [Self::check] compares, for the digest of a plan.
+    pub(super) fn observed(&self) -> Value {
+        let rows: Vec<_> = self
+            .rows
+            .iter()
+            .map(|row| (row.identity(), row.version))
+            .collect();
+        let pages: Vec<_> = self.pages.iter().map(Page::observed).collect();
+        let balances: Vec<_> = self
+            .balances
+            .iter()
+            .map(|(account, balance)| (account, balance.version))
+            .collect();
+        json!([rows, pages, balances])
+    }
+
     pub(super) fn check(&self, tx: &impl ReadTransaction, network: NetworkId) -> Result<()> {
         for row in &self.rows {
             row.recheck(tx)?;

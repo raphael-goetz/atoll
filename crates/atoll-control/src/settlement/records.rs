@@ -97,6 +97,11 @@ pub struct Page {
 }
 
 impl Page {
+    /// The selected prefix and its version, without any record key.
+    pub fn observed(&self) -> (String, u64) {
+        (self.prefix.to_string(), self.version)
+    }
+
     /// Reject changes to values or membership, including an empty page.
     pub fn recheck(&self, tx: &impl ReadTransaction) -> Result<()> {
         check(
@@ -148,6 +153,11 @@ impl State {
             players: definition.players.clone(),
             retention: Duration::from_secs(u64::from(*retention_days) * 86_400),
         })
+    }
+
+    /// Qualified name of the declaration.
+    pub fn id(&self) -> &str {
+        &self.group.2
     }
 
     /// Resolve an exact, typed key, including an empty network key.
