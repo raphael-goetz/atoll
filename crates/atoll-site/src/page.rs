@@ -6,7 +6,7 @@ use dioxus::prelude::*;
 
 use crate::{
     config::Publish,
-    facts::{ATOLL_MS, PAPER_MS},
+    facts::{ATOLL_BOTS, PAPER_BOTS},
     home, notices, numbers, press,
 };
 
@@ -412,8 +412,8 @@ pub(crate) fn positions() -> String {
              [data-world=on] [data-now={name}] [data-caption={name}] {{display:block}}\n"
         ));
     }
-    for (name, value) in [("atoll", ATOLL_MS), ("paper", PAPER_MS)] {
-        let width = value / ATOLL_MS.max(PAPER_MS) * 100.0;
+    for (name, value) in [("atoll", ATOLL_BOTS), ("paper", PAPER_BOTS)] {
+        let width = f64::from(value) / f64::from(ATOLL_BOTS.max(PAPER_BOTS)) * 100.0;
         css.push_str(&format!(".meter.{name} span {{width:{width:.3}%}}\n"));
     }
     css

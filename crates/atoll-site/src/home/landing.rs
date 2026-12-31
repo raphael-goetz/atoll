@@ -7,6 +7,7 @@ use super::{CodeLink, PUMPKIN, figure, terminal_header, view};
 use crate::facts::*;
 
 pub(super) fn measurements(single: bool) -> Element {
+    let [few, more, most] = SMALL_STEPS;
     let stats = [
         ("Bots", PLAYERS.to_string()),
         ("CPU threads", CPU_THREADS.to_string()),
@@ -27,19 +28,19 @@ pub(super) fn measurements(single: bool) -> Element {
             div { class: "pair",
                 {view("deep", "half", "scroll")}
                 figure { class: "comparison stack",
-                    h3 { "A separate test with {COMPARISON_BOTS} bots" }
-                    figcaption { "CPU time per bot per second, including each proxy. Lower is better." }
+                    h3 { "How many bots {SMALL_THREADS} CPU threads carry" }
+                    figcaption { "The most bots that a proxy, a lobby and an arena ran at full speed. Higher is better." }
                     dl {
-                        for (name, time, series) in [("Atoll", ATOLL_MS, "atoll"), ("Paper with Velocity", PAPER_MS, "paper")] {
+                        for (name, bots, series) in [("Atoll", ATOLL_BOTS, "atoll"), ("Paper with Velocity", PAPER_BOTS, "paper")] {
                             div {
                                 dt { "{name}" }
-                                dd { "{time} ms" }
+                                dd { "{bots} bots" }
                                 dd { class: "meter {series}", aria_hidden: "true", span {} }
                             }
                         }
                     }
                     p { class: "note",
-                        "One round with bots in flat worlds on a desktop computer, {COMPARISON_DATE}. With {FEWER_BOTS} bots, Atoll used {FEWER_ATOLL_MS} ms and Paper with Velocity used {FEWER_PAPER_MS} ms."
+                        "We tried {few}, {more} and {most} bots in flat worlds on a desktop computer, {SMALL_DATE}. Paper with Velocity was too slow with {more}. With {few} bots, Atoll used {SMALL_ATOLL_GIB} GiB of memory. Paper with Velocity used {SMALL_PAPER_GIB} GiB, the least we gave it."
                     }
                     if !single {
                         a { href: "numbers.html", "How we measured" Icon { glyph: Glyph::ArrowRight } }

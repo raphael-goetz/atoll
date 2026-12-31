@@ -7,6 +7,7 @@ use crate::facts::*;
 pub(crate) fn numbers() -> Element {
     let memory = memory_gib();
     let (unread_low, unread_high) = UNREAD_PERCENT;
+    let [few, more, most] = SMALL_STEPS;
     rsx! {
         main { class: "wrap methods", id: "main", tabindex: "-1",
             h1 { "How we measured" }
@@ -14,7 +15,7 @@ pub(crate) fn numbers() -> Element {
                 "Short bot tests can’t predict your bill or how many people a rented server can handle. We didn’t test the minimum memory Paper needs."
             }
             p {
-                "We measured each result once on {COMPARISON_DATE}, on a desktop computer with a Ryzen 9 {PROCESSOR} processor and {AVAILABLE_MEMORY} of memory available. The bots ran on separate CPU threads."
+                "Unless the table says otherwise, we measured each result once on {COMPARISON_DATE}. All tests ran on a desktop computer with a Ryzen 9 {PROCESSOR} processor and {AVAILABLE_MEMORY} of memory available. The bots ran on separate CPU threads."
             }
             table { aria_label: "Atoll test setups and results",
                 thead { tr {
@@ -32,6 +33,17 @@ pub(crate) fn numbers() -> Element {
                             "CPU time per bot per second"
                             strong { "Atoll {ATOLL_MS} ms" }
                             strong { "Paper with Velocity {PAPER_MS} ms" }
+                        }
+                    }
+                    tr {
+                        th { scope: "row", "{few}, {more} and {most} bots" }
+                        td {
+                            "The same proxy, lobby and arena shared {SMALL_THREADS} CPU threads. We measured two or three rounds with each number of bots on {SMALL_DATE}. Too slow means fewer than 19.5 of 20 ticks per second."
+                        }
+                        td {
+                            strong { "Atoll ran {ATOLL_BOTS} bots at full speed" }
+                            strong { "Paper with Velocity ran {PAPER_BOTS}" }
+                            "It was too slow with {more} and almost stood still with {most}."
                         }
                     }
                     tr {
@@ -106,14 +118,17 @@ mod tests {
         assert!(intro.contains("can’t predict your bill"));
         assert!(intro.contains(COMPARISON_DATE) && intro.contains("once"));
         let rows: Vec<_> = table.split("<tr>").skip(2).collect();
-        assert_eq!(rows.len(), 3);
+        assert_eq!(rows.len(), 4);
         assert!(rows[0].contains(&format!("{ATOLL_MS} ms")));
         assert!(rows[0].contains(&format!("{PAPER_MS} ms")));
-        assert!(rows[1].contains(&format!(
+        assert!(rows[1].contains(&format!("Atoll ran {ATOLL_BOTS} bots at full speed")));
+        assert!(rows[1].contains(&format!("Paper with Velocity ran {PAPER_BOTS}<")));
+        assert!(rows[1].contains(SMALL_DATE));
+        assert!(rows[2].contains(&format!(
             "{CPU_THREADS} CPU threads and {} GiB",
             memory_gib()
         )));
-        assert!(rows[2].contains(&format!("{IDLE_MIB} MiB after {IDLE_TIME}")));
+        assert!(rows[3].contains(&format!("{IDLE_MIB} MiB after {IDLE_TIME}")));
         assert!(html.contains(&format!("Paper {PAPER_BUILD} was an alpha version")));
         for limit in [
             format!("{FEWER_ATOLL_MS} ms for Atoll and {FEWER_PAPER_MS} ms for Paper"),
