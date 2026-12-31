@@ -309,7 +309,7 @@ impl Query<ListRoles> for Service {
                 let target = selection.account_id.map(|id| account(tx, id)).transpose()?;
                 let mut available = Vec::new();
                 for role in all {
-                    let mut role = roles::at_scope(role, scope.as_ref());
+                    let mut role = roles::at_scope(tx, role, scope.as_ref())?;
                     if !role.capabilities.is_subset(&grants) {
                         continue;
                     }
@@ -383,8 +383,10 @@ impl Change<Role> for Service {
         Ok(preview(&input.name, Value::Null, json!(input)))
     }
 
-    fn apply(&self, _: &Context, input: Role, tx: &mut WriteTx) -> Result<String, ApiError> {
+    fn apply(&self, ctx: &Context, input: Role, tx: &mut WriteTx) -> Result<String, ApiError> {
+        let maker = account(tx, global_staff(ctx)?)?.value;
         roles::insert(tx, &input)?;
+        roles::hand_on(tx, &input, &maker.assignments)?;
         Ok(input.name)
     }
 

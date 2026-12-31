@@ -2,15 +2,18 @@
 //! authorize a recipe to receive a verified round result.
 #![cfg(test)]
 
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 use atoll_auth::Scope;
 use atoll_ops::{
-    Call, Context, Mode, Plan, parts,
+    Call, Context, Mode, Plan, PrincipalKind, parts,
     uploads::{UploadKind, Uploads},
 };
 use atoll_store::Storage;
-use atoll_types::{ErrorCode, NetworkId, Timestamp};
+use atoll_types::{AccountId, ApiError, ErrorCode, NetworkId, Timestamp};
 use serde_json::{Value, json};
 
 use super::registry::{Fixture, apply_call, staff};
@@ -199,6 +202,243 @@ async fn agent_installs_only_with_live_staff_grants_and_cannot_keep_a_revoked_ri
             .part("demo.results")
             .is_none()
     );
+}
+
+const READ: &str = "trail.progress.read";
+const EDIT: &str = "trail.progress.edit";
+
+/// One event is enough to introduce a right. Nothing here has to run.
+fn folder(id: &str, version: &str, rights: &[&str]) -> BTreeMap<String, Vec<u8>> {
+    let event = br#"{"version":1,"json_schema":{"type":"object","properties":{},"additionalProperties":false}}"#;
+    let mut manifest = format!(
+        "format = 1\nid = \"{id}\"\nversion = \"{version}\"\nhost = \"^1\"\nrights = {rights:?}\n"
+    );
+    let mut files = BTreeMap::new();
+    for (i, right) in rights.iter().enumerate() {
+        manifest.push_str(&format!(
+            "[[provide]]\nkind = \"event\"\nid = \"{id}.event{i}\"\nfile = \"event{i}.json\"\nright = \"{right}\"\n"
+        ));
+        files.insert(format!("event{i}.json"), event.to_vec());
+    }
+    files.insert("part.toml".into(), manifest.into_bytes());
+    files
+}
+
+fn stage(f: &Fixture, staff: &Context, files: &BTreeMap<String, Vec<u8>>) -> Value {
+    let bytes = parts::encode_folder(files).unwrap();
+    let receipt = Uploads::default()
+        .receive(
+            &f.store,
+            &staff.principal,
+            UploadKind::Part,
+            None,
+            bytes.as_slice(),
+        )
+        .unwrap();
+    json!(receipt.upload.unwrap())
+}
+
+async fn install(
+    f: &Fixture,
+    staff: &Context,
+    files: &BTreeMap<String, Vec<u8>>,
+) -> Result<Value, ApiError> {
+    let input = json!({"upload":stage(f, staff, files)});
+    f.change(staff, "part.install", input).await
+}
+
+/// The next request of somebody who stays signed in. The host resolves the
+/// session each time as well.
+fn request(f: &Fixture, session: &str, scope: &Scope) -> Context {
+    let kind = PrincipalKind::Staff;
+    let principal = f.auth.authenticate(session, kind, Some(scope.clone()));
+    f.auth.context(principal.unwrap())
+}
+
+async fn give(f: &Fixture, id: AccountId, role: &str, scope: &Scope) {
+    let input = json!({"account_id":id,"role":role,"scope":scope});
+    f.change(&f.owner, "role.assign", input).await.unwrap();
+}
+
+fn token(kind: &str, scope: Option<&Scope>) -> Value {
+    json!({
+        "kind":kind, "label":"tracker", "scope":scope, "capabilities":[READ],
+        "expires_at":Timestamp::now().checked_add(Duration::from_secs(3600)).unwrap()
+    })
+}
+
+#[tokio::test]
+async fn owners_and_administrators_hold_the_rights_of_a_part_and_hand_them_on() {
+    let f = Fixture::new();
+    let network = NetworkId::generate();
+    let scope = Scope::Network(network);
+    let (id, password) = f.account("chief").await;
+    give(&f, id, "owner", &scope).await;
+    let session = f.auth.login("chief", &password, "test").unwrap();
+    let chief = || request(&f, &session.token, &scope);
+    let role = json!({"name":"guide","capabilities":[READ]});
+    let early = f.change(&f.owner, "role.create", role.clone()).await;
+    assert_eq!(early.unwrap_err().code, ErrorCode::Forbidden);
+
+    // The review names what the part introduces beside what it asks for.
+    let files = folder("trail.quests", "1.0.0", &[READ, EDIT]);
+    let install = chief();
+    let input = json!({"upload":stage(&f, &install, &files)});
+    let plan = f.plan(&install, "part.install", &input).await.unwrap();
+    let changes = &plan.impact.changes;
+    assert_eq!(changes["rights"], json!([EDIT, READ]));
+    assert_eq!(changes["defines"], json!([EDIT, READ]));
+    assert_eq!(changes["blocked"], json!([]));
+    assert!(!install.principal.allows(READ));
+    f.change(&install, "part.install", input).await.unwrap();
+    // A request keeps to what it began with. The next one of the same
+    // session has the right, so nobody needs to sign in again.
+    assert!(!install.principal.allows(READ));
+    assert!(chief().principal.allows(READ));
+    // A session without a network reads the records of none.
+    assert!(!f.owner.principal.allows(READ));
+
+    let holders = async || {
+        let input = json!({"assignable":{"network":network}});
+        let roles = f.read("role.list", input).await;
+        roles
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|role| {
+                let grants = role["capabilities"].as_array().unwrap();
+                grants.contains(&json!(READ))
+            })
+            .map(|role| role["name"].as_str().unwrap().to_owned())
+            .collect::<BTreeSet<_>>()
+    };
+    let names = |names: &[&str]| -> BTreeSet<String> {
+        names.iter().map(|name| (*name).to_owned()).collect()
+    };
+    assert_eq!(holders().await, names(&["admin", "owner"]));
+    f.change(&f.owner, "role.create", role).await.unwrap();
+    assert_eq!(holders().await, names(&["admin", "guide", "owner"]));
+    let (id, password) = f.account("mira").await;
+    give(&f, id, "guide", &scope).await;
+    let mira = staff(&f.auth, "mira", &password, Some(scope.clone()));
+    assert!(mira.principal.allows(READ));
+    assert!(!mira.principal.allows(EDIT));
+
+    // A token for every network would hold the right where nobody gave it.
+    let wide = f.change(&f.owner, "token.create", token("api", None)).await;
+    assert_eq!(wide.unwrap_err().code, ErrorCode::InvalidInput);
+    for kind in ["api", "agent"] {
+        let issued = f
+            .change(&f.owner, "token.create", token(kind, Some(&scope)))
+            .await
+            .unwrap();
+        let secret = issued["token"].as_str().unwrap();
+        let program = if kind == "api" {
+            f.auth
+                .authenticate(secret, PrincipalKind::Api, Some(scope.clone()))
+        } else {
+            f.auth.authenticate_agent(secret, scope.clone())
+        }
+        .unwrap();
+        assert!(program.allows(READ), "{kind}");
+        assert!(!program.allows(EDIT), "{kind}");
+    }
+}
+
+#[tokio::test]
+async fn the_rights_of_a_part_end_with_it_and_a_namesake_inherits_nothing() {
+    let f = Fixture::new();
+    let scopes = [NetworkId::generate(), NetworkId::generate()].map(Scope::Network);
+    let (chief_id, chief_password) = f.account("chief").await;
+    let (mira_id, mira_password) = f.account("mira").await;
+    let session = f.auth.login("chief", &chief_password, "test").unwrap();
+    let chief = |network: usize| request(&f, &session.token, &scopes[network]);
+    let files = folder("trail.quests", "1.0.0", &[READ, EDIT]);
+    for (i, scope) in scopes.iter().enumerate() {
+        give(&f, chief_id, "owner", scope).await;
+        install(&f, &chief(i), &files).await.unwrap();
+    }
+    let role = json!({"name":"guide","capabilities":[READ,"content.read"]});
+    f.change(&f.owner, "role.create", role).await.unwrap();
+    // Requests that began with the right lose it all the same.
+    let mut guides = Vec::new();
+    let mut programs = Vec::new();
+    for scope in &scopes {
+        give(&f, mira_id, "guide", scope).await;
+        let mira = staff(&f.auth, "mira", &mira_password, Some(scope.clone()));
+        assert!(mira.principal.allows(READ));
+        guides.push(mira);
+        let issued = f
+            .change(&f.owner, "token.create", token("api", Some(scope)))
+            .await
+            .unwrap();
+        programs.push(
+            f.auth
+                .authenticate(
+                    issued["token"].as_str().unwrap(),
+                    PrincipalKind::Api,
+                    Some(scope.clone()),
+                )
+                .unwrap(),
+        );
+    }
+    let policies = [Some(&scopes[0]), None];
+    for scope in policies {
+        let rules = json!({"scope":scope,"rules":{"allow":[READ, EDIT, "content.read"]}});
+        f.change(&f.owner, "agent.policy.set", rules).await.unwrap();
+    }
+    let allowed = async |scope: Option<&Scope>| {
+        let policy = f.read("agent.policy.get", json!({"scope":scope})).await;
+        policy["rules"]["allow"].clone()
+    };
+
+    // An update that no longer names a right ends it in this network only.
+    let next = folder("trail.quests", "1.1.0", &[EDIT]);
+    let input = json!({"id":"trail.quests","upload":stage(&f, &chief(0), &next)});
+    let plan = f.plan(&chief(0), "part.update", &input).await.unwrap();
+    let notice = format!("Roles and tokens lose the right {READ}");
+    let affected = plan.impact.changes["affected"].as_array().unwrap();
+    assert!(affected.contains(&json!(notice)), "{affected:?}");
+    f.change(&chief(0), "part.update", input).await.unwrap();
+    assert!(!chief(0).principal.allows(READ));
+    assert!(chief(0).principal.allows(EDIT));
+    assert!(!guides[0].principal.allows(READ));
+    assert!(guides[0].principal.allows("content.read"));
+    assert!(!programs[0].allows(READ));
+    assert_eq!(allowed(policies[0]).await, json!(["content.read", EDIT]));
+    assert!(chief(1).principal.allows(READ));
+    assert!(guides[1].principal.allows(READ));
+    assert!(programs[1].allows(READ));
+    assert_eq!(allowed(None).await, json!(["content.read", EDIT, READ]));
+
+    let remove = json!({"id":"trail.quests","data":"keep"});
+    for i in 0..scopes.len() {
+        f.change(&chief(i), "part.remove", remove.clone())
+            .await
+            .unwrap();
+        assert!(!chief(i).principal.allows(EDIT));
+    }
+    assert!(!guides[1].principal.allows(READ));
+    assert!(!programs[1].allows(READ));
+    for scope in policies {
+        assert_eq!(allowed(scope).await, json!(["content.read"]));
+    }
+    let roles = f.read("role.list", json!({})).await;
+    let mut roles = roles.as_array().unwrap().iter();
+    let guide = roles.find(|role| role["name"] == "guide").unwrap();
+    assert_eq!(guide["capabilities"], json!(["content.read"]));
+
+    // Whoever held the right of the old part holds nothing of this one.
+    let camp = folder("camp.paths", "1.0.0", &[READ]);
+    install(&f, &chief(0), &camp).await.unwrap();
+    assert!(chief(0).principal.allows(READ));
+    assert!(!guides[0].principal.allows(READ));
+    assert!(!programs[0].allows(READ));
+    // The same holds for the old part itself, once it comes back.
+    install(&f, &chief(1), &files).await.unwrap();
+    assert!(chief(1).principal.allows(READ));
+    assert!(!guides[1].principal.allows(READ));
+    assert!(!programs[1].allows(READ));
 }
 
 #[test]

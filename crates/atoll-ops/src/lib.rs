@@ -36,6 +36,7 @@ pub mod item_delivery;
 mod items;
 pub mod jobs;
 mod kraken;
+mod live;
 mod maps;
 pub mod menu_live;
 pub mod mob_live;
@@ -65,9 +66,12 @@ use schemars::{JsonSchema, generate::SchemaSettings};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
+pub use atoll_part::PublicEvent;
 pub use context::{Authority, Context, Principal, PrincipalKind};
+pub use hooks::events::{EventDescriptor, publish_event};
 #[cfg(unix)]
 pub use kraken::PartContent;
+pub use live::{Catalog, NetworkParts, PartCall, PartRuntime};
 pub use mutation::{
     Applied, AuditEvent, AuditSink, Mutation, Preview, RecentReads, ReviewRules, WriteServices,
     is_stale_plan,
@@ -195,7 +199,10 @@ pub trait ReadOperation: Operation {
 }
 
 /// Registry metadata with static strings shared by all requests.
-pub type Descriptor = atoll_types::OperationDescriptor<&'static str>;
+pub type Descriptor = Contract<'static>;
+
+/// A contract borrowed from a built-in or a checked network generation.
+pub type Contract<'a> = atoll_types::OperationDescriptor<&'a str>;
 
 fn descriptor<O: Operation>() -> Descriptor {
     Descriptor {
@@ -249,7 +256,7 @@ struct ReadAccess {
 type HandlerResult = Result<(Value, ReadAccess), ApiError>;
 type HandlerFuture = Pin<Box<dyn Future<Output = HandlerResult> + Send>>;
 type Handler =
-    Box<dyn Fn(&Descriptor, Context, Call) -> Result<HandlerFuture, ApiError> + Send + Sync>;
+    Box<dyn Fn(&Contract<'_>, Context, Call) -> Result<HandlerFuture, ApiError> + Send + Sync>;
 
 fn read<O: ReadOperation>(op: Arc<O>, ctx: Context, _: Call, input: O::Input) -> HandlerFuture {
     Box::pin(async move {
@@ -289,8 +296,8 @@ pub struct Change {
 #[derive(Clone, Debug)]
 pub struct Changes(pub BTreeMap<&'static str, Change>);
 
-struct Entry {
-    descriptor: Descriptor,
+struct Entry<'a> {
+    descriptor: Contract<'a>,
     handler: Handler,
     mcp_allowed: bool,
     /// Every plan needs a member of staff to confirm it.
@@ -303,7 +310,9 @@ struct Entry {
 /// Finish registration before sharing it with the transports via [Arc].
 #[derive(Default)]
 pub struct Registry {
-    entries: BTreeMap<&'static str, Entry>,
+    entries: BTreeMap<&'static str, Entry<'static>>,
+    part_cache: live::Cache,
+    part_runtime: Option<Arc<dyn PartRuntime>>,
     tools: BTreeMap<String, &'static str>,
     workers: BTreeMap<&'static str, jobs::Worker>,
     maintenance: Vec<jobs::Maintenance>,
@@ -557,8 +566,19 @@ impl Registry {
         ctx: &Context,
         name: &str,
         mut call: Call,
-        resolve: impl FnOnce(&Descriptor, &mut Value) -> Result<(), ApiError>,
+        resolve: impl FnOnce(&Contract<'_>, &mut Value) -> Result<(), ApiError>,
     ) -> Response {
+        let builtin = self.entries.get(name);
+        let index = if builtin.is_none() {
+            self.index(ctx).map_err(|error| ctx.annotate(error))?
+        } else {
+            None
+        };
+        let contributed = live::entry(&index, name);
+        let selected: Option<&Entry<'_>> = match &contributed {
+            Some(part) => Some(part),
+            None => builtin,
+        };
         let target = sanctions::audit_target(name, &call.input)
             .or_else(|| chat::audit_target(name, &call.input))
             .or_else(|| cases::audit_target(name, &call.input))
@@ -572,14 +592,19 @@ impl Registry {
         // Agent surfaces audit every call with redacted arguments. Redact the
         // caller's own input before any transport reference is resolved.
         let audited;
-        let ctx = match (ctx.agent_surface(), self.entries.get(name)) {
+        let ctx = match (ctx.agent_surface(), selected) {
             (Some(surface), Some(entry)) => {
                 let mut request = ctx.clone();
                 request.audit_request = Some(audit::AuditRequest {
                     surface: surface.into(),
                     tool: entry.descriptor.tool_name(),
                     mode,
-                    params: audit::redact(&entry.descriptor.input_schema, &call.input),
+                    // A part's schema cannot mark caller data as safe audit text.
+                    params: if contributed.is_some() {
+                        Value::Null
+                    } else {
+                        audit::redact(&entry.descriptor.input_schema, &call.input)
+                    },
                 });
                 audited = request;
                 &audited
@@ -587,16 +612,24 @@ impl Registry {
             _ => ctx,
         };
         let result = async {
-            let entry = self
-                .entries
-                .get(name)
-                .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "Unknown operation"))?;
+            let entry = selected.ok_or_else(|| {
+                if call.plan_id.is_some() && call.mode == Mode::Apply {
+                    ApiError::new(ErrorCode::Conflict, "This operation is no longer active. Check the installed parts and create a new plan")
+                } else {
+                    ApiError::new(ErrorCode::NotFound, "Unknown operation")
+                }
+            })?;
             ctx.principal
                 .authorize(entry.descriptor.capability, None)
                 .map_err(|error| scope_advice(error, &ctx.principal, &entry.descriptor))?;
             ctx.check_deadline()?;
+            if call.mode == Mode::Apply && let Some(id) = call.plan_id {
+                mutation::check_plan_generation(ctx, id)?;
+            }
             resolve(&entry.descriptor, &mut call.input)?;
-            repeat = mutation::repeated_input(name, &call.input);
+            if contributed.is_none() {
+                repeat = mutation::repeated_input(name, &call.input);
+            }
             let mut request = ctx.clone();
             if (name.starts_with("upload.") || name == "part.fetch")
                 && request.service::<uploads::Uploads>().is_err()
@@ -606,8 +639,17 @@ impl Registry {
             if let Some(budget) = entry.budget {
                 request.deadline = request.deadline.max(Instant::now() + budget);
             }
+            if matches!(name, "webhook.create" | "webhook.update") {
+                request = request.with_service(self.public_events(ctx)?);
+            }
             if name == "system.info" {
-                request.operation_count = self.descriptors(&ctx.principal).count();
+                request.operation_count = self.catalog(ctx)?.descriptors().len();
+            }
+            if matches!(name, "part.list" | "part.inspect") {
+                request = request.with_service(self.part_problems(ctx)?);
+            }
+            if name.starts_with("part.studio.") {
+                request = request.with_service(self.catalog(ctx)?.directory());
             }
             // Menus name changes too, so whoever saves or releases one asks.
             if name == control::MENU_ACTIONS_APPROVE
@@ -663,7 +705,7 @@ impl Registry {
         // reads need their own transaction, even if a mutation rolled back.
         // Agent surfaces also record each successful dry-run and plan.
         let agent_preview = ctx.agent_surface().is_some() && mode != Mode::Apply;
-        if let Some(entry) = self.entries.get(name)
+        if let Some(entry) = selected
             && let Ok(services) = ctx.service::<WriteServices>()
             && (entry.descriptor.risk == Risk::Read || result.is_err() || agent_preview)
         {
@@ -720,7 +762,7 @@ fn valid_name(name: &str) -> bool {
 
 /// Some grants only exist without a selected scope, others only inside a
 /// network. Say so, instead of leaving the caller to look for a missing role.
-fn scope_advice(error: ApiError, principal: &Principal, op: &Descriptor) -> ApiError {
+fn scope_advice(error: ApiError, principal: &Principal, op: &Contract<'_>) -> ApiError {
     if error.code != ErrorCode::Forbidden || principal.kind() != PrincipalKind::Staff {
         return error;
     }

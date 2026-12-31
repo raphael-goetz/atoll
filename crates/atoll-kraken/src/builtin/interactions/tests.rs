@@ -73,6 +73,44 @@ fn documented_pages_and_conversation_check_every_binding_and_reference() {
 }
 
 #[test]
+fn interactions_bind_a_reviewed_entry_and_a_permitted_action() {
+    let mut catalog = BindingCatalog::default();
+    let entry = ContentId::generate();
+    catalog
+        .actions_mut()
+        .register_interaction(entry, "join", "events.write")
+        .unwrap();
+    let schema = schema(&catalog, MENU);
+    let mut menu = example(GUIDE, 1);
+    menu["pages"].as_array_mut().unwrap().truncate(1);
+    menu["pages"][0]["slots"][0]["action"] = json!({
+        "kind":"interact","family":"events.session","entry":entry,"action":"join"
+    });
+    let allows = |right: &str| right == "events.write";
+    let edges = local(&schema, &menu, &allows).unwrap();
+    assert_eq!(
+        edges.last().unwrap(),
+        &Dependency {
+            id: entry,
+            path: "/pages/0/slots/0/action/entry".into(),
+            schema: "events.session".into()
+        }
+    );
+    assert!(local(&schema, &menu, &|_| false).is_err());
+    for (field, invalid) in [
+        ("action", json!("leave")),
+        ("entry", json!(ContentId::generate())),
+        ("family", json!("invalid/type")),
+        ("place", json!(ContentId::generate())),
+        ("player", json!("caller")),
+    ] {
+        let mut changed = menu.clone();
+        changed["pages"][0]["slots"][0]["action"][field] = invalid;
+        assert!(local(&schema, &changed, &allows).is_err());
+    }
+}
+
+#[test]
 fn rejects_bad_slots_unknown_actions_unapproved_operations_and_inline_clicks() {
     let schema = schema(&BindingCatalog::default(), MENU);
     for (field, value, path) in [

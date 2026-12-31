@@ -1,5 +1,7 @@
 //! Bind uses to declarations in the caller's scope. A replacement has to
 //! match the original step, even if a different part supplies that step.
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde_json::Value;
 
 use super::{Files, Scope, issue, records};
@@ -59,11 +61,64 @@ fn action(item: &crate::HostItem) -> Option<Signature> {
     })
 }
 
+/// Every name that a recipe can use as a step, with its ports. The owners
+/// are the part of the recipe and its direct dependencies.
+pub(crate) fn steps<'a>(
+    owners: impl Iterator<Item = (&'a Manifest, &'a Documents)>,
+    rights: &BTreeSet<String>,
+) -> BTreeMap<String, Signature> {
+    let mut steps = BTreeMap::new();
+    for (part, docs) in owners {
+        let functions = part.provide.iter().flat_map(|(_, item)| {
+            let functions = match &item.kind {
+                Kind::Service { functions, .. } | Kind::Game { functions, .. } => Some(functions),
+                _ => None,
+            };
+            functions
+                .into_iter()
+                .flat_map(|map| map.keys())
+                .map(move |name| format!("{}.{name}", item.id))
+        });
+        let named = docs.recipes.keys().chain(docs.facts.keys()).cloned();
+        for id in named.chain(functions) {
+            if let Some(signature) = declared(part, docs, &id) {
+                steps.insert(id, signature);
+            }
+        }
+    }
+    for (id, item) in crate::catalogue().ok().into_iter().flatten() {
+        if item
+            .right
+            .as_ref()
+            .is_none_or(|right| rights.contains(right))
+            && let Some(signature) = action(item)
+        {
+            steps.insert(id.clone(), signature);
+        }
+    }
+    steps
+}
+
+/// The ports of one step, whichever part of the set supplies it.
+pub(crate) fn step<'a>(
+    mut owners: impl Iterator<Item = (&'a Manifest, &'a Documents)>,
+    id: &str,
+) -> Option<Signature> {
+    owners
+        .find_map(|(part, docs)| declared(part, docs, id))
+        .or_else(|| action(crate::catalogue().ok()?.get(id)?))
+}
+
 impl Scope<'_> {
     fn step(&self, id: &str) -> Option<Signature> {
         self.owners()
             .find_map(|(part, docs)| declared(part, docs, id))
             .or_else(|| action(self.host_item(id)?))
+    }
+
+    /// Why this part cannot use a step that exists.
+    fn refusal(&self, step: &str) -> Option<String> {
+        self.names.refusal(&self.part.id, &self.part.rights, step)
     }
 
     fn event(&self, on: &Subscription) -> bool {
@@ -133,6 +188,8 @@ impl Scope<'_> {
                         change.with, change.recipe, change.step
                     ),
                 ));
+            } else if let Some(message) = self.refusal(&change.with) {
+                errors.push(Problem::manifest(*line, message));
             }
         }
     }
@@ -140,6 +197,13 @@ impl Scope<'_> {
 
 // Operation schemas can further restrict a port (for example to a positive
 // integer). They cannot silently add inputs or change a port's wire type.
+/// Atoll hands these events to webhooks only. A recipe on one would never run.
+fn outbound(event: &str) -> bool {
+    !event.starts_with("atoll.")
+        && crate::catalogue()
+            .is_ok_and(|host| host.get(event).is_some_and(|h| h.kind == HostKind::Event))
+}
+
 fn fits(schema: &Value, ports: &Ports, paged: bool) -> bool {
     let Some(fields) = schema["properties"].as_object() else {
         return false;
@@ -231,7 +295,8 @@ pub(super) fn check(
                     && (!f.reads.is_empty()
                         || !f.accounts.is_empty()
                         || !f.effects.is_empty()
-                        || !f.facts.is_empty())
+                        || !f.facts.is_empty()
+                        || f.right.is_some())
                 {
                     problem(format!(
                         "Use match capabilities in {id}.{method}. Network records and proposals belong to a service"
@@ -268,6 +333,9 @@ pub(super) fn check(
                         "Match the named inputs and outputs of the operation to its function",
                     );
                 }
+                if let Some(message) = ctx.refusal(&op.uses) {
+                    report(&op.uses, &message);
+                }
             } else {
                 report(
                     "uses",
@@ -290,18 +358,32 @@ pub(super) fn check(
             {
                 report(settings, "Choose a declared settings type");
             }
-            if let Some(on) = &recipe.on
-                && (!ctx.event(on) || recipe.scope == Execution::Match)
-            {
-                report(
-                    &on.event,
-                    &format!(
-                        "Declare the network event {} at version {} and request its read right",
-                        on.event, on.version
-                    ),
-                );
+            if let Some(on) = &recipe.on {
+                if outbound(&on.event) {
+                    report(
+                        &on.event,
+                        &format!(
+                            "Choose another event. {} goes to webhooks only and cannot start a recipe yet",
+                            on.event
+                        ),
+                    );
+                } else if !ctx.event(on) || recipe.scope == Execution::Match {
+                    report(
+                        &on.event,
+                        &format!(
+                            "Declare the network event {} at version {} and request its read right",
+                            on.event, on.version
+                        ),
+                    );
+                }
             }
             recipe.validate(|name| ctx.step(name), &mut report);
+            let steps: BTreeSet<_> = recipe.steps.iter().map(|step| &step.uses).collect();
+            for step in steps.into_iter().filter(|step| ctx.step(step).is_some()) {
+                if let Some(message) = ctx.refusal(step) {
+                    report(step, &message);
+                }
+            }
         }
     }
     ctx.replacements(dependencies, errors);

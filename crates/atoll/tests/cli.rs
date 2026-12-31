@@ -1553,7 +1553,7 @@ fn a_password_never_goes_to_a_server_that_others_could_have_named() {
 }
 
 #[test]
-fn beacon_quests_reports_exactly_what_is_still_missing() {
+fn beacon_quests_uses_nothing_that_the_host_still_misses() {
     let folder = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../examples/parts/beacon-quests"
@@ -1562,38 +1562,34 @@ fn beacon_quests_reports_exactly_what_is_still_missing() {
     assert!(result.status.success(), "{result:?}");
     let report: Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(report["id"], "trail.beacon_quests");
+    // Add a line only with a passing acceptance test for that host path.
     assert_eq!(
         report["available"],
         json!([
-            "Check Studio page descriptions",
             "Check content schemas and reference paths",
             "Check recipe connections",
             "Check service component exports",
             "Check the folder and verify file digests",
-            "Deliver custom types and nested references to servers",
-            "Install, update and remove parts",
-            "Load texts and pack files from parts"
-        ])
-    );
-    // Remove a line only with a passing acceptance test for that host path.
-    assert_eq!(
-        report["pending"],
-        json!([
-            "Deliver custom types to running games and services",
+            "Deliver custom types and nested references to servers, games and services",
             "Evaluate facts from permitted records",
+            "Install, update and remove parts",
+            "Load texts and pack files from parts",
             "Open contributed pages and forms in Studio",
-            "Publish and replay events from parts",
+            "Publish events from running services",
             "Read records in bounded pages",
-            "Register operations from parts",
-            "Run recipes",
+            "Run operations with part services",
+            "Run recipes on network events",
             "Run services on network events",
-            "Store progress and settle rewards once per enrolment"
+            "Settle rewards once per enrolment",
+            "Store and update records by key",
+            "Subscribe to declared public events by name"
         ])
     );
+    assert_eq!(report["pending"], json!([]));
     let human = command().args(["part", "check", folder]).output().unwrap();
     assert!(human.status.success(), "{human:?}");
     let text = String::from_utf8(human.stdout).unwrap();
-    assert!(text.contains("Available now") && text.contains("Not yet available"));
+    assert!(text.contains("Available now") && !text.contains("Not yet available"));
     let lock = run(&["part", "check", folder, "--lock"]);
     assert!(lock.status.success(), "{lock:?}");
     assert_eq!(

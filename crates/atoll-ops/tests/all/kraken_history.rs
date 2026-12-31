@@ -312,6 +312,118 @@ async fn delegated_audit_and_confirmed_collection_use_the_authenticated_scope() 
 }
 
 #[tokio::test]
+async fn enrolment_after_review_keeps_the_release_until_the_last_record_is_gone() -> TestResult {
+    use atoll_control::settlement::{Pins, clock, records::State};
+    use atoll_store::Storage;
+    use atoll_types::{Timestamp, players::PlayerRef};
+
+    let f = Fixture::new()?;
+    let staff = f.context(PrincipalKind::Staff);
+    let old = f.publish("old")?;
+    f.publish("active")?;
+    let policy = json!({"keep_releases":1,"keep_revisions":1});
+    let inspect = "kraken.retention.plan";
+    let apply = "kraken.retention.apply";
+    let inspected = f.read(&staff, inspect, json!({"policy":policy})).await?;
+    assert_eq!(inspected["releases"], json!([old.release]));
+    let (plan, call) = f
+        .plan(
+            &staff,
+            apply,
+            json!({"policy":policy,"digest":inspected["digest"]}),
+        )
+        .await?;
+
+    let pins = Pins {
+        release: old.release,
+        root: old
+            .content
+            .values()
+            .next()
+            .ok_or("missing card")?
+            .reference(),
+        family: "card".into(),
+    };
+    let item = serde_json::from_value(json!({
+        "kind":"state","id":"test.progress","file":"state.json","retention_days":30,
+        "key":[{"name":"card","kind":"entry","definition":"card"},{"name":"member","kind":"player"}]
+    }))?;
+    let definition = serde_json::from_value(json!({"version":1,"json_schema":{"type":"object"}}))?;
+    let record = State::new(f.network, "test.part", &item, &definition)?;
+    let key = json!({"card":pins.root.id,"member":PlayerRef::generate()});
+    f.store.write(|tx| {
+        let row = record.get(tx, &key)?;
+        record.change(tx, &row, Some(json!({})), Some(&pins), Timestamp::now())
+    })?;
+    let request = staff.fresh().with_approval(&plan, &staff.principal);
+    let error = f
+        .registry
+        .dispatch(&request, apply, call)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+    assert_eq!(f.cms.release(old.release)?, old);
+    let held = f.read(&staff, inspect, json!({"policy":policy})).await?;
+    assert_eq!(held["releases"], json!([]));
+
+    f.store.write(|tx| {
+        let row = record.get(tx, &key)?;
+        record.change(tx, &row, None, None, Timestamp::now())
+    })?;
+    let unpinned = f.read(&staff, inspect, json!({"policy":policy})).await?;
+    assert_eq!(unpinned["releases"], json!([old.release]));
+
+    // An alarm can be the only remaining reader of an old entry.
+    let schedule = |tx: &mut atoll_store::WriteTx| {
+        clock::set_with_pins(
+            tx,
+            f.network,
+            "test.part",
+            "close",
+            Some(1),
+            "",
+            Some(&pins),
+        )
+    };
+    f.store.write(schedule)?;
+    let sleeping = f.read(&staff, inspect, json!({"policy":policy})).await?;
+    assert_eq!(sleeping["releases"], json!([]));
+    f.store
+        .write(|tx| clock::set(tx, f.network, "test.part", "close", None, ""))?;
+    let unpinned = f.read(&staff, inspect, json!({"policy":policy})).await?;
+    assert_eq!(unpinned["releases"], json!([old.release]));
+
+    // The opposite interleaving must fail too. A delivery prepared against
+    // the old graph may not resurrect its enrolment after collection.
+    let prepared = f.store.read(|tx| record.get(tx, &key))?;
+    let (plan, call) = f
+        .plan(
+            &staff,
+            apply,
+            json!({"policy":policy,"digest":unpinned["digest"]}),
+        )
+        .await?;
+    let request = staff.fresh().with_approval(&plan, &staff.principal);
+    f.registry.dispatch(&request, apply, call).await?;
+    let late = f.store.write(|tx| {
+        record.change(
+            tx,
+            &prepared,
+            Some(json!({})),
+            Some(&pins),
+            Timestamp::now(),
+        )
+    });
+    assert_eq!(ApiError::from(late.unwrap_err()).code, ErrorCode::Conflict);
+    assert_eq!(
+        ApiError::from(f.store.write(schedule).unwrap_err()).code,
+        ErrorCode::Conflict
+    );
+    f.store.read(|tx| prepared.recheck(tx))?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn differing_built_in_types_are_named_and_the_others_installed() -> TestResult {
     let f = Fixture::new()?;
     // An earlier build installed another definition of one type.

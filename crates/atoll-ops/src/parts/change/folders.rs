@@ -2,6 +2,7 @@
 //! cannot opt an unrelated installation into this review.
 
 use super::*;
+use crate::parts::active::{Broken, Fault};
 
 pub(super) type Pins = BTreeMap<String, BTreeMap<String, BlobId>>;
 pub(super) type Handles = BTreeMap<String, (FileUploadId, u64)>;
@@ -11,6 +12,10 @@ pub(super) struct Folders {
     pub(super) handles: Handles,
     pub(super) files: BTreeMap<String, active::Files>,
     pub(super) pins: Pins,
+    /// Own versions of a recipe that the new folder leaves no room for.
+    pub(super) conflicts: Vec<String>,
+    /// Parts that do not run and stay out of this change.
+    pub(super) broken: BTreeMap<String, Broken>,
     consumers: BTreeSet<String>,
     bytes: u64,
 }
@@ -95,6 +100,16 @@ impl Folders {
                 (view::kind(&item.kind).into(), fingerprint),
             );
         }
+        let recipes = match before {
+            Some(old) => {
+                let store = &ctx.service::<WriteServices>()?.store;
+                let network = network(ctx)?;
+                let (kept, conflicts) = recipe::carry(store, tx, network, old, &manifest, &files)?;
+                self.conflicts.extend(conflicts);
+                kept
+            }
+            None => BTreeMap::new(),
+        };
         let pins = files
             .iter()
             .filter(|(name, _)| name.as_str() != "part.lock")
@@ -107,6 +122,9 @@ impl Folders {
             git: git.map(|g| (g.url, g.commit)),
             issuer: String::new(),
             grants: manifest.rights.clone(),
+            // Known once the set is checked. A dependency may own a name.
+            defines: BTreeSet::new(),
+            listens: BTreeMap::new(),
             exports,
             requires: manifest
                 .require
@@ -114,6 +132,7 @@ impl Folders {
                 .map(|(_, dep)| (dep.id.clone(), None))
                 .collect(),
             choices: before.map(|p| p.choices.clone()).unwrap_or_default(),
+            recipes,
         };
         next.parts.insert(id.clone(), part);
         self.pins.insert(id.clone(), pins);
@@ -121,6 +140,106 @@ impl Folders {
         Ok(id)
     }
 
+    /// Check a set in which something is added or replaced. A part that did
+    /// not run before is in the way of every such change but its own repair.
+    fn fit(
+        &self,
+        ctx: &Context,
+        tx: &impl ReadTransaction,
+        network: NetworkId,
+        previous: &InstalledSet,
+        next: &InstalledSet,
+        target: &str,
+    ) -> Result<(Vec<atoll_part::Checked>, BTreeMap<String, Broken>), ApiError> {
+        let store = &ctx.service::<WriteServices>()?.store;
+        let deadline = Some(ctx.deadline);
+        let check = |set: &InstalledSet| {
+            active::check(
+                store,
+                tx,
+                network,
+                set,
+                &self.files,
+                &self.consumers,
+                deadline,
+            )
+        };
+        let relocks = self
+            .consumers
+            .iter()
+            .any(|id| previous.parts[id].enabled && !self.files.contains_key(id));
+        let first = match check(next) {
+            Ok(checked) if !relocks => return Ok((checked, BTreeMap::new())),
+            first => first,
+        };
+        // Verify the stored locks before deriving new ones from the same
+        // immutable bytes. Never turn a broken installation into a fresh pin.
+        let (_, was) = active::healthy(store, tx, network, previous, deadline)?;
+        let own = |id: &str| id == target || self.files.contains_key(id);
+        let mut faults = was.iter().filter_map(|(id, why)| match why {
+            Broken::Fault(reason) if !own(id) => Some((id, reason)),
+            _ => None,
+        });
+        let refuse = |id: &str, reason: &str| {
+            invalid(format!(
+                "{id} does not run and is in the way. {reason}. Update exactly this part or switch it off first"
+            ))
+        };
+        if !was.contains_key(target) {
+            return match faults.next() {
+                Some((id, reason)) => Err(refuse(id, reason)),
+                None => first
+                    .map(|checked| (checked, BTreeMap::new()))
+                    .map_err(|fault| self.explain(fault, target)),
+            };
+        }
+        // This change repairs a part. Others that did not run before either
+        // stay out until it is their turn, except for what the part needs.
+        let mut rest = next.clone();
+        let mut broken = BTreeMap::new();
+        for (id, reason) in faults {
+            active::leave_out(&mut rest, &mut broken, id, reason);
+        }
+        loop {
+            let needed = broken.iter().find_map(|(id, why)| match why {
+                Broken::Needs(root) if own(id) => Some(root),
+                _ => None,
+            });
+            if let Some(root) = needed
+                && let Some(Broken::Fault(reason)) = broken.get(root)
+            {
+                return Err(refuse(root, reason));
+            }
+            let fault = match check(&rest) {
+                Ok(checked) => return Ok((checked, broken)),
+                Err(fault) => fault,
+            };
+            match &fault.part {
+                Some(id) if !own(id) && was.contains_key(id) && !broken.contains_key(id) => {
+                    active::leave_out(&mut rest, &mut broken, id, &fault.error.message);
+                }
+                _ => return Err(self.explain(fault, target)),
+            }
+        }
+    }
+
+    // The reasons speak of a folder without its name. Add it if this is not
+    // the one that the change is about.
+    fn explain(&self, Fault { part, error }: Fault, target: &str) -> ApiError {
+        let reason = &error.message;
+        match part.filter(|id| !self.files.contains_key(id) && !reason.contains(id.as_str())) {
+            Some(id) if id != target => invalid(format!(
+                "{id} would not run any more with this change. {reason}"
+            )),
+            Some(_) if error.code == ErrorCode::Unavailable => {
+                invalid(format!("{reason}, or update exactly this part"))
+            }
+            _ => *error,
+        }
+    }
+
+    /// `gains` names the part for which something is added or replaced. There
+    /// is none if one is switched off or removed.
     pub(super) fn resolve(
         &mut self,
         ctx: &Context,
@@ -128,38 +247,26 @@ impl Folders {
         network: NetworkId,
         previous: &InstalledSet,
         next: &mut InstalledSet,
+        gains: Option<&str>,
     ) -> Result<Vec<atoll_part::Checked>, ApiError> {
-        let store = &ctx.service::<WriteServices>()?.store;
-        let deadline = Some(ctx.deadline);
-        // Verify the stored locks before deriving new ones from the same
-        // immutable bytes. Never turn a broken installation into a fresh pin.
-        if self
-            .consumers
-            .iter()
-            .any(|id| previous.parts[id].enabled && !self.files.contains_key(id))
-        {
-            active::check(
-                store,
-                tx,
-                network,
-                previous,
-                &BTreeMap::new(),
-                &BTreeSet::new(),
-                deadline,
-            )?;
-        }
-        let checked = active::check(
-            store,
-            tx,
-            network,
-            next,
-            &self.files,
-            &self.consumers,
-            deadline,
-        )?;
+        let (checked, broken) = match gains {
+            Some(target) => self.fit(ctx, tx, network, previous, next, target)?,
+            // The way out of a broken part is to switch off what needs it and
+            // then the part itself. Its own state cannot be in the way.
+            None => {
+                let store = &ctx.service::<WriteServices>()?.store;
+                active::healthy(store, tx, network, next, Some(ctx.deadline))?
+            }
+        };
+        self.broken = broken;
         for found in &checked {
             let id = &found.lock.id;
             let part = next.parts.get_mut(id).ok_or_else(damaged)?;
+            part.defines.clone_from(&found.documents.rights);
+            let recipes = found.documents.recipes.values();
+            part.listens = recipes
+                .filter_map(|recipe| Some((recipe.on.as_ref()?.event.clone(), 0)))
+                .collect();
             let release = digest(&found.lock)?;
             if !self.handles.contains_key(id) {
                 if part.release == release {

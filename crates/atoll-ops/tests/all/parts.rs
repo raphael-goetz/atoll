@@ -12,12 +12,23 @@ use atoll_store::{BlobId, ReadTransaction, Storage, Store, WriteTx, parts};
 use atoll_types::{ApiError, ErrorCode, NetworkId, OperationId};
 use serde_json::{Value, json};
 
+mod health;
+mod records;
+mod studio;
+
 struct Network {
     store: Store,
     network: NetworkId,
     registry: Registry,
+    session: String,
     ctx: Context,
     dir: tempfile::TempDir,
+}
+
+fn request(auth: &Authenticator, session: &str, network: NetworkId) -> Context {
+    let scope = Some(Scope::Network(network));
+    let staff = auth.authenticate(session, PrincipalKind::Staff, scope);
+    auth.context(staff.unwrap())
 }
 
 type Files = BTreeMap<String, Vec<u8>>;
@@ -41,24 +52,35 @@ impl Network {
 
     fn login(dir: tempfile::TempDir, store: Store, network: NetworkId, password: &str) -> Self {
         let auth = Authenticator::new(store.clone());
-        let session = auth.login("owner", password, "test").unwrap();
-        let staff = auth
-            .authenticate(
-                &session.token,
-                PrincipalKind::Staff,
-                Some(Scope::Network(network)),
-            )
-            .unwrap();
+        let session = auth.login("owner", password, "test").unwrap().token;
         Self {
             store,
             network,
             registry: atoll_auth::registry().unwrap(),
-            ctx: auth.context(staff),
+            ctx: request(&auth, &session, network),
+            session,
             dir,
         }
     }
 
+    /// The owner's next request in the same session. The host resolves the
+    /// session each time, so this is when the rights of a new part arrive.
+    fn next_request(&mut self) {
+        let auth = Authenticator::new(self.store.clone());
+        self.ctx = request(&auth, &self.session, self.network);
+    }
+
     async fn second_operator(&mut self, password: &str) -> Result<Context, ApiError> {
+        self.colleague(password, "operator", "admin").await
+    }
+
+    /// Another person with one role in this network.
+    async fn colleague(
+        &mut self,
+        password: &str,
+        handle: &str,
+        role: &str,
+    ) -> Result<Context, ApiError> {
         let auth = Authenticator::new(self.store.clone());
         let session = auth.login("owner", password, "test")?;
         let installation =
@@ -69,19 +91,19 @@ impl Network {
             .change(
                 "account.create",
                 json!({
-                    "handle":"operator", "display_name":"Operator", "password":password
+                    "handle":handle, "display_name":"Operator", "password":password
                 }),
             )
             .await?;
         let scope = Scope::Network(self.network);
         self.change(
             "role.assign",
-            json!({"account_id":id,"scope":scope,"role":"admin"}),
+            json!({"account_id":id,"scope":scope,"role":role}),
         )
         .await?;
         self.ctx = owner;
-        auth.reset_password("operator", &password)?;
-        let session = auth.login("operator", &password, "test")?;
+        auth.reset_password(handle, &password)?;
+        let session = auth.login(handle, &password, "test")?;
         Ok(auth.context(auth.authenticate(&session.token, PrincipalKind::Staff, Some(scope))?))
     }
 
@@ -173,6 +195,60 @@ impl AuditSink for Unavailable {
     fn record(&self, _: &mut WriteTx, _: &AuditEvent<'_>) -> Result<(), ApiError> {
         Err(ApiError::new(ErrorCode::Unavailable, "Audit storage full"))
     }
+}
+
+#[tokio::test]
+async fn a_failed_delivery_is_visible_until_retry_without_exposing_the_outbox()
+-> Result<(), Box<dyn std::error::Error>> {
+    use atoll_control::settlement::failures;
+
+    let n = Network::new();
+    n.change("part.install", n.upload(&words("first", "")))
+        .await?;
+    let generation = n.generation();
+    let id = "test.first";
+    // One failure stays behind when the part recovers.
+    let positions = |left| if left == 64 { 2..=64 } else { 1..=1 };
+    n.store.write(|tx| {
+        for sequence in 1..=64 {
+            failures::record(tx, n.network, id, generation, Some(sequence))?;
+        }
+        Ok(())
+    })?;
+    for left in [64, 1, 0] {
+        let list = n
+            .registry
+            .dispatch(&n.ctx.fresh(), "part.list", Call::default())
+            .await?;
+        let inspect = n
+            .registry
+            .dispatch(
+                &n.ctx.fresh(),
+                "part.inspect",
+                Call {
+                    input: json!({"id": id}),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        let part = &list["items"][0];
+        assert_eq!(part["summary"], "1 text file");
+        assert_eq!(part["problem"], inspect["problem"]);
+        assert_eq!(inspect["contributions"][0]["id"], "test.first_text");
+        let problem = part["problem"].as_str();
+        match left {
+            64 => assert!(problem.unwrap().contains("This part is stuck.")),
+            1 => assert!(problem.unwrap().contains("could not finish a delivery")),
+            _ => assert_eq!(problem, None),
+        }
+        n.store.write(|tx| {
+            for sequence in positions(left) {
+                failures::clear(tx, n.network, id, generation, Some(sequence))?;
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
 }
 
 #[tokio::test]
@@ -535,6 +611,15 @@ async fn a_provider_update_cannot_grant_or_revive_rights_for_a_consumer()
         fn grants(&self, _: &WriteTx, _: &str, _: NetworkId) -> Result<BTreeSet<String>, ApiError> {
             Ok(BTreeSet::new())
         }
+
+        fn withdraw(
+            &self,
+            _: &mut WriteTx,
+            _: NetworkId,
+            _: &BTreeSet<String>,
+        ) -> Result<(), ApiError> {
+            Ok(())
+        }
     }
 
     let n = Network::new();
@@ -711,6 +796,79 @@ async fn missing_dependencies_and_dependents_are_named_even_when_off() {
     assert_eq!(n.generation(), 3);
 }
 
+/// Every person who cannot make a change is sent to an owner. That only helps
+/// if an owner holds each right that a part can have.
+#[test]
+fn an_owner_holds_every_right_that_a_part_can_ask_for() {
+    let n = Network::new();
+    let host = atoll_part::catalogue().unwrap().values();
+    let missing: Vec<_> = host
+        .filter_map(|item| item.right.as_deref())
+        .filter(|right| atoll_ops::auth::delegable(right) && !n.ctx.principal.allows(right))
+        .collect();
+    assert!(missing.is_empty(), "{missing:?}");
+}
+
+#[tokio::test]
+async fn a_refusal_names_the_missing_right_and_what_helps() {
+    let password = OperationId::generate().to_string();
+    let mut n = Network::provision(tempfile::tempdir().unwrap(), &password);
+    let admin = n.second_operator(&password).await.unwrap();
+    let mut base = words("base", r#"rights = ["content.read","players.read"]"#);
+    let owner = std::mem::replace(&mut n.ctx, admin);
+    let input = n.upload(&base);
+    let reason = "test.base needs the right players.read, which you do not have in this network. An owner can make this change";
+    let plan = n.plan("part.install", &input).await;
+    assert_eq!(plan.impact.changes["denied"], json!(["players.read"]));
+    assert_eq!(plan.impact.changes["blocked"], json!([reason]));
+    let refused = n.change("part.install", input).await.unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Forbidden);
+    assert_eq!(refused.message, reason);
+    n.ctx = owner;
+    n.change("part.install", n.upload(&base)).await.unwrap();
+
+    // Nobody holds a right before the part that introduces it is installed.
+    let require = r#"require = [{id="test.base",version="^1"}]"#;
+    let client = words("client", require);
+    n.change("part.install", n.upload(&client)).await.unwrap();
+    let mut client = words(
+        "client",
+        &format!("{require}\nrights = [\"test.base.read\"]"),
+    );
+    version(&mut client, "1.1.0");
+    version(&mut base, "1.1.0");
+    let mut header = String::from_utf8(base["part.toml"].clone()).unwrap();
+    for (list, first) in [
+        ("rights = [", r#""test.base.read","#),
+        (
+            "provide = [",
+            r#"{id="test.base.opened",kind="event",file="opened.json",right="test.base.read"},"#,
+        ),
+    ] {
+        header = header.replacen(list, &format!("{list}{first}"), 1);
+    }
+    base.insert("part.toml".into(), header.into_bytes());
+    let event = json!({"version":1,"json_schema":{
+        "type":"object","properties":{},"additionalProperties":false
+    }});
+    base.insert("opened.json".into(), event.to_string().into_bytes());
+    let mut update = n.upload(&base);
+    update["id"] = json!("test.base");
+    let mut both = update.clone();
+    both["together"] = json!([n.upload(&client)["upload"]]);
+    let refused = n.change("part.update", both).await.unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Forbidden);
+    assert_eq!(
+        refused.message,
+        "test.client asks for the right test.base.read, which test.base introduces in this same change. Update test.base on its own first"
+    );
+    n.change("part.update", update).await.unwrap();
+    n.next_request();
+    let mut update = n.upload(&client);
+    update["id"] = json!("test.client");
+    n.change("part.update", update).await.unwrap();
+}
+
 #[tokio::test]
 async fn corrupt_upload_and_wrong_grants_never_replace_a_working_part() {
     let n = Network::new();
@@ -720,9 +878,11 @@ async fn corrupt_upload_and_wrong_grants_never_replace_a_working_part() {
     let input = n.upload(&denied);
     let plan = n.plan("part.install", &input).await;
     assert_eq!(plan.impact.changes["denied"], json!(["auth.admin"]));
+    let refused = n.change("part.install", input).await.unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Forbidden);
     assert_eq!(
-        n.change("part.install", input).await.unwrap_err().code,
-        ErrorCode::Forbidden
+        refused.message,
+        "test.forbidden asks for the right auth.admin, which no part can have"
     );
     let mut update = files;
     version(&mut update, "1.1.0");
@@ -755,6 +915,32 @@ fn version(files: &mut Files, version: &str) {
         .replacen("1.0.0", version, 1);
     files.insert("part.toml".into(), text.into_bytes());
     files.remove("part.lock");
+}
+
+#[tokio::test]
+async fn the_plan_says_when_this_server_does_not_run_the_code_of_a_part() {
+    use atoll_control::settlement::{DeliveryRequest, PreparedDelivery, Service};
+
+    struct Host;
+    impl Service for Host {
+        fn prepare(&self, _: &DeliveryRequest) -> Result<Box<dyn PreparedDelivery>, ApiError> {
+            Err(ApiError::new(ErrorCode::Unavailable, "Nothing runs here"))
+        }
+    }
+
+    let mut n = Network::new();
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/parts/beacon-quests");
+    let quests = atoll_part::read_folder(&path).unwrap();
+    let says = async |n: &Network, files: &Files| {
+        let plan = n.plan("part.install", &n.upload(files)).await;
+        let notices = plan.impact.changes["notices"].to_string();
+        notices.contains("trail.beacon_quests does not run on this server")
+    };
+    assert!(says(&n, &quests).await);
+    assert!(!says(&n, &words("first", "")).await);
+    let host: std::sync::Arc<dyn Service> = std::sync::Arc::new(Host);
+    n.ctx = n.ctx.clone().with_service(host);
+    assert!(!says(&n, &quests).await);
 }
 
 #[tokio::test]
@@ -1574,7 +1760,7 @@ async fn backup_reopens_offline_and_refuses_a_missing_part_file()
         n.store.backup(&repo, &options),
         Err(BackupError::DamagedSource(_))
     ));
-    assert!(active(&n.store, n.network).is_err());
+    assert!(active(&n.store, n.network)?.part("test.book").is_none());
     let target = tempfile::tempdir().unwrap();
     let path = target.path().join("restored");
     repo.restore(Some(&backup.id), &key, &path).unwrap();
@@ -1867,30 +2053,7 @@ async fn editorial_restore_keeps_absent_providers_read_only_and_named()
     Ok(())
 }
 
-// Exercise the embedded Kraken API with a host that checks the part
-// layer and carries the preceding release's bindings through ordinary edits.
-fn with_part_check(cms: atoll_kraken::Kraken, store: Store) -> atoll_kraken::Kraken {
-    let source = cms.clone();
-    cms.with_release_check(move |proposal| {
-        let mut files = BTreeMap::new();
-        if let Some(parent) = proposal.parent {
-            for (artifact, pin) in source.release(parent)?.artifacts {
-                if let Some(path) = artifact.strip_prefix("file:part/") {
-                    files.insert(format!("part/{path}"), pin);
-                }
-            }
-        }
-        if let Some(change) = proposal.part_files {
-            change.overlay(&mut files)?;
-        }
-        atoll_pack::parts::overlay(
-            store.blobs(),
-            atoll_pack::compiler::Target::Java26_4_1,
-            &files,
-        )?;
-        Ok(Some(files))
-    })
-}
+include!("../support/part_check.rs");
 
 fn labels() -> Files {
     BTreeMap::from([

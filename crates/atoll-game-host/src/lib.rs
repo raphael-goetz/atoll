@@ -1,4 +1,5 @@
-//! Wasmtime component host for Atoll games. The match is the unit of execution.
+//! Wasmtime component host for Atoll games and [network services](service).
+//! Games run per match. A service runs once per invocation and retains no guest state.
 //!
 //! A [`GameHost`] validates and compiles game builds (a WebAssembly component
 //! built against the `atoll:game@0.1` WIT world in `crates/atoll-game-sdk/wit`
@@ -32,6 +33,7 @@ mod game_match;
 mod manifest;
 mod policy;
 mod progress;
+pub mod service;
 mod state;
 #[cfg(feature = "testing")]
 pub mod testing;

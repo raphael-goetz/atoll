@@ -56,6 +56,11 @@ impl PartAssets {
         &self.files
     }
 
+    /// Carry over the files of parts that this set had to do without.
+    pub fn keep(&mut self, files: BTreeMap<String, BlobId>) {
+        self.files.extend(files);
+    }
+
     /// Stage only declared pack files from the complete, authorized set.
     /// The reader receives a part ID and its relative file name. Use the
     /// installer's checked bytes. A file that no longer matches fails the set.

@@ -1,3 +1,5 @@
+pub(crate) mod action;
+
 use std::{
     collections::HashMap,
     sync::{Arc, LazyLock, Mutex, PoisonError},
@@ -10,8 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-    Call, Context, Descriptor, Impact, Mode, Operation, Plan, PlanId, PrincipalKind, Response,
-    Risk,
+    Call, Context, Contract, Impact, Mode, Operation, Plan, PlanId, PrincipalKind, Response, Risk,
     audit::{AuditMetadata, AuditRequest, AuditRow, Outcome, resource_target},
     encode, plans,
 };
@@ -273,7 +274,7 @@ pub struct AuditEvent<'a> {
     /// Correlation and retry ID.
     pub request_id: OperationId,
     /// Stable dotted operation name.
-    pub operation: &'static str,
+    pub operation: &'a str,
     /// Risk classification at commit.
     pub risk: Risk,
     /// Reviewed plan.
@@ -404,7 +405,7 @@ impl WriteServices {
 
     pub(crate) fn access_row(
         ctx: &Context,
-        operation: &'static str,
+        operation: &str,
         risk: Risk,
         target: Option<String>,
         reason: Option<ErrorCode>,
@@ -442,7 +443,7 @@ impl WriteServices {
     pub(crate) async fn audit_access(
         &self,
         ctx: &Context,
-        op: &Descriptor,
+        op: &Contract<'_>,
         target: Option<String>,
         reason: Option<ErrorCode>,
         plan: Option<(PlanId, String)>,
@@ -462,20 +463,20 @@ impl WriteServices {
         let store = self.store.clone();
         let audit = self.audit.clone();
         let ctx = ctx.clone();
-        let capability = op.capability;
+        let capability = op.capability.to_owned();
         tokio::task::spawn_blocking(move || {
             // A read that is on record needs its checks and no second row. If
             // they fail, the writer below checks again and records the refusal.
             if let Some((key, recent)) = &recent
                 && recent.contains(key, Instant::now())
                 && let Ok(stale) =
-                    store.read(|tx| Ok(release(&ctx, capability, &access, &View::Snapshot(tx))))?
+                    store.read(|tx| Ok(release(&ctx, &capability, &access, &View::Snapshot(tx))))?
             {
                 return Ok(Ok(stale));
             }
             let decision = store.write(|tx| {
                 let decision = if reason.is_none() {
-                    release(&ctx, capability, &access, &View::Writer(tx))
+                    release(&ctx, &capability, &access, &View::Writer(tx))
                 } else {
                     Ok(vec![])
                 };
@@ -502,6 +503,8 @@ impl WriteServices {
 // fingerprints. All preconditions are recomputed under current authority.
 #[derive(Serialize, Deserialize)]
 struct Pending {
+    #[serde(default)]
+    generation: Option<u64>,
     request: String,
     digest: String,
     expires_at: Timestamp,
@@ -739,10 +742,14 @@ fn fingerprint(data: impl Serialize, sensitive: bool) -> Result<String, ApiError
 
 /// Whether every plan of this operation needs a member of staff to confirm it.
 pub(crate) fn always_confirmed<O: Mutation>() -> bool {
-    matches!(O::RISK, Risk::Destructive | Risk::Production)
-        || O::HUMAN_CONFIRMATION
+    confirmed(O::RISK, O::CAPABILITY, O::HUMAN_CONFIRMATION)
+}
+
+fn confirmed(risk: Risk, capability: &str, human: bool) -> bool {
+    matches!(risk, Risk::Destructive | Risk::Production)
+        || human
         || matches!(
-            O::CAPABILITY,
+            capability,
             "moderation.sanction" | "moderation.permanent" | "support.respond" | "auth.admin"
         )
 }
@@ -754,15 +761,19 @@ pub(crate) fn inspect<O: Mutation>(
     state: &impl ReadTransaction,
 ) -> Result<Preview, ApiError> {
     let mut preview = op.preview(ctx, input, state)?;
-    if matches!(O::RISK, Risk::Destructive | Risk::Production) {
-        preview.impact.approvals.push("ops.production".into());
-    } else if always_confirmed::<O>() {
-        preview.impact.approvals.push("Human confirmation".into());
-    }
+    approvals(&mut preview, O::RISK, O::CAPABILITY, O::HUMAN_CONFIRMATION);
     Ok(preview)
 }
 
-fn plan_digest<O: Mutation>(
+pub(super) fn approvals(preview: &mut Preview, risk: Risk, capability: &str, human: bool) {
+    if matches!(risk, Risk::Destructive | Risk::Production) {
+        preview.impact.approvals.push("ops.production".into());
+    } else if confirmed(risk, capability, human) {
+        preview.impact.approvals.push("Human confirmation".into());
+    }
+}
+
+fn plan_digest<O: action::Action>(
     request: &str,
     preview: &Preview,
     expires_at: Timestamp,
@@ -776,6 +787,48 @@ fn plan_digest<O: Mutation>(
     digest((request, &preview.observed, &*impact, expires_at))
 }
 
+const CHANGED_PARTS: &str = "The active parts changed after this plan was made. Create a new plan";
+
+fn generation(ctx: &Context, tx: &impl ReadTransaction) -> Result<Option<u64>, ApiError> {
+    let Some(network) = ctx
+        .principal
+        .scope
+        .strip_prefix("network:")
+        .and_then(|id| id.parse().ok())
+    else {
+        return Ok(None);
+    };
+    Ok(Some(
+        tx.get(atoll_store::parts::SETS, &network)?
+            .map_or(0, |row| row.value.generation),
+    ))
+}
+
+impl Pending {
+    fn check_parts(&self, ctx: &Context, tx: &impl ReadTransaction) -> Result<(), ApiError> {
+        if self.generation != generation(ctx, tx)? {
+            return Err(ApiError::new(ErrorCode::Conflict, CHANGED_PARTS));
+        }
+        Ok(())
+    }
+}
+
+// A replacement may change the input schema, service binding or even the
+// operation's risk. Explain the stale review before parsing old arguments
+// against the new contract. Apply repeats the fence in its own writer.
+pub(super) fn check_plan_generation(ctx: &Context, id: PlanId) -> Result<(), ApiError> {
+    if !ctx.principal.scope.starts_with("network:") {
+        return Ok(());
+    }
+    ctx.service::<WriteServices>()?.store.read(|tx| {
+        if let Some(row) = tx.get(PLANS, &id)? {
+            row.value.check_parts(ctx, tx)?;
+        }
+        Ok(())
+    })?;
+    Ok(())
+}
+
 const STALE_PLAN: &str = "Plan missing, changed or expired. Create a new plan";
 
 fn conflict() -> ApiError {
@@ -785,10 +838,16 @@ fn conflict() -> ApiError {
 /// Whether the registry rejected the plan itself before applying its effects.
 /// A controller can inspect current state again before deciding to replan.
 pub fn is_stale_plan(error: &ApiError) -> bool {
-    error.code == ErrorCode::Conflict && error.message == STALE_PLAN
+    error.code == ErrorCode::Conflict
+        && matches!(error.message.as_str(), STALE_PLAN | CHANGED_PARTS)
 }
 
-pub(super) fn run<O: Mutation>(op: &O, ctx: &Context, call: Call, input: O::Input) -> Response {
+pub(super) fn run<O: action::Action>(
+    op: &O,
+    ctx: &Context,
+    call: Call,
+    input: O::Input,
+) -> Response {
     ctx.check_deadline()?;
     if (call.mode == Mode::Apply) != call.plan_id.is_some() {
         return Err(ApiError::new(
@@ -797,12 +856,13 @@ pub(super) fn run<O: Mutation>(op: &O, ctx: &Context, call: Call, input: O::Inpu
         ));
     }
     let services = ctx.service::<WriteServices>()?;
+    let identity = op.identity();
     let request = fingerprint(
         (
-            O::NAME,
-            O::VERSION,
-            O::RISK,
-            O::CAPABILITY,
+            identity.name,
+            identity.version,
+            identity.risk,
+            identity.capability,
             &ctx.principal.id,
             &ctx.principal.scope,
             ctx.principal.kind(),
@@ -810,7 +870,7 @@ pub(super) fn run<O: Mutation>(op: &O, ctx: &Context, call: Call, input: O::Inpu
             ctx.principal.generation(),
             ctx.principal.policy_revision(),
             O::HUMAN_CONFIRMATION,
-            O::normalized_input(&input, &call.input)?,
+            op.normalized_input(&input, &call.input)?,
         ),
         O::KEYED_FINGERPRINT,
     )?;
@@ -827,6 +887,7 @@ pub(super) fn run<O: Mutation>(op: &O, ctx: &Context, call: Call, input: O::Inpu
                     return Ok(true);
                 }
                 let pending = tx.get(PLANS, &plan_id)?.ok_or_else(conflict)?.value;
+                pending.check_parts(ctx, tx)?;
                 if pending.request != request || pending.expires_at <= Timestamp::now() {
                     return Err(conflict().into());
                 }
@@ -840,13 +901,19 @@ pub(super) fn run<O: Mutation>(op: &O, ctx: &Context, call: Call, input: O::Inpu
         let prepared = op.prepare(ctx, &input)?;
         return services.apply(op, &prepared, input, plan_id, request);
     }
-    let preview = services.store.read(|snapshot| {
+    let (preview, generation) = services.store.read(|snapshot| {
         // A preview can resolve protected inputs even when no review will
         // be stored. Check its secondary grants before calling the operation.
-        for grant in O::review_rules(ctx, &input, snapshot)?.related_grants {
+        for grant in op
+            .rules(ctx, &input, View::Snapshot(snapshot))?
+            .related_grants
+        {
             ctx.principal.authorize_related(&grant, None)?;
         }
-        Ok(inspect(op, ctx, &input, snapshot)?)
+        Ok((
+            op.inspect(ctx, &input, View::Snapshot(snapshot))?,
+            generation(ctx, snapshot)?,
+        ))
     })?;
     if call.mode == Mode::DryRun {
         return encode(preview.impact);
@@ -870,6 +937,7 @@ pub(super) fn run<O: Mutation>(op: &O, ctx: &Context, call: Call, input: O::Inpu
         })
         .transpose()?;
     let pending = Pending {
+        generation,
         request,
         digest: plan.digest.clone(),
         expires_at,
@@ -877,13 +945,15 @@ pub(super) fn run<O: Mutation>(op: &O, ctx: &Context, call: Call, input: O::Inpu
     };
     services.store.write(|tx| {
         ctx.check_deadline()?;
-        ctx.principal.authorize(O::CAPABILITY, Some(tx))?;
+        ctx.principal.authorize(identity.capability, Some(tx))?;
+        op.authorize(ctx, &input, tx)?;
+        pending.check_parts(ctx, tx)?;
         tx.put(PLANS, &plan.plan_id, &pending, Some(0))?;
         // A staff review contains a copy of the underlying proposal. Resolve
         // that proposal under its own grant instead of indexing the copy.
-        if !O::SENSITIVE_INPUT && !O::ONE_TIME_OUTPUT && O::NAME != "plan.approve" {
-            let rules = O::review_rules(ctx, &input, tx)?;
-            plans::remember::<O>(ctx, tx, &plan, rules)?;
+        if !O::SENSITIVE_INPUT && !O::ONE_TIME_OUTPUT && identity.name != "plan.approve" {
+            let rules = op.rules(ctx, &input, View::Writer(tx))?;
+            plans::remember(ctx, tx, &plan, rules, identity)?;
         }
         Ok(())
     })?;
@@ -895,7 +965,7 @@ pub(super) fn run<O: Mutation>(op: &O, ctx: &Context, call: Call, input: O::Inpu
 }
 
 impl WriteServices {
-    fn apply<O: Mutation>(
+    fn apply<O: action::Action>(
         &self,
         op: &O,
         ctx: &Context,
@@ -903,6 +973,7 @@ impl WriteServices {
         plan_id: PlanId,
         request: String,
     ) -> Response {
+        let identity = op.identity();
         let key = (
             ctx.principal.id.clone(),
             ctx.principal.scope.clone(),
@@ -911,7 +982,8 @@ impl WriteServices {
         let (output, applied) = self.store
             .write(|tx| {
                 ctx.check_deadline()?;
-                ctx.principal.authorize(O::CAPABILITY, Some(tx))?;
+                ctx.principal.authorize(identity.capability, Some(tx))?;
+                op.authorize(ctx, &input, tx)?;
                 if let Some(receipt) = tx.get(RECEIPTS, &key)? {
                     if receipt.value.request == request && receipt.value.plan_id == plan_id {
                         check_token(ctx, receipt.value.approval.as_deref(), plan_id, &request)?;
@@ -935,11 +1007,12 @@ impl WriteServices {
                 }
 
                 let pending = tx.get(PLANS, &plan_id)?.ok_or_else(conflict)?.value;
+                pending.check_parts(ctx, tx)?;
                 if pending.request != request || pending.expires_at <= Timestamp::now() {
                     return Err(conflict().into());
                 }
                 check_token(ctx, pending.approval.as_deref(), plan_id, &request)?;
-                let preview = inspect(op, ctx, &input, tx)?;
+                let preview = op.inspect(ctx, &input, View::Writer(tx))?;
                 if pending.digest != plan_digest::<O>(&request, &preview, pending.expires_at)?
                     || pending.expires_at <= Timestamp::now()
                 {
@@ -950,13 +1023,14 @@ impl WriteServices {
                     related_grants,
                     excluded_reviewers,
                     own_decision,
-                } = O::review_rules(ctx, &input, tx)?;
+                } = op.rules(ctx, &input, View::Writer(tx))?;
                 for grant in &related_grants {
                     ctx.principal.authorize_related(grant, Some(tx))?;
                 }
                 let approved_by = if ctx.approval.is_some() {
-                    let reviewer = check_approval::<O>(
+                    let reviewer = check_approval(
                         ctx,
+                        identity.capability,
                         tx,
                         plan_id,
                         &pending.digest,
@@ -973,7 +1047,7 @@ impl WriteServices {
                         tx,
                         plan_id,
                         &pending.digest,
-                        O::CAPABILITY,
+                        identity.capability,
                         &preview.impact,
                     )?
                 };
@@ -1002,13 +1076,13 @@ impl WriteServices {
                     actor: &ctx.principal.id,
                     kind: ctx.principal.kind(),
                     delegation: ctx.principal.credential().map(|id| id.to_string()),
-                    target: O::audit_target(&output, &preview.impact),
+                    target: op.target(&output, &preview.impact),
                     approved_by: approved_by.as_deref(),
                     own_decision: approved_by.is_some() && own_decision == approved_by,
                     scope: &ctx.principal.scope,
                     request_id: ctx.request_id,
-                    operation: O::NAME,
-                    risk: O::RISK,
+                    operation: identity.name,
+                    risk: identity.risk,
                     plan_id,
                     digest: &pending.digest,
                     timestamp: Timestamp::now(),
@@ -1021,7 +1095,7 @@ impl WriteServices {
                 let mut private_event = None;
                 if !O::DOMAIN_EVENT_ONLY
                     && !matches!(
-                        O::NAME,
+                        identity.name,
                         crate::privacy::ERASE_JOB | crate::privacy::EXPORT_JOB
                     )
                 {
@@ -1031,7 +1105,7 @@ impl WriteServices {
                         Applied::TOPIC,
                         Applied {
                             id,
-                            operation: O::NAME.into(),
+                            operation: identity.name.into(),
                             scope: ctx.principal.scope.clone(),
                             subject: O::PRIVATE_EVENTS.then(String::new),
                             request_id: ctx.request_id,
@@ -1070,8 +1144,9 @@ impl WriteServices {
     }
 }
 
-fn check_approval<'a, O: Mutation>(
+fn check_approval<'a>(
     ctx: &'a Context,
+    capability: &str,
     tx: &WriteTx,
     plan_id: PlanId,
     digest: &str,
@@ -1095,7 +1170,7 @@ fn check_approval<'a, O: Mutation>(
     {
         return Err(denied());
     }
-    reviewer.authorize(O::CAPABILITY, Some(tx))?;
+    reviewer.authorize(capability, Some(tx))?;
     for grant in related_grants {
         reviewer.authorize_related(grant, Some(tx))?;
     }
@@ -1259,5 +1334,43 @@ mod private_events {
         })
         .unwrap();
         assert!(!changed.visible(&db, &own).unwrap());
+    }
+}
+
+#[cfg(test)]
+mod generation_tests {
+    use super::*;
+    use atoll_store::parts::{InstalledSet, save};
+    use atoll_types::NetworkId;
+
+    #[test]
+    fn only_a_switch_in_the_planned_network_invalidates_a_plan() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let network = NetworkId::generate();
+        let mut ctx = Context::local();
+        ctx.principal.scope = format!("network:{network}");
+        let pending = Pending {
+            generation: store.read(|tx| Ok(generation(&ctx, tx)?)).unwrap(),
+            request: String::new(),
+            digest: String::new(),
+            expires_at: Timestamp::now(),
+            approval: None,
+        };
+        let next = InstalledSet {
+            generation: 1,
+            ..Default::default()
+        };
+        store
+            .write(|tx| {
+                save(tx, NetworkId::generate(), &next, 0)?;
+                pending.check_parts(&ctx, tx)?;
+                save(tx, network, &next, 0)?;
+                let error = pending.check_parts(&ctx, tx).unwrap_err();
+                assert!(is_stale_plan(&error));
+                assert!(error.message.contains("active parts changed"));
+                Ok(())
+            })
+            .unwrap();
     }
 }

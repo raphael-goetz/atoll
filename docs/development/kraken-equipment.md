@@ -54,7 +54,7 @@ item per slot. The main hand is the selected hotbar position.
 `cooldown_seconds` is optional. It is the shortest time before a menu's
 `give_kit` action gives the same player this kit again, up to one hour (3600). It
 starts again when the server restarts and does not follow the player to
-another server. To give something once, wait for the `give_reward` action.
+another server. Use `give_reward` for a one-time currency claim.
 
 Save a player's preferences per kit as a map from entry ID to inventory
 slot. Call `kit.resolve_layout(&saved)?` on the pinned definition. Only
@@ -78,9 +78,14 @@ bindings in permanent ID order. Invalid kits fail before equipping anything.
 }
 ```
 
-Use 1–64 grants. Each item grant is one stack. Currency is a placeholder for
-1–1,000,000 ledger units. Each cosmetic grant unlocks one cosmetic. Permission
+Use 1–64 grants. Each item grant is one stack. The schema accepts
+1–1,000,000 whole units per currency grant. Permission
 grants are game entitlements in the `player:` namespace with lifetimes from
 one second to 365 days after settlement. They confer no staff capability.
-Each namespaced key is at most 128 bytes. Granting, expiring and deduplicating
-rewards requires an authorized settlement by the game host.
+Each namespaced key is at most 128 bytes.
+
+The example shows the storage format. To pay it today, keep only the
+currency row. The network host rejects mixed rewards before crediting any
+currency. Inventory delivery has no durable acknowledgement and the host
+cannot grant a permission or cosmetic. A provider can move at most 10,000
+units in one delivery, including all steps of a recipe.

@@ -1,0 +1,399 @@
+//! All steps borrow the same redb snapshot. Keep every guard for commit.
+use super::{denied, invalid};
+use atoll_control::settlement::{
+    Caller, DeliveryRequest, Pins, ledger,
+    records::{Page, Row, State},
+};
+use atoll_game_host::service as wit;
+use atoll_kraken::{
+    Kraken,
+    builtin::{Reward, RewardGrant},
+    distribution::{ConsumerKind, Grant},
+};
+use atoll_part::{ActivePart, ActiveSet, Contribution, Function, KeyKind, Kind};
+use atoll_store::{ReadTransaction, Result, Snapshot, Store};
+use atoll_types::{NetworkId, players::PlayerRef};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+#[derive(Default)]
+pub(super) struct Reads {
+    pub rows: Vec<Row>,
+    pages: Vec<Page>,
+    balances: BTreeMap<ledger::Account, ledger::Balance>,
+}
+
+impl Reads {
+    /// What [Self::check] compares, for the digest of a plan.
+    pub(super) fn observed(&self) -> Value {
+        let rows: Vec<_> = self
+            .rows
+            .iter()
+            .map(|row| (row.identity(), row.version))
+            .collect();
+        let pages: Vec<_> = self.pages.iter().map(Page::observed).collect();
+        let balances: Vec<_> = self
+            .balances
+            .iter()
+            .map(|(account, balance)| (account, balance.version))
+            .collect();
+        json!([rows, pages, balances])
+    }
+
+    pub(super) fn check(&self, tx: &impl ReadTransaction, network: NetworkId) -> Result<()> {
+        for row in &self.rows {
+            row.recheck(tx)?;
+        }
+        for page in &self.pages {
+            page.recheck(tx)?;
+        }
+        for (account, expected) in &self.balances {
+            let actual = ledger::balance(tx, network, account)?;
+            if *expected != actual {
+                return Err(atoll_store::Error::Conflict {
+                    expected: expected.version,
+                    actual: actual.version,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn fact(
+        &mut self,
+        tx: &impl ReadTransaction,
+        active: &ActiveSet,
+        network: NetworkId,
+        name: &str,
+        key: &Value,
+    ) -> Result<Value> {
+        let (owner, _) = active.contribution(name).ok_or_else(invalid)?;
+        let fact = owner.documents.facts.get(name).ok_or_else(invalid)?;
+        let (state, ..) = declaration(owner, network, &fact.state)?;
+        let row = state.get(tx, key)?;
+        let field = row.value.as_ref().and_then(|v| v.pointer(&fact.field));
+        let result = match &fact.equals {
+            Some(expected) => Value::Bool(field == Some(expected)),
+            None => field.cloned().unwrap_or(Value::Null),
+        };
+        self.rows.push(row);
+        Ok(result)
+    }
+}
+
+fn declaration<'a>(
+    owner: &'a ActivePart,
+    network: NetworkId,
+    id: &str,
+) -> Result<(State, &'a Contribution, u32)> {
+    let (_, item) = owner
+        .manifest
+        .provide
+        .iter()
+        .find(|(_, item)| item.id == id)
+        .ok_or_else(denied)?;
+    let schema = owner.documents.definitions.get(id).ok_or_else(invalid)?;
+    Ok((
+        State::new(network, &owner.manifest.id, item, schema)?,
+        item,
+        schema.version,
+    ))
+}
+
+fn key(
+    request: &DeliveryRequest,
+    args: &Value,
+    bindings: &BTreeMap<String, String>,
+) -> Result<Value> {
+    let mut key = json!({});
+    for (field, source) in bindings {
+        key[field] = binding(request, args, source)?;
+    }
+    Ok(key)
+}
+
+fn binding(request: &DeliveryRequest, args: &Value, source: &str) -> Result<Value> {
+    Ok(match source {
+        "subject" | "event.subject" => json!(request.subject.ok_or_else(denied)?),
+        "caller" => match &request.caller {
+            Caller::Player(player) => json!(player),
+            _ => return Err(denied()),
+        },
+        "event.entry" => json!(request.pins.as_ref().ok_or_else(invalid)?.root.id),
+        _ => match source.strip_prefix("event.body.") {
+            Some(field) => request.trigger.body.get(field),
+            None => args.get(source),
+        }
+        .ok_or_else(invalid)?
+        .clone(),
+    })
+}
+
+pub(super) struct Inputs<'a> {
+    pub store: &'a Store,
+    pub tx: &'a Snapshot,
+    pub request: &'a DeliveryRequest,
+    pub active: &'a ActiveSet,
+}
+
+#[derive(Default)]
+pub(super) struct Handles {
+    // Indices into the complete recipe's private read set.
+    pub exact: BTreeMap<String, (State, usize)>,
+    pub accounts: BTreeMap<String, ledger::Account>,
+}
+
+fn snapshot(
+    row: &Row,
+    alias: &str,
+    item: &Contribution,
+    schema: u32,
+    handle: String,
+) -> wit::Snapshot {
+    let entry = match &item.kind {
+        Kind::State { key, .. } => key
+            .iter()
+            .find(|c| c.kind == KeyKind::Entry)
+            .and_then(|c| row.key[&c.name].as_str())
+            .map(str::to_owned),
+        _ => None,
+    };
+    wit::Snapshot {
+        handle,
+        read: alias.to_owned(),
+        key: row.key.to_string(),
+        entry,
+        enrolment: (!row.enrolment.is_empty()).then(|| row.enrolment.clone()),
+        kind: item.id.clone(),
+        schema,
+        version: row.version,
+        value: row.value.as_ref().map(Value::to_string),
+    }
+}
+
+fn caller(caller: &Caller) -> wit::Caller {
+    let (kind, id) = match caller {
+        Caller::Player(id) => (wit::CallerKind::Player, id.to_string()),
+        Caller::Staff(id) => (wit::CallerKind::Staff, id.clone()),
+        Caller::Part(id) => (wit::CallerKind::Part, id.clone()),
+        Caller::Clock => (wit::CallerKind::Clock, "atoll.clock".to_owned()),
+    };
+    wit::Caller { kind, id }
+}
+
+fn trigger(request: &DeliveryRequest) -> wit::Event {
+    let event = &request.trigger;
+    wit::Event {
+        id: event.id.clone(),
+        kind: event.kind.clone(),
+        version: event.version,
+        source: event.source.clone(),
+        subject: request.subject.map(|id| id.to_string()).unwrap_or_default(),
+        occurred_at: event.occurred_at,
+        body: event.body.to_string(),
+        proof: event.proof.as_ref().map(|p| wit::Evidence {
+            kind: p.kind.clone(),
+            version: p.version,
+            body: p.body.to_string(),
+        }),
+    }
+}
+
+impl Inputs<'_> {
+    fn definitions(
+        &self,
+        service: &Contribution,
+        pins: Option<&Pins>,
+    ) -> Result<Vec<wit::Definition>> {
+        let Some(pins) = pins else { return Ok(vec![]) };
+        let Kind::Service { definitions, .. } = &service.kind else {
+            return Err(invalid());
+        };
+        if definitions.is_empty() {
+            return Ok(vec![]);
+        }
+        let cms = Kraken::new(self.store.clone(), self.request.network);
+        let grant = definitions.iter().fold(
+            Grant::new(
+                &service.id,
+                ConsumerKind::Server,
+                crate::up::seed::ENVIRONMENT,
+            ),
+            |grant, schema| grant.allow_schema(schema),
+        );
+        let defs = grant.service_definitions(
+            &cms,
+            pins.release,
+            pins.root,
+            &pins.family,
+            &service.kind,
+        )?;
+        Ok(defs
+            .into_iter()
+            .map(|d| wit::Definition {
+                kind: d.kind,
+                id: d.id,
+                schema: d.schema,
+                revision: d.revision,
+                digest: d.digest,
+                value: d.value,
+            })
+            .collect())
+    }
+
+    pub(super) fn load(
+        &self,
+        reads: &mut Reads,
+        uses: &str,
+        args: &Value,
+    ) -> Result<(wit::Delivery, Handles)> {
+        let (owner, service, f) = super::access::function(self.active, uses)?;
+        let request = self.request;
+        let mut handles = Handles::default();
+        let mut state = Vec::new();
+        let mut next_cursor = None;
+        let pins = request.pins.as_ref();
+        for (alias, read) in &f.reads {
+            let (decl, item, schema) = declaration(owner, request.network, &read.state)?;
+            let bound = key(request, args, &read.key)?;
+            if let Some(limit) = read.limit {
+                let page = decl.page(
+                    self.tx,
+                    &bound,
+                    limit,
+                    args.get("cursor").and_then(Value::as_str),
+                )?;
+                for (n, row) in page.rows.iter().enumerate() {
+                    state.push(snapshot(row, alias, item, schema, format!("{alias}/{n}")));
+                }
+                next_cursor = page.next_cursor.clone();
+                reads.pages.push(page);
+            } else {
+                let row = decl.get(self.tx, &bound)?;
+                if let Some(saved) = &row.pins
+                    && pins != Some(saved)
+                {
+                    return Err(denied());
+                }
+                state.push(snapshot(&row, alias, item, schema, alias.clone()));
+                handles
+                    .exact
+                    .insert(alias.clone(), (decl, reads.rows.len()));
+                reads.rows.push(row);
+            }
+            if state.len() > 256 {
+                return Err(invalid());
+            }
+        }
+        let definitions = self.definitions(service, pins)?;
+        check_cutoffs(f, &definitions, request, args)?;
+        let mut facts = Vec::new();
+        for (alias, usage) in &f.facts {
+            let bound = key(request, args, &usage.key)?;
+            let value = reads.fact(self.tx, self.active, request.network, &usage.fact, &bound)?;
+            facts.push(wit::Fact {
+                name: alias.clone(),
+                value: value.to_string(),
+            });
+        }
+        let mut accounts = Vec::new();
+        if !f.accounts.is_empty() {
+            let currency = currency(&definitions)?;
+            for (alias, source) in &f.accounts {
+                let (owner, display) = if let Some((_, index)) = handles.exact.get(source) {
+                    (
+                        ledger::Owner::Record(reads.rows[*index].identity()),
+                        wit::AccountOwner::RecordHandle(source.clone()),
+                    )
+                } else {
+                    let player: PlayerRef =
+                        serde_json::from_value(binding(request, args, source)?)?;
+                    if Some(player) != request.subject && request.caller != Caller::Player(player) {
+                        return Err(denied());
+                    }
+                    (
+                        ledger::Owner::Player(player.to_string()),
+                        wit::AccountOwner::Player(player.to_string()),
+                    )
+                };
+                let account = ledger::Account {
+                    owner,
+                    currency: currency.clone(),
+                };
+                let balance = ledger::balance(self.tx, request.network, &account)?;
+                reads.balances.insert(account.clone(), balance);
+                handles.accounts.insert(alias.clone(), account);
+                accounts.push(wit::Account {
+                    handle: alias.clone(),
+                    owner: display,
+                    currency: currency.clone(),
+                    balance: balance.amount,
+                });
+            }
+        }
+        let (_, local) = uses.rsplit_once('.').ok_or_else(invalid)?;
+        Ok((
+            wit::Delivery {
+                function: local.to_owned(),
+                arguments: args.to_string(),
+                trigger: trigger(request),
+                caller: caller(&request.caller),
+                accounts,
+                facts,
+                definitions,
+                state,
+                next_cursor,
+            },
+            handles,
+        ))
+    }
+}
+
+fn check_cutoffs(
+    f: &Function,
+    defs: &[wit::Definition],
+    request: &DeliveryRequest,
+    args: &Value,
+) -> Result<()> {
+    for read in f.reads.values() {
+        let Some(cutoff) = &read.cutoff else { continue };
+        let bound = key(request, args, &read.key)?;
+        let entry = defs
+            .iter()
+            .find(|d| bound[&cutoff.entry] == d.id)
+            .ok_or_else(denied)?;
+        let value: Value = serde_json::from_str(&entry.value)?;
+        let deadline = value
+            .pointer(&cutoff.field)
+            .and_then(Value::as_u64)
+            .ok_or_else(denied)?;
+        if request.trigger.occurred_at >= deadline {
+            return Err(denied());
+        }
+    }
+    Ok(())
+}
+
+// The current account declaration names an owner, not a currency. Only a
+// single, unambiguous currency in the approved graph can authorize a balance.
+fn currency(defs: &[wit::Definition]) -> Result<String> {
+    let mut found = None;
+    for def in defs
+        .iter()
+        .filter(|d| d.kind == atoll_kraken::builtin::REWARD)
+    {
+        let reward: Reward = serde_json::from_str(&def.value)?;
+        for grant in reward.grants {
+            if let RewardGrant::Currency { currency, .. } = grant {
+                if found
+                    .as_deref()
+                    .is_some_and(|previous| previous != currency.as_str())
+                {
+                    return Err(denied());
+                }
+                found = Some(currency.as_str().to_owned());
+            }
+        }
+    }
+    found.ok_or_else(denied)
+}

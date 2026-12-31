@@ -69,7 +69,6 @@ fn folder() -> TempDir {
         json!({
             "version":1,"summary":"Read this season's standings","right":"league.read",
             "uses":"league.board.show","risk":"read",
-            "requires":{"fact":"league.leader","key":{"season":"season","member":"caller"}},
             "input":{"type":"object","properties":{"season":{"type":"string"}},"required":["season"],"additionalProperties":false},
             "output":{"type":"object","properties":{},"additionalProperties":false}
         }),
@@ -174,7 +173,25 @@ fn player_marks_refer_to_distinct_private_ids() {
 }
 
 #[test]
-fn authorization_needs_an_exact_boolean_projection_for_the_caller() {
+fn saved_records_have_no_converter_yet() {
+    let dir = folder();
+    let schema = json!({"type":"object","properties":{"rank":{"type":"string"}}});
+    write(
+        &dir,
+        "score.json",
+        json!({"version":2,"json_schema":schema,"migrations":{"1":"league.board.update"}}),
+    );
+    rejects(&dir, &[], "not available yet");
+    write(
+        &dir,
+        "score.json",
+        json!({"version":2,"json_schema":schema}),
+    );
+    check_draft(dir.path(), &[]).unwrap();
+}
+
+#[test]
+fn a_fact_projects_one_scalar_and_cannot_guard_an_operation_yet() {
     let dir = folder();
     for (name, value, message) in [
         ("right", json!("league.secret"), "read right"),
@@ -189,15 +206,13 @@ fn authorization_needs_an_exact_boolean_projection_for_the_caller() {
         write(&dir, "leader.json", fact);
         rejects(&dir, &[], message);
     }
-    let mut fact = projection();
-    fact.as_object_mut().unwrap().remove("equals");
-    write(&dir, "leader.json", fact);
-    rejects(&dir, &[], "boolean fact");
     write(&dir, "leader.json", projection());
-    let path = dir.path().join("show.json");
-    let operation = fs::read_to_string(&path).unwrap();
-    fs::write(path, operation.replace("caller", "subject")).unwrap();
-    rejects(&dir, &[], "authenticated caller");
+    let data = fs::read(dir.path().join("show.json")).unwrap();
+    let mut operation: Value = serde_json::from_slice(&data).unwrap();
+    operation["requires"] =
+        json!({"fact":"league.leader","key":{"season":"season","member":"caller"}});
+    write(&dir, "show.json", operation);
+    rejects(&dir, &[], "not available yet");
 }
 
 #[test]

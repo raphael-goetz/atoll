@@ -279,6 +279,9 @@ fn ScopedWorkspace(
         }
     });
     use_context_provider(|| ShellNavigation(navigate));
+    let parts = crate::parts::use_directory(session, heartbeat);
+    let directory = parts.data.read();
+    let active = directory.value.as_ref();
     let find = use_callback(move |text: String| {
         lookup.0.set(Some(text));
         guard.open(Route::players(network));
@@ -296,6 +299,9 @@ fn ScopedWorkspace(
         Route::JoiningSettings { .. } => "Joining",
         Route::TeamSettings { .. } => "Team",
         Route::PartsSettings { .. } => "Parts",
+        Route::PartPage { .. } | Route::RecipeEditor { .. } => active
+            .and_then(|index| index.find(&route))
+            .map_or("Part", |item| item.title.as_str()),
         Route::NetworkSettings { .. } => "This installation",
         Route::Players { .. } => "Players",
         Route::Chat { .. } => "Chat",
@@ -356,12 +362,17 @@ fn ScopedWorkspace(
     let waiting = crate::support::use_waiting(session, heartbeat);
     let attention = readings.needs();
     let selected = network.or_else(|| networks::sole(&networks.read()));
+    let mut navigation =
+        navigation::destinations(selected, &catalog.read(), &route, attention, waiting);
+    let part_tabs = network
+        .zip(active)
+        .map(|(id, index)| navigation.include(index, id, &route));
     let navigation::Navigation {
         links,
         settings,
         current,
         pages,
-    } = navigation::destinations(selected, &catalog.read(), &route, attention, waiting);
+    } = navigation;
     let commands = if palette_open() {
         let mut pages = navigation::commands(pages, selected, &catalog.read(), &route);
         pages.extend(search::sections(
@@ -479,6 +490,7 @@ fn ScopedWorkspace(
             if let WriteState::Failed {message} = signing_out() {
                 Banner { tone: AlertTone::Danger, title: "Sign-out failed", body: message }
             }
+            {part_tabs}
             Outlet::<Route> {}
         }
         crate::overview::HomeReadings { on_home: overview }

@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use atoll_types::NetworkId;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::{BlobId, Error, ReadTransaction, Result, Table, WriteTransaction, WriteTx};
 
@@ -13,8 +14,15 @@ pub const SETS: Table<NetworkId, InstalledSet> = Table::new("parts.sets", 1);
 /// of the computed lock, which covers all dependency pins.
 pub const FILES: Table<(NetworkId, BlobId), BTreeMap<String, BlobId>> =
     Table::new("parts.files", 1);
+/// Rights that the installed parts of a network define. Every check of a
+/// staff member's rights reads this row, so it stays apart from the set.
+pub const RIGHTS: Table<NetworkId, BTreeMap<String, PartRight>> = Table::new("parts.rights", 1);
 /// Durable notice for consumers to refresh their snapshot.
 pub const CHANGED: &str = "parts.changed";
+/// Last consumed outbox position per provider. Starting at the activation
+/// notice excludes historical events, even if the host stops before the
+/// worker observes the installation.
+pub const CURSORS: Table<(NetworkId, String), u64> = Table::new("parts.cursor", 1);
 
 /// Never delete an empty set. Its generation fences old plans and callers.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -23,6 +31,16 @@ pub struct InstalledSet {
     pub generation: u64,
     /// Permanent part ID to one selected release.
     pub parts: BTreeMap<String, InstalledPart>,
+}
+
+/// A right ends with the part that defines it. Another part with the same
+/// name for a right starts without anybody who holds it.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PartRight {
+    /// Installed part that defines it.
+    pub part: String,
+    /// Custom roles that hold it in this network.
+    pub roles: BTreeSet<String>,
 }
 
 /// Exact selection made when the consumer's lock was computed.
@@ -49,13 +67,27 @@ pub struct InstalledPart {
     pub issuer: String,
     /// Approved rights ceiling.
     pub grants: BTreeSet<String>,
+    /// Rights that this release defines for its own operations, events and
+    /// facts. They exist as long as the part is installed, even switched off.
+    #[serde(default)]
+    pub defines: BTreeSet<String>,
+    /// Stored events that its recipes wait for, by name. Each counts from the
+    /// outbox position after which this part began to hear it. [save] fills
+    /// in the positions.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub listens: BTreeMap<String, u64>,
     /// Public export name to its kind and checked file digest.
     pub exports: BTreeMap<String, (String, BlobId)>,
     /// Actual providers, including stand-ins. Only unresolved previews
     /// have no pin. Switching off a consumer retains the original selection.
     pub requires: BTreeMap<String, Option<DependencyPin>>,
     /// Operator choices by recipe ID, then step ID. Never edit the folder.
+    /// They count on top of an operator's own version of the recipe.
     pub choices: BTreeMap<String, BTreeMap<String, String>>,
+    /// Complete documents that operators run in place of supplied recipes.
+    /// The folder keeps the original for a comparison and the way back.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub recipes: BTreeMap<String, Value>,
 }
 
 /// The event carries no source, account or data from the installed part.
@@ -67,25 +99,99 @@ pub struct Changed {
     pub generation: u64,
 }
 
-/// Switch the entire set in the same writer as the audit and receipt.
-pub fn save(tx: &mut WriteTx, network: NetworkId, set: &InstalledSet, expected: u64) -> Result<()> {
+/// Switch the entire set in the same writer as the audit and receipt. Returns
+/// the rights that ended with it. Custom roles and the other parts have lost
+/// them already. The caller has to delete what else was given under these
+/// names in this transaction.
+pub fn save(
+    tx: &mut WriteTx,
+    network: NetworkId,
+    set: &InstalledSet,
+    expected: u64,
+) -> Result<BTreeSet<String>> {
     let current = tx.get(SETS, &network)?;
-    let previous = current.map_or(0, |row| row.value.generation);
+    let previous = current.as_ref().map_or(0, |row| row.value.generation);
     if previous.checked_add(1).ok_or(Error::Exhausted)? != set.generation {
         return Err(Error::Conflict {
             expected: set.generation.saturating_sub(1),
             actual: previous,
         });
     }
-    tx.put(SETS, &network, set, Some(expected))?;
-    tx.append(
+    let ended = save_rights(tx, network, set)?;
+    let mut set = set.clone();
+    for part in set.parts.values_mut() {
+        let defines = &part.defines;
+        part.grants
+            .retain(|right| !ended.contains(right) || defines.contains(right));
+    }
+    let position = tx.append(
         CHANGED,
         Changed {
             network,
             generation: set.generation,
         },
     )?;
-    Ok(())
+    let running = |id: &String| {
+        let old = current.as_ref()?.value.parts.get(id)?;
+        old.enabled.then_some(old)
+    };
+    // What happened before a part began to listen never reaches it, neither
+    // after an installation nor after an update that adds a subscription.
+    for (id, part) in &mut set.parts {
+        for (event, since) in &mut part.listens {
+            let before = running(id).and_then(|old| old.listens.get(event));
+            *since = before.copied().unwrap_or(position);
+        }
+    }
+    tx.put(SETS, &network, &set, Some(expected))?;
+    for (id, part) in &set.parts {
+        if part.enabled && running(id).is_none() {
+            tx.put(CURSORS, &(network, id.clone()), &position, None)?;
+        }
+    }
+    if let Some(old) = current {
+        for id in old.value.parts.into_keys() {
+            if !set.parts.contains_key(&id) {
+                tx.delete(CURSORS, &(network, id), None)?;
+            }
+        }
+    }
+    Ok(ended)
+}
+
+// A name that moves from one part to another ends in between. Nobody keeps it.
+fn save_rights(
+    tx: &mut WriteTx,
+    network: NetworkId,
+    set: &InstalledSet,
+) -> Result<BTreeSet<String>> {
+    let before = tx
+        .get(RIGHTS, &network)?
+        .map(|row| row.value)
+        .unwrap_or_default();
+    let mut rights = before.clone();
+    rights.retain(|name, right| {
+        set.parts
+            .get(&right.part)
+            .is_some_and(|part| part.defines.contains(name))
+    });
+    let ended = before
+        .keys()
+        .filter(|name| !rights.contains_key(*name))
+        .cloned()
+        .collect();
+    for (id, part) in &set.parts {
+        for name in &part.defines {
+            rights.entry(name.clone()).or_insert_with(|| PartRight {
+                part: id.clone(),
+                roles: BTreeSet::new(),
+            });
+        }
+    }
+    if rights != before {
+        tx.put(RIGHTS, &network, &rights, None)?;
+    }
+    Ok(ended)
 }
 
 /// Include in the shared blob sweep. Retirement must not break an existing
@@ -101,6 +207,146 @@ pub fn roots(tx: &impl ReadTransaction, live: &mut HashSet<BlobId>) -> Result<()
 mod tests {
     use super::*;
     use crate::{Storage, Store};
+
+    #[test]
+    fn activation_skips_history_but_an_update_keeps_pending_work() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let network = NetworkId::generate();
+        let key = (network, "garden.events".to_owned());
+        let mut set = InstalledSet {
+            generation: 1,
+            ..Default::default()
+        };
+        set.parts.insert(
+            key.1.clone(),
+            InstalledPart {
+                enabled: true,
+                version: "1.0.0".into(),
+                release: BlobId::digest(b"release"),
+                issuer: "reviewer".into(),
+                grants: Default::default(),
+                defines: Default::default(),
+                listens: Default::default(),
+                exports: Default::default(),
+                choices: Default::default(),
+                recipes: Default::default(),
+                requires: Default::default(),
+                git: None,
+            },
+        );
+        store.write(|tx| {
+            tx.append("past.event", ())?;
+            save(tx, network, &set, 0)?;
+            assert_eq!(tx.get(CURSORS, &key)?.unwrap().value, 2);
+            tx.append("new.event", ())?;
+            let version = tx.get(SETS, &network)?.unwrap().version;
+            set.generation += 1;
+            save(tx, network, &set, version)?;
+            assert_eq!(tx.get(CURSORS, &key)?.unwrap().value, 2);
+
+            // Each subscription counts from the change that adds it.
+            let mut listen = |tx: &mut WriteTx, enabled: bool, events: &[&str]| {
+                let part = set.parts.get_mut(&key.1).unwrap();
+                part.enabled = enabled;
+                part.listens = events.iter().map(|name| ((*name).into(), 0)).collect();
+                set.generation += 1;
+                let version = tx.get(SETS, &network)?.unwrap().version;
+                save(tx, network, &set, version)?;
+                let mut parts = tx.get(SETS, &network)?.unwrap().value.parts;
+                let since = parts.remove(&key.1).unwrap().listens;
+                Ok::<_, Error>((since, tx.outbox_tail()?))
+            };
+            let (since, first) = listen(tx, true, &["round"])?;
+            assert_eq!(since["round"], first);
+            tx.append("new.event", ())?;
+            let (since, second) = listen(tx, true, &["round", "entry"])?;
+            assert_eq!((since["round"], since["entry"]), (first, second));
+            // A part that is off hears nothing, and later no history.
+            let _ = listen(tx, false, &["round", "entry"])?;
+            let (since, back) = listen(tx, true, &["round", "entry"])?;
+            assert_eq!((since["round"], since["entry"]), (back, back));
+            assert_eq!(tx.get(CURSORS, &key)?.unwrap().value, back);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn a_right_ends_with_its_part_and_a_namesake_starts_empty() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let [network, other] = [NetworkId::generate(), NetworkId::generate()];
+        let part = |rights: &[&str]| InstalledPart {
+            enabled: true,
+            version: "1.0.0".into(),
+            release: BlobId::digest(b"release"),
+            issuer: "reviewer".into(),
+            grants: Default::default(),
+            defines: rights.iter().map(|name| (*name).to_owned()).collect(),
+            listens: Default::default(),
+            exports: Default::default(),
+            choices: Default::default(),
+            recipes: Default::default(),
+            requires: Default::default(),
+            git: None,
+        };
+        let names = |rights: &[&str]| -> BTreeSet<String> {
+            rights.iter().map(|name| (*name).to_owned()).collect()
+        };
+        store.write(|tx| {
+            let mut set = InstalledSet {
+                generation: 1,
+                ..Default::default()
+            };
+            set.parts
+                .insert("trail.quests".into(), part(&["trail.read", "trail.write"]));
+            for n in [network, other] {
+                assert!(save(tx, n, &set, 0)?.is_empty());
+                let mut rights = tx.get(RIGHTS, &n)?.unwrap().value;
+                for right in rights.values_mut() {
+                    assert_eq!(right.part, "trail.quests");
+                    right.roles.insert("guide".into());
+                }
+                tx.put(RIGHTS, &n, &rights, None)?;
+            }
+            let mut switch = |tx: &mut WriteTx, parts: &[(&str, InstalledPart)]| {
+                let version = tx.get(SETS, &network)?.unwrap().version;
+                set.generation += 1;
+                set.parts = parts
+                    .iter()
+                    .map(|(id, part)| ((*id).to_owned(), part.clone()))
+                    .collect();
+                let ended = save(tx, network, &set, version)?;
+                Ok::<_, Error>((ended, tx.get(RIGHTS, &network)?.unwrap().value))
+            };
+            // Switching a part off keeps its rights. An update may drop one.
+            let mut off = part(&["trail.read"]);
+            off.enabled = false;
+            let (ended, rights) = switch(tx, &[("trail.quests", off)])?;
+            assert_eq!(ended, names(&["trail.write"]));
+            assert_eq!(rights["trail.read"].roles, names(&["guide"]));
+            // The name passes to another part within one switch. The approval
+            // of a third part was for the right that ended.
+            let mut copy = part(&["trail.read"]);
+            copy.grants = names(&["trail.read"]);
+            let mut map = part(&[]);
+            map.grants = names(&["content.read", "trail.read"]);
+            let (ended, rights) = switch(tx, &[("trail.copy", copy), ("trail.map", map)])?;
+            assert_eq!(ended, names(&["trail.read"]));
+            assert_eq!(rights["trail.read"].part, "trail.copy");
+            assert!(rights["trail.read"].roles.is_empty());
+            let parts = tx.get(SETS, &network)?.unwrap().value.parts;
+            assert_eq!(parts["trail.copy"].grants, names(&["trail.read"]));
+            assert_eq!(parts["trail.map"].grants, names(&["content.read"]));
+            let (ended, rights) = switch(tx, &[])?;
+            assert_eq!(ended, names(&["trail.read"]));
+            assert!(rights.is_empty());
+            // The same part in another network is not concerned.
+            let rights = tx.get(RIGHTS, &other)?.unwrap().value;
+            assert_eq!(rights["trail.write"].roles, names(&["guide"]));
+            Ok(())
+        })
+    }
 
     #[test]
     fn failure_after_switch_and_stale_generation_cannot_publish() -> Result<()> {

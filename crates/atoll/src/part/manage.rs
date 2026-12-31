@@ -255,11 +255,15 @@ pub(crate) fn review(name: &str, changes: &Value) -> Option<Vec<String>> {
     if let Some(data) = changes["data"].as_str() {
         lines.push(data.into());
     }
+    for notice in changes["notices"].as_array().into_iter().flatten() {
+        lines.push(notice.as_str()?.to_owned());
+    }
     for (field, label) in [
         ("added", "Adds"),
         ("changed", "Changes"),
         ("removed", "Removes"),
         ("rights", "Requested rights"),
+        ("defines", "Rights for owners and administrators"),
         ("denied", "You cannot grant"),
         ("affected", "Affects"),
         ("blocked", "Cannot continue"),
@@ -286,16 +290,19 @@ mod tests {
             "coordinated":["Update the lock of demo.consumer 1.0.0 using its installed files."],
             "part":{"id":"demo.rules","version":"2.0.0"},"previous_version":"1.0.0",
             "added":["page demo.guide"],"removed":["type demo.rule"],"changed":[],
-            "rights":["content.read"],"denied":["content.read"],
-            "affected":["hub:entry"],"blocked":["Move hub:entry first"],"digest":"internal"
+            "rights":["content.read"],"defines":["demo.rules.read"],"denied":["content.read"],
+            "affected":["hub:entry"],"blocked":["Move hub:entry first"],"digest":"internal",
+            "notices":["An earlier part left 2 records."]
         });
         let lines = review("part.update", &plan).unwrap().join("\n");
         assert!(lines.starts_with("Update demo.rules from 1.0.0 to 2.0.0"));
         assert!(lines.contains("You cannot grant\n  content.read"));
+        assert!(lines.contains("Rights for owners and administrators\n  demo.rules.read"));
         assert!(lines.contains("Network hub"));
         assert!(lines.contains("https://example.org/parts at abc"));
         assert!(lines.contains("Needs demo.base 3.2.1 (pin)"));
         assert!(lines.contains("Move hub:entry first"));
+        assert!(lines.contains("\nAn earlier part left 2 records.\n"));
         assert!(lines.contains("Update the lock of demo.consumer 1.0.0"));
         assert!(!lines.contains("internal"));
         assert!(review("part.fetch", &plan).is_none());

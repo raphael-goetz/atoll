@@ -279,7 +279,7 @@ fn Reward(page: Page) -> Element {
     rsx! {
         aside {class:"ce-preview-column k-stack",aria_label:"Reward contents",
             h3 {"What players get"}
-            p {class:"ui-field-help","Atoll does not give out rewards yet. It has no record of who has already received one."}
+            p {class:"ui-field-help","Only currency is paid out so far. A reward that also holds items, permissions or cosmetics gives nothing yet."}
             if rows.is_empty() {
                 p {"Add at least one thing to save this reward."}
             } else if writable {

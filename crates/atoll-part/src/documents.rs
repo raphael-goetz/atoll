@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub use atoll_types::Risk;
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,10 @@ pub struct Documents {
     pub recipes: BTreeMap<String, crate::recipe::Recipe>,
     /// Pages and forms.
     pub pages: BTreeMap<String, crate::page::Page>,
+    /// Rights that this part defines for its own operations, events, facts
+    /// and functions. Those of Atoll and of a direct dependency are not
+    /// among them.
+    pub rights: BTreeSet<String>,
 }
 
 /// Redacted replay envelope for authorized subscribers, including external
@@ -70,7 +74,7 @@ pub struct Operation {
     pub right: String,
     /// Maximum side effects.
     pub risk: Risk,
-    /// Boolean caller fact required at discovery, read, plan and application.
+    /// Reserved for a condition on the caller. The checks refuse it for now.
     pub requires: Option<crate::FactUse>,
     /// Self-contained request schema.
     pub input: Value,

@@ -707,7 +707,7 @@ async fn a_route_to_an_unknown_group_cannot_enter_review() {
 // A fresh installation: built-in schemas, and an author with only the grants
 // of the developer role.
 #[tokio::test]
-async fn authors_can_bind_every_menu_action_except_rewards() {
+async fn binding_a_menu_reward_also_needs_the_settlement_grant() {
     let f = Fixture::new();
     let staff = f.client(AccountId::generate(), PrincipalKind::Staff);
     for op in ["schema.install_packs", "schema.install_interactions"] {
@@ -776,7 +776,7 @@ async fn authors_can_bind_every_menu_action_except_rewards() {
         "/pages/0/slots/0/action/menu"
     );
 
-    // Nothing carries out a reward yet, so no author may promise one.
+    // Editing a menu alone must not grant the power to create money.
     let call = Call {
         mode: Mode::Plan,
         input: add(
@@ -832,11 +832,42 @@ async fn authors_can_bind_every_menu_action_except_rewards() {
     let input = add("hub:typo", 8, builtin::MENU, menu(unknown));
     let error = author.inspect("kraken.draft.add", input).await.unwrap_err();
     assert_eq!(error.details["path"], "/pages/0/slots/0/action/operation");
+    let reward = author
+        .change(
+            "kraken.draft.add",
+            add(
+                "hub:bonus",
+                8,
+                builtin::REWARD,
+                json!({"grants":[
+                    {"kind":"currency","currency":"hub:tokens","amount":10}
+                ]}),
+            ),
+        )
+        .await["entry_id"]
+        .clone();
+    let allowed = f.client_with_grants(
+        account,
+        PrincipalKind::Staff,
+        ["content.read", "cms.write", "rewards.settle"],
+    );
+    allowed
+        .change(
+            "kraken.draft.add",
+            add(
+                "hub:claim",
+                9,
+                builtin::MENU,
+                menu(json!({"kind":"give_reward","reward":reward})),
+            ),
+        )
+        .await;
     // Every action binds. This host has no groups, so the operation refuses
     // the route, and the check of the actions runs without it.
     let draft = serde_json::from_value(id.clone()).unwrap();
-    let cms = Kraken::new(f.store.clone(), f.network).with_binding_permissions(["cms.write"]);
-    cms.submit_draft(draft, 8).unwrap();
+    let cms = Kraken::new(f.store.clone(), f.network)
+        .with_binding_permissions(["cms.write", "rewards.settle"]);
+    cms.submit_draft(draft, 10).unwrap();
 }
 
 // The state of every host that installed the menu schema before this build.

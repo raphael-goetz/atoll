@@ -8,8 +8,9 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-atoll-kraken.workspace = true
+atoll-kraken = { workspace = true, features = ["client"] }
 atoll-observe.workspace = true
+atoll-part.workspace = true
 atoll-routing.workspace = true
 atoll-social.workspace = true
 atoll-store.workspace = true
@@ -24,7 +25,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-util", "net", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 toml.workspace = true
 tracing.workspace = true
 ulid.workspace = true

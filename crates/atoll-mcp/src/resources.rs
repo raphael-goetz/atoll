@@ -5,13 +5,14 @@
 //! required arguments is also listed under `reads/`, and the `reads` template
 //! reaches every other read, so a new operation needs no change here.
 
-use atoll_ops::{Call, Descriptor, Risk};
+use atoll_ops::{Call, Catalog, Contract, Descriptor, Risk};
 use atoll_types::{ApiError, ErrorCode};
 use rmcp::{
     ErrorData,
     model::{CacheScope, ReadResourceResult, Resource, ResourceContents, ResourceTemplate},
 };
 use serde_json::{Map, Value, json};
+use std::borrow::Cow;
 
 use crate::{
     OperationServer,
@@ -155,7 +156,7 @@ fn variables(path: &str) -> impl Iterator<Item = &str> {
         .filter_map(|s| s.strip_prefix('{')?.strip_suffix('}'))
 }
 
-fn required(op: &Descriptor) -> impl Iterator<Item = &str> {
+fn required<'a>(op: &'a Contract<'_>) -> impl Iterator<Item = &'a str> {
     op.input_schema["required"]
         .as_array()
         .into_iter()
@@ -163,7 +164,7 @@ fn required(op: &Descriptor) -> impl Iterator<Item = &str> {
         .filter_map(Value::as_str)
 }
 
-fn property<'a>(op: &'a Descriptor, field: &str) -> &'a Value {
+fn property<'a>(op: &'a Contract<'_>, field: &str) -> &'a Value {
     &op.input_schema["properties"][field]
 }
 
@@ -217,7 +218,7 @@ impl OperationServer {
 
     // A required argument can come from the path or, for network_id, from
     // the session scope. Anything else needs the generic reads template.
-    fn satisfiable(&self, op: &Descriptor, provided: &[&str]) -> bool {
+    fn satisfiable(&self, op: &Contract<'_>, provided: &[&str]) -> bool {
         required(op).all(|field| {
             provided.contains(&field) || field == NETWORK_FIELD && self.network().is_some()
         })
@@ -229,9 +230,9 @@ impl OperationServer {
         self.satisfiable(op, &vars).then_some(op)
     }
 
-    pub(super) fn resources(&self) -> Vec<Resource> {
+    pub(super) fn resources(&self, catalog: &Catalog<'_>) -> Vec<Resource> {
         let mut resources = Vec::new();
-        if self.visible().next().is_none() {
+        if self.visible(catalog).next().is_none() {
             return resources;
         }
         resources.push(resource("limits", "MCP response limits", JSON));
@@ -251,8 +252,8 @@ impl OperationServer {
                 }
             }
         }
-        for op in self.visible() {
-            if op.risk == Risk::Read && !covered.contains(&op.name) && self.satisfiable(op, &[]) {
+        for op in self.visible(catalog) {
+            if op.risk == Risk::Read && !covered.contains(&op.name) && self.satisfiable(&op, &[]) {
                 resources.push(resource(&format!("reads/{}", op.name), op.summary, JSON));
             }
             resources.push(resource(
@@ -265,7 +266,7 @@ impl OperationServer {
         resources
     }
 
-    pub(super) fn templates(&self) -> Vec<ResourceTemplate> {
+    pub(super) fn templates(&self, catalog: &Catalog<'_>) -> Vec<ResourceTemplate> {
         let mut templates: Vec<_> = VIEWS
             .iter()
             .filter(|view| variables(view.path).next().is_some() && self.view_op(view).is_some())
@@ -274,7 +275,7 @@ impl OperationServer {
                     .with_mime_type(JSON)
             })
             .collect();
-        if self.visible().any(|op| op.risk == Risk::Read) {
+        if self.visible(catalog).any(|op| op.risk == Risk::Read) {
             templates.push(
                 ResourceTemplate::new(format!("{PREFIX}{READS}"), "Any visible read")
                     .with_description(
@@ -292,7 +293,7 @@ impl OperationServer {
             .filter(|op| op.risk == Risk::Read && self.allowed(op))
     }
 
-    fn catalog_entry(op: &Descriptor) -> Value {
+    fn catalog_entry(op: &Contract<'_>) -> Value {
         json!({
             "name": op.name, "tool": op.tool_name(), "version": op.version,
             "summary": op.summary, "risk": op.risk, "capability": op.capability,
@@ -300,7 +301,7 @@ impl OperationServer {
         })
     }
 
-    fn metadata(&self, path: &str) -> Result<Option<Value>, ApiError> {
+    fn metadata(&self, catalog: &Catalog<'_>, path: &str) -> Result<Option<Value>, ApiError> {
         Ok(Some(match path {
             "limits" => json!({
                 "max_items": pages::MAX_ITEMS, "tool_page_bytes": pages::PAGE_BYTES,
@@ -313,18 +314,21 @@ impl OperationServer {
             "project" => json!({
                 "scope": self.context.principal.scope,
                 "identity_kind": self.context.principal.kind(),
-                "visible_operations": self.visible().count(),
+                "visible_operations": self.visible(catalog).count(),
             }),
-            "operations" => Value::Array(self.visible().map(Self::catalog_entry).collect()),
+            "operations" => Value::Array(
+                self.visible(catalog)
+                    .map(|op| Self::catalog_entry(&op))
+                    .collect(),
+            ),
             _ => {
                 let (group, id) = path.split_once('/').unwrap_or((path, ""));
                 if !matches!(group, "schemas" | "operations") {
                     return Ok(None);
                 }
                 let op = self
-                    .registry
-                    .descriptor(id)
-                    .filter(|op| self.allowed(op))
+                    .visible(catalog)
+                    .find(|op| op.name == id)
                     .ok_or_else(missing)?;
                 if group == "schemas" {
                     json!({
@@ -332,7 +336,7 @@ impl OperationServer {
                         "input_schema": op.input_schema, "output_schema": op.output_schema,
                     })
                 } else {
-                    let mut entry = Self::catalog_entry(op);
+                    let mut entry = Self::catalog_entry(&op);
                     entry["description"] = json!(op.description);
                     entry["idempotent"] = json!(op.idempotent);
                     entry["schemas"] = json!(format!("{PREFIX}schemas/{}", op.name));
@@ -344,9 +348,17 @@ impl OperationServer {
 
     // Select a read and its arguments. The authenticated context supplies the
     // network and projection, even for known immutable identifiers.
-    fn route(&self, path: &str, input: Option<&str>) -> Result<(&Descriptor, Value), ApiError> {
+    fn route<'a>(
+        &'a self,
+        catalog: &'a Catalog<'_>,
+        path: &str,
+        input: Option<&str>,
+    ) -> Result<(Cow<'a, Contract<'a>>, Value), ApiError> {
         let (op, mut args) = if let Some(name) = path.strip_prefix("reads/") {
-            let op = self.read_descriptor(name).ok_or_else(missing)?;
+            let op = self
+                .visible(catalog)
+                .find(|op| op.name == name && op.risk == Risk::Read)
+                .ok_or_else(missing)?;
             let args = match input {
                 None => Map::new(),
                 Some(raw) => match serde_json::from_str(raw) {
@@ -374,10 +386,10 @@ impl OperationServer {
                 let value = coerce(property(op, &name), text).ok_or_else(missing)?;
                 args.insert(name, value);
             }
-            (op, args)
+            (Cow::Borrowed(op as &Contract<'a>), args)
         };
         if let Some(network) = self.network()
-            && property(op, NETWORK_FIELD).is_object()
+            && property(&op, NETWORK_FIELD).is_object()
         {
             match args.get(NETWORK_FIELD) {
                 None => {
@@ -392,21 +404,22 @@ impl OperationServer {
 
     async fn lookup(
         &self,
+        catalog: &Catalog<'_>,
         path: &str,
         input: Option<&str>,
         pager: &mut Pager,
     ) -> Result<(Value, bool), ApiError> {
-        if self.visible().next().is_none() {
+        if self.visible(catalog).next().is_none() {
             return Err(missing());
         }
         if input.is_none()
-            && let Some(value) = self.metadata(path)?
+            && let Some(value) = self.metadata(catalog, path)?
         {
             return Ok((value, false));
         }
-        let (op, input) = self.route(path, input)?;
+        let (op, input) = self.route(catalog, path, input)?;
         let mut ctx = self.context.fresh();
-        pager.pin_clock(op, &mut ctx);
+        pager.pin_clock(&op, &mut ctx);
         let value = self
             .registry
             .dispatch_with_input(
@@ -419,14 +432,16 @@ impl OperationServer {
                 |op, input| pager.prepare(op, input),
             )
             .await?;
-        Ok((value, pages::domain_page(op)))
+        Ok((value, pages::domain_page(&op)))
     }
 
     pub(super) async fn resource(&self, uri: String) -> Result<ReadResourceResult, ErrorData> {
+        let snapshot = self.catalog()?;
+        let catalog = &snapshot;
         let unavailable = || ErrorData::resource_not_found("Resource unavailable", None);
         let (base, query) = uri.split_once('?').unwrap_or((uri.as_str(), ""));
         let path = base.strip_prefix(PREFIX).ok_or_else(unavailable)?;
-        if path == "docs/guide" && query.is_empty() && self.visible().next().is_some() {
+        if path == "docs/guide" && query.is_empty() && self.visible(catalog).next().is_some() {
             let content = ResourceContents::text(GUIDE, uri.clone()).with_mime_type(MARKDOWN);
             return Ok(ReadResourceResult::new(vec![content]));
         }
@@ -451,7 +466,7 @@ impl OperationServer {
         )
         .map_err(crate::continuation_error)?;
         let (value, domain_page) = self
-            .lookup(path, input.as_deref(), &mut pager)
+            .lookup(catalog, path, input.as_deref(), &mut pager)
             .await
             .map_err(|error| match error.code {
                 ErrorCode::Forbidden | ErrorCode::Unauthorized | ErrorCode::NotFound => {

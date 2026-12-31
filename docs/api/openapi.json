@@ -82355,11 +82355,32 @@
             },
             "type": "array"
           },
+          "defines": {
+            "description": "Rights that this part defines itself. Owners and administrators hold\nthem in this network and can give them to others.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "enabled": {
             "type": "boolean"
           },
           "id": {
             "type": "string"
+          },
+          "own_recipes": {
+            "description": "Recipes of this part that run in a version of your own.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "problem": {
+            "description": "What keeps the part from doing its work, in one or two sentences.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "replacements": {
             "items": {
@@ -82392,8 +82413,10 @@
           "enabled",
           "summary",
           "rights",
+          "defines",
           "contributions",
           "replacements",
+          "own_recipes",
           "requires"
         ],
         "title": "Detail",
@@ -82473,6 +82496,13 @@
               "id": {
                 "type": "string"
               },
+              "problem": {
+                "description": "What keeps the part from doing its work, in one or two sentences.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "summary": {
                 "type": "string"
               },
@@ -82507,6 +82537,233 @@
           "items"
         ],
         "title": "ListOutput",
+        "type": "object"
+      },
+      "part.recipe.save.Input": {
+        "$defs": {
+          "Connection": {
+            "additionalProperties": false,
+            "description": "A single edge in an acyclic graph.",
+            "properties": {
+              "from": {
+                "description": "input.name or step.name.",
+                "type": "string"
+              },
+              "id": {
+                "description": "Permanent within the recipe.",
+                "type": "string"
+              },
+              "to": {
+                "description": "step.name or output.name.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "from",
+              "to"
+            ],
+            "type": "object"
+          },
+          "Execution": {
+            "description": "Where a recipe and all of its steps run.",
+            "oneOf": [
+              {
+                "const": "network",
+                "description": "One delivery in the network, with host-managed state.",
+                "type": "string"
+              },
+              {
+                "const": "match",
+                "description": "The lifetime of one match.",
+                "type": "string"
+              }
+            ]
+          },
+          "Recipe": {
+            "additionalProperties": false,
+            "description": "A versioned public signature and its replaceable implementation.",
+            "properties": {
+              "connections": {
+                "description": "Typed edges, each with a stable ID.",
+                "items": {
+                  "$ref": "#/components/schemas/part.recipe.save.Input/$defs/Connection"
+                },
+                "type": "array"
+              },
+              "inputs": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "Values available as input.name.",
+                "type": "object"
+              },
+              "on": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/part.recipe.save.Input/$defs/Subscription"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Absent for an inner recipe called by a parent."
+              },
+              "outputs": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "Values required at output.name.",
+                "type": "object"
+              },
+              "scope": {
+                "$ref": "#/components/schemas/part.recipe.save.Input/$defs/Execution",
+                "default": "network",
+                "description": "Network by default. A game is a recipe scoped to a match."
+              },
+              "settings": {
+                "description": "Type of the game's settings, when this recipe starts a game.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "steps": {
+                "description": "Stable presentation order. Connections determine data dependencies.",
+                "items": {
+                  "$ref": "#/components/schemas/part.recipe.save.Input/$defs/Step"
+                },
+                "type": "array"
+              },
+              "version": {
+                "description": "Positive contract revision.",
+                "format": "uint32",
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "version",
+              "inputs",
+              "outputs",
+              "steps",
+              "connections"
+            ],
+            "type": "object"
+          },
+          "Step": {
+            "additionalProperties": false,
+            "description": "A replaceable use of a declared signature.",
+            "properties": {
+              "constants": {
+                "additionalProperties": true,
+                "default": {},
+                "description": "Fixed values for named inputs that do not receive a connection.",
+                "type": "object"
+              },
+              "id": {
+                "description": "Permanent within the recipe.",
+                "type": "string"
+              },
+              "uses": {
+                "description": "Dotted name of a function, fact, inner recipe or host primitive.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "uses"
+            ],
+            "type": "object"
+          },
+          "Subscription": {
+            "additionalProperties": false,
+            "description": "A subscription is indexed without starting the guest.",
+            "properties": {
+              "event": {
+                "description": "Host or contributed event.",
+                "type": "string"
+              },
+              "version": {
+                "description": "Exact event schema.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "event",
+              "version"
+            ],
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "document": {
+            "$ref": "#/components/schemas/part.recipe.save.Input/$defs/Recipe",
+            "description": "The complete recipe. Change its steps and connections only. The\noriginal document from part.studio.get removes your version."
+          },
+          "generation": {
+            "description": "Generation of the version that you changed, from part.studio.get.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "description": "Part that owns the recipe.",
+            "type": "string"
+          },
+          "recipe": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "recipe",
+          "generation",
+          "document"
+        ],
+        "title": "SaveInput",
+        "type": "object"
+      },
+      "part.recipe.save.Output": {
+        "properties": {
+          "draft_id": {
+            "description": "Development draft awaiting review, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "generation": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "installed": {
+            "type": "boolean"
+          },
+          "publication": {
+            "description": "What still needs to be published.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "generation",
+          "installed",
+          "enabled",
+          "draft_id",
+          "publication"
+        ],
+        "title": "Switched",
         "type": "object"
       },
       "part.remove.Input": {
@@ -82642,6 +82899,736 @@
           "publication"
         ],
         "title": "Switched",
+        "type": "object"
+      },
+      "part.studio.get.Input": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "description": "Address of a page.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "generation": {
+            "description": "Generation of the list that named this page or recipe.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "recipe": {
+            "description": "Name of a recipe, in place of an address.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "generation"
+        ],
+        "title": "Open",
+        "type": "object"
+      },
+      "part.studio.get.Output": {
+        "$defs": {
+          "Area": {
+            "description": "Existing Studio destinations. A part cannot create a new top-level area.",
+            "oneOf": [
+              {
+                "const": "home",
+                "description": "Network overview.",
+                "type": "string"
+              },
+              {
+                "const": "games",
+                "description": "Games and their trials.",
+                "type": "string"
+              },
+              {
+                "const": "servers",
+                "description": "Running servers.",
+                "type": "string"
+              },
+              {
+                "const": "players",
+                "description": "Player and staff work.",
+                "type": "string"
+              },
+              {
+                "const": "content",
+                "description": "Authoring and review.",
+                "type": "string"
+              },
+              {
+                "const": "maps",
+                "description": "Places and builds.",
+                "type": "string"
+              },
+              {
+                "const": "settings",
+                "description": "Network configuration.",
+                "type": "string"
+              }
+            ]
+          },
+          "Block": {
+            "additionalProperties": false,
+            "description": "A stable, independently replaceable control.",
+            "properties": {
+              "id": {
+                "description": "Permanent within the page.",
+                "type": "string"
+              },
+              "label": {
+                "description": "Accessible name.",
+                "maxLength": 80,
+                "type": "string"
+              },
+              "widget": {
+                "$ref": "#/components/schemas/part.studio.get.Output/$defs/Widget",
+                "description": "Built-in renderer and its data."
+              }
+            },
+            "required": [
+              "id",
+              "label",
+              "widget"
+            ],
+            "type": "object"
+          },
+          "Call": {
+            "additionalProperties": false,
+            "description": "One call described by named inputs. The host resolves these bindings and\nenforces the registered schema, grants, plans and confirmation rules.",
+            "properties": {
+              "arguments": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "default": {},
+                "description": "Argument name to field path, e.g. `draft_id` to `selection.id`.",
+                "type": "object"
+              },
+              "constants": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "default": {},
+                "description": "Literal string arguments, such as a filter on the schema ID.",
+                "type": "object"
+              },
+              "operation": {
+                "description": "Registered operation.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "operation",
+              "arguments",
+              "constants"
+            ],
+            "type": "object"
+          },
+          "Column": {
+            "additionalProperties": false,
+            "description": "A table column survives reordering and local changes.",
+            "properties": {
+              "field": {
+                "description": "Field of the current row.",
+                "type": "string"
+              },
+              "id": {
+                "description": "Permanent within this table.",
+                "type": "string"
+              },
+              "label": {
+                "description": "Visible heading.",
+                "maxLength": 80,
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "label",
+              "field"
+            ],
+            "type": "object"
+          },
+          "Execution": {
+            "description": "Where a recipe and all of its steps run.",
+            "oneOf": [
+              {
+                "const": "network",
+                "description": "One delivery in the network, with host-managed state.",
+                "type": "string"
+              },
+              {
+                "const": "match",
+                "description": "The lifetime of one match.",
+                "type": "string"
+              }
+            ]
+          },
+          "Field": {
+            "additionalProperties": false,
+            "description": "Editor control for a JSON Pointer pattern in a value or operation input.",
+            "properties": {
+              "label": {
+                "description": "Accessible field label.",
+                "maxLength": 80,
+                "type": "string"
+              },
+              "path": {
+                "description": "Use * to descend through each member of a repeated object.",
+                "type": "string"
+              },
+              "picker": {
+                "description": "Reference family of a picker. Must agree with the type.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "reorder_by": {
+                "description": "Stable member key of a reorderable list.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "path",
+              "label",
+              "picker",
+              "reorder_by"
+            ],
+            "type": "object"
+          },
+          "Page": {
+            "additionalProperties": false,
+            "description": "A reusable description rendered by Studio on demand.",
+            "properties": {
+              "address": {
+                "description": "One slug under the protected parts route.",
+                "type": "string"
+              },
+              "area": {
+                "$ref": "#/components/schemas/part.studio.get.Output/$defs/Area",
+                "default": "content",
+                "description": "Where navigation shows the page."
+              },
+              "blocks": {
+                "description": "Reading order.",
+                "items": {
+                  "$ref": "#/components/schemas/part.studio.get.Output/$defs/Block"
+                },
+                "type": "array"
+              },
+              "reads": {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/part.studio.get.Output/$defs/Call"
+                },
+                "description": "Named, individually authorized data sources.",
+                "type": "object"
+              },
+              "states": {
+                "$ref": "#/components/schemas/part.studio.get.Output/$defs/States",
+                "description": "Omit to use Studio's loading and recovery text."
+              },
+              "title": {
+                "description": "Heading and navigation label.",
+                "maxLength": 80,
+                "type": "string"
+              },
+              "version": {
+                "description": "Positive revision of this view.",
+                "format": "uint32",
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "version",
+              "title",
+              "address",
+              "area",
+              "reads",
+              "blocks"
+            ],
+            "type": "object"
+          },
+          "Signature": {
+            "additionalProperties": false,
+            "description": "Caller-visible contract of a declared function, fact or inner recipe.",
+            "properties": {
+              "inputs": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "Values the caller must supply.",
+                "type": "object"
+              },
+              "outputs": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "Values the implementation produces.",
+                "type": "object"
+              },
+              "scope": {
+                "$ref": "#/components/schemas/part.studio.get.Output/$defs/Execution",
+                "default": "network",
+                "description": "Execution context required by the implementation."
+              }
+            },
+            "required": [
+              "scope",
+              "inputs",
+              "outputs"
+            ],
+            "type": "object"
+          },
+          "States": {
+            "additionalProperties": false,
+            "description": "Optional text overrides. Studio supplies each omitted label and keeps\nstale data visibly marked even when a page supplies its own text.",
+            "properties": {
+              "empty": {
+                "description": "No rows.",
+                "maxLength": 200,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "error": {
+                "description": "Failure with recovery advice.",
+                "maxLength": 200,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "loading": {
+                "description": "Read in progress.",
+                "maxLength": 200,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "stale": {
+                "description": "Last known result.",
+                "maxLength": 200,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "Widget": {
+            "description": "Closed set of controls. Actions go through the trusted operation client.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "Group related controls.",
+                "properties": {
+                  "children": {
+                    "description": "Ordered controls.",
+                    "items": {
+                      "$ref": "#/components/schemas/part.studio.get.Output/$defs/Block"
+                    },
+                    "type": "array"
+                  },
+                  "kind": {
+                    "const": "section",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "children"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Disclose detail on request.",
+                "properties": {
+                  "children": {
+                    "description": "Ordered controls.",
+                    "items": {
+                      "$ref": "#/components/schemas/part.studio.get.Output/$defs/Block"
+                    },
+                    "type": "array"
+                  },
+                  "kind": {
+                    "const": "details",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "children"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Rows from a single batched read.",
+                "properties": {
+                  "columns": {
+                    "description": "Visible columns in order.",
+                    "items": {
+                      "$ref": "#/components/schemas/part.studio.get.Output/$defs/Column"
+                    },
+                    "type": "array"
+                  },
+                  "kind": {
+                    "const": "table",
+                    "type": "string"
+                  },
+                  "read": {
+                    "description": "Name in the page's reads.",
+                    "type": "string"
+                  },
+                  "rows": {
+                    "description": "Collection within the result, defaulting to the whole result.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "kind",
+                  "read",
+                  "rows",
+                  "columns"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A single reading.",
+                "properties": {
+                  "field": {
+                    "description": "Result field.",
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "figure",
+                    "type": "string"
+                  },
+                  "read": {
+                    "description": "Name in the page's reads.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "read",
+                  "field"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A section of a type's generated editor.",
+                "properties": {
+                  "definition": {
+                    "description": "Type to edit.",
+                    "type": "string"
+                  },
+                  "fields": {
+                    "description": "Ordered field paths, including nested list controls.",
+                    "items": {
+                      "$ref": "#/components/schemas/part.studio.get.Output/$defs/Field"
+                    },
+                    "type": "array"
+                  },
+                  "kind": {
+                    "const": "form",
+                    "type": "string"
+                  },
+                  "source": {
+                    "description": "Read and field to edit, e.g. `draft.payload`. Omit for a new value.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "kind",
+                  "definition",
+                  "source",
+                  "fields"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Collect typed arguments for a registered operation. A separate action\nbinds each argument to `form_id.argument`. The host handles approval.",
+                "properties": {
+                  "fields": {
+                    "description": "Editable paths within the operation input.",
+                    "items": {
+                      "$ref": "#/components/schemas/part.studio.get.Output/$defs/Field"
+                    },
+                    "type": "array"
+                  },
+                  "kind": {
+                    "const": "operation_form",
+                    "type": "string"
+                  },
+                  "operation": {
+                    "description": "Operation whose input schema describes these fields.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "operation",
+                  "fields"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Preview unsaved changes in this form.",
+                "properties": {
+                  "form": {
+                    "description": "Form block ID.",
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "preview",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "form"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Open an authorized action. A part never renders confirmation itself.",
+                "properties": {
+                  "call": {
+                    "$ref": "#/components/schemas/part.studio.get.Output/$defs/Call",
+                    "description": "Operation and arguments."
+                  },
+                  "kind": {
+                    "const": "action",
+                    "type": "string"
+                  },
+                  "primary": {
+                    "default": false,
+                    "description": "At most one primary button on a page.",
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "call",
+                  "primary"
+                ],
+                "type": "object"
+              }
+            ]
+          }
+        },
+        "description": "A page with its schemas, or a recipe with everything needed to edit it.",
+        "properties": {
+          "definitions": {
+            "additionalProperties": true,
+            "description": "Types that the page's forms edit.",
+            "type": "object"
+          },
+          "labels": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Plain words for steps and events of Atoll.",
+            "type": "object"
+          },
+          "original": {
+            "description": "The recipe without your changes."
+          },
+          "owner": {
+            "description": "Part that the page or recipe belongs to.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "page": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/part.studio.get.Output/$defs/Page"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The page without the controls that you cannot use."
+          },
+          "saved": {
+            "description": "The recipe that runs now."
+          },
+          "signatures": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/part.studio.get.Output/$defs/Signature"
+            },
+            "description": "Steps in use, and others with the same inputs and outputs.",
+            "type": "object"
+          }
+        },
+        "title": "Opened",
+        "type": "object"
+      },
+      "part.studio.list.Input": {
+        "additionalProperties": false,
+        "title": "Empty",
+        "type": "object"
+      },
+      "part.studio.list.Output": {
+        "$defs": {
+          "Area": {
+            "description": "Existing Studio destinations. A part cannot create a new top-level area.",
+            "oneOf": [
+              {
+                "const": "home",
+                "description": "Network overview.",
+                "type": "string"
+              },
+              {
+                "const": "games",
+                "description": "Games and their trials.",
+                "type": "string"
+              },
+              {
+                "const": "servers",
+                "description": "Running servers.",
+                "type": "string"
+              },
+              {
+                "const": "players",
+                "description": "Player and staff work.",
+                "type": "string"
+              },
+              {
+                "const": "content",
+                "description": "Authoring and review.",
+                "type": "string"
+              },
+              {
+                "const": "maps",
+                "description": "Places and builds.",
+                "type": "string"
+              },
+              {
+                "const": "settings",
+                "description": "Network configuration.",
+                "type": "string"
+              }
+            ]
+          },
+          "Item": {
+            "oneOf": [
+              {
+                "description": "A page with at least one control that you can use.",
+                "properties": {
+                  "address": {
+                    "type": "string"
+                  },
+                  "area": {
+                    "$ref": "#/components/schemas/part.studio.list.Output/$defs/Area",
+                    "description": "Place in Studio's navigation."
+                  },
+                  "kind": {
+                    "const": "page",
+                    "type": "string"
+                  },
+                  "operations": {
+                    "description": "Operations that you can use on this page.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "uniqueItems": true
+                  },
+                  "part": {
+                    "description": "Part that supplies it. Show this next to the title, which the part\nchooses itself.",
+                    "type": "string"
+                  },
+                  "title": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "part",
+                  "address",
+                  "title",
+                  "area",
+                  "operations"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "A recipe of a part that is switched on.",
+                "properties": {
+                  "kind": {
+                    "const": "recipe",
+                    "type": "string"
+                  },
+                  "part": {
+                    "type": "string"
+                  },
+                  "recipe": {
+                    "type": "string"
+                  },
+                  "title": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "part",
+                  "recipe",
+                  "title"
+                ],
+                "type": "object"
+              }
+            ]
+          }
+        },
+        "properties": {
+          "generation": {
+            "description": "Pass this to part.studio.get and part.recipe.save.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/part.studio.list.Output/$defs/Item"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "generation",
+          "items"
+        ],
+        "title": "Listed",
         "type": "object"
       },
       "part.update.Input": {
@@ -98221,20 +99208,6 @@
       },
       "webhook.create.Input": {
         "$defs": {
-          "EventType": {
-            "enum": [
-              "kraken.release.published",
-              "kraken.release.rolled_back",
-              "map.release.published",
-              "sanction.decided",
-              "case.opened",
-              "case.escalated",
-              "appeal.filed",
-              "appeal.decided",
-              "webhook.test"
-            ],
-            "type": "string"
-          },
           "Format": {
             "description": "Body format of a destination.",
             "oneOf": [
@@ -98278,7 +99251,7 @@
           },
           "events": {
             "items": {
-              "$ref": "#/components/schemas/webhook.create.Input/$defs/EventType"
+              "type": "string"
             },
             "type": "array",
             "uniqueItems": true
@@ -98469,20 +99442,6 @@
       },
       "webhook.get.Output": {
         "$defs": {
-          "EventType": {
-            "enum": [
-              "kraken.release.published",
-              "kraken.release.rolled_back",
-              "map.release.published",
-              "sanction.decided",
-              "case.opened",
-              "case.escalated",
-              "appeal.filed",
-              "appeal.decided",
-              "webhook.test"
-            ],
-            "type": "string"
-          },
           "Format": {
             "description": "Body format of a destination.",
             "oneOf": [
@@ -98540,7 +99499,7 @@
           },
           "events": {
             "items": {
-              "$ref": "#/components/schemas/webhook.get.Output/$defs/EventType"
+              "type": "string"
             },
             "type": "array",
             "uniqueItems": true
@@ -98670,10 +99629,6 @@
       },
       "webhook.history.Output": {
         "$defs": {
-          "AppealId": {
-            "pattern": "^apl_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
-            "type": "string"
-          },
           "Attempt": {
             "properties": {
               "at": {
@@ -98720,22 +99675,6 @@
               "error"
             ],
             "type": "object"
-          },
-          "CaseId": {
-            "pattern": "^case_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
-            "type": "string"
-          },
-          "Category": {
-            "enum": [
-              "warn",
-              "kick",
-              "mute",
-              "ban",
-              "confine",
-              "revoke",
-              "reduce"
-            ],
-            "type": "string"
           },
           "Delivery": {
             "properties": {
@@ -98816,15 +99755,12 @@
               "occurred_at": {
                 "$ref": "#/components/schemas/webhook.history.Output/$defs/Timestamp"
               },
-              "payload": {
-                "$ref": "#/components/schemas/webhook.history.Output/$defs/Payload"
-              },
+              "payload": true,
               "type": {
-                "$ref": "#/components/schemas/webhook.history.Output/$defs/EventType"
+                "type": "string"
               },
               "version": {
-                "format": "uint8",
-                "maximum": 255,
+                "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
               }
@@ -98838,181 +99774,6 @@
               "payload"
             ],
             "type": "object"
-          },
-          "EventType": {
-            "enum": [
-              "kraken.release.published",
-              "kraken.release.rolled_back",
-              "map.release.published",
-              "sanction.decided",
-              "case.opened",
-              "case.escalated",
-              "appeal.filed",
-              "appeal.decided",
-              "webhook.test"
-            ],
-            "type": "string"
-          },
-          "MapId": {
-            "pattern": "^map_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
-            "type": "string"
-          },
-          "MapReleaseId": {
-            "pattern": "^mrel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
-            "type": "string"
-          },
-          "OutcomeCategory": {
-            "description": "Outcome without the new end date or the response text.",
-            "oneOf": [
-              {
-                "const": "upheld",
-                "description": "The sanction stays.",
-                "type": "string"
-              },
-              {
-                "const": "reduced",
-                "description": "The sanction ends earlier.",
-                "type": "string"
-              },
-              {
-                "const": "lifted",
-                "description": "The sanction is withdrawn.",
-                "type": "string"
-              }
-            ]
-          },
-          "Payload": {
-            "anyOf": [
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "generation": {
-                    "format": "uint64",
-                    "minimum": 0,
-                    "type": "integer"
-                  },
-                  "release": {
-                    "$ref": "#/components/schemas/webhook.history.Output/$defs/ReleaseId"
-                  }
-                },
-                "required": [
-                  "release",
-                  "generation"
-                ],
-                "type": "object"
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "map": {
-                    "$ref": "#/components/schemas/webhook.history.Output/$defs/MapId"
-                  },
-                  "release": {
-                    "$ref": "#/components/schemas/webhook.history.Output/$defs/MapReleaseId"
-                  }
-                },
-                "required": [
-                  "map",
-                  "release"
-                ],
-                "type": "object"
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "category": {
-                    "$ref": "#/components/schemas/webhook.history.Output/$defs/Category"
-                  },
-                  "reference": {
-                    "$ref": "#/components/schemas/webhook.history.Output/$defs/SanctionId"
-                  }
-                },
-                "required": [
-                  "reference",
-                  "category"
-                ],
-                "type": "object"
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "case": {
-                    "$ref": "#/components/schemas/webhook.history.Output/$defs/CaseId"
-                  },
-                  "priority": {
-                    "$ref": "#/components/schemas/webhook.history.Output/$defs/Priority"
-                  },
-                  "reference": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "case",
-                  "reference",
-                  "priority"
-                ],
-                "type": "object"
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "appeal": {
-                    "$ref": "#/components/schemas/webhook.history.Output/$defs/AppealId"
-                  },
-                  "case": {
-                    "$ref": "#/components/schemas/webhook.history.Output/$defs/CaseId"
-                  },
-                  "outcome": {
-                    "anyOf": [
-                      {
-                        "$ref": "#/components/schemas/webhook.history.Output/$defs/OutcomeCategory"
-                      },
-                      {
-                        "type": "null"
-                      }
-                    ]
-                  },
-                  "reference": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "appeal",
-                  "case",
-                  "reference",
-                  "outcome"
-                ],
-                "type": "object"
-              },
-              {
-                "additionalProperties": false,
-                "type": "object"
-              }
-            ],
-            "description": "Recipient-safe fields only. Moderation payloads carry an opaque digest\nreference, the record ID a Studio link needs and closed categories."
-          },
-          "Priority": {
-            "description": "Triage order. Report counts raise priority but never impose a sanction.",
-            "oneOf": [
-              {
-                "const": "normal",
-                "description": "One or two independent reporters.",
-                "type": "string"
-              },
-              {
-                "const": "high",
-                "description": "Three or more independent reporters.",
-                "type": "string"
-              }
-            ]
-          },
-          "ReleaseId": {
-            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
-            "type": "string"
-          },
-          "SanctionId": {
-            "pattern": "^san_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
-            "type": "string"
           },
           "Status": {
             "enum": [
@@ -99043,20 +99804,6 @@
       },
       "webhook.list.Output": {
         "$defs": {
-          "EventType": {
-            "enum": [
-              "kraken.release.published",
-              "kraken.release.rolled_back",
-              "map.release.published",
-              "sanction.decided",
-              "case.opened",
-              "case.escalated",
-              "appeal.filed",
-              "appeal.decided",
-              "webhook.test"
-            ],
-            "type": "string"
-          },
           "Format": {
             "description": "Body format of a destination.",
             "oneOf": [
@@ -99114,7 +99861,7 @@
               },
               "events": {
                 "items": {
-                  "$ref": "#/components/schemas/webhook.list.Output/$defs/EventType"
+                  "type": "string"
                 },
                 "type": "array",
                 "uniqueItems": true
@@ -99484,20 +100231,6 @@
       },
       "webhook.update.Input": {
         "$defs": {
-          "EventType": {
-            "enum": [
-              "kraken.release.published",
-              "kraken.release.rolled_back",
-              "map.release.published",
-              "sanction.decided",
-              "case.opened",
-              "case.escalated",
-              "appeal.filed",
-              "appeal.decided",
-              "webhook.test"
-            ],
-            "type": "string"
-          },
           "Format": {
             "description": "Body format of a destination.",
             "oneOf": [
@@ -99538,7 +100271,7 @@
           },
           "events": {
             "items": {
-              "$ref": "#/components/schemas/webhook.update.Input/$defs/EventType"
+              "type": "string"
             },
             "type": "array",
             "uniqueItems": true
@@ -131600,7 +132333,7 @@
     },
     "/v1/operations/part.inspect": {
       "post": {
-        "description": "See the part's contributions, requested rights, dependencies and local recipe choices in the selected network.",
+        "description": "See the part's contributions, problems, the rights it asks for and defines, dependencies and local recipe choices in the selected network.",
         "operationId": "part.inspect",
         "parameters": [
           {
@@ -131819,7 +132552,7 @@
     },
     "/v1/operations/part.list": {
       "post": {
-        "description": "See each part's version, contributions and on or off state in the selected network.",
+        "description": "See each part's version, contributions, on or off state and problems in the selected network.",
         "operationId": "part.list",
         "parameters": [
           {
@@ -131897,6 +132630,139 @@
         "x-idempotent": true,
         "x-risk": "read",
         "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/part.recipe.save": {
+      "post": {
+        "description": "Save your own version of a recipe in the selected network. Review contributions, rights and dependencies. A staff member must confirm this exact plan.",
+        "operationId": "part.recipe.save",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/part.recipe.save.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/part.recipe.save.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Save your own version of a recipe",
+        "x-capability": "parts.manage",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
         "x-version": 1
       }
     },
@@ -132163,6 +133029,175 @@
         "x-idempotent": false,
         "x-risk": "write",
         "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/part.studio.get": {
+      "post": {
+        "description": "Pass the generation from part.studio.list and either an address or a recipe. A page comes without the controls that you cannot use. A recipe comes in its current and its original version, with the steps that can take each other's place.",
+        "operationId": "part.studio.get",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/part.studio.get.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/part.studio.get.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Open a page or a recipe of an installed part",
+        "x-capability": "network.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/part.studio.list": {
+      "post": {
+        "description": "See which pages of installed parts you can open in the selected network and which operations you can use on each. Recipes are listed if you may see the installed parts.",
+        "operationId": "part.studio.list",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/part.studio.list.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/part.studio.list.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "List the pages and recipes of installed parts",
+        "x-capability": "network.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
         "x-version": 1
       }
     },

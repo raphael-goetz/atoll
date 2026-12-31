@@ -261,7 +261,9 @@ impl atoll_ops::chat::Locator for Service {
     }
 }
 
-fn reference(tx: &impl ReadTransaction, subject: Subject) -> Result<PlayerRef, ApiError> {
+/// Resolve a verified server identity without exposing profile data to a
+/// consumer. Repeat in the committing transaction to fence erasure.
+pub fn reference(tx: &impl ReadTransaction, subject: Subject) -> Result<PlayerRef, ApiError> {
     Ok(tx
         .get(PROFILES, &subject)?
         .ok_or_else(|| conflict("Player profile missing"))?

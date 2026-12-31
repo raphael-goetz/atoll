@@ -2,6 +2,8 @@
 //! type itself only says "an ID". The host checks the family when it saves, so
 //! a test compares this table with the types and with that check.
 
+use std::collections::BTreeSet;
+
 use serde_json::Value;
 
 /// Paths use `*` for a place in a list or a name in a map.
@@ -72,6 +74,8 @@ const ACTION_TARGETS: &[(&str, &str)] = &[
     ("reward", "atoll.reward"),
     ("game", "atoll.game"),
     ("network", SETTINGS),
+    ("entry", NAMED),
+    ("place", OPEN),
 ];
 
 pub(super) const SETTINGS: &str = "atoll.network_settings";
@@ -79,6 +83,11 @@ pub(super) const SETTINGS: &str = "atoll.network_settings";
 const SIBLING: &str = "kind";
 /// The game's own declaration of the setting names the family.
 const SETTING: &str = "setting";
+/// The field `family` beside the ID names it. A part can bring any family.
+const NAMED: &str = "family";
+/// Nothing in this document names the family. The addressed entry has to
+/// refer to the same place.
+const OPEN: &str = "";
 
 pub(super) fn matches(pattern: &str, path: &str) -> bool {
     let mut path = path.split('/');
@@ -171,6 +180,12 @@ pub(super) fn family(schema: &str, path: &str, payload: &Value) -> Option<String
                 .get("target")?;
             Some(target.as_str()?.to_owned())
         }
+        NAMED => {
+            let parent = path.rsplit_once('/')?.0;
+            let family = payload.pointer(parent)?["family"].as_str()?;
+            (!family.is_empty()).then(|| family.to_owned())
+        }
+        OPEN => None,
         // A scene has the same field for poses, clip names and sounds.
         _ if schema == "atoll.scene" && path.ends_with("/value") => {
             let track = path.split('/').nth(2)?;
@@ -185,11 +200,30 @@ pub(super) fn family(schema: &str, path: &str, payload: &Value) -> Option<String
     }
 }
 
+/// Whether a click on this kind can do something with an entry of a part.
+pub(super) fn acts(schema: &str) -> bool {
+    ACTIONS.iter().any(|row| row.0 == schema)
+}
+
+/// Families that the actions in this document address already.
+pub(super) fn addressed<'a>(document: &'a Value, found: &mut BTreeSet<&'a str>) {
+    match document {
+        Value::Array(rows) => rows.iter().for_each(|row| addressed(row, found)),
+        Value::Object(fields) => {
+            if document["kind"] == "interact" {
+                found.extend(document["family"].as_str());
+            }
+            fields.values().for_each(|field| addressed(field, found));
+        }
+        _ => {}
+    }
+}
+
 /// Families to read before a person can choose anything in this kind.
 pub(super) fn families(schema: &str) -> Vec<&'static str> {
     let mut all = rows(schema)
         .map(|(_, family)| family)
-        .filter(|family| !matches!(*family, SIBLING | SETTING))
+        .filter(|family| !matches!(*family, SIBLING | SETTING | NAMED | OPEN))
         .collect::<Vec<_>>();
     if schema == "atoll.scene" {
         all.extend(["atoll.mob", "atoll.npc", "atoll.rig"]);
@@ -201,7 +235,7 @@ pub(super) fn families(schema: &str) -> Vec<&'static str> {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeMap;
 
     use atoll_kraken::{Schema, builtin::BindingCatalog, builtin::validation};
     use atoll_types::ContentId;
@@ -285,6 +319,8 @@ mod tests {
             json!({"kind":"give_kit","kit":entry("atoll.kit",Value::Null)}),
             json!({"kind":"give_reward","reward":entry("atoll.reward",Value::Null)}),
             json!({"kind":"transfer","network":entry(SETTINGS,routes),"route":"go"}),
+            json!({"kind":"interact","family":"trail.quest","action":"accept",
+                "entry":entry("trail.quest",Value::Null)}),
         ];
         let item = entry(
             "atoll.item",
@@ -366,5 +402,14 @@ mod tests {
         assert_eq!(at("/dependencies/0/id").as_deref(), Some("custom.board"));
         assert_eq!(at("/settings/start_kit").as_deref(), Some("atoll.kit"));
         assert_eq!(at("/settings/seats"), None);
+        let npc = json!({"on_click":{"kind":"interact","family":"trail.quest","entry":"x",
+            "action":"accept","place":"y"},"dialogue":[]});
+        let at = |path| family("atoll.npc", path, &npc);
+        assert_eq!(at("/on_click/entry").as_deref(), Some("trail.quest"));
+        assert_eq!(at("/on_click/place"), None);
+        let mut found = BTreeSet::new();
+        addressed(&npc, &mut found);
+        assert_eq!(found, BTreeSet::from(["trail.quest"]));
+        assert!(acts("atoll.npc") && !acts("atoll.kit"));
     }
 }

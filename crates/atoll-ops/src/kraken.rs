@@ -81,7 +81,7 @@ pub(super) fn service(ctx: &Context) -> Result<Kraken, ApiError> {
     let mut cms = Kraken::new(store.clone(), network)
         // Validation is a read, so it cannot assume the author's editing right.
         .with_binding_permissions(
-            [EDIT]
+            [EDIT, "rewards.settle"]
                 .into_iter()
                 .filter(|grant| ctx.principal.allows(grant)),
         );
@@ -244,6 +244,14 @@ fn in_use(
     let used = atoll_control::used_releases(tx, network)?;
     let mut releases: BTreeSet<_> = used.into_keys().collect();
     releases.extend(crate::games::retained_releases(tx, network)?);
+    // A record can outlive its part's active generation and all its servers.
+    // Inspect these roots again under the writer when applying the plan.
+    releases.extend(atoll_control::settlement::records::retained_releases(
+        tx, network,
+    )?);
+    releases.extend(atoll_control::settlement::clock::retained_releases(
+        tx, network,
+    )?);
     let sources = PackHost::sources(tx, &ctx.principal.scope, &releases)?;
     releases.extend(sources);
     Ok(cms.with_releases_in_use(releases))

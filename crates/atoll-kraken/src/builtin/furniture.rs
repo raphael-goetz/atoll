@@ -109,6 +109,13 @@ impl Furniture {
             schema: ITEM.into(),
         }];
         if let Some(action) = &self.on_use {
+            // A piece stands wherever somebody put it.
+            if matches!(action, Action::Interact { place: Some(_), .. }) {
+                return Err(Problem::new(
+                    "/on_use/place",
+                    "Only a figure can confirm a place",
+                ));
+            }
             edges.extend(actions.check(action, "/on_use", allows)?);
         }
         Ok(edges)

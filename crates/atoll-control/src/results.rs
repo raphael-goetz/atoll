@@ -6,7 +6,10 @@
 //! response or a crash never creates a second result. `game.results.list`
 //! reads them back.
 
+mod delivery;
 pub(crate) mod starts;
+
+pub use delivery::{ConfirmedRound, ROUND_CONFIRMED, RoundNotice, round_deliveries, verify_round};
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -333,7 +336,8 @@ pub struct ResultsReceipt {
 
 pub(crate) struct PendingResults {
     network: NetworkId,
-    rows: Vec<(StoredResult, bool)>,
+    // The reported row, whether its start was empty and the arena it proves.
+    rows: Vec<(StoredResult, bool, Option<starts::ArenaPin>)>,
 }
 
 impl PendingResults {
@@ -342,12 +346,14 @@ impl PendingResults {
         let original = crate::queues::load(tx, self.network)?;
         let mut book = original.clone();
         let mut changed = false;
-        for (row, empty_start) in &self.rows {
-            if retired(tx, self.network, &row.record.key)? || erasures.expired(&row.record) {
+        for (reported, empty_start, arena) in &self.rows {
+            if retired(tx, self.network, &reported.record.key)?
+                || erasures.expired(&reported.record)
+            {
                 continue;
             }
-            changed |= book.finish_game(tx, self.network, row, *empty_start)?;
-            let mut row = row.clone();
+            changed |= book.finish_game(tx, self.network, reported, *empty_start)?;
+            let mut row = reported.clone();
             erasures.scrub(self.network, &mut row.record);
             // Some(0) requires absence: a concurrent duplicate cannot overwrite.
             tx.put(
@@ -356,6 +362,11 @@ impl PendingResults {
                 &row,
                 Some(0),
             )?;
+            if let Some(arena) = arena
+                && reported.record.winner == row.record.winner
+            {
+                delivery::capture(tx, self.network, &row, *arena)?;
+            }
             starts::retire_queue(
                 tx,
                 (
@@ -462,6 +473,7 @@ impl Change for ReportResults {
                 continue;
             }
             let contributions = record.placements.len() + record.stats.len();
+            let had_winner = record.winner.is_some();
             let (mut record, empty_start) = record.for_storage(self.network_id, &erasures);
             if let Some(stored) = tx.get(RESULTS, &(self.network_id, record.key.clone()))? {
                 // Compare under today's privacy fences. Explicit erasure of
@@ -483,7 +495,7 @@ impl Change for ReportResults {
                 duplicates += 1;
                 continue;
             }
-            let pin = starts::check(
+            let (pin, arena) = starts::check(
                 tx,
                 (self.network_id, instance, generation, record.match_id),
                 self.node_id,
@@ -496,6 +508,8 @@ impl Change for ReportResults {
                     "Report the name and version of the assigned game",
                 ));
             }
+            // Erasure of a winning player must not become evidence of a draw.
+            let arena = arena.filter(|_| record.winner.is_some() == had_winner);
             rows.push((
                 StoredResult {
                     development: state.desired.group(assignment.group_id)?.kind
@@ -508,6 +522,7 @@ impl Change for ReportResults {
                     concealed: 0,
                 },
                 empty_start,
+                arena,
             ));
         }
         let receipt = ResultsReceipt {
@@ -698,6 +713,7 @@ pub mod privacy {
         RETIRED.name,
         ERASURES.name,
         super::starts::TABLE,
+        super::delivery::TABLE,
     ];
 
     const ERASURES: Table<NetworkId, Fences> = Table::new("control.round_erasures", 1);
@@ -948,6 +964,7 @@ pub mod privacy {
                 None,
             )?;
             tx.delete(RESULTS, key, Some(*version))?;
+            super::delivery::retire(tx, key.0, &key.1)?;
         }
         let mut count = expired.len() + super::starts::retain(tx, cutoff)?;
         for (network, mut row) in tx.scan(ERASURES)? {
@@ -1021,7 +1038,7 @@ pub mod privacy {
 mod tests {
     use super::*;
 
-    fn example(now: Timestamp) -> StoredResult {
+    pub(super) fn example(now: Timestamp) -> StoredResult {
         let instance_id = InstanceId::generate();
         let digest = "f".repeat(64);
         StoredResult {
@@ -1142,7 +1159,7 @@ mod tests {
         let network = NetworkId::generate();
         let pending = PendingResults {
             network,
-            rows: vec![(row.clone(), false)],
+            rows: vec![(row.clone(), false, None)],
         };
         let who = privacy::Subject {
             network,
@@ -1202,7 +1219,7 @@ mod tests {
         store.write(|tx| {
             PendingResults {
                 network,
-                rows: vec![(stored.clone(), false)],
+                rows: vec![(stored.clone(), false, None)],
             }
             .commit(tx)?;
             privacy::restore_selectors(tx, network, &approved.selectors(), now)?;
@@ -1212,7 +1229,7 @@ mod tests {
                 pending.record.winner = Some(label.into());
                 PendingResults {
                     network,
-                    rows: vec![(pending, false)],
+                    rows: vec![(pending, false, None)],
                 }
                 .commit(tx)?;
             }
@@ -1273,7 +1290,7 @@ mod tests {
             privacy::erase(tx, &who, erased)?;
             PendingResults {
                 network,
-                rows: vec![(old.clone(), false), (new.clone(), false)],
+                rows: vec![(old.clone(), false, None), (new.clone(), false, None)],
             }
             .commit(tx)?;
             let scrubbed = tx
@@ -1305,7 +1322,7 @@ mod tests {
             for scope in [network, other] {
                 PendingResults {
                     network: scope,
-                    rows: vec![(late.clone(), false)],
+                    rows: vec![(late.clone(), false, None)],
                 }
                 .commit(tx)?;
             }

@@ -82,8 +82,25 @@ atoll part inspect trail.beacon_quests --scope '{"network":"<id>"}'
 
 Read what the part adds and which rights it requests. Install any missing
 dependencies first. A staff member with those rights must confirm the plan.
+Beacon Quests asks for `players.read`, which administrators do not have, so
+an owner has to install it. If you lack a right, the plan names it.
 The host keeps the checked files, so the folder can go away after upload.
 The offline check lists which features the host can run today.
+
+After installation, run `atoll ops list --scope '{"network":"<id>"}'`
+again. Use `ops describe` with the operation name and the same scope to
+see its fields and required right. A flat input can also have a short
+command. For example, `trail.participation` becomes `trail participation`
+with `--quest` and the network scope. Use `ops call` for nested inputs or
+when a local command already uses that name. Pass the returned
+`next_cursor` as `--cursor` with the same arguments.
+
+The list only names operations that your rights allow. Owners and
+administrators of the network hold the rights that an installed part
+defines, and can give them to others in a role or a token. A token for all
+networks cannot carry such a right, so create it for one network. The host
+runs the part's service when you call its operation. After the active parts
+change, review a fresh plan before applying any change to that network.
 
 To update, use `part update` followed by the installed ID and the new
 folder. For either command you can replace the folder with `--git <url>
@@ -117,12 +134,28 @@ Use `part disable` and `part enable` with the ID to switch a part off and
 on. Entries and progress stay in place. To remove the part, use
 `part remove <part-id> --keep-data`. Move or retire entries that still need
 it and remove dependent parts first. Use the same scope and review options
-for each change.
+for each change. If you install a part with the same ID later, it gets the
+progress and payments of the old one. The plan tells you how many there are.
 
 To replace a step, use `part replace <part-id> <recipe> <step> --with <inner>`.
 The choice follows those IDs through updates. If the new version no longer
 fits, choose another inner recipe or use `--reset` in place of `--with <inner>`
 before updating.
+
+### If a part has a problem
+
+`part list` and **Settings → Parts** say what is wrong.
+
+If a part could not finish a delivery, such as a finished round, Atoll
+tries again by itself, at least every five minutes. Inspect the rights of
+the part and check the version you installed. Each part can hold 64 failed
+events. When that list is full, the next one that fails holds up the rest.
+Update the part or switch it off. A saved receipt prevents a second payout.
+
+If a part does not run, for example because one of its files is damaged,
+everything else keeps working except the parts that need it. Restore the
+file, update exactly this part or switch it off. You cannot add a part or
+update another one until then.
 
 ## See what runs
 

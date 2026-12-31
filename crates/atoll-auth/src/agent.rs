@@ -8,8 +8,8 @@ use atoll_ops::{
     Context, Preview,
     auth::{AgentPolicy, AgentRules, Change, GetAgentPolicy, Query},
 };
-use atoll_store::{ReadTransaction, Storage, Table, WriteTransaction, WriteTx};
-use atoll_types::ApiError;
+use atoll_store::{ReadTransaction, Storage, Table, WriteTransaction, WriteTx, parts::RIGHTS};
+use atoll_types::{ApiError, NetworkId};
 use serde_json::json;
 
 pub(crate) use crate::credentials::privacy::delegations as privacy;
@@ -48,6 +48,33 @@ pub(super) fn restrict(
         None => 0,
     };
     Ok(format!("agent-v1/{global}/{local}"))
+}
+
+/// Take rights that ended in this network out of the rules, so that they
+/// cannot admit a namesake. The installation's rules cover every network and
+/// keep a name that is still in use in another one.
+pub(super) fn withdraw(
+    tx: &mut WriteTx,
+    network: NetworkId,
+    ended: &BTreeSet<String>,
+) -> Result<(), ApiError> {
+    let networks = tx.scan(RIGHTS)?;
+    let elsewhere = |grant: &String| {
+        networks
+            .iter()
+            .any(|(id, rights)| *id != network && rights.value.contains_key(grant))
+    };
+    for scope in [Some(Scope::Network(network)), None] {
+        let (version, AgentRules::Allow(mut allowed)) = rule(tx, scope.as_ref())? else {
+            continue;
+        };
+        let before = allowed.len();
+        allowed.retain(|grant| !ended.contains(grant) || (scope.is_none() && elsewhere(grant)));
+        if allowed.len() != before {
+            tx.put(POLICY, &scope, &AgentRules::Allow(allowed), Some(version))?;
+        }
+    }
+    Ok(())
 }
 
 impl Query<GetAgentPolicy> for Service {

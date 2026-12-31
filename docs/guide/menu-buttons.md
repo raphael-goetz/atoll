@@ -40,8 +40,21 @@ takes the kit, the item goes in a free inventory slot instead.
 
 ## Plan a reward
 
-**Atoll does not give out rewards yet.** Publishing saves the list.
-There is no record of who has already received a reward.
+**Use only currency for a reward that players can claim today.** With
+`atoll up`, a published `give_reward` button pays each player once per
+reward ID across the network. Editing the reward, adding another button or
+restarting a server does not give the player another claim. Publishing a
+reward by itself pays nobody.
+
+The button needs a published binding. Studio can edit a reward but does
+not yet offer this button in the menu picker. See the
+[binding fields](../development/kraken-interactions.md#register-and-authorize-bindings).
+The publisher must still have permission to publish and settle rewards
+when the player clicks.
+
+Keep the total at or below 10,000 units. The host refuses the entire
+reward if it exceeds that limit or includes items, permissions or cosmetics.
+The editor can save those grants for later use.
 
 Open **Content** → **New** → **More kinds** → **Reward**. Give it a name
 and choose **Create reward**. The first suggestion is one coin. Select

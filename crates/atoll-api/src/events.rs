@@ -8,7 +8,10 @@ use std::{
 };
 
 use atoll_auth::players::console::{DIRECTORY, DIRECTORY_TOPIC, DirectoryEvent};
-use atoll_ops::{Applied, Context, Principal, PrincipalKind, chat, jobs::JobEvent, support};
+use atoll_ops::{
+    Applied, Context, EventDescriptor, Principal, PrincipalKind, PublicEvent, chat, jobs::JobEvent,
+    support,
+};
 use atoll_store::{Event, EventStream, ReadTransaction, Storage};
 use atoll_types::{
     ApiError, EventAck, EventEnvelope, EventFrame, EventSubscription, EventTicket, OperationId,
@@ -23,6 +26,7 @@ use axum::{
     http::HeaderMap,
     response::Response,
 };
+use serde::Serialize;
 use tokio::time::{interval, timeout};
 
 use crate::{
@@ -34,17 +38,63 @@ use crate::{
 #[derive(Default)]
 pub(super) struct Tickets(Mutex<HashMap<String, Ticket>>);
 
+enum Listener {
+    Changes(&'static str),
+    Public(Arc<EventDescriptor>),
+}
+
+// Keep the existing event tag and envelope for readers that only invalidate
+// local state. Public subscriptions also carry the declared version and body.
+#[derive(Serialize)]
+#[serde(tag = "type", rename = "event")]
+struct Notification {
+    #[serde(flatten)]
+    envelope: EventEnvelope,
+    #[serde(flatten)]
+    public: Option<Body>,
+}
+
+#[derive(Serialize)]
+struct Body {
+    version: u32,
+    body: serde_json::Value,
+}
+
+impl From<PublicEvent> for Notification {
+    fn from(
+        PublicEvent {
+            envelope,
+            version,
+            body,
+        }: PublicEvent,
+    ) -> Self {
+        Self {
+            envelope,
+            public: Some(Body { version, body }),
+        }
+    }
+}
+
 struct Ticket {
     expires: Instant,
     principal: Principal,
-    capability: &'static str,
+    listener: Listener,
     subscription: EventSubscription,
 }
 
 impl Ticket {
-    async fn check(&self) -> Result<(), ApiError> {
+    async fn check(&self, api: &Api) -> Result<(), ApiError> {
         let principal = self.principal.clone();
-        let capability = self.capability;
+        let capability = match &self.listener {
+            Listener::Public(event) => {
+                let event = event.clone();
+                let ctx = api.auth.context(principal);
+                return tokio::task::spawn_blocking(move || event.check(&ctx))
+                    .await
+                    .map_err(|_| internal())?;
+            }
+            Listener::Changes(right) => *right,
+        };
         let allowed = tokio::task::spawn_blocking(move || principal.allows(capability))
             .await
             .map_err(|_| internal())?;
@@ -57,7 +107,15 @@ impl Ticket {
         }
     }
 
-    async fn delivery(&self, api: &Api, event: Event) -> Result<Option<EventEnvelope>, ApiError> {
+    async fn delivery(&self, api: &Api, event: Event) -> Result<Option<Notification>, ApiError> {
+        if let Listener::Public(descriptor) = &self.listener {
+            let descriptor = descriptor.clone();
+            let ctx = api.auth.context(self.principal.clone());
+            let public = tokio::task::spawn_blocking(move || descriptor.delivery(&ctx, &event))
+                .await
+                .map_err(|_| internal())??;
+            return Ok(public.map(Notification::from));
+        }
         let operation = &self.subscription.operation;
         let id = match event.topic.as_str() {
             JobEvent::TOPIC if operation == JobEvent::SUBSCRIPTION => {
@@ -118,12 +176,15 @@ impl Ticket {
             }
             _ => return Ok(None),
         };
-        self.check().await?;
-        Ok(Some(EventEnvelope {
-            id,
-            cursor: event.seq,
-            operation: operation.clone(),
-            topic: event.topic,
+        self.check(api).await?;
+        Ok(Some(Notification {
+            public: None,
+            envelope: EventEnvelope {
+                id,
+                cursor: event.seq,
+                operation: operation.clone(),
+                topic: event.topic,
+            },
         }))
     }
 }
@@ -135,23 +196,49 @@ pub(super) async fn ticket(
 ) -> Result<Json<EventTicket>, Failure> {
     let trace = ctx.request_id;
     let Json(subscription) = body.map_err(|e| Failure::json(trace, e))?;
-    let op = api
+    let listener = if let Some(op) = api
         .registry
         .descriptor(&subscription.operation)
         // Cancellation notifications must also check the original job grant.
         // Subscribe via job.get for the full lifecycle, including cancellation.
         .filter(|op| {
             (op.supports_plan && op.name != "job.cancel")
-                || [JobEvent::SUBSCRIPTION, DIRECTORY, chat::STREAM, support::LIST].contains(&op.name)
+                || [
+                    JobEvent::SUBSCRIPTION,
+                    DIRECTORY,
+                    chat::STREAM,
+                    support::LIST,
+                ]
+                .contains(&op.name)
+        }) {
+        Listener::Changes(op.capability)
+    } else {
+        let registry = api.registry.clone();
+        let request = ctx.clone();
+        let name = subscription.operation.clone();
+        let event = tokio::task::spawn_blocking(move || {
+            registry
+                .public_events(&request)?
+                .remove(&name)
+                .ok_or_else(|| {
+                    denied("Choose a public event or a stream you may follow in this scope")
+                })
         })
-        .ok_or_else(|| Failure::new(trace, denied("Subscribe to an operation that changes state, to job.get for the progress of jobs, to player.directory for the players online, to support.list for support conversations, or to chat.stream for the public chat.")))?;
+        .await
+        .map_err(|_| Failure::new(trace, internal()))?
+        .map_err(|error| Failure::new(trace, error))?;
+        Listener::Public(Arc::new(event))
+    };
     let grant = Ticket {
         principal: ctx.principal,
         subscription,
-        capability: op.capability,
+        listener,
         expires: Instant::now() + Duration::from_secs(15),
     };
-    grant.check().await.map_err(|e| Failure::new(trace, e))?;
+    grant
+        .check(&api)
+        .await
+        .map_err(|e| Failure::new(trace, e))?;
     let mut random = [0; 32];
     getrandom::fill(&mut random).map_err(|_| Failure::new(trace, internal()))?;
     let ticket = hex::encode(random);
@@ -218,7 +305,7 @@ pub(super) async fn upgrade(
         .quotas
         .enter(&ticket.principal, None, &api)
         .map_err(fail)?;
-    ticket.check().await.map_err(fail)?;
+    ticket.check(&api).await.map_err(fail)?;
     Ok(ws
         .protocols(["atoll.v1"])
         .max_message_size(1024)
@@ -232,7 +319,7 @@ pub(super) async fn upgrade(
         }))
 }
 
-async fn send(socket: &mut WebSocket, frame: EventFrame) -> Result<(), ApiError> {
+async fn send(socket: &mut WebSocket, frame: impl Serialize) -> Result<(), ApiError> {
     let frame = serde_json::to_string(&frame).map_err(|_| internal())?;
     timeout(
         Duration::from_secs(2),
@@ -244,11 +331,24 @@ async fn send(socket: &mut WebSocket, frame: EventFrame) -> Result<(), ApiError>
 }
 
 async fn stream(api: &Api, ticket: &Ticket, socket: &mut WebSocket) -> Result<(), ApiError> {
-    if ticket.subscription.operation == chat::STREAM {
-        return chat_stream(api, ticket, socket).await;
-    }
+    // Chat advances in memory. All sources use one acknowledgement window,
+    // heartbeat, revocation check and reset policy.
+    let chat_history = if ticket.subscription.operation == chat::STREAM {
+        let history = api.chat_history.as_ref().ok_or_else(|| {
+            ApiError::new(atoll_types::ErrorCode::Unavailable, "Chat unavailable")
+        })?;
+        if ticket.principal.scope != format!("network:{}", history.network()) {
+            return Err(denied(
+                "This host streams the chat of another network. Select the network it runs.",
+            ));
+        }
+        Some(history)
+    } else {
+        None
+    };
     let mut after = ticket.subscription.after;
-    if after != 0 {
+    let mut announced = after;
+    if chat_history.is_none() && after != 0 {
         let store = api.store.clone();
         let tail = tokio::task::spawn_blocking(move || store.read(|tx| tx.outbox_tail()))
             .await
@@ -272,67 +372,10 @@ async fn stream(api: &Api, ticket: &Ticket, socket: &mut WebSocket) -> Result<()
             full_since = None;
         }
         tokio::select! {
-            _ = recheck.tick() => ticket.check().await?,
-            _ = tokio::time::sleep_until(deadline), if full => {
-                send(socket, EventFrame::Reset {after}).await?;
-                return Ok(());
-            }
-            incoming = socket.recv() => {
-                let text = match incoming {
-                    Some(Ok(Message::Text(text))) => text,
-                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
-                    Some(Ok(Message::Binary(_))) => return Err(invalid("Expected a JSON acknowledgement")),
-                    _ => return Ok(()),
-                };
-                let ack: EventAck = serde_json::from_str(text.as_str()).map_err(|_| invalid("Invalid acknowledgement"))?;
-                if pending.pop_front() != Some(ack.cursor) {
-                    return Err(invalid("Acknowledge delivered cursors in order"));
-                }
-                after = ack.cursor;
-                full_since = None;
-            }
-            next = stream.recv(), if !full => {
-                let Some(event) = next? else { return Ok(()) };
-                let Some(frame) = ticket.delivery(api, event).await? else { continue };
-                let cursor = frame.cursor;
-                send(socket, EventFrame::Event(frame)).await?;
-                pending.push_back(cursor);
-            }
-        }
-    }
-}
-
-// Chat lives in the proxy's memory, not in the store outbox. Follow the
-// public buffer's sequence on the same clock that rechecks the grant, and
-// announce each advance; the reader fetches the page with `chat.stream`.
-// A revoked grant ends the socket within one recheck and a new ticket for
-// the same saved cursor is refused.
-async fn chat_stream(api: &Api, ticket: &Ticket, socket: &mut WebSocket) -> Result<(), ApiError> {
-    let history = api
-        .chat_history
-        .clone()
-        .ok_or_else(|| ApiError::new(atoll_types::ErrorCode::Unavailable, "Chat unavailable"))?;
-    let network = history.network();
-    if ticket.principal.scope != format!("network:{network}") {
-        return Err(denied(
-            "This host streams the chat of another network. Select the network it runs.",
-        ));
-    }
-    let mut after = ticket.subscription.after;
-    let mut announced = after;
-    let mut pending = VecDeque::new();
-    let mut recheck = interval(Duration::from_millis(250));
-    let mut full_since = None;
-    loop {
-        let full = pending.len() >= api.limits.event_window.max(1);
-        let deadline =
-            *full_since.get_or_insert_with(tokio::time::Instant::now) + api.limits.ack_timeout;
-        if !full {
-            full_since = None;
-        }
-        tokio::select! {
             _ = recheck.tick() => {
-                ticket.check().await?;
+                ticket.check(api).await?;
+                let Some(history) = &chat_history else { continue };
+                let network = history.network();
                 let latest = history.latest(network)?;
                 if latest < announced {
                     // The host restarted and its history starts over. A client
@@ -371,6 +414,50 @@ async fn chat_stream(api: &Api, ticket: &Ticket, socket: &mut WebSocket) -> Resu
                 after = ack.cursor;
                 full_since = None;
             }
+            next = stream.recv(), if !full && chat_history.is_none() => {
+                let Some(event) = next? else { return Ok(()) };
+                let Some(frame) = ticket.delivery(api, event).await? else { continue };
+                let cursor = frame.envelope.cursor;
+                send(socket, frame).await?;
+                pending.push_back(cursor);
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn public_fields_extend_the_same_acknowledged_envelope() {
+        let envelope = EventEnvelope {
+            id: OperationId::generate(),
+            cursor: 91,
+            operation: "trail.completed".into(),
+            topic: "trail.completed".into(),
+        };
+        let legacy = serde_json::to_value(EventFrame::Event(envelope.clone())).unwrap();
+        let ordinary = Notification {
+            envelope: envelope.clone(),
+            public: None,
+        };
+        assert_eq!(serde_json::to_value(ordinary).unwrap(), legacy);
+        let body = json!({"outcome":"completed"});
+        let public = Notification::from(PublicEvent {
+            envelope: envelope.clone(),
+            version: 3,
+            body: body.clone(),
+        });
+        let wire = serde_json::to_value(public).unwrap();
+        let mut expected = legacy;
+        expected["body"] = body;
+        expected["version"] = json!(3);
+        assert_eq!(wire, expected);
+        let EventFrame::Event(decoded) = serde_json::from_value(wire).unwrap() else {
+            panic!("expected an event")
+        };
+        assert_eq!(decoded, envelope);
     }
 }

@@ -1,5 +1,6 @@
 //! Exact grants only. An assignment names an immutable role, so introducing a
-//! new role cannot change the permissions of any existing assignment.
+//! new role cannot change the permissions of any existing assignment. Rights
+//! that a part defines are the exception. They come and go with the part.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -7,11 +8,14 @@ use std::{
 };
 
 use atoll_ops::{
-    auth::{Assignment, Role, Scope, private_target},
+    auth::{Assignment, Role, Scope, builtin, private_target},
     build::MAPS_AUDIT,
     control::{NODE_ASSIGNMENTS, NODE_REPORT},
 };
-use atoll_store::{ReadTransaction, Table, WriteTransaction, WriteTx};
+use atoll_store::{
+    ReadTransaction, Table, WriteTransaction, WriteTx,
+    parts::{PartRight, RIGHTS},
+};
 use atoll_types::{ApiError, ErrorCode};
 
 const CUSTOM: Table<str, Role> = Table::new("auth.roles", 1);
@@ -207,6 +211,10 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
             "audit.export",
             "audit.retention",
             "backups.manage",
+            // A part can keep running unattended and can debit record
+            // accounts. Require explicit delegation beyond the owner.
+            "clock.schedule",
+            "money.move",
         ]
         .map(String::from),
     );
@@ -297,15 +305,101 @@ pub(crate) fn role_in_scope(
     name: &str,
     scope: Option<&Scope>,
 ) -> Result<Role, ApiError> {
-    Ok(at_scope(role(state, name)?, scope))
+    at_scope(state, role(state, name)?, scope)
 }
 
-pub(crate) fn at_scope(mut role: Role, scope: Option<&Scope>) -> Role {
+/// What the role gives at this boundary, including the rights of the parts
+/// installed there. An owner and an administrator hold every one of them. A
+/// custom role holds those that its maker handed on in this network.
+pub(crate) fn at_scope(
+    state: &impl ReadTransaction,
+    mut role: Role,
+    scope: Option<&Scope>,
+) -> Result<Role, ApiError> {
     if scope.is_some() {
         role.capabilities
             .retain(|grant| !grant.starts_with("backups.") && grant != PICTURE_SETTINGS);
     }
-    role
+    let every = matches!(role.name.as_str(), "owner" | "admin");
+    if !every && role.capabilities.iter().all(|grant| builtin(grant)) {
+        return Ok(role);
+    }
+    let rights: Vec<_> = match scope {
+        Some(Scope::Network(network)) => state
+            .get(RIGHTS, network)?
+            .map(|row| row.value)
+            .into_iter()
+            .collect(),
+        // A role for the whole installation reaches every network.
+        None => state
+            .scan(RIGHTS)?
+            .into_iter()
+            .map(|(_, row)| row.value)
+            .collect(),
+        Some(_) => vec![],
+    };
+    if every {
+        let names = rights.into_iter().flat_map(BTreeMap::into_keys);
+        role.capabilities.extend(names);
+    } else {
+        let name = &role.name;
+        role.capabilities.retain(|grant| {
+            builtin(grant) || rights.iter().any(|network| held(network, grant, name))
+        });
+    }
+    Ok(role)
+}
+
+fn held(rights: &BTreeMap<String, PartRight>, grant: &str, role: &str) -> bool {
+    rights
+        .get(grant)
+        .is_some_and(|right| right.roles.contains(role))
+}
+
+/// Give a new role the rights of parts in the networks where its maker holds
+/// them now. A part installed later adds nothing to the role, whatever names
+/// it uses.
+pub(crate) fn hand_on(tx: &mut WriteTx, role: &Role, maker: &[Assignment]) -> Result<(), ApiError> {
+    if role.capabilities.iter().all(|grant| builtin(grant)) {
+        return Ok(());
+    }
+    for (network, row) in tx.scan(RIGHTS)? {
+        let grants = grants(tx, maker, Some(&Scope::Network(network)))?;
+        let mut rights = row.value;
+        let mut changed = false;
+        for (name, right) in &mut rights {
+            if role.capabilities.contains(name) && grants.contains(name) {
+                changed |= right.roles.insert(role.name.clone());
+            }
+        }
+        if changed {
+            tx.put(RIGHTS, &network, &rights, Some(row.version))?;
+        }
+    }
+    Ok(())
+}
+
+/// Take rights that ended in one network out of the custom roles. A role
+/// keeps a name that it still holds in another network.
+pub(crate) fn withdraw(tx: &mut WriteTx, ended: &BTreeSet<String>) -> Result<(), ApiError> {
+    let networks = tx.scan(RIGHTS)?;
+    let names = tx.get(NAMES, &())?.map(|row| row.value).unwrap_or_default();
+    for name in names {
+        let Some(mut row) = tx.get(CUSTOM, &name)? else {
+            continue;
+        };
+        let before = row.value.capabilities.len();
+        row.value.capabilities.retain(|grant| {
+            !ended.contains(grant)
+                || networks
+                    .iter()
+                    .any(|(_, rights)| held(&rights.value, grant, &name))
+        });
+        if row.value.capabilities.len() != before {
+            tx.put(CUSTOM, &name, &row.value, Some(row.version))?;
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn grants(
@@ -371,6 +465,8 @@ mod tests {
             assert_eq!(has(name, "webhooks.private"), name == "owner");
             assert_eq!(has(name, "assistant.private"), name == "owner");
             assert_eq!(has(name, "ops.production"), name == "owner");
+            assert_eq!(has(name, "clock.schedule"), name == "owner");
+            assert_eq!(has(name, "money.move"), name == "owner");
             assert!(
                 BUILTINS[name]
                     .capabilities

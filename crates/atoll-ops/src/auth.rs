@@ -21,6 +21,12 @@ pub fn private_target(grant: &str) -> bool {
     matches!(grant, "webhooks.private" | "assistant.private")
 }
 
+/// Whether a right is one of Atoll. Any other one belongs to an installed
+/// part and exists only in the networks that have this part.
+pub fn builtin(grant: &str) -> bool {
+    atoll_part::reserved(grant)
+}
+
 /// Upper bound for an API or agent credential, before the audience, scope,
 /// issuer and policy checks. A credential cannot authorize another person.
 pub fn credential_delegable(grant: &str) -> bool {
@@ -45,12 +51,20 @@ pub fn credential_delegable(grant: &str) -> bool {
 
 /// Upper bound on the rights a staff member may give a part. Staff can
 /// authorize verified game results but cannot delegate a node identity.
+/// An owner of the network holds every right that passes.
 pub fn delegable(grant: &str) -> bool {
     grant == "players.read"
         || (credential_delegable(grant)
+            // Backups cover the whole installation. Linked players hold the
+            // social rights for themselves, and nobody holds the last one.
+            && !grant.starts_with("backups.")
             && !matches!(
                 grant,
-                crate::control::NODE_ASSIGNMENTS | crate::control::NODE_REPORT
+                crate::control::NODE_ASSIGNMENTS
+                    | crate::control::NODE_REPORT
+                    | "social.read"
+                    | "social.write"
+                    | "operations.call"
             ))
 }
 
@@ -66,6 +80,16 @@ pub trait PartAuthority: Send + Sync + 'static {
         reviewer: &str,
         network: NetworkId,
     ) -> Result<BTreeSet<String>, ApiError>;
+
+    /// Delete what was given under the names of rights that no longer exist
+    /// in this network. Their part is gone or stopped defining them. Another
+    /// part may use the same names from this transaction on.
+    fn withdraw(
+        &self,
+        tx: &mut WriteTx,
+        network: NetworkId,
+        rights: &BTreeSet<String>,
+    ) -> Result<(), ApiError>;
 }
 
 /// Named, immutable set of exact capabilities.

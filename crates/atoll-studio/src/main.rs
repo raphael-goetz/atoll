@@ -20,6 +20,7 @@ mod map_picture;
 mod maps;
 mod networks;
 mod overview;
+mod parts;
 mod passwords;
 mod player;
 mod players_board;
@@ -202,6 +203,21 @@ enum Route {
     Chat { network: Option<String> },
     #[route("/operations?:network")]
     Operations { network: Option<String> },
+    #[route("/parts/:name?:network&:environment&:entry&:draft&:revision&:expected")]
+    PartPage {
+        name: RouteName,
+        network: Option<String>,
+        environment: Option<String>,
+        entry: Option<String>,
+        draft: Option<String>,
+        revision: Option<String>,
+        expected: Option<String>,
+    },
+    #[route("/recipes/:name?:network")]
+    RecipeEditor {
+        name: RouteName,
+        network: Option<String>,
+    },
     // The host serves named operation workspaces directly, including on reload.
     #[route("/operations/kraken?:network&:environment&:screen&:schema&:version&:entry&:draft")]
     Kraken {
@@ -260,6 +276,8 @@ impl Route {
             | Self::JoiningSettings { network }
             | Self::TeamSettings { network }
             | Self::PartsSettings { network, .. }
+            | Self::PartPage { network, .. }
+            | Self::RecipeEditor { network, .. }
             | Self::NetworkSettings { network, .. }
             | Self::Players { network }
             | Self::Chat { network }
@@ -348,6 +366,21 @@ impl Route {
             },
             Self::Maps { .. } | Self::MapViewer { .. } => Self::maps(id),
             Self::Kraken { .. } => Self::kraken(id),
+            // A selection belongs to just one network. Resolve the address
+            // against the destination's permitted directory from scratch.
+            Self::PartPage { name, .. } => Self::PartPage {
+                name: name.clone(),
+                network: id.map(|id| id.to_string()),
+                environment: None,
+                entry: None,
+                draft: None,
+                revision: None,
+                expected: None,
+            },
+            Self::RecipeEditor { name, .. } => Self::RecipeEditor {
+                name: name.clone(),
+                network: id.map(|id| id.to_string()),
+            },
             Self::Groups { .. } | Self::Group { .. } | Self::Instance { .. } => Self::groups(id),
             Self::Operations { .. } => Self::operations(id, String::new()),
             Self::Operation { name, .. } => Self::operations(id, name.0.clone()),
@@ -461,6 +494,24 @@ fn Session(network: Option<NetworkId>) -> Element {
         None => base,
     });
     rsx! { auth::Gate { client, installation, network } }
+}
+
+#[component]
+fn PartPage(
+    name: RouteName,
+    network: Option<String>,
+    environment: Option<String>,
+    entry: Option<String>,
+    draft: Option<String>,
+    revision: Option<String>,
+    expected: Option<String>,
+) -> Element {
+    rsx! { parts::Open {} }
+}
+
+#[component]
+fn RecipeEditor(name: RouteName, network: Option<String>) -> Element {
+    rsx! { parts::Open {} }
 }
 
 #[component]

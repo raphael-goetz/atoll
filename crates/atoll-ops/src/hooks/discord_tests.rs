@@ -697,7 +697,7 @@ async fn updates_keep_what_they_leave_out_and_refuse_a_masked_address() {
     let view = get().await;
     assert_eq!(view["format"], "discord");
     assert_eq!(view["studio_url"], "https://studio.example.test");
-    assert_eq!(view["events"], json!(["case.opened", "appeal.filed"]));
+    assert_eq!(view["events"], json!(["appeal.filed", "case.opened"]));
     let case = report(&store, network, PlayerRef::generate(), "After the update").case_id;
     assert!(worker::ingest(&store).await.unwrap());
     let queued = history(&registry, &ctx, &id).await;

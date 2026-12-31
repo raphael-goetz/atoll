@@ -135,6 +135,11 @@ proxy and limbo) and its local node. These were the only two processes.
 The number excludes active worlds, browsers and the test driver. Summing RSS
 can count shared pages twice.
 
+`a_hundred_idle_parts_add_less_than_64_mib` in the same program takes these
+samples twice from one running network, before and after it installs a hundred
+parts, and limits the difference to 64 MiB. A test build without optimization
+can exceed 256 MiB without any part.
+
 ## Keeping runner minutes down
 
 - **Classify changes** uses a sparse checkout and Git diffs. A docs-only PR

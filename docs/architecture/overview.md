@@ -20,18 +20,58 @@ The [installer](../api/README.md#manage-parts) locks exact files and versions.
 It switches the active set, type versions, translation proposals and pack
 files together. Published content keeps the versions it used.
 
-The planned runtime compiles connections off the tick thread and indexes subscriptions. A game
-runs its steps for one match. A network service starts only on a delivery,
-which may be a named wake requested for a particular time. It sees the
-authenticated caller, event time, pinned definitions, declared records
-and permitted facts. The host checks every version seen by the recipe
-and commits receipts, audit and outbox with the changes. Content restores
-leave those records alone. Authorized clients can resume redacted events
-from a cursor.
+The [network worker](../../crates/atoll/src/up/parts/) indexes subscriptions
+when the active set changes. It follows confirmed rounds, release changes
+and public events from the outbox. Each listening part has its own cursor.
+Verified clicks go directly to the worker. A separate clock sleeps until
+the next alarm or a schedule change, even when nobody is online.
+
+The [service sandbox](../../crates/atoll-game-host/src/service/) opens a
+component only when a delivery calls it. Each call gets fresh guest memory
+with a 32 MiB limit. Steps in one recipe share a two-second execution budget
+and at most 8 MiB of component code. Compilation runs outside the game tick
+and outside that execution budget. Compiled code expires with the recipe.
+
+A part runs two calls at a time and all parts together eight. Clicks and
+reads wait up to two seconds for a place, then the player or the page is
+told that the part is busy. Rounds, releases, public events and alarms have
+places of their own, one per part and four in total, and wait longer. A
+delivery that fails is tried again after five seconds and then with growing
+pauses of up to five minutes. A player who cannot be served does not hold up
+the others, and the next try only reaches those who are missing.
+
+All steps read records, facts and balances from one snapshot. The
+[settlement code](../../crates/atoll-control/src/settlement/) lives with the
+network's control data so the host can recheck grants and versions, then
+commit changes, movements, alarms, receipts, audit and outbox together.
+Content restores leave progress and receipts alone. A retry checks access
+again before returning the saved answer. Once privacy rules remove the
+answer, the receipt still prevents a second payment.
+
+One provider can move up to 10,000 whole units per delivery. An account
+read needs one unambiguous currency in the pinned rewards. A debit needs
+the player's separate approval of the order and recipient within the last
+minute. There is no player confirmation screen yet. Services can settle
+currency rewards. Item, permission and cosmetic rewards and requests to
+run another operation fail the whole proposal.
 
 Studio loads permitted navigation first and a page description on demand.
 The host registers each contributed operation under its own name with the
-same checks as built-in operations. Reserve three places for future recipes.
+same checks as built-in operations. An operation cannot act on one entry or
+one player yet, for example when staff want to reset a player's quest. For
+that the host still needs an input that names both, and a check that the
+entry is released, the player belongs to the network and the caller may
+change that record.
+
+A part can ask for a right of another part only once that part is installed,
+so a new right and its first user take two changes. Parts installed by an
+earlier build define no rights until the installed set changes again. A
+quest step that waits for a return works only on a map that a game has
+published, so the beacon cannot stand in a lobby yet. Whoever writes a menu
+or a sign types the word for its click by hand, such as `accept`. A part
+should later declare the words it listens for, so that Studio can offer them.
+
+Reserve three places for future recipes.
 Release placement follows verification and precedes deployment. Matchmaking
 facts and ranking feed the seat allocator. Staff stages and escalation
 surround protected case decisions. The host retains authority over

@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use super::{
     Destination,
-    events::{Category, Envelope, EventType, Payload},
+    events::{self, Envelope},
 };
 use crate::instances::{address, personal_id};
 
@@ -49,64 +49,34 @@ fn short(reference: &str) -> &str {
 }
 
 fn discord(dest: &Destination, event: &Envelope) -> Value {
-    let (title, detail) = match (&event.kind, &event.payload) {
-        (
-            EventType::CaseOpened,
-            Payload::Case {
-                priority,
-                reference,
-                ..
+    let body = &event.payload;
+    let field = |key: &str| body[key].as_str().unwrap_or("unknown");
+    let reference = short(field("reference"));
+    let (title, detail) = match event.kind.as_str() {
+        events::OPENED | events::ESCALATED => (
+            if event.kind == events::OPENED {
+                "New moderation case"
+            } else {
+                "Moderation case escalated"
             },
-        ) => (
-            "New moderation case".to_owned(),
-            format!(
-                "Priority {}, reference {}",
-                label(priority),
-                short(reference)
-            ),
+            format!("Priority {}, reference {reference}", field("priority")),
         ),
-        (
-            EventType::CaseEscalated,
-            Payload::Case {
-                priority,
-                reference,
-                ..
-            },
-        ) => (
-            "Moderation case escalated".to_owned(),
-            format!(
-                "Priority {}, reference {}",
-                label(priority),
-                short(reference)
-            ),
+        events::FILED => ("New appeal", format!("Reference {reference}")),
+        events::DECIDED => (
+            "Appeal decided",
+            format!("Outcome {}, reference {reference}", field("outcome")),
         ),
-        (EventType::AppealFiled, Payload::Appeal { reference, .. }) => (
-            "New appeal".to_owned(),
-            format!("Reference {}", short(reference)),
+        events::SANCTION => (
+            "Sanction decided",
+            format!("Category {}", field("category")),
         ),
-        (
-            EventType::AppealDecided,
-            Payload::Appeal {
-                reference, outcome, ..
-            },
-        ) => (
-            "Appeal decided".to_owned(),
-            format!(
-                "Outcome {}, reference {}",
-                outcome.as_ref().map_or("unknown".into(), label),
-                short(reference)
-            ),
-        ),
-        (EventType::SanctionDecided, Payload::Sanction { category, .. }) => (
-            "Sanction decided".to_owned(),
-            format!("Category {}", category_label(*category)),
-        ),
-        (EventType::KrakenPublished | EventType::KrakenRolledBack, _) => (
-            "Content release".to_owned(),
+        events::KRAKEN | events::ROLLBACK => (
+            "Content release",
             format!("Environment {}", event.environment),
         ),
-        (EventType::MapPublished, _) => ("Map release published".to_owned(), String::new()),
-        _ => ("Atoll test notification".to_owned(), String::new()),
+        events::MAP => ("Map release published", String::new()),
+        events::TEST => ("Atoll test notification", String::new()),
+        _ => (event.kind.as_str(), String::new()),
     };
     let mut content = format!("**{title}**");
     if !detail.is_empty() {
@@ -124,30 +94,18 @@ fn discord(dest: &Destination, event: &Envelope) -> Value {
     })
 }
 
-fn label(value: &impl Serialize) -> String {
-    serde_json::to_value(value)
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_owned))
-        .unwrap_or_default()
-}
-
-fn category_label(category: Category) -> String {
-    label(&category)
-}
-
 /// A Studio page behind sign-in. Only moderation events link, and only
 /// when the destination names a Studio address.
 fn studio_link(dest: &Destination, event: &Envelope) -> Option<String> {
     let base = dest.view.studio_url.as_deref()?.trim_end_matches('/');
     let network = dest.scope.strip_prefix("network:")?;
-    match &event.payload {
+    match event.kind.as_str() {
         // The support page opens the case; the ID is random and grants nothing.
-        Payload::Case { case, .. } | Payload::Appeal { case, .. } => {
+        events::OPENED | events::ESCALATED | events::FILED | events::DECIDED => {
+            let case = event.payload["case"].as_str()?;
             Some(format!("{base}/support?network={network}&case={case}"))
         }
-        Payload::Sanction { .. } => {
-            Some(format!("{base}/operations/sanction.list?network={network}"))
-        }
+        events::SANCTION => Some(format!("{base}/operations/sanction.list?network={network}")),
         _ => None,
     }
 }

@@ -1,14 +1,23 @@
 //! Preview and apply share one decision. Only the generation, upload handle,
 //! content references and live grants need checking in the exclusive writer.
 mod folders;
+mod recipe;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
+use atoll_control::settlement::{
+    Service, clock, failures, ledger,
+    records::{self, State},
+};
 use atoll_kraken::{
     Kraken,
     history::{Attribution, Reason},
     operations::{Query, Search},
 };
+use atoll_part::Kind;
 use atoll_store::{
     BlobHold, BlobId, ReadTransaction, Storage, WriteTransaction, WriteTx,
     parts::{self, FILES, InstalledPart, InstalledSet},
@@ -26,9 +35,12 @@ use super::{
 use crate::{
     Context, Impact, Mutation, Operation, PartContent, Preview, RegistrationError, Registry,
     ReviewRules, Risk, WriteServices,
+    auth::{self, PartAuthority},
     mutation::VerifiedReview,
     uploads::{self, FileUploadId},
 };
+
+pub(super) use recipe::fill;
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -93,6 +105,7 @@ enum Action<'a> {
     Enable(&'a str),
     Remove(&'a RemoveInput),
     Replace(&'a ReplaceInput),
+    Save(&'a recipe::SaveInput),
 }
 
 impl Action<'_> {
@@ -111,11 +124,12 @@ impl Action<'_> {
             Self::Disable(id) | Self::Enable(id) => Some(id),
             Self::Remove(i) => Some(&i.id),
             Self::Replace(i) => Some(&i.id),
+            Self::Save(i) => Some(&i.id),
         }
     }
 
     fn checks_entries(&self) -> bool {
-        !matches!(self, Self::Replace(_))
+        !matches!(self, Self::Replace(_) | Self::Save(_))
     }
 }
 
@@ -199,6 +213,8 @@ change!(Remove, "part.remove", "Remove a part and retain its data", Destructive,
     input: RemoveInput => Action::Remove(input));
 change!(Replace, "part.replace", "Replace or reset one recipe step", Write,
     input: ReplaceInput => Action::Replace(input));
+change!(Save, "part.recipe.save", "Save your own version of a recipe", Write,
+    input: recipe::SaveInput => Action::Save(input));
 
 pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
     registry.register_mutation(Install)?;
@@ -206,7 +222,8 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError>
     registry.register_mutation(Disable)?;
     registry.register_mutation(Enable)?;
     registry.register_mutation(Remove)?;
-    registry.register_mutation(Replace)
+    registry.register_mutation(Replace)?;
+    registry.register_mutation(Save)
 }
 
 #[derive(Default, Serialize, Clone)]
@@ -214,11 +231,22 @@ struct Changes {
     added: Vec<String>,
     changed: Vec<String>,
     removed: Vec<String>,
+    /// Asked for, by all parts in this change.
     rights: BTreeSet<String>,
+    /// Introduced by these parts. Owners and administrators hold them.
+    defines: BTreeSet<String>,
     denied: Vec<String>,
+    /// Why the first of them is missing, and what helps.
+    #[serde(skip)]
+    refusal: Option<String>,
     affected: Vec<String>,
+    /// What else to know before agreeing, each in full sentences.
+    notices: Vec<String>,
     blocked: Vec<String>,
     coordinated: Vec<String>,
+    /// The lists name every changed step already.
+    #[serde(skip)]
+    saves_recipe: bool,
 }
 
 struct DisabledUpdate {
@@ -238,6 +266,8 @@ struct Proposal {
     _hold: Option<BlobHold>,
     content: Option<PartContent>,
     disabled_updates: Vec<DisabledUpdate>,
+    /// Records that the uploaded folders declare.
+    states: Vec<State>,
     changes: Changes,
     grant: bool,
     removed_types: Vec<String>,
@@ -253,6 +283,68 @@ fn origin(display: &InstalledPart) -> String {
         }
         None => format!("Verified folder with lock digest {}", display.release),
     }
+}
+
+/// Say which right this person cannot give to a part, and what helps.
+fn refusal(name: &str, right: &str, previous: &InstalledSet, next: &InstalledSet) -> String {
+    if !auth::delegable(right) {
+        return format!("{name} asks for the right {right}, which no part can have");
+    }
+    let provider = |set: &InstalledSet| {
+        set.parts
+            .iter()
+            .find(|(_, part)| part.defines.contains(right))
+            .map(|(id, _)| id.clone())
+    };
+    match provider(next) {
+        // Even an owner holds the right of a part only once it is installed.
+        Some(owner) if provider(previous).is_none() => format!(
+            "{name} asks for the right {right}, which {owner} introduces in this same change. Update {owner} on its own first"
+        ),
+        _ => format!(
+            "{name} needs the right {right}, which you do not have in this network. An owner can make this change"
+        ),
+    }
+}
+
+/// A removal keeps the data of a part, and the next part with its ID gets it.
+fn inheritance(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    id: &str,
+) -> Result<Option<String>, ApiError> {
+    let left = [
+        (records::saved(tx, network, id)?, "record"),
+        (clock::pending(tx, network, id)?.into(), "alarm"),
+        (
+            failures::positions(tx, network, id)?.len() as u64,
+            "failed event",
+        ),
+        (ledger::payments(tx, network, id)?, "payment"),
+    ];
+    let left: Vec<_> = left
+        .iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, name)| format!("{count} {name}{}", if *count == 1 { "" } else { "s" }))
+        .collect();
+    Ok((!left.is_empty()).then(|| {
+        format!(
+            "An earlier part with the ID {id} left {} in this network. The new one takes them over.",
+            left.join(", ")
+        )
+    }))
+}
+
+/// An API server on its own manages parts, but no recipe runs in it.
+fn idle(ctx: &Context, id: &str, part: &InstalledPart) -> Option<String> {
+    let code =
+        |(kind, _): &(String, _)| matches!(kind.as_str(), "service" | "recipe" | "operation");
+    let runs = ctx
+        .service::<Arc<dyn Service>>()
+        .is_ok_and(|service| service.runs());
+    (!runs && part.exports.values().any(code)).then(|| {
+        format!("The code of {id} does not run on this server. Start the network with atoll up.")
+    })
 }
 
 fn dependencies(display: &InstalledPart, next: &InstalledSet) -> Vec<String> {
@@ -301,26 +393,33 @@ fn companion(
     if !part.requires.is_empty() {
         line.push_str(&format!(" Needs {}.", dependencies(part, next).join(", ")));
     }
-    if !part.grants.is_empty() {
-        line.push_str(&format!(
-            " Requests {}.",
-            part.grants.iter().cloned().collect::<Vec<_>>().join(", ")
-        ));
+    for (verb, rights) in [("Requests", &part.grants), ("Defines", &part.defines)] {
+        if !rights.is_empty() {
+            line.push_str(&format!(
+                " {verb} {}.",
+                rights.iter().cloned().collect::<Vec<_>>().join(", ")
+            ));
+        }
     }
     line
 }
 
-fn replace(part: &mut InstalledPart, input: &ReplaceInput) -> Result<(), ApiError> {
+fn owns(part: &InstalledPart, recipe: &str) -> Result<(), ApiError> {
     if !part.enabled {
         return Err(invalid("Switch this part on before changing a recipe"));
     }
     if part
         .exports
-        .get(&input.recipe)
+        .get(recipe)
         .is_none_or(|(kind, _)| kind != "recipe")
     {
         return Err(invalid("Choose a recipe owned by this part"));
     }
+    Ok(())
+}
+
+fn replace(part: &mut InstalledPart, input: &ReplaceInput) -> Result<(), ApiError> {
+    owns(part, &input.recipe)?;
     if input.step.len() > 96 || input.with.as_ref().is_some_and(|id| id.len() > 96) {
         return Err(invalid("Use step and recipe IDs of at most 96 bytes"));
     }
@@ -375,9 +474,14 @@ impl Proposal {
                     next.parts.remove(&id);
                 }
                 Action::Replace(i) => replace(part, i)?,
+                Action::Save(i) => {
+                    recipe::save(store, tx, network, &previous, part, i, &mut changes)?;
+                    recipe::check_size(&next)?;
+                }
                 _ => return Err(invalid("Choose a part folder")),
             }
         }
+        changes.blocked.append(&mut folders.conflicts);
         if next.parts.len() > 256 {
             return Err(invalid("Install at most 256 parts in this network"));
         }
@@ -405,12 +509,46 @@ impl Proposal {
             }
         }
         if changes.blocked.is_empty() {
-            match folders.resolve(ctx, tx, network, &previous, &mut next) {
-                Ok(checked) => providers = Some(checked),
+            let gains = grant.then_some(id.as_str());
+            match folders.resolve(ctx, tx, network, &previous, &mut next, gains) {
+                Ok(checked) => {
+                    providers = Some(checked);
+                    let out = folders.broken.iter();
+                    changes.notices.extend(out.map(|(id, why)| why.line(id)));
+                }
                 Err(error) if error.code == ErrorCode::InvalidInput => {
                     changes.blocked.push(error.message)
                 }
                 Err(error) => return Err(error),
+            }
+        }
+        let mut states = Vec::new();
+        for found in providers.iter().flatten() {
+            let id = &found.lock.id;
+            if !folders.handles.contains_key(id) {
+                continue;
+            }
+            for (_, item) in &found.manifest.provide {
+                if let Kind::State { .. } = item.kind {
+                    let definition = found
+                        .documents
+                        .definitions
+                        .get(&item.id)
+                        .ok_or_else(damaged)?;
+                    states.push(State::new(network, id, item, definition)?);
+                }
+            }
+        }
+        // The check has compared the parts that are switched on. A part that
+        // is off keeps its rights as well.
+        let mut defined = BTreeMap::new();
+        for (name, part) in &next.parts {
+            for right in &part.defines {
+                if let Some(owner) = defined.insert(right, name) {
+                    changes.blocked.push(format!(
+                        "{owner} and {name} both define the right {right}. Remove one of them first"
+                    ));
+                }
             }
         }
         let mut members = BTreeSet::from([id.clone()]);
@@ -421,14 +559,33 @@ impl Proposal {
             let old = previous.parts.get(name);
             let new = next.parts.get(name);
             let display = new.or(old).ok_or_else(missing)?;
+            for right in old.iter().flat_map(|part| &part.defines) {
+                if new.is_none_or(|part| !part.defines.contains(right)) {
+                    changes
+                        .affected
+                        .push(format!("Roles and tokens lose the right {right}"));
+                    for (other, part) in &next.parts {
+                        if part.grants.contains(right) && !part.defines.contains(right) {
+                            changes
+                                .affected
+                                .push(format!("{other} loses the right {right}"));
+                        }
+                    }
+                }
+            }
             if grant {
                 changes.rights.extend(display.grants.iter().cloned());
+                changes.defines.extend(display.defines.iter().cloned());
                 for right in &display.grants {
+                    // Only a complete check tells which rights a part defines.
+                    if providers.is_none() && !auth::builtin(right) {
+                        continue;
+                    }
                     if !active::permitted(ctx, display, right, None) {
+                        let reason = refusal(name, right, &previous, &next);
+                        changes.refusal.get_or_insert_with(|| reason.clone());
                         changes.denied.push(right.clone());
-                        changes
-                            .blocked
-                            .push(format!("You cannot grant {right} to {name}"));
+                        changes.blocked.push(reason);
                     }
                 }
             }
@@ -444,6 +601,10 @@ impl Proposal {
                     folders.handles.contains_key(name),
                 ));
             }
+        }
+        if grant && action.checks_entries() {
+            let part = next.parts.get(&id).ok_or_else(missing)?;
+            changes.notices.extend(idle(ctx, &id, part));
         }
         let can_read = action.checks_entries() && ctx.principal.allows("content.read");
         let mut releases = None;
@@ -509,12 +670,10 @@ impl Proposal {
                     .filter(|name| *name != &id)
                     .map(String::as_str),
             );
-            Some(PartContent::prepare_many(
-                network,
-                origins,
-                publish.then(|| store.blobs()),
-                &active,
-            )?)
+            let blobs = publish.then(|| store.blobs());
+            let mut content = PartContent::prepare_many(network, origins, blobs, &active)?;
+            content.keep(tx, &folders.broken.into_keys().collect())?;
+            Some(content)
         } else {
             None
         };
@@ -530,6 +689,7 @@ impl Proposal {
             _hold: hold,
             content,
             disabled_updates,
+            states,
             changes,
             grant,
             removed_types,
@@ -582,6 +742,18 @@ impl Proposal {
                 .check_install(tx, self.network, self.can_read)?;
             disabled.texts.check_install(tx, &cms, false)?;
         }
+        for state in &self.states {
+            if let Some(version) = state.outdated(tx)? {
+                changes.blocked.push(format!(
+                    "There are saved records of {} in version {version}, and converting them is not available yet. Keep that version and its key, or give the new record another name",
+                    state.id()
+                ));
+            }
+        }
+        if self.before.is_none() {
+            let left = inheritance(tx, self.network, &self.id)?;
+            changes.notices.extend(left);
+        }
         let mut text_review = BTreeMap::new();
         if let Some(content) = &self.content {
             let changed_files = content.file_changes(tx)?;
@@ -629,6 +801,14 @@ impl Proposal {
         if !self.grant {
             fields["data"] = json!("Keep entries and saved progress");
         }
+        let recovery = if changes.saves_recipe {
+            vec![
+                "The part keeps its original recipe. Save that one again to undo your changes."
+                    .to_owned(),
+            ]
+        } else {
+            vec![]
+        };
         if self.grant
             && changes.rights.contains("players.read")
             && ctx.principal.kind() != crate::PrincipalKind::Staff
@@ -647,14 +827,15 @@ impl Proposal {
                 changes: fields,
                 resources: self.members.iter().cloned().collect(),
                 warnings: changes.blocked,
+                recovery,
                 ..Default::default()
             },
         })
     }
 
     fn apply(&self, ctx: &Context, tx: &mut WriteTx) -> Result<Switched, ApiError> {
-        if let Some(right) = self.changes.denied.first() {
-            return Err(active::denied(right));
+        if let Some(reason) = &self.changes.refusal {
+            return Err(ApiError::new(ErrorCode::Forbidden, reason.clone()));
         }
         let preview = self.review(ctx, tx)?;
         if let Some(reason) = preview.impact.warnings.first() {
@@ -740,7 +921,11 @@ impl Proposal {
             None => "This change created no content draft and leaves published releases unchanged."
                 .to_owned(),
         };
-        parts::save(tx, self.network, &next, self.expected)?;
+        let ended = parts::save(tx, self.network, &next, self.expected)?;
+        if !ended.is_empty() {
+            ctx.service::<Arc<dyn PartAuthority>>()?
+                .withdraw(tx, self.network, &ended)?;
+        }
         Ok(Switched {
             id: self.id.clone(),
             generation: next.generation,
@@ -789,7 +974,16 @@ impl Changes {
                         .difference(&old.grants)
                         .map(|name| format!("right {name}")),
                 );
-                if old.choices != part.choices {
+                if old.version != part.version {
+                    for recipe in old.recipes.keys() {
+                        self.changed.push(if part.recipes.contains_key(recipe) {
+                            format!("{recipe} keeps your changes")
+                        } else {
+                            format!("{recipe} now contains your changes itself")
+                        });
+                    }
+                }
+                if old.choices != part.choices && !self.saves_recipe {
                     for (recipe, steps) in &old.choices {
                         for step in steps.keys() {
                             if !part

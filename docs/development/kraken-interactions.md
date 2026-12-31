@@ -236,13 +236,19 @@ authored payload cannot supply a capability or register an operation.
 | `open_menu` | `menu` content ID | `cms.write` |
 | `emit_event` | `game` content ID and declared `event` | `cms.write` |
 | `give_kit` | `kit` content ID | `cms.write` |
-| `give_reward` | `reward` content ID | `rewards.give` |
+| `give_reward` | `reward` content ID | `rewards.settle` |
+| `interact` | `family`, `entry` content ID, `action` and optional `place` content ID | `cms.write` |
 | `transfer` | `network` settings content ID and logical `route` | `cms.write` |
 | `run_operation` | `operation` registry name and `parameters` object | `cms.write` until the first registration, then individually registered |
 
-The built-in developer and admin roles hold `cms.write`. No built-in role holds
-`rewards.give`, because no server carries out that action yet. A fresh
-installation refuses it when a menu is saved.
+The built-in developer and admin roles hold `cms.write`. Binding a reward
+also requires `rewards.settle`, held by administrators and owners. The host
+checks the publisher's current rights again when paying a claim.
+
+An `interact` action addresses a released entry by ID and family. The
+network dispatches `atoll.interaction.accepted` to subscribed recipes.
+Only a figure or its dialogue can identify a place. The entry must refer
+to that place and its map must match the server's assigned world.
 
 By default a menu may name every operation. That grants nothing: the control
 plane runs only [operations an operator approved](../architecture/hud-menu-runtime.md#operations),
@@ -252,7 +258,7 @@ For each destination kind, the capability applies to all correctly typed
 destinations in the pinned graph until the first explicit registration for
 that kind. Use `set_permission(DestinationKind::OpenMenu, "menus.open")` to
 change the menu authoring capability. With `register_menu`, `register_event`,
-`register_kit`, `register_reward` or `register_route`, only listed destinations
+`register_kit`, `register_reward`, `register_interaction` or `register_route`, only listed destinations
 of that kind are allowed, each with its own capability. Register up to 256
 distinct targets per kind. Game events and routes must also exist in the
 selected game and network settings revisions.

@@ -6,6 +6,7 @@ mod appeals;
 mod build;
 mod doors;
 mod packs;
+mod parts;
 mod seed;
 mod status;
 
@@ -255,7 +256,6 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
     let origin = format!("http://{api}");
     let browser = browser_origin(api)?;
     let service = Api::new(registry.clone(), store.clone())
-        .with_authenticator(auth.clone())
         .with_origin(browser.clone())
         .with_mcp(api, false)?;
     let mut dir = args.get_one::<PathBuf>("studio-dir").map(PathBuf::as_path);
@@ -303,9 +303,6 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
         .with_chat_history(chat.history());
     let (authority, token) =
         local_authority_with(auth.clone(), store.clone(), seed.network_id, proxy_id);
-    let router = studio(service.router())
-        .merge(authority)
-        .into_make_service_with_connect_info::<SocketAddr>();
     let sanctions = EdgeConfig {
         network: seed.network_id,
         endpoint: origin,
@@ -347,6 +344,16 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
         None => proxy,
     };
     players.attach(proxy.switches());
+    let part_host = Arc::new(parts::Host::new(
+        store.clone(),
+        network,
+        seed.context.clone(),
+        proxy.switches(),
+    ));
+    let auth = auth.with_part_service(part_host.clone());
+    let router = studio(service.with_authenticator(auth.clone()).router())
+        .merge(authority)
+        .into_make_service_with_connect_info::<SocketAddr>();
     let proxy = match packs {
         Some(config) => proxy.with_packs(config).map_err(proxy_error)?,
         None => proxy,
@@ -393,7 +400,8 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
         () = consumer.run() => Err(unavailable("Proxy content worker stopped")),
         () = crate::serve::autoscale(store.clone()) => Err(unavailable("Scaling worker stopped")),
         () = crate::serve::rollouts(&registry, auth.clone()) => Err(unavailable("Rollout worker stopped")),
-        () = atoll_auth::players::menus::run_clicks(&registry, auth.clone()) => Err(unavailable("Menu click worker stopped")),
+        () = part_host.clone().run() => Err(unavailable("Part worker stopped")),
+        () = atoll_auth::players::menus::run_clicks_with_parts(&registry, auth.clone(), part_host) => Err(unavailable("Menu click worker stopped")),
         result = registry.clone().run_jobs(store, move |owner| Ok(auth.job_context(owner)?.with_service(games.clone()))) => result,
         result = supervise(&registry, &seed, &mut node, &mut status, publisher, changes, &players, builds.servers()) => result,
         result = builds.clone().serve() => result.map_err(|error| {

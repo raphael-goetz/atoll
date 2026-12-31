@@ -31,6 +31,7 @@ mod runtime;
 pub mod scaling;
 mod secrets;
 pub mod server_privacy;
+pub mod settlement;
 
 pub use access::*;
 pub use arena::*;

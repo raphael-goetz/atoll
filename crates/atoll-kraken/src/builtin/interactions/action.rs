@@ -38,14 +38,25 @@ pub enum Action {
         /// Name in the game's event list.
         event: String,
     },
+    /// Address an entry of this release with a named player interaction.
+    Interact {
+        /// Definition family of the addressed entry.
+        family: String,
+        /// Permanent entry ID, resolved to a revision at publication.
+        entry: ContentId,
+        /// Local action name delivered to listening recipes.
+        action: String,
+        /// Optional place for a figure. The entry must reference it and
+        /// its map must be the one assigned to the server.
+        place: Option<ContentId>,
+    },
     /// Equip a versioned kit. Its waiting time ends with the server process
     /// and does not follow a player to another server.
     GiveKit {
         /// Permanent kit identity.
         kit: ContentId,
     },
-    /// Request a predefined reward. Refused until Atoll stores a grant per
-    /// player that can be written only once.
+    /// Claim a released currency reward once per player on the network.
     GiveReward {
         /// Permanent reward identity.
         reward: ContentId,
@@ -113,6 +124,8 @@ pub enum DestinationKind {
     OpenMenu,
     /// A named game event.
     EmitEvent,
+    /// A named interaction on a released definition.
+    Interact,
     /// A kit.
     GiveKit,
     /// A reward.
@@ -150,9 +163,8 @@ pub struct ActionCatalog {
     unlisted: Option<String>,
 }
 
-/// The kinds a server dispatches need only the editing capability, which the
-/// built-in developer and admin roles hold. Rewards need a capability that no
-/// built-in role grants, so a fresh installation refuses them at authoring.
+/// A reward can create money. Binding one needs the settlement grant as well
+/// as the right to edit the menu.
 impl Default for ActionCatalog {
     fn default() -> Self {
         use DestinationKind::*;
@@ -160,8 +172,9 @@ impl Default for ActionCatalog {
             destinations: [
                 (OpenMenu, "cms.write"),
                 (EmitEvent, "cms.write"),
+                (Interact, "cms.write"),
                 (GiveKit, "cms.write"),
-                (GiveReward, "rewards.give"),
+                (GiveReward, "rewards.settle"),
                 (Transfer, "cms.write"),
             ]
             .map(|(kind, permission)| {
@@ -275,6 +288,16 @@ impl ActionCatalog {
         self.restrict(DestinationKind::EmitEvent, game, Some(event), permission)
     }
 
+    /// Restrict interactions to explicitly registered entry and action pairs.
+    pub fn register_interaction(
+        &mut self,
+        entry: ContentId,
+        action: &str,
+        permission: &str,
+    ) -> Result<(), Problem> {
+        self.restrict(DestinationKind::Interact, entry, Some(action), permission)
+    }
+
     /// Expose a trusted operation with its exact capability and an explicit
     /// bounded subset of the input contract approved for player interactions.
     /// From the first registration on, only registered operations can be named.
@@ -341,6 +364,26 @@ impl ActionCatalog {
             ),
             Action::EmitEvent { game, event } => {
                 (EmitEvent, game, GAME, "game", Some(("event", event)))
+            }
+            Action::Interact {
+                family,
+                entry,
+                action,
+                ..
+            } => {
+                if !dotted(family) {
+                    return Err(Problem::new(
+                        format!("{path}/family"),
+                        "name the entry type",
+                    ));
+                }
+                (
+                    Interact,
+                    entry,
+                    family.as_str(),
+                    "entry",
+                    Some(("action", action)),
+                )
             }
             Action::RunOperation {
                 operation,

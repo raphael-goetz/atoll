@@ -4,8 +4,8 @@ mod source;
 
 use atoll_types::NetworkId;
 use atoll_ui::{
-    Button, ButtonVariant, Checkbox,
-    page::{Details, Mood, Row, StateText, Waiting},
+    Alert, AlertTone, Button, ButtonVariant, Checkbox,
+    page::{Details, Mood, PageLink, Row, StateText, Waiting},
 };
 use dioxus::prelude::*;
 use serde::Deserialize;
@@ -17,7 +17,7 @@ use super::{
     kept::{RefreshNotice, use_kept},
     offers,
 };
-use crate::{Route, instances::read, workspace::Session};
+use crate::{Route, RouteName, instances::read, workspace::Session};
 
 #[derive(Clone, Deserialize)]
 struct List {
@@ -30,6 +30,7 @@ struct Part {
     version: String,
     enabled: bool,
     summary: String,
+    problem: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Deserialize)]
@@ -37,9 +38,13 @@ struct Description {
     #[serde(flatten)]
     part: Part,
     rights: Vec<String>,
+    #[serde(default)]
+    defines: Vec<String>,
     requires: Vec<String>,
     contributions: Vec<Contribution>,
     replacements: Vec<Replacement>,
+    #[serde(default)]
+    own_recipes: Vec<String>,
 }
 
 #[derive(Clone, PartialEq, Deserialize)]
@@ -72,11 +77,11 @@ fn title(id: &str) -> String {
     name
 }
 
-fn status(enabled: bool) -> Element {
-    let (mood, text) = if enabled {
-        (Mood::Good, "On")
-    } else {
-        (Mood::Idle, "Off")
+fn status(part: &Part) -> Element {
+    let (mood, text) = match part.enabled {
+        true if part.problem.is_some() => (Mood::Attention, "Has a problem"),
+        true => (Mood::Good, "On"),
+        false => (Mood::Idle, "Off"),
     };
     rsx! { StateText { mood, text } }
 }
@@ -132,8 +137,8 @@ fn Installed() -> Element {
                         for item in &list.items {
                             Row { key:"{item.id}",
                                 title:format!("{} · {}", title(&item.id), item.version),
-                                detail:format!("{} · {}", item.id, item.summary),
-                                href:link(item.id.clone()), actions:status(item.enabled) }
+                                detail:format!("{} · {}", item.id, item.problem.as_ref().unwrap_or(&item.summary)),
+                                href:link(item.id.clone()), actions:status(item) }
                         }
                     }
                 }
@@ -202,7 +207,7 @@ fn PartPage(description: Description, stale: bool, on_changed: EventHandler<()>)
     let disabled = stale || !session.connected() || sending() || request.read().is_some();
     rsx! {
         div { class:"ui-row",
-            {status(part.enabled)}
+            {status(&part)}
             span { "{part.id} · Version {part.version}" }
             if allowed(op) {
                 Button { id:"part-toggle", label:action, disabled, on_press:move |_| {
@@ -210,6 +215,9 @@ fn PartPage(description: Description, stale: bool, on_changed: EventHandler<()>)
                         summary:String::new(), destructive:false }));
                 } }
             }
+        }
+        if let Some(problem) = &part.problem {
+            Alert { title:"This part has a problem", tone:AlertTone::Warning, body:problem.clone() }
         }
         section { class:"ui-stack", h2 { "What it brings" }
             if !description.requires.is_empty() {
@@ -220,8 +228,14 @@ fn PartPage(description: Description, stale: bool, on_changed: EventHandler<()>)
                 Row { key:"{item.id}", title:title(&item.id), detail:format!("{} · {}", item.kind, item.id) }
             }
         }
-        if !description.replacements.is_empty() {
+        if !description.replacements.is_empty() || !description.own_recipes.is_empty() {
             section { class:"settings-block ui-stack", h2 { "Recipe changes" }
+                for recipe in &description.own_recipes {
+                    p { "{recipe} runs in your own version. "
+                        PageLink { href:Route::RecipeEditor { name:RouteName(recipe.clone()),
+                            network:session.network.map(|id| id.to_string()) }.to_string(), "Open recipe" }
+                    }
+                }
                 for change in &description.replacements {
                     p { "{change.recipe} uses {change.with} for the step {change.step}." }
                 }
@@ -230,6 +244,9 @@ fn PartPage(description: Description, stale: bool, on_changed: EventHandler<()>)
         section { class:"settings-block ui-stack", h2 { "Requested rights" }
             if description.rights.is_empty() { p { "No rights requested." } }
             else { p { {description.rights.join(", ")} } }
+            if !description.defines.is_empty() {
+                p { "This part defines " {description.defines.join(", ")} ". Owners and administrators hold these rights and can give them to others." }
+            }
         }
         if allowed("part.update") && !stale {
             Details { label:"Update this part",
@@ -296,21 +313,7 @@ pub(super) fn review(op: &str, changes: &Value) -> Vec<String> {
         }
         _ => format!("{verb} {id} · {version}."),
     }];
-    let group = |keys: &[(&str, &str)]| {
-        let mut sentences = Vec::new();
-        for &(key, label) in keys {
-            let items = changes[key]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .collect::<Vec<_>>();
-            if !items.is_empty() {
-                sentences.push(format!("{label} {}.", items.join(", ")));
-            }
-        }
-        sentences.join(" ")
-    };
+    let group = |keys: &[(&str, &str)]| crate::parts::lists(changes, keys);
     if let Some(network) = changes["network"].as_str() {
         lines[0].push_str(&format!(" Network {network}."));
     }
@@ -336,6 +339,7 @@ pub(super) fn review(op: &str, changes: &Value) -> Vec<String> {
     } else {
         lines.push(group(&[
             ("rights", "Requested rights include"),
+            ("defines", "Owners and administrators hold"),
             ("denied", "You can’t grant"),
         ]));
     }
@@ -344,7 +348,11 @@ pub(super) fn review(op: &str, changes: &Value) -> Vec<String> {
         ("changed", "Changes"),
         ("removed", "Removes"),
     ]));
-    lines.push(group(&[("affected", "This affects")]));
+    let notes = [
+        crate::parts::notices(changes),
+        group(&[("affected", "This affects")]),
+    ];
+    lines.push(notes.join(" ").trim().to_owned());
     lines.push(group(&[("blocked", "Cannot continue.")]));
     lines
 }
@@ -359,9 +367,10 @@ mod tests {
             "network":"hub","origin":"Verified folder with lock digest abc","dependencies":["events.base 1.2.3 (pin)"],
             "coordinated":["Update the lock of events.client 1.0.0 using its installed files."],
             "part":{"id":"events.lobby","version":"2.0.0"},"previous_version":"1.0.0",
-            "rights":["content.read"],"denied":["rewards.settle"],
+            "rights":["content.read"],"defines":["events.lobby.read"],"denied":["rewards.settle"],
             "added":["new page"],"changed":["rules"],"removed":["old table"],
             "affected":["lobby game"],"blocked":["remove the reference first"],
+            "notices":["An earlier part left 2 records."],
             "digest":"not part of the summary"
         });
         let lines = review("part.update", &changes);
@@ -374,11 +383,12 @@ mod tests {
             "Needs events.base 1.2.3 (pin)",
             "Update the lock of events.client 1.0.0",
             "content.read",
+            "Owners and administrators hold events.lobby.read",
             "You can’t grant rewards.settle",
             "new page",
             "rules",
             "old table",
-            "lobby game",
+            "An earlier part left 2 records. This affects lobby game.",
             "remove the reference first",
         ] {
             assert!(text.contains(phrase), "{text}");
