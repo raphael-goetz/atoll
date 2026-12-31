@@ -232,6 +232,36 @@ fn whatever_belongs_to_a_player_or_an_entry_needs_them_in_about() {
 }
 
 #[test]
+fn an_operation_opens_no_record_of_a_player_that_about_does_not_name() {
+    let dir = folder();
+    let mut operation = stamp(both());
+    operation["input"]["required"] = json!(["course", "member", "note", "friend"]);
+    let player = json!({"type":"string","x-atoll-type":"atoll.player"});
+    operation["input"]["properties"]["friend"] = player;
+    write(&dir, "stamp.json", &operation);
+    let mut form = page();
+    let fields = form["blocks"][0]["widget"]["fields"].as_array_mut();
+    let field = json!({"path":"/friend","label":"Friend","picker":"atoll.player"});
+    fields.unwrap().push(field);
+    form["blocks"][1]["widget"]["call"]["arguments"]["friend"] = json!("who.friend");
+    write(&dir, "page.json", &form);
+
+    let own = r#"pass={state="club.pass",key={course="course",member="member"}}"#;
+    let inputs = r#"member="atoll.player","#;
+    assert!(MANIFEST.contains(own) && MANIFEST.contains(inputs));
+    let manifest = MANIFEST.replace(inputs, &format!(r#"{inputs}friend="atoll.player","#));
+    let refused = "Read the record of club.pass for the caller or for the player in about";
+    for (member, wanted) in [("friend", &[refused][..]), ("caller", &[])] {
+        let other = own
+            .replace("pass=", "other=")
+            .replace(r#"member="member""#, &format!(r#"member="{member}""#));
+        let body = manifest.replace(own, &format!("{own},{other}"));
+        fs::write(dir.path().join("part.toml"), body).unwrap();
+        says(&dir, wanted);
+    }
+}
+
+#[test]
 fn a_form_offers_entries_and_players_for_the_inputs_of_an_operation() {
     let dir = folder();
     says(&dir, &[]);

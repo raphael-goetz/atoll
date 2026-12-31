@@ -205,7 +205,9 @@ is `about`, with the names of two of its inputs.
 The input for the player has the type `atoll.player` and the one for the
 entry a content type. Bind the key of a record to these inputs. For the
 player you can also write `subject`. Leave out the one that you do not need.
-An overview with `limit` needs neither.
+An overview with `limit` needs neither. A record of a second player is
+refused, because the review and the audit log name only the first one. The
+record of the `caller` is allowed.
 
 The host looks for both before it calls the function, and again when it
 saves the change. Every player that an operation names has to belong to the
