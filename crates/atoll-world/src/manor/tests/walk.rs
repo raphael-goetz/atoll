@@ -94,32 +94,40 @@ fn walk(b: &Build, p: Point, d: [i32; 2]) -> Option<Point> {
     clear(b, to).then_some(to)
 }
 
+/// All tiles that the haunted can walk to from their first start.
+pub(super) fn tiles(b: &Build) -> BTreeSet<Point> {
+    reach(b, &stairs(b))
+}
+
+fn reach(b: &Build, stairs: &Stairs) -> BTreeSet<Point> {
+    let mut seen = BTreeSet::new();
+    let mut stack = vec![position(&b.metadata.markers["haunted_1"].position)];
+    while let Some(p) = stack.pop() {
+        if seen.insert(p) {
+            stack.extend(DIRS.into_iter().filter_map(|d| walk(b, p, d)));
+            stack.extend(stairs.get(&p).copied());
+        }
+    }
+    seen
+}
+
 pub(super) fn check(b: &Build) {
     let stairs = stairs(b);
-    let start = position(&b.metadata.markers["haunted_1"].position);
-    let mut seen = vec![false; b.grid.len()];
-    let mut stack = vec![start];
-    while let Some(p) = stack.pop() {
-        if std::mem::replace(&mut seen[b.index(p)], true) {
-            continue;
-        }
-        stack.extend(DIRS.into_iter().filter_map(|d| walk(b, p, d)));
-        stack.extend(stairs.get(&p).copied());
-    }
+    let seen = reach(b, &stairs);
     // All starts and goals lie in one undirected component, so every
     // haunted start can walk to every candidate, in either direction.
     for (id, m) in &b.metadata.markers {
         let p = position(&m.position);
         assert!(clear(b, p), "seed {}: blocked {id} at {p:?}", b.seed);
         assert!(
-            seen[b.index(p)],
+            seen.contains(&p),
             "seed {}: unreachable {id} at {p:?}",
             b.seed
         );
     }
     for (id, spawn) in &b.metadata.spawns {
         let p = position(&spawn.position);
-        assert!(seen[b.index(p)] && clear(b, p), "inaccessible spawn {id}");
+        assert!(seen.contains(&p) && clear(b, p), "inaccessible spawn {id}");
     }
     for (id, region) in &b.metadata.regions {
         let crate::RegionShape::Cuboid { bounds } = region.shape else {
@@ -129,18 +137,18 @@ pub(super) fn check(b: &Build) {
             for z in bounds.min[2]..=bounds.max[2] {
                 let p = [x, bounds.min[1], z];
                 assert!(
-                    seen[b.index(p)] && clear(b, p),
+                    seen.contains(&p) && clear(b, p),
                     "inaccessible {id} at {p:?}"
                 );
             }
         }
     }
     for &p in stairs.keys() {
-        assert!(seen[b.index(p)], "unreachable stair at {p:?}");
+        assert!(seen.contains(&p), "unreachable stair at {p:?}");
     }
     for z in (-36..=-24).step_by(3) {
         for x in (5..=32).step_by(3) {
-            assert!(seen[b.index([x, 64, z])], "isolated hedge cell at {x},{z}");
+            assert!(seen.contains(&[x, 64, z]), "isolated hedge cell at {x},{z}");
         }
     }
     for (room, bounds) in ROOMS {
@@ -150,7 +158,7 @@ pub(super) fn check(b: &Build) {
 
 // Interior rectangles exclude the partition walls. Probe from the actual
 // hiding place, never counting a door behind an impassable row of furniture.
-const ROOMS: [(&str, [i32; 4]); 16] = [
+pub(super) const ROOMS: [(&str, [i32; 4]); 16] = [
     ("wine", [-21, -15, -5, 15]),
     ("cellar", [-3, -15, 3, 15]),
     ("vault", [5, -15, 21, -8]),

@@ -1,5 +1,6 @@
 mod forecourt;
 mod garden;
+mod light;
 mod registry;
 mod walk;
 
@@ -146,7 +147,12 @@ fn fixtures(b: &Build) {
             "lamp" => assert_eq!(block, "minecraft:redstone_lamp[lit=false]"),
             "candle" | "lantern" => {
                 assert!(block.contains(&o.kind), "wrong fixture at {id}");
-                assert_ne!(b.get([x, y - 1, z]), AIR, "missing pedestal for {id}");
+                let rest = if block.contains("hanging=true") {
+                    1
+                } else {
+                    -1
+                };
+                assert_ne!(b.get([x, y + rest, z]), AIR, "missing support for {id}");
             }
             "door" => {
                 assert!(block.contains("_door[") && block.contains("half=lower"));
