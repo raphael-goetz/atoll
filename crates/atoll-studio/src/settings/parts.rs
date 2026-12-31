@@ -37,6 +37,8 @@ struct Description {
     #[serde(flatten)]
     part: Part,
     rights: Vec<String>,
+    #[serde(default)]
+    defines: Vec<String>,
     requires: Vec<String>,
     contributions: Vec<Contribution>,
     replacements: Vec<Replacement>,
@@ -230,6 +232,9 @@ fn PartPage(description: Description, stale: bool, on_changed: EventHandler<()>)
         section { class:"settings-block ui-stack", h2 { "Requested rights" }
             if description.rights.is_empty() { p { "No rights requested." } }
             else { p { {description.rights.join(", ")} } }
+            if !description.defines.is_empty() {
+                p { "This part defines " {description.defines.join(", ")} ". Owners and administrators hold these rights and can give them to others." }
+            }
         }
         if allowed("part.update") && !stale {
             Details { label:"Update this part",
@@ -336,6 +341,7 @@ pub(super) fn review(op: &str, changes: &Value) -> Vec<String> {
     } else {
         lines.push(group(&[
             ("rights", "Requested rights include"),
+            ("defines", "Owners and administrators hold"),
             ("denied", "You can’t grant"),
         ]));
     }
@@ -359,7 +365,7 @@ mod tests {
             "network":"hub","origin":"Verified folder with lock digest abc","dependencies":["events.base 1.2.3 (pin)"],
             "coordinated":["Update the lock of events.client 1.0.0 using its installed files."],
             "part":{"id":"events.lobby","version":"2.0.0"},"previous_version":"1.0.0",
-            "rights":["content.read"],"denied":["rewards.settle"],
+            "rights":["content.read"],"defines":["events.lobby.read"],"denied":["rewards.settle"],
             "added":["new page"],"changed":["rules"],"removed":["old table"],
             "affected":["lobby game"],"blocked":["remove the reference first"],
             "digest":"not part of the summary"
@@ -374,6 +380,7 @@ mod tests {
             "Needs events.base 1.2.3 (pin)",
             "Update the lock of events.client 1.0.0",
             "content.read",
+            "Owners and administrators hold events.lobby.read",
             "You can’t grant rewards.settle",
             "new page",
             "rules",

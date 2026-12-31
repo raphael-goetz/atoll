@@ -1,10 +1,10 @@
 //! Program credentials are issued once and cannot be read back. The
 //! directory deliberately deserializes only non-secret fields.
 use super::*;
-use atoll_types::TokenId;
+use atoll_types::{ApiError, TokenId};
 use atoll_ui::{Checkbox, TextField, TextKind};
 use serde_json::Value;
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 
 #[derive(Clone, PartialEq, Deserialize)]
 struct Token {
@@ -38,6 +38,38 @@ fn describe(grant: &str) -> String {
         .unwrap_or_else(|| grant.replace(['.', '_'], " "))
 }
 
+/// Rights that the parts of one network define, as far as the caller can hand
+/// them on. A token for all networks cannot hold one of them.
+async fn from_parts(client: &Client, target: &str) -> Result<Vec<String>, ApiError> {
+    let Some(Some(Scope::Network(network))) = boundary(target) else {
+        return Ok(vec![]);
+    };
+    let roles = async |input| crate::control::list::<Role>(client, "role.list", input).await;
+    let stored = roles(json!({})).await?;
+    let here = roles(json!({"assignable":{"network":network}})).await?;
+    Ok(foreign(&stored, here))
+}
+
+/// The owner's own list names every right of Atoll. A part cannot use the
+/// first word of any of them.
+fn foreign(stored: &[Role], here: Vec<Role>) -> Vec<String> {
+    fn first(right: &str) -> &str {
+        right.split('.').next().unwrap_or_default()
+    }
+    let known = stored
+        .iter()
+        .filter(|role| role.name == "owner")
+        .flat_map(|role| &role.capabilities)
+        .map(|right| first(right))
+        .collect::<BTreeSet<_>>();
+    let rights = here
+        .into_iter()
+        .flat_map(|role| role.capabilities)
+        .filter(|right| !known.contains(first(right)))
+        .collect::<BTreeSet<_>>();
+    rights.into_iter().collect()
+}
+
 fn kind(value: &str) -> &'static str {
     match value {
         "api" => "Program",
@@ -62,9 +94,6 @@ fn input(
         || label.len() > 128
         || label.contains(char::is_control)
         || rights.is_empty()
-        || !rights
-            .iter()
-            .all(|v| RIGHTS.iter().any(|(key, _)| v == key))
         || days == 0
     {
         return None;
@@ -76,15 +105,30 @@ fn input(
 }
 
 #[component]
-fn Issue(mut request: Signal<Option<Change>>, on_cancel: EventHandler<()>) -> Element {
+fn Issue(
+    client: Signal<Client>,
+    mut request: Signal<Option<Change>>,
+    on_cancel: EventHandler<()>,
+) -> Element {
     let session = use_context::<Session>();
     let mut label = use_signal(String::new);
     let mut days = use_signal(|| "30".to_owned());
     let mut rights = use_signal(Vec::<String>::new);
     let target = use_signal(String::new);
+    let found = use_resource(move || {
+        let (client, target) = (client(), target());
+        async move {
+            let rights = from_parts(&client, &target).await;
+            (target, rights)
+        }
+    });
+    // A late answer belongs to the network that was chosen before.
+    let extra = match found.read().as_ref() {
+        Some((at, Ok(rights))) if *at == target() => rights.clone(),
+        _ => vec![],
+    };
     let options = RIGHTS
         .iter()
-        .copied()
         .filter(|(key, _)| {
             session
                 .catalog
@@ -92,25 +136,30 @@ fn Issue(mut request: Signal<Option<Change>>, on_cancel: EventHandler<()>) -> El
                 .iter()
                 .any(|op| op.capability == *key)
         })
+        .map(|(key, label)| ((*key).to_owned(), (*label).to_owned()))
+        .chain(extra.into_iter().map(|right| {
+            let words = format!("From a part: {}", describe(&right));
+            (right, words)
+        }))
         .collect::<Vec<_>>();
-    let create = input(
-        &label(),
-        &target(),
-        &rights.read(),
-        &days(),
-        Timestamp::now(),
-    );
+    let chosen = rights
+        .read()
+        .iter()
+        .filter(|right| options.iter().any(|(key, _)| key == *right))
+        .cloned()
+        .collect::<Vec<_>>();
+    let create = input(&label(), &target(), &chosen, &days(), Timestamp::now());
     rsx! {
         div { class:"ui-stack",
             TextField {id:"program-label",label:"Program name",value:label(),required:true,on_edit:move |v|label.set(v)}
             Boundary { id:"program-where",value:target }
             fieldset {class:"settings-fields ui-stack",legend {"What it may do"}
                 for (i,(key,description)) in options.into_iter().enumerate() {
-                    Checkbox {id:"program-permission-{i}",label:description,checked:rights.read().iter().any(|g|g == key),
+                    Checkbox {id:"program-permission-{i}",label:description,checked:chosen.contains(&key),
                         on_toggle:move |on| {
                             let mut list=rights.write();
-                            list.retain(|v|v!=key);
-                            if on {list.push(key.into());}
+                            list.retain(|v|*v!=key);
+                            if on {list.push(key.clone());}
                         }}
                 }
             }
@@ -124,7 +173,7 @@ fn Issue(mut request: Signal<Option<Change>>, on_cancel: EventHandler<()>) -> El
                         let Some(scope)=boundary(&target()) else {return;};
                         request.set(Some(Change { op:"token.create",action:"Issue program token".into(),
                             summary:format!("{} · {} · {} for {} days.",label().trim(),scope_name(&scope,session),
-                                rights.read().iter().map(|g|describe(g)).collect::<Vec<_>>().join(", "), days()),
+                                chosen.iter().map(|g|describe(g)).collect::<Vec<_>>().join(", "), days()),
                             input, destructive:false }));
                     }}
                 Button {label:"Cancel",on_press:on_cancel}
@@ -217,7 +266,7 @@ pub(super) fn Programs(client: Signal<Client>) -> Element {
                 code {class:"settings-credential", "{token}"}
                 Button {id:"program-clear",label:"I saved it",on_press:move |_|issued.set(None)}
             } else if adding() {
-                Issue {request:change,on_cancel:move |_|adding.set(false)}
+                Issue {client,request:change,on_cancel:move |_|adding.set(false)}
             } else {
                 div {class:"ui-row", Button {id:"program-create", label:"New program token",disabled:!session.connected(),on_press:move |_|adding.set(true)}}
             }
@@ -264,5 +313,27 @@ mod tests {
         assert!(input("Viewer", "all", &[], "2", now).is_none());
         assert!(input("Viewer", "all", &rights, "0", now).is_none());
         assert!(input("Viewer", "all", &rights, &u64::MAX.to_string(), now).is_none());
+    }
+
+    #[test]
+    fn rights_of_parts_stand_beside_those_of_atoll() {
+        let role = |name: &str, rights: &[&str]| Role {
+            name: name.into(),
+            capabilities: rights.iter().map(|right| (*right).to_owned()).collect(),
+        };
+        let stored = [
+            role("owner", &["maps.read", "network.read"]),
+            role("guide", &["trail.progress.read"]),
+        ];
+        // A listed role can name the directory although the owner's does not.
+        let here = vec![
+            role(
+                "admin",
+                &["maps.read", "network.discover", "trail.progress.read"],
+            ),
+            role("guide", &["trail.progress.read"]),
+        ];
+        assert_eq!(foreign(&stored, here), ["trail.progress.read"]);
+        assert_eq!(describe("trail.progress.read"), "trail progress read");
     }
 }
