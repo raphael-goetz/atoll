@@ -111,6 +111,7 @@ async fn mixed(required: bool, web: bool, check: impl AsyncFnOnce(Visit<'_>) -> 
 
 /// Exercise the same signed release, gates and public listener as the item tests.
 pub(crate) async fn screen_visit(
+    profile: Distro,
     check: impl AsyncFnOnce(
         &RunningEngine,
         &mut Bot,
@@ -121,7 +122,7 @@ pub(crate) async fn screen_visit(
     ) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
     // Both clients need the release gate here. Java needs a web offer to open it.
-    mixed(true, true, async |mut visit| {
+    mixed_in(true, true, profile.settings(), async |mut visit| {
         let engine = &visit.lobby.engine;
         ready(engine, &visit.pair).await?;
         let pair = &mut visit.pair;
