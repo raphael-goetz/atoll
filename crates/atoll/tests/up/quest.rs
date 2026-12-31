@@ -148,11 +148,11 @@ impl Town<'_> {
         Ok(bot)
     }
 
-    /// Wait until the visitor stands in the lobby and no round is left.
-    async fn home(&self) -> Result<()> {
+    /// Wait until the seats and the rounds of the network look like this.
+    async fn wait_for(&self, what: &str, found: impl Fn(&Value, &Value) -> bool) -> Result<()> {
         let input = json!({"network_id": self.ready.network_id});
         let mut last = Value::Null;
-        let back = timeout(WAIT * 3, async {
+        let result = timeout(WAIT * 3, async {
             loop {
                 let read = async |name: &'static str| {
                     let answer = self.staff.read::<Value>(name, &input).await?;
@@ -160,18 +160,7 @@ impl Town<'_> {
                 };
                 let seats = read("reservation.inspect").await?;
                 let queue = read("queue.inspect").await?;
-                let seated = seats["reservations"].as_array().is_some_and(|rows| {
-                    rows.iter().any(|row| {
-                        row["status"] == "occupied"
-                            && row["target"]["replica"] == self.lobby["id"]
-                            && row["target"]["generation"] == self.lobby["generation"]
-                    })
-                });
-                if seated
-                    && seats["occupied"] == 1
-                    && seats["held"] == 0
-                    && queue["matches"] == json!([])
-                {
+                if found(&seats, &queue) {
                     return anyhow::Ok(());
                 }
                 last = json!([seats, queue]);
@@ -179,7 +168,22 @@ impl Town<'_> {
             }
         })
         .await;
-        back.with_context(|| format!("waiting for the lobby, last seen {last}"))?
+        result.with_context(|| format!("waiting for {what}, last seen {last}"))?
+    }
+
+    /// Wait until the visitor stands in the lobby and no round is left.
+    async fn home(&self) -> Result<()> {
+        self.wait_for("the lobby", |seats, queue| {
+            let seated = seats["reservations"].as_array().is_some_and(|rows| {
+                rows.iter().any(|row| {
+                    row["status"] == "occupied"
+                        && row["target"]["replica"] == self.lobby["id"]
+                        && row["target"]["generation"] == self.lobby["generation"]
+                })
+            });
+            seated && seats["occupied"] == 1 && seats["held"] == 0 && queue["matches"] == json!([])
+        })
+        .await
     }
 
     async fn accept(&self, bot: &mut Bot, menu: &Value) -> Result<()> {
@@ -227,6 +231,13 @@ impl Town<'_> {
         })
         .await
         .context("waiting for the course and its sign")?;
+        // A round counts once the network has heard of its start. If the arena
+        // dies before that, the visitor keeps the place in the queue and gets
+        // another round instead of the lobby.
+        self.wait_for("the arena's start acknowledgement", |_, queue| {
+            queue["matches"][0]["phase"] == "running"
+        })
+        .await?;
         aim(bot, [0, 65, 2]).await?;
         sign(&seen).context("no sign")
     }
