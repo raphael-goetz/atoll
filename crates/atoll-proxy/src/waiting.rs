@@ -162,7 +162,19 @@ pub(super) async fn enqueue(
                     facts,
                 })
                 .await?;
-            Ok(Place::new(seats, place, slot))
+            let fresh = slot.is_some();
+            let place = Place::new(seats, place, slot);
+            // Until this receipt the authority can reclaim a lost reply on
+            // disconnect. A renewal already has a confirmed owner.
+            if fresh {
+                network
+                    .call::<()>(Operation::AcceptQueue {
+                        member,
+                        key: place.0,
+                    })
+                    .await?;
+            }
+            Ok(place)
         })
         .await
         .map_err(|_| SeatError::Unavailable)?;
@@ -841,6 +853,7 @@ mod tests {
         assert_eq!(authority.inspect_queues()?.retained, 1);
         drop(late);
         assert_eq!(authority.inspect_queues()?.retained, 1);
+        assert!(authority.transferable_ticket(ticket, member)?);
         // The inverse ordering must not turn a detached ticket live.
         assert!(matches!(
             enqueue(&proxy, profile.id, member, &renew).await,

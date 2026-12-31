@@ -709,6 +709,67 @@ fn a_menu_enrolls_only_the_new_limbo_epoch_even_if_the_lobby_retires_late() {
 }
 
 #[test]
+fn disconnect_reclaims_an_unanswered_enqueue_but_preserves_a_delivered_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let edge = InstanceId::generate();
+    let seats = Authority::standalone();
+    let handle = startup(
+        Store::open(dir.path()).unwrap(),
+        NetworkId::generate(),
+        [edge],
+        seats.clone(),
+        Backend::ready("test", 1, (Ipv4Addr::LOCALHOST, 25565).into(), 2),
+    );
+    let host = &handle.0;
+    let player = PlayerId(Uuid::from_u128(42));
+    let enqueue = |who| {
+        let op = Operation::Enqueue {
+            member: who,
+            entrance: Entrance::Address("local".into()),
+            permissions: Vec::new(),
+            facts: Facts::default(),
+        };
+        let (key, _): (Attachment, atoll_control::queues::Position) =
+            serde_json::from_value(run(host, edge, op).unwrap()).unwrap();
+        key
+    };
+    let close = |who: Member| {
+        host.respond(
+            Principal::new("fixture", [READ]),
+            edge,
+            Request::Disconnect {
+                player,
+                epoch: who.epoch,
+            },
+            None,
+        )
+    };
+    login(host, edge, player).unwrap();
+    let first = member(host, player);
+    let lost = enqueue(first);
+    assert_eq!(seats.inspect_queues().unwrap().queued, 1);
+    // The listener has neither the reply nor an attachment to send in Leave.
+    close(first).unwrap();
+    assert!(seats.inspect_queues().unwrap().tickets.is_empty());
+
+    login(host, edge, player).unwrap();
+    let second = member(host, player);
+    let key = enqueue(second);
+    let accept = |member, key| run(host, edge, Operation::AcceptQueue { member, key });
+    assert_eq!(accept(first, lost), Err(SeatError::Stale));
+    assert_eq!(accept(second, lost), Err(SeatError::Stale));
+    assert!(matches!(close(first), Err(StatusCode::CONFLICT)));
+    accept(second, key).unwrap();
+    let original = seats.inspect_queues().unwrap().tickets[0].ticket;
+    // Disconnect can beat the asynchronous leave of a delivered ticket.
+    close(second).unwrap();
+    run(host, edge, Operation::Leave { key, retain: true }).unwrap();
+    let view = seats.inspect_queues().unwrap();
+    assert_eq!((view.queued, view.retained), (0, 1));
+    assert_eq!(view.tickets[0].ticket, original);
+}
+
+#[test]
 fn one_departure_does_not_suspend_other_tickets() {
     use atoll_control::queues::{Position, QueuePulse};
     let dir = tempfile::tempdir().unwrap();
