@@ -323,9 +323,10 @@ async fn wait(store: &Store, network: NetworkId, tail: u64, deadline: Option<u64
 
 /// Run one clock per network. Stop by dropping this future. Pending alarms
 /// survive shutdown. Return success from `deliver` only after all consuming
-/// recipes have durable receipts. Use [ack] inside the final settlement
-/// transaction to reject a concurrent replacement. Failed attempts retain
-/// their original IDs and back off independently of other parts.
+/// recipes have durable receipts, or when none is left to hear the alarm.
+/// Use [ack] inside the final settlement transaction to reject a concurrent
+/// replacement. Failed attempts retain their original IDs and back off
+/// independently of other parts.
 ///
 /// The callback must dispatch guest work off the async runtime. Only one
 /// invocation per part can be in flight, with up to eight parts at once.

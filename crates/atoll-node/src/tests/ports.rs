@@ -22,6 +22,7 @@ enum First {
     Move,
     Refusal,
     Retry,
+    Crash { restarts: u32 },
     Exit,
     NoSpare,
     Writers { restore_first: bool },
@@ -32,6 +33,15 @@ async fn port_moves_and_conflicts_defer_only_busy_siblings_and_keep_the_heartbea
 -> Result<(), Box<dyn std::error::Error>> {
     for first in [First::Move, First::Refusal, First::Retry] {
         poll(first).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_server_that_crashes_again_and_again_stays_down_at_the_limit()
+-> Result<(), Box<dyn std::error::Error>> {
+    for restarts in [0, 2, 3] {
+        poll(First::Crash { restarts }).await?;
     }
     Ok(())
 }
@@ -73,7 +83,7 @@ async fn poll(first: First) -> Result<(), Box<dyn std::error::Error>> {
     agent.last_sample = Some(Instant::now());
     let (total, busy) = match first {
         First::Exit | First::NoSpare => (2, 1),
-        First::Move | First::Refusal | First::Retry | First::Writers { .. } => (5, 2),
+        _ => (5, 2),
     };
     let mut sockets = (0..total)
         .map(|_| TcpListener::bind(addresses.as_slice()))
@@ -101,7 +111,13 @@ async fn poll(first: First) -> Result<(), Box<dyn std::error::Error>> {
     let mut a = work(ports[0])?;
     let mut b = work(ports[1])?;
     let first_id = a.assignment.id;
-    if matches!(first, First::Retry) {
+    if let First::Retry | First::Crash { .. } = first {
+        let (restarts, reason) = match first {
+            First::Crash { restarts } => (restarts, "process_exit"),
+            // No restart is left. Another port does not need one.
+            _ => (agent.config.supervision.restart_limit, "port_busy"),
+        };
+        a.assignment.restarts = restarts;
         a.phase = Phase::Preparing;
         let directory = agent.processes.directory(&a);
         fs::create_dir_all(&directory)?;
@@ -112,7 +128,7 @@ async fn poll(first: First) -> Result<(), Box<dyn std::error::Error>> {
         launch.startup = a.manifest.resources.startup;
         launch.steady = a.manifest.resources.steady;
         let mut status = monitor::Status::new(&launch);
-        status.exit = Some("port_busy".into());
+        status.exit = Some(reason.into());
         local::publish(&directory.join("launch.json"), &launch)?;
         local::publish(&directory.join("status.json"), &status)?;
     }
@@ -127,6 +143,16 @@ async fn poll(first: First) -> Result<(), Box<dyn std::error::Error>> {
             };
             let events = json!([
                 [first_id, reason, retry],
+                [c.assignment.id, "verifying_artifacts", false],
+                "heartbeat"
+            ]);
+            (vec![a, b, c], events)
+        }
+        First::Crash { restarts } => {
+            let c = work(ports[2])?;
+            let events = json!([
+                [first_id, "process_exit", restarts < 3],
+                [b.assignment.id, Report::busy_port(ports[3]), false],
                 [c.assignment.id, "verifying_artifacts", false],
                 "heartbeat"
             ]);

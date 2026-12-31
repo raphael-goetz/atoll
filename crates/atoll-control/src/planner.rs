@@ -387,6 +387,7 @@ pub(crate) fn simulate(
                 node_id,
                 generation,
                 restarts: 0,
+                port_tries: 0,
                 port,
                 intent: Intent::Run,
                 template_id: group.template_id,

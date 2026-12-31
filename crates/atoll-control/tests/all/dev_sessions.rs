@@ -21,6 +21,8 @@ use atoll_types::{
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+mod restarts;
+
 fn change<C: Change>(store: &Store, scope: Boundary, now: Timestamp, input: Value) -> C::Output {
     let command: C = serde_json::from_value(input).unwrap();
     store
@@ -158,6 +160,10 @@ impl Dev {
 
     fn ready(&self) {
         self.report(Intent::Run, &["preparing", "starting", "ready"]);
+        self.beat();
+    }
+
+    fn beat(&self) {
         let work = self.poll();
         let a = &work.assignments[0].assignment;
         let mut runtime = RuntimeReport {

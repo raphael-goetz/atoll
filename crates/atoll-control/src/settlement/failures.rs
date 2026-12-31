@@ -84,8 +84,8 @@ struct Failed {
 pub struct Health {
     /// Events and alarms that wait for another try.
     pub waiting: usize,
-    /// Events that Atoll no longer tries. This and the next two stay until
-    /// the part is updated or somebody has seen them.
+    /// Events and alarms that Atoll no longer tries. This and the next two
+    /// stay until the part is updated or somebody has seen them.
     pub given_up: u64,
     /// The last click failed. Only the player can try it again.
     pub click: bool,
@@ -183,8 +183,8 @@ pub fn keep(
     Ok(true)
 }
 
-/// Count an event as given up for a recipe that does not hear it any more.
-/// Other recipes can still wait for it.
+/// Count an event or an alarm as given up, because an update took away the
+/// recipe that heard it. Other recipes can still wait for the event.
 pub fn lose(tx: &mut WriteTx, part: &(NetworkId, String)) -> Result<()> {
     let mut failures = load(tx, part)?;
     failures.given_up += 1;
