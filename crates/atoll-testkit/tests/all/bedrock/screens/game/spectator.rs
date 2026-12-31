@@ -185,11 +185,19 @@ async fn stage(
     .await?;
     bed.wait_until(
         |s| {
-            near(s.position, [8.5, 65., 5.5]) && s.inventory().first().is_some_and(|i| i.count == 2)
+            near(s.position, [8.5, 65., 5.5])
+                && s.inventory().first().is_some_and(|i| i.count == 2)
+                && s.entities
+                    .get(&java.entity_id())
+                    .is_some_and(|p| near(p.position, [5.5, 65., 5.5]))
         },
         WAIT,
     )
-    .await?;
+    .await
+    .context("Bedrock sees both starting positions and the kit")?;
+    // Neither player has moved yet. Java's next relative step must start
+    // from the match teleport, not the position at login.
+    visible_at(java, bed.entity_id(), [8.5, 65., 5.5]).await?;
     bed.move_to(START[0], START[1], START[2]).await?;
     visible_at(java, bed.entity_id(), START).await
 }

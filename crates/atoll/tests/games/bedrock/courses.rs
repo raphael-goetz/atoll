@@ -27,19 +27,22 @@ fn course(template: Template, settings: &[(&str, &str)]) -> Result<GameManifest>
 // Wait for both teleports, independently of whether a team message was
 // queued before or after a move. Derive the winner from the actual draw.
 async fn teams(java: &mut Bot, bed: &bedrock::Bot) -> Result<(&'static str, &'static str)> {
-    let base = |[x, y, z]: [f64; 3]| (x == 4.5 || x == 8.5) && y == 65. && z == 5.5;
+    let red = [4.5, 65., 5.5];
+    let blue = [8.5, 65., 5.5];
     let BotEvent::PositionSync { position, .. } = java
         .wait_for(
-            |e| matches!(e,BotEvent::PositionSync{position,..} if base(*position)),
+            |e| matches!(e,BotEvent::PositionSync{position,..} if *position == red || *position == blue),
             WAIT,
         )
         .await?
     else {
         anyhow::bail!("missing Java base");
     };
-    bed.wait_until(|s| base(s.position), WAIT).await?;
-    ensure!(position != bed.position(), "players at the same base");
-    Ok(if position[0] == 4.5 {
+    let opposite = if position == red { blue } else { red };
+    bed.wait_until(|s| at_spawn(s.position, opposite), WAIT)
+        .await
+        .with_context(|| format!("Bedrock base {opposite:?}, got {:?}", bed.position()))?;
+    Ok(if position == red {
         ("red", "blue")
     } else {
         ("blue", "red")
@@ -86,13 +89,21 @@ async fn ring_returns_both_players_between_bouts_and_scores_the_majority() -> Re
         ],
     )?;
     play(guest, &bytes, None, async |arena, java, bed| {
-        let (west, _) = teams(java, bed).await?;
+        let draw = teams(java, bed).await?;
+        let (west, _) = draw;
         for round in 1..=2 {
+            if round > 1 {
+                // The previous walk ended outside the ring. Wait for the new
+                // Java teleport and the opposite Bedrock base before the bell.
+                ensure!(
+                    teams(java, bed).await? == draw,
+                    "teams changed between bouts"
+                );
+            }
             let go = format!("round {round}: go");
             both_hear(java, bed, &go, &go).await?;
-            let [x, y, z] = bed.position();
-            ensure!(z == 5.5, "not back in the ring at round {round}");
-            bed.move_to(x, y, 7.125).await?;
+            let [x, _, _] = bed.position();
+            bed.move_to(x, 65., 7.125).await?;
         }
         let win = format!("{west} wins the match");
         both_hear(java, bed, &win, &win).await?;

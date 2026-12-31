@@ -45,8 +45,17 @@ async fn phone_at_gate(address: SocketAddr) -> Result<Phone> {
         .iter()
         .find_map(|(&id, e)| e.name.contains("The caretaker").then_some(id))
         .context("missing caretaker")?;
-    phone.move_to(0.5, 64., 45.5).await?;
-    phone.move_to(1.5, 64., 44.5).await?;
+    let start = phone.position();
+    phone.move_to(0.5, 64., 45.5).await.with_context(|| {
+        format!(
+            "Bedrock walk down the road from {start:?}, now at {:?}",
+            phone.position()
+        )
+    })?;
+    phone
+        .move_to(1.5, 64., 44.5)
+        .await
+        .context("Bedrock approach to the caretaker")?;
     phone.look((-1_f32).atan2(-2.).to_degrees(), 0.).await?;
     timeout(WAIT, async {
         loop {
@@ -205,8 +214,10 @@ pub(super) async fn visit(
     address: SocketAddr,
     manifest: BuildManifest,
 ) -> Result<()> {
-    let (mut java, mut bed) =
-        tokio::try_join!(through_gate(ready, "First", 2.5), phone_at_gate(address))?;
+    let (mut java, mut bed) = tokio::try_join!(
+        async { through_gate(ready, "First", 2.5).await.context("Java gate") },
+        async { phone_at_gate(address).await.context("Bedrock gate") }
+    )?;
     let roles = ["You are haunted", "You are a ghost"];
     let role = java_message(java.events(), &roles).await?;
     let phone_is_ghost = role == 0;

@@ -3502,8 +3502,12 @@ impl Player {
     /// Sends observers the absolute position, so their following relative moves start from it.
     fn sync_position_to_trackers(&self) {
         let entity = self.get_entity();
-        self.world().send_to_tracking_players(
-            entity,
+        let world = self.world();
+        let Some(tracked) = world.entity_tracker.get_tracked_entity(entity.entity_id) else {
+            return;
+        };
+        let on_ground = entity.on_ground.load(Ordering::SeqCst);
+        tracked.send_to_tracking_players(
             &CEntityPositionSync::new(
                 entity.entity_id.into(),
                 entity.pos.load(),
@@ -3511,9 +3515,22 @@ impl Player {
                 entity.yaw.load(),
                 entity.pitch.load(),
                 entity.head_yaw.load(),
-                entity.on_ground.load(Ordering::SeqCst),
+                on_ground,
             ),
+            &world,
         );
+        if tracked.has_bedrock_watchers() {
+            // As for a large client move, follow the teleport with the head yaw.
+            for mode in [
+                CBedrockMovePlayer::MODE_TELEPORT,
+                CBedrockMovePlayer::MODE_NORMAL,
+            ] {
+                tracked.send_to_tracking_players_bedrock(
+                    &self.bedrock_move_packet(mode, on_ground, 0),
+                    &world,
+                );
+            }
+        }
     }
 
     /// Vanilla `LivingEntity.checkBedExists`.
@@ -4134,7 +4151,6 @@ impl Player {
         if let Some(player) = world.get_player_by_uuid(self.gameprofile.id) {
             crate::world::chunker::update_position(&player);
         }
-        self.sync_position_to_trackers();
     }
 
     /// Inbound packets go first, for all players, so every tick sees this tick's moves.
@@ -4153,6 +4169,7 @@ impl Player {
         }
         if let ClientPlatform::Bedrock(client) = self.client.as_ref() {
             client.tick_network_latency(self);
+            self.retry_bedrock_teleport(client);
         }
         self.tick_shoulders();
         self.living_entity.report_equipment_changes(self);
@@ -6895,6 +6912,9 @@ impl Player {
     /// Moves the player and sends the position packet, without firing an event.
     fn send_teleport(&self, position: Vector3<f64>, yaw: Option<f32>, pitch: Option<f32>) {
         self.commit_teleport(None, position, yaw, pitch);
+        // Players send relative moves directly, outside the entity tracker tick.
+        // Set their observers' origin before the next client move.
+        self.sync_position_to_trackers();
     }
 
     pub(crate) fn finish_destination(
@@ -6996,15 +7016,27 @@ impl Player {
         )
     }
 
-    /// Teleports the Bedrock client to the current position. It has no teleport id and
-    /// confirms with `HandledTeleport` at the position.
+    // A login teleport can arrive before play input is accepted. If its
+    // acknowledgement is lost, recover even while the player stands still.
+    // Count server ticks, not movement packets from the client.
+    fn retry_bedrock_teleport(&self, client: &crate::net::bedrock::BedrockClient) {
+        let age = self
+            .tick_counter
+            .load(Ordering::Relaxed)
+            .wrapping_sub(self.teleport_issued_tick.load(Ordering::Relaxed));
+        if age > 0
+            && age % 20 == 0
+            && client.ever_loaded.load(Ordering::Acquire)
+            && self.is_awaiting_teleport()
+        {
+            self.send_bedrock_teleport(client);
+        }
+    }
+
     /// Sends the pending teleport as a teleport `MovePlayer`. Its target, not wherever
     /// the player stands by now, since the client handling it there is what ends the
     /// teleport. Without a pending teleport the current position is sent.
     pub fn send_bedrock_teleport(&self, client: &crate::net::bedrock::BedrockClient) {
-        client
-            .teleport_unconfirmed_inputs
-            .store(0, Ordering::Relaxed);
         let mut packet = self.bedrock_move_packet(
             CBedrockMovePlayer::MODE_TELEPORT,
             false,
@@ -10622,22 +10654,6 @@ impl EntityBase for Player {
             }
             self.send_teleport(position, yaw, pitch);
             let entity = self.get_entity();
-            let position = entity.pos.load();
-            let (yaw, pitch) = (entity.yaw.load(), entity.pitch.load());
-            let chunk_pos = entity.chunk_pos.load();
-            entity.world.load().broadcast_to_chunk_except(
-                chunk_pos,
-                &[self.living_entity.entity.entity_uuid],
-                &CEntityPositionSync::new(
-                    self.living_entity.entity.entity_id.into(),
-                    position,
-                    Vector3::new(0.0, 0.0, 0.0),
-                    yaw,
-                    pitch,
-                    entity.head_yaw.load(),
-                    entity.on_ground.load(Ordering::SeqCst),
-                ),
-            );
             Some(entity.pos.load())
         } else if cause == TeleportCause::EnderPearl && world.player_policy.get().is_some() {
             None
@@ -12186,6 +12202,48 @@ mod tests {
     };
     use tokio::sync::Notify;
     use uuid::Uuid;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn idle_bedrock_player_recovers_a_lost_arrival_acknowledgement()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::{
+            entity::ai::test_support,
+            net::bedrock::nethernet::{test_client, test_packets},
+        };
+        use pumpkin_data::dimension::Dimension;
+
+        let dir = tempfile::tempdir()?;
+        let server = test_support::server(&dir).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let client = test_client(&server).await?;
+        let player = Player::new(
+            Arc::new(ClientPlatform::Bedrock(client.clone())),
+            GameProfile {
+                id: Uuid::new_v4(),
+                name: "Visitor".into(),
+                properties: Default::default(),
+                profile_actions: None,
+            },
+            PlayerConfig::default(),
+            &world,
+            GameMode::Adventure,
+        );
+        player.start_teleport(Vector3::new(2.5, 64., 58.5));
+        player.send_bedrock_teleport(&client);
+        let original = test_packets(&client).await;
+        assert_eq!(original.len(), 1);
+        // Initial loading consumed the first acknowledgement. No movement
+        // packets arrive during the camera flight.
+        client.ever_loaded.store(true, Ordering::Release);
+        player.tick_counter.store(20, Ordering::Relaxed);
+        player.retry_bedrock_teleport(&client);
+        assert_eq!(test_packets(&client).await, original);
+        assert!(player.awaiting_teleport.lock().unwrap().take().is_some());
+        player.tick_counter.store(40, Ordering::Relaxed);
+        player.retry_bedrock_teleport(&client);
+        assert!(test_packets(&client).await.is_empty());
+        Ok(())
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn teleport_on_bed_leave_finishes_the_wake_once() -> Result<(), Box<dyn std::error::Error>>
