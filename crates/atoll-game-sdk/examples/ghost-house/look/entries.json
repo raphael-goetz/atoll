@@ -60,7 +60,7 @@
       "material": "minecraft:tripwire_hook",
       "model": {
         "path": "ghost_house:models/key.json",
-        "hash": "8666656b4805d075aa2a828f239faab6278b335f51498d2b1b723c5bc8bfd973"
+        "hash": "ce403c9346de6877c75f1c542cf3c6e3ef4722518f70338007eee8edf356a214"
       },
       "components": {
         "max_stack_size": 64
@@ -84,7 +84,7 @@
       "material": "minecraft:iron_hoe",
       "model": {
         "path": "ghost_house:models/sickle.json",
-        "hash": "780944dbedb906b30e1b3d21da08c8f3fb9b795dec58f667079b52bb3525f020"
+        "hash": "0b5cbf1d01eb6458bfb20fd5702142a279762648e7b828d14959d6ba5cd1318f"
       },
       "components": {
         "max_stack_size": 1
@@ -108,7 +108,7 @@
       "material": "minecraft:iron_sword",
       "model": {
         "path": "ghost_house:models/candlestick.json",
-        "hash": "a99e3fbf22745869bf708e9ac52dabc5fc7a5bd4c04df4a8c07deb99b1c975dd"
+        "hash": "41283c88e8e6f2af880c33fe0e8faa2ecc5dc474f55332b3e57537ab3170042b"
       },
       "components": {
         "max_stack_size": 1

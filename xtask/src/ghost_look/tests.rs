@@ -55,9 +55,9 @@ fn models_use_one_texel_per_unit_on_every_face() -> Result<()> {
     for (name, limit) in [
         ("ghost", 12),
         ("eyes", 2),
-        ("key", 7),
-        ("sickle", 8),
-        ("candlestick", 8),
+        ("key", 10),
+        ("sickle", 12),
+        ("candlestick", 12),
     ] {
         let model = java_model(&files, name)?;
         let cubes = &model.bones[0].cubes;
