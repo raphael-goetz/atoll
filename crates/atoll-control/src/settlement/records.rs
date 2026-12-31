@@ -19,7 +19,7 @@ use serde_json::Value;
 
 use super::Pins;
 use index::{Index, VERSIONS, replace};
-pub use index::{enrolments, retained_releases};
+pub use index::{enrolled, enrolments, retained_releases};
 pub use privacy::{TABLES, discover, erase, expired, export, retain};
 pub use usage::{full, saved};
 

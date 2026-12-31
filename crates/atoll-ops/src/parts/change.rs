@@ -957,6 +957,10 @@ impl Proposal {
             None => "This change created no content draft and leaves published releases unchanged."
                 .to_owned(),
         };
+        // What an earlier version lost is no problem of this one.
+        for name in self.uploads.keys() {
+            failures::updated(tx, self.network, name)?;
+        }
         let ended = parts::save(tx, self.network, &next, self.expected)?;
         if !ended.is_empty() {
             ctx.service::<Arc<dyn PartAuthority>>()?

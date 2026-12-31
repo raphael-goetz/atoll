@@ -1,15 +1,33 @@
 //! Keep failed deliveries visible across a restart. Store only host outbox
-//! positions and installation generations. Neither the payload nor any guest
-//! error belongs in this table or the operator's summary.
+//! positions, installation generations and the opaque names of the deliveries
+//! that are still missing. Neither the payload nor any guest error belongs in
+//! these tables or the operator's summary.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::{BTreeMap, HashSet},
+    time::Duration,
+};
 
-use atoll_store::{ReadTransaction, Result, Storage, Store, Table, WriteTransaction, WriteTx};
-use atoll_types::{ApiError, ErrorCode, NetworkId};
+use atoll_store::{
+    BlobId, ReadTransaction, Result, Storage, Store, Table, WriteTransaction, WriteTx,
+};
+use atoll_types::{NetworkId, Timestamp};
 use serde::{Deserialize, Serialize};
 
 const FAILURES: Table<(NetworkId, String), Failures> = Table::new("parts.failures", 1);
+// One row for each position in the list above, so that a long list of names
+// is read and written only with its own event.
+const MISSING: Table<((NetworkId, String), u64), Failed> = Table::new("parts.missing", 1);
 const MAX_PENDING: usize = 64;
+
+/// An event is given up when it has failed for this long. The tries of a
+/// network that was switched off in between do not count as time to recover.
+const LONGEST: Duration = Duration::from_secs(3 * 24 * 60 * 60);
+const FEWEST_TRIES: u32 = 10;
+
+/// The deliveries of an event that nobody has accepted yet, by their
+/// [`super::receipts::id`].
+pub type Missing = HashSet<BlobId>;
 
 #[derive(Default, Serialize, Deserialize)]
 struct Failures {
@@ -18,6 +36,16 @@ struct Failures {
     queued: BTreeMap<u64, u64>,
     // Calls without an outbox position are retried by their own source.
     direct: Option<u64>,
+    #[serde(default)]
+    given_up: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Failed {
+    since: Timestamp,
+    tries: u32,
+    /// Absent if the event could not be taken apart. Then all are missing.
+    missing: Option<Missing>,
 }
 
 /// What an operator has to know about the deliveries of a part. It names no
@@ -26,9 +54,8 @@ struct Failures {
 pub struct Health {
     /// Events and alarms that wait for another try.
     pub waiting: usize,
-    /// The list of failed events has no room. The next one that fails holds
-    /// up everything after it.
-    pub stuck: bool,
+    /// Events that Atoll no longer tries, since the part was last updated.
+    pub given_up: u64,
     /// The last click failed. Only the player can try it again.
     pub click: bool,
 }
@@ -40,10 +67,24 @@ impl Failures {
             None => self.direct,
         }
     }
+
+    fn save(&self, tx: &mut WriteTx, key: &(NetworkId, String)) -> Result<()> {
+        if self.queued.is_empty() && self.direct.is_none() && self.given_up == 0 {
+            tx.delete(FAILURES, key, None)?;
+        } else {
+            tx.put(FAILURES, key, self, None)?;
+        }
+        Ok(())
+    }
 }
 
-/// Keep a retry position in the transaction that acknowledges the event.
-/// On overflow, refuse the acknowledgement without displacing earlier work.
+fn load(tx: &impl ReadTransaction, key: &(NetworkId, String)) -> Result<Failures> {
+    let row = tx.get(FAILURES, key)?;
+    Ok(row.map(|row| row.value).unwrap_or_default())
+}
+
+/// Keep a failure in the transaction that acknowledges the event. Without a
+/// position it is a click, which only the player can repeat.
 pub fn record(
     tx: &mut WriteTx,
     network: NetworkId,
@@ -52,30 +93,59 @@ pub fn record(
     sequence: Option<u64>,
 ) -> Result<()> {
     let key = (network, part.to_owned());
-    let mut failures = tx
-        .get(FAILURES, &key)?
-        .map(|row| row.value)
-        .unwrap_or_default();
-    if failures
-        .generation(sequence)
-        .is_some_and(|last| last >= generation)
-    {
-        return Ok(());
+    if let Some(position) = sequence {
+        return keep(tx, &key, position, generation, None, Timestamp::now()).map(drop);
     }
-    if let Some(id) = sequence {
-        if failures.queued.len() >= MAX_PENDING && !failures.queued.contains_key(&id) {
-            return Err(ApiError::new(
-                ErrorCode::RateLimited,
-                "This part has too many waiting deliveries",
-            )
-            .into());
-        }
-        failures.queued.insert(id, generation);
-    } else {
+    let mut failures = load(tx, &key)?;
+    if failures.direct.is_none_or(|last| last < generation) {
         failures.direct = Some(generation);
+        failures.save(tx, &key)?;
     }
-    tx.put(FAILURES, &key, &failures, None)?;
     Ok(())
+}
+
+/// Keep a failed event with the deliveries that are still missing. It never
+/// holds up a later event. Whatever failed too long or no longer fits on the
+/// list is given up and counted. The answer says whether this event stays.
+pub fn keep(
+    tx: &mut WriteTx,
+    part: &(NetworkId, String),
+    position: u64,
+    generation: u64,
+    missing: Option<&Missing>,
+    now: Timestamp,
+) -> Result<bool> {
+    let mut failures = load(tx, part)?;
+    let last = failures.queued.get(&position).copied();
+    let row = (part.clone(), position);
+    let failed = tx.get(MISSING, &row)?.map(|row| row.value);
+    let since = failed.as_ref().map_or(now, |failed| failed.since);
+    let tries = failed.map_or(0, |failed| failed.tries).saturating_add(1);
+    let age = now.duration_since(since).unwrap_or_default();
+    if tries >= FEWEST_TRIES && age >= LONGEST {
+        failures.queued.remove(&position);
+        failures.given_up += 1;
+        tx.delete(MISSING, &row, None)?;
+        failures.save(tx, part)?;
+        return Ok(false);
+    }
+    while last.is_none()
+        && failures.queued.len() >= MAX_PENDING
+        && let Some((oldest, _)) = failures.queued.pop_first()
+    {
+        failures.given_up += 1;
+        tx.delete(MISSING, &(part.clone(), oldest), None)?;
+    }
+    let generation = last.map_or(generation, |last| last.max(generation));
+    failures.queued.insert(position, generation);
+    let failed = Failed {
+        since,
+        tries,
+        missing: missing.cloned(),
+    };
+    tx.put(MISSING, &row, &failed, None)?;
+    failures.save(tx, part)?;
+    Ok(true)
 }
 
 /// Clear only the matching position. An event with several consumers in
@@ -88,25 +158,29 @@ pub fn clear(
     sequence: Option<u64>,
 ) -> Result<()> {
     let key = (network, part.to_owned());
-    let Some(row) = tx.get(FAILURES, &key)? else {
-        return Ok(());
-    };
-    let mut failures = row.value;
+    let mut failures = load(tx, &key)?;
     if failures
         .generation(sequence)
         .is_none_or(|last| last > generation)
     {
         return Ok(());
     }
-    if let Some(id) = sequence {
-        failures.queued.remove(&id);
+    if let Some(position) = sequence {
+        failures.queued.remove(&position);
+        tx.delete(MISSING, &(key.clone(), position), None)?;
     } else {
         failures.direct = None;
     }
-    if failures.queued.is_empty() && failures.direct.is_none() {
-        tx.delete(FAILURES, &key, Some(row.version))?;
-    } else {
-        tx.put(FAILURES, &key, &failures, Some(row.version))?;
+    failures.save(tx, &key)
+}
+
+/// Start the count of given up events again. The part has another version.
+pub fn updated(tx: &mut WriteTx, network: NetworkId, part: &str) -> Result<()> {
+    let key = (network, part.to_owned());
+    let mut failures = load(tx, &key)?;
+    if failures.given_up > 0 {
+        failures.given_up = 0;
+        failures.save(tx, &key)?;
     }
     Ok(())
 }
@@ -121,7 +195,7 @@ pub fn clicked(
 ) -> Result<()> {
     let news = store.read(|tx| {
         for (part, success) in outcomes {
-            if !success || contains(tx, network, part, None)? {
+            if !success || load(tx, &(network, part.clone()))?.direct.is_some() {
                 return Ok(true);
             }
         }
@@ -144,13 +218,10 @@ pub fn clicked(
 
 /// Read a part's status without exposing the event or the retry cursor.
 pub fn health(tx: &impl ReadTransaction, network: NetworkId, part: &str) -> Result<Health> {
-    let failures = tx
-        .get(FAILURES, &(network, part.to_owned()))?
-        .map(|row| row.value)
-        .unwrap_or_default();
+    let failures = load(tx, &(network, part.to_owned()))?;
     Ok(Health {
         waiting: failures.queued.len() + super::clock::failed(tx, network, part)?,
-        stuck: failures.queued.len() >= MAX_PENDING,
+        given_up: failures.given_up,
         click: failures.direct.is_some(),
     })
 }
@@ -160,25 +231,26 @@ pub fn failed(tx: &impl ReadTransaction, network: NetworkId, part: &str) -> Resu
     Ok(health(tx, network, part)? != Health::default())
 }
 
-fn contains(
-    tx: &impl ReadTransaction,
-    network: NetworkId,
-    part: &str,
-    sequence: Option<u64>,
-) -> Result<bool> {
-    Ok(tx
-        .get(FAILURES, &(network, part.to_owned()))?
-        .is_some_and(|row| row.value.generation(sequence).is_some()))
-}
-
 /// The failed events of a part in outbox order. The worker keeps the times
 /// of the next tries itself. A part that is off or removed keeps its list
 /// with its other data.
 pub fn positions(tx: &impl ReadTransaction, network: NetworkId, part: &str) -> Result<Vec<u64>> {
-    Ok(tx
-        .get(FAILURES, &(network, part.to_owned()))?
-        .map(|row| row.value.queued.into_keys().collect())
-        .unwrap_or_default())
+    let failures = load(tx, &(network, part.to_owned()))?;
+    Ok(failures.queued.into_keys().collect())
+}
+
+/// Who still misses this event. The outer option is empty when it is no
+/// longer on the list, the inner one when nobody was served yet.
+pub fn missing(
+    tx: &impl ReadTransaction,
+    part: &(NetworkId, String),
+    position: u64,
+) -> Result<Option<Option<Missing>>> {
+    if !load(tx, part)?.queued.contains_key(&position) {
+        return Ok(None);
+    }
+    let row = tx.get(MISSING, &(part.clone(), position))?;
+    Ok(Some(row.and_then(|row| row.value.missing)))
 }
 
 #[cfg(test)]
@@ -230,9 +302,8 @@ mod tests {
         store.write(|tx| {
             record(tx, network, "demo.first", 3, Some(9))?;
             clear(tx, network, "demo.first", 2, Some(9))?;
-            assert!(contains(tx, network, "demo.first", Some(9))?);
+            assert_eq!(positions(tx, network, "demo.first")?, [9, 12]);
             clear(tx, network, "demo.first", 4, Some(9))?;
-            assert!(!contains(tx, network, "demo.first", Some(9))?);
             assert_eq!(positions(tx, network, "demo.first")?, [12]);
             assert_eq!(positions(tx, network, "demo.second")?, [9]);
             clear(tx, network, "demo.first", 4, Some(12))?;
@@ -250,41 +321,106 @@ mod tests {
     }
 
     #[test]
-    fn one_full_part_does_not_displace_retries_or_block_another_part() -> Result<()> {
+    fn a_full_list_gives_up_its_oldest_event_and_never_the_new_one() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let store = Store::open(dir.path())?;
         let network = NetworkId::generate();
+        let last = MAX_PENDING as u64;
+        let health = |part: &str| store.read(|tx| health(tx, network, part));
         store.write(|tx| {
-            for id in 1..=MAX_PENDING as u64 {
+            for id in 1..=last {
                 record(tx, network, "demo.full", 1, Some(id))?;
             }
-            record(tx, network, "demo.full", 2, Some(1))
+            // Another try of an event on the list needs no room.
+            record(tx, network, "demo.full", 2, Some(1))?;
+            record(tx, network, "demo.other", 2, Some(last + 1))
         })?;
-        let next = MAX_PENDING as u64 + 1;
-        assert!(matches!(
-            store.write(|tx| record(tx, network, "demo.full", 2, Some(next))),
-            Err(Error::Rejected(e)) if e.code == ErrorCode::RateLimited
-        ));
-        let full = Health {
+        let mut full = Health {
             waiting: MAX_PENDING,
-            stuck: true,
-            click: false,
+            ..Default::default()
         };
-        assert_eq!(store.read(|tx| health(tx, network, "demo.full"))?, full);
-        store.write(|tx| record(tx, network, "demo.other", 2, Some(next)))?;
+        assert_eq!(health("demo.full")?, full);
         let rollback: Result<()> = store.write(|tx| {
-            clear(tx, network, "demo.full", 2, Some(1))?;
+            record(tx, network, "demo.full", 2, Some(last + 1))?;
             Err(Error::Io(std::io::ErrorKind::StorageFull.into()))
         });
         assert!(rollback.is_err());
+        assert_eq!(health("demo.full")?, full);
+
+        store.write(|tx| record(tx, network, "demo.full", 2, Some(last + 1)))?;
+        full.given_up = 1;
+        assert_eq!(health("demo.full")?, full);
+        assert_eq!(health("demo.other")?.given_up, 0);
+        let part = (network, "demo.full".to_owned());
+        store.write(|tx| {
+            let left = positions(tx, network, "demo.full")?;
+            assert_eq!(left, (2..=last + 1).collect::<Vec<_>>());
+            assert_eq!(missing(tx, &part, 1)?, None);
+            assert_eq!(missing(tx, &part, 2)?, Some(None));
+            for id in left {
+                clear(tx, network, "demo.full", 2, Some(id))?;
+            }
+            // Nothing waits, and yet somebody has to know what was lost.
+            assert!(failed(tx, network, "demo.full")?);
+            updated(tx, network, "demo.full")?;
+            assert!(!failed(tx, network, "demo.full")?);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn an_event_keeps_who_is_missing_and_is_given_up_after_days_of_tries() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let network = NetworkId::generate();
+        let part = (network, "demo.first".to_owned());
+        let start = Timestamp::now();
+        let late = start.checked_add(LONGEST).unwrap();
+        let names = |names: &[&str]| -> Missing {
+            let names = names.iter().map(|name| BlobId::digest(name.as_bytes()));
+            names.collect()
+        };
+        let fail = |left: Option<&Missing>, at| store.write(|tx| keep(tx, &part, 5, 1, left, at));
+        let left = || store.read(|tx| missing(tx, &part, 5));
+
+        assert!(fail(None, start)?);
+        assert_eq!(left()?, Some(None));
+        assert!(fail(Some(&names(&["ada", "bob"])), start)?);
+        assert_eq!(left()?, Some(Some(names(&["ada", "bob"]))));
+        // The network was off for days. That is no reason to give up.
+        assert!(fail(Some(&names(&["bob"])), late)?);
+        assert_eq!(left()?, Some(Some(names(&["bob"]))));
+        for _ in 3..FEWEST_TRIES - 1 {
+            assert!(fail(Some(&names(&["bob"])), start)?);
+        }
         assert_eq!(
-            store.read(|tx| positions(tx, network, "demo.full"))?,
-            (1..next).collect::<Vec<_>>()
+            store.read(|tx| health(tx, network, "demo.first"))?.waiting,
+            1
         );
-        assert_eq!(
-            store.read(|tx| positions(tx, network, "demo.other"))?,
-            [next]
-        );
+        assert!(!fail(Some(&names(&["bob"])), late)?);
+        assert_eq!(left()?, None);
+        let over = Health {
+            given_up: 1,
+            ..Default::default()
+        };
+        assert_eq!(store.read(|tx| health(tx, network, "demo.first"))?, over);
         Ok(())
+    }
+
+    // Rows from before this list knew who is missing.
+    #[test]
+    fn a_list_of_an_earlier_version_is_still_worked_off() -> Result<()> {
+        let row: Failures = serde_json::from_str(r#"{"queued":{"7":2},"direct":null}"#)?;
+        assert_eq!((row.queued[&7], row.given_up), (2, 0));
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let part = (NetworkId::generate(), "demo.first".to_owned());
+        store.write(|tx| {
+            row.save(tx, &part)?;
+            assert_eq!(missing(tx, &part, 7)?, Some(None));
+            clear(tx, part.0, &part.1, 2, Some(7))?;
+            assert!(!failed(tx, part.0, &part.1)?);
+            Ok(())
+        })
     }
 }

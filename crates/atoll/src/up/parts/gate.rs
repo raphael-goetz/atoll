@@ -23,6 +23,10 @@ pub(super) fn busy(error: &Error) -> bool {
     matches!(error, Error::Rejected(e) if e.code == ErrorCode::RateLimited && e.message == BUSY)
 }
 
+pub(super) fn crowded() -> Error {
+    ApiError::new(ErrorCode::RateLimited, BUSY).into()
+}
+
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum Line {
     /// Clicks, operations and the reads of Studio.
@@ -155,10 +159,8 @@ impl Gate {
         drop(places);
         // Someone behind this ticket may be next now.
         self.left.notify_all();
-        entered.map_or_else(
-            || Err(ApiError::new(ErrorCode::RateLimited, BUSY).into()),
-            |place| Ok(Permit { gate: self, place }),
-        )
+        let place = entered.ok_or_else(crowded)?;
+        Ok(Permit { gate: self, place })
     }
 }
 

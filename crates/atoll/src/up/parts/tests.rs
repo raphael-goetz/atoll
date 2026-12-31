@@ -607,14 +607,25 @@ async fn a_recipe_that_fails_does_not_keep_an_event_from_the_next_one() -> anyho
             history: Default::default(),
         })?,
     };
-    // The next try has to reach only the recipe that is missing.
-    for _ in 0..2 {
-        let result = host.dispatch(&host.active()?, "trail.beacon_quests", &event);
-        assert_eq!(
-            ApiError::from(result.unwrap_err()).code,
-            ErrorCode::Forbidden
-        );
+    let active = host.active()?;
+    let send = |open: Option<&failures::Missing>| {
+        host.dispatch(&active, "trail.beacon_quests", &event, open)
+    };
+    let missing = send(None)?;
+    assert_eq!(missing.len(), 1);
+    // The next try reaches only the recipe that is missing. The other one
+    // costs no commit, also when a crash has lost the list.
+    let on_disk = || std::fs::read(store.data_dir().join(atoll_store::DATABASE));
+    let before = on_disk()?;
+    for open in [None, Some(&missing)] {
+        assert_eq!(send(open)?, missing);
     }
+    assert!(
+        on_disk()? == before,
+        "a served recipe has written to the disk"
+    );
+    let stranger = failures::Missing::from([atoll_store::BlobId::digest(b"nobody")]);
+    assert!(send(Some(&stranger))?.is_empty());
     let registry = atoll_auth::registry()?;
     let auth = Authenticator::new(store.clone());
     let auditor = staff(&auth, "local".into(), &["audit.read"]);

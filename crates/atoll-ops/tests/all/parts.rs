@@ -238,7 +238,7 @@ async fn a_failed_delivery_is_visible_until_retry_without_exposing_the_outbox()
         assert_eq!(inspect["contributions"][0]["id"], "test.first_text");
         let problem = part["problem"].as_str();
         match left {
-            64 => assert!(problem.unwrap().contains("This part is stuck.")),
+            64 => assert!(problem.unwrap().contains("could not finish 64 deliveries")),
             1 => assert!(problem.unwrap().contains("could not finish a delivery")),
             _ => assert_eq!(problem, None),
         }
@@ -249,6 +249,37 @@ async fn a_failed_delivery_is_visible_until_retry_without_exposing_the_outbox()
             Ok(())
         })?;
     }
+
+    // A full list makes room for newer events. The owner reads how many were
+    // lost until the part has another version.
+    n.store.write(|tx| {
+        for sequence in 1..=66 {
+            failures::record(tx, n.network, id, generation, Some(sequence))?;
+        }
+        for sequence in 3..=66 {
+            failures::clear(tx, n.network, id, generation, Some(sequence))?;
+        }
+        Ok(())
+    })?;
+    let problem = async || {
+        let call = Call {
+            input: json!({"id": id}),
+            ..Default::default()
+        };
+        let ctx = n.ctx.fresh();
+        let part = n.registry.dispatch(&ctx, "part.inspect", call).await?;
+        Ok::<_, ApiError>(part["problem"].clone())
+    };
+    let lost = problem().await?;
+    assert!(
+        lost.as_str().unwrap().contains("gave up 2 deliveries"),
+        "{lost}"
+    );
+    let mut files = words("first", "");
+    version(&mut files, "2.0.0");
+    let input = json!({"id":id,"upload":n.upload(&files)["upload"]});
+    n.change("part.update", input).await?;
+    assert_eq!(problem().await?, json!(null));
     Ok(())
 }
 

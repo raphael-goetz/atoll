@@ -147,10 +147,11 @@ before updating.
 `part list` and **Settings → Parts** say what is wrong.
 
 If a part could not finish a delivery, such as a finished round, Atoll
-tries again by itself, at least every five minutes. Inspect the rights of
-the part and check the version you installed. Each part can hold 64 failed
-events. When that list is full, the next one that fails holds up the rest.
-Update the part or switch it off. A saved receipt prevents a second payout.
+tries again by itself, at least every five minutes and only for the players
+who still miss it. Nobody is paid twice, and later events do not wait.
+Inspect the rights of the part and check the version you installed. Atoll
+gives up a delivery that fails for three days, or the oldest one when more
+than 64 wait. The part then shows how many were lost until you update it.
 
 If a part does not run, for example because one of its files is damaged,
 everything else keeps working except the parts that need it. Restore the

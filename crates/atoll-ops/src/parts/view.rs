@@ -147,23 +147,31 @@ pub(crate) struct Problems(pub(crate) BTreeMap<String, String>);
 const FULL: &str = "This part has saved 10 million records or 4 GiB in this network. It can change and delete them, but not add more. Ask its author to keep less.";
 
 fn problem(health: failures::Health) -> Option<String> {
-    let text = match health {
-        failures::Health { stuck: true, .. } => {
-            "This part is stuck. Too many finished rounds or other events wait for it, and the next one that fails holds up the rest. Atoll keeps trying. Update the part or turn it off.".into()
-        }
-        failures::Health { waiting: 1, .. } => {
-            "This part could not finish a delivery, such as a finished round or an alarm. Atoll keeps trying.".into()
-        }
-        failures::Health { waiting: 2.., .. } => format!(
-            "This part could not finish {} deliveries, such as a finished round or an alarm. Atoll keeps trying.",
-            health.waiting
-        ),
-        failures::Health { click: true, .. } => {
-            "The last click on something of this part failed. The player can click again.".into()
-        }
-        _ => return None,
-    };
-    Some(text)
+    let mut lines = Vec::new();
+    if health.waiting > 0 {
+        let what = match health.waiting {
+            1 => "a delivery".to_owned(),
+            n => format!("{n} deliveries"),
+        };
+        lines.push(format!(
+            "This part could not finish {what}, such as a finished round or an alarm. Atoll keeps trying."
+        ));
+    }
+    if health.given_up > 0 {
+        let what = match health.given_up {
+            1 => "a delivery, because it".to_owned(),
+            n => format!("{n} deliveries, because they"),
+        };
+        lines.push(format!(
+            "Atoll gave up {what} failed for three days or too many were waiting. Update the part or turn it off."
+        ));
+    }
+    if health.click && lines.is_empty() {
+        lines.push(
+            "The last click on something of this part failed. The player can click again.".into(),
+        );
+    }
+    (!lines.is_empty()).then(|| lines.join(" "))
 }
 
 impl Summary {
