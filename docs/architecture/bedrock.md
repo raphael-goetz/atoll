@@ -4,75 +4,101 @@ A phone, tablet or Windows player should be able to add a server by address,
 join a Java friend and change games without reconnecting. Consoles have no
 supported way to add a server by address. Atoll does not offer a workaround.
 
-[ADR-0016](../adr/0016-native-bedrock.md) records the decision. A dash means
-a passing Bedrock bot test for the whole row has yet to be recorded. A check
-needs a test name and a path so another contributor can repeat it.
+[ADR-0016](../adr/0016-native-bedrock.md) records the decision. A check needs
+a passing test for the whole row, with its name and path so another
+contributor can repeat it. The named tests all passed on GitHub on
+31 December 2026 (run 52960958017). A dash means that a part is still
+unproven, and the last column says which one. The sections below describe
+what the tests check.
 
-| What the player or operator can do | Verified | Bot test |
+So far only bots have joined. A real phone has not joined yet, so nobody has
+checked how a device draws or plays any of this.
+
+| What the player or operator can do | Verified | Tests, or what is missing |
 | --- | --- | --- |
-| Join by address and sign in | — | — |
-| See the name, player count and picture on the server list | — | — |
+| Join by address and sign in | — | Missing: a sign-in with a real Xbox account |
+| See the name, player count and picture on the server list | — | Missing: the picture. Bedrock's server list has no field for one |
 | Walk in the lobby and see a Java player who can see them too | ✅ | `bedrock_walks_past_java_and_returns_on_the_same_connection` in [`proxy/bedrock.rs`](../../crates/atoll-testkit/tests/all/proxy/bedrock.rs) |
 | Visit a second server and return on the same connection | ✅ | `bedrock_walks_past_java_and_returns_on_the_same_connection` in [`proxy/bedrock.rs`](../../crates/atoll-testkit/tests/all/proxy/bedrock.rs) |
-| Wait for a place, see the queue move and cancel | — | — |
-| Join a party and move together | — | — |
-| See figures and read signs | — | — |
-| Open and use menus | — | — |
-| Move items and use them with a click | — | — |
-| Place and break blocks | — | — |
-| Place and use furniture | — | — |
-| See creatures move and play animations | — | — |
-| Read the sidebar, bars and titles | — | — |
-| Hear sounds and music | — | — |
-| Watch scenes with a moving camera | — | — |
-| Chat with masking, mute and reporting | — | — |
-| Ask for support and receive a reply | — | — |
-| Read messages in the chosen language | — | — |
-| See player skins in both directions | — | — |
-| Play all four games and Ghost House in mixed rounds | — | — |
-| Watch as a spectator | — | — |
-| Receive and apply a pack | — | — |
-| Enforce bans across linked accounts | — | — |
-| See the edition, address and counts in Studio | — | — |
-| Update and restart servers without losing players | — | — |
+| Wait for a place, see the queue move and cancel | ✅ | `bedrock_waits_for_a_lobby_and_cancels_the_ticket` in [`proxy/bedrock.rs`](../../crates/atoll-testkit/tests/all/proxy/bedrock.rs) |
+| Join a party and move together | ✅ | `bedrock_joins_a_java_party_and_leads_it_home` in [`proxy/bedrock/party.rs`](../../crates/atoll-testkit/tests/all/proxy/bedrock/party.rs) |
+| See figures and read signs | ✅ | `figures_turn_and_take_the_same_dialogue_choice` and `signs_bind_each_viewers_language_name_and_count` in [`bedrock/things.rs`](../../crates/atoll-testkit/tests/all/bedrock/things.rs) |
+| Open and use menus | ✅ | `open_and_use_a_chest_without_moving_icons_or_replaying_a_page` and `open_and_use_a_list_and_dismiss_only_the_current_form` in [`bedrock/screens/menus.rs`](../../crates/atoll-testkit/tests/all/bedrock/screens/menus.rs) |
+| Move items and use them with a click | ✅ | `moved_items_keep_their_identity_and_both_clients_use_the_same_item` in [`proxy/bedrock/resources.rs`](../../crates/atoll-testkit/tests/all/proxy/bedrock/resources.rs) |
+| Place and break blocks | — | Missing: ordinary blocks such as stone. The test uses a custom block |
+| Place and use furniture | ✅ | `furniture_keeps_its_turn_cells_audience_and_clicks` in [`bedrock/things.rs`](../../crates/atoll-testkit/tests/all/bedrock/things.rs) |
+| See creatures move and play animations | ✅ | `creature_moves_plays_clips_and_takes_side_and_top_hits` in [`bedrock/things.rs`](../../crates/atoll-testkit/tests/all/bedrock/things.rs) |
+| Read the sidebar, bars and titles | ✅ | `live_lines_keep_their_ids_and_each_players_language` in [`bedrock/screens.rs`](../../crates/atoll-testkit/tests/all/bedrock/screens.rs) |
+| Hear sounds and music | ✅ | `sound_at_a_block_and_music_that_follows_and_stops` in [`bedrock/screens/sounds.rs`](../../crates/atoll-testkit/tests/all/bedrock/screens/sounds.rs) |
+| Watch scenes with a moving camera | ✅ | `camera_moves_and_returns_on_sneak_or_disconnect` in [`bedrock/screens/scenes.rs`](../../crates/atoll-testkit/tests/all/bedrock/screens/scenes.rs) |
+| Chat with masking, mute and reporting | ✅ | `both_editions_share_filters_private_messages_reports_and_support` in [`up/bedrock_chat.rs`](../../crates/atoll/tests/up/bedrock_chat.rs) |
+| Ask for support and receive a reply | ✅ | `bedrock_support_follows_the_player_and_stays_private_from_java` in [`proxy/bedrock/support.rs`](../../crates/atoll-testkit/tests/all/proxy/bedrock/support.rs) |
+| Read messages in the chosen language | ✅ | `german_bedrock_and_english_java_keep_their_language_across_moves` in [`proxy/bedrock/support.rs`](../../crates/atoll-testkit/tests/all/proxy/bedrock/support.rs) |
+| See player skins in both directions | — | Missing: Java players see a default look, not the Bedrock player's skin |
+| Play all four games and Ghost House in mixed rounds | ✅ | `capture_bedrock_holds_the_hill_and_both_hear_the_win`, `ring_returns_both_players_between_bouts_and_scores_the_majority` and `parkour_records_both_finishers_after_the_checkpoint` in [`games/bedrock/courses.rs`](../../crates/atoll/tests/games/bedrock/courses.rs), `skirmish_counts_a_bedrock_sword_hit_on_a_java_player` in [`games/bedrock.rs`](../../crates/atoll/tests/games/bedrock.rs), `bedrock_and_java_play_ghost_house_from_the_gate_to_the_result` in [`up/ghost_house.rs`](../../crates/atoll/tests/up/ghost_house.rs) |
+| Watch as a spectator | ✅ | `both_editions_can_watch_a_runner_and_return_to_play` in [`bedrock/screens/game/spectator.rs`](../../crates/atoll-testkit/tests/all/bedrock/screens/game/spectator.rs) |
+| Receive and apply a pack | ✅ | `both_editions_receive_the_same_release_and_require_the_same_choice` and `the_opening_world_registers_the_same_release_for_both_players` in [`proxy/bedrock/resources.rs`](../../crates/atoll-testkit/tests/all/proxy/bedrock/resources.rs) |
+| Enforce bans across linked accounts | ✅ | `a_ban_follows_a_mutual_account_link_on_both_connections_and_rejoin` in [`up/bedrock_chat.rs`](../../crates/atoll/tests/up/bedrock_chat.rs) |
+| See the edition, address and counts in Studio | ✅ | `both_editions_share_filters_private_messages_reports_and_support` in [`up/bedrock_chat.rs`](../../crates/atoll/tests/up/bedrock_chat.rs), `studio_only_offers_the_join_address_and_port_while_listening` in [`joining/bedrock.rs`](../../crates/atoll-studio/src/settings/joining/bedrock.rs) and `studio_shows_the_live_edition_and_totals_beyond_the_visible_page` in [`players_board.rs`](../../crates/atoll-studio/src/players_board.rs) |
+| Update and restart servers without losing players | — | Missing: an update that adds an item or a block. The test publishes a message |
 
-### Edge checks awaiting CI
+## Mixed network checks
 
-- Join by address and sign in: [`bedrock_walks_past_java_and_returns_on_the_same_connection`](../../crates/atoll-testkit/tests/all/proxy/bedrock.rs)
+These tests run on one computer and never contact the Xbox sign-in service.
+
+- **Join by address and sign in** — **partial**.
+  [`bedrock_walks_past_java_and_returns_on_the_same_connection`](../../crates/atoll-testkit/tests/all/proxy/bedrock.rs)
   connects both editions by address and checks distinct live accounts and sessions.
   The bot uses loopback sign-in. [`binds_the_issuer_transport_and_client_data_to_the_same_key`](../../crates/atoll-wire/src/bedrock/login/tests.rs)
   checks a signed login against a local issuer, including an XUID-preserving rename.
-  A live Xbox sign-in through the public endpoint is still unverified.
+  **Missing** — a live Xbox sign-in through the public endpoint.
 
-- Server list name, count and picture: [`bedrock_walks_past_java_and_returns_on_the_same_connection`](../../crates/atoll-testkit/tests/all/proxy/bedrock.rs)
+- **See the name, player count and picture on the server list** — **partial**.
+  [`bedrock_walks_past_java_and_returns_on_the_same_connection`](../../crates/atoll-testkit/tests/all/proxy/bedrock.rs)
   checks the name, capacity and count before and after the mixed pair joins.
-  [Mojang's direct server response](https://mojang.github.io/bedrock-protocol-docs/guides/nether-net-onboarding-guide/)
-  defines no picture field. The Java icon does not reach that list. This part remains open.
+  **Missing** — the picture. [Mojang's direct server response](https://mojang.github.io/bedrock-protocol-docs/guides/nether-net-onboarding-guide/)
+  defines no field for it, so the Java icon does not reach that list.
 
-- Ask for support and receive a reply: [`bedrock_support_follows_the_player_and_stays_private_from_java`](../../crates/atoll-testkit/tests/all/proxy/bedrock/support.rs)
+- **Wait for a place, see the queue move and cancel** —
+  [`bedrock_waits_for_a_lobby_and_cancels_the_ticket`](../../crates/atoll-testkit/tests/all/proxy/bedrock.rs)
+  keeps two Bedrock players waiting while no lobby runs. The first one
+  cancels. The second reads the move from position 2 to 1 and cancels too.
+
+- **Chat with masking, mute and reporting** —
+  [`both_editions_share_filters_private_messages_reports_and_support`](../../crates/atoll/tests/up/bedrock_chat.rs)
+  masks a blocked word for both players and reports the Java player from
+  Bedrock. Staff then mute the Bedrock player. Java never sees the muted line.
+
+- **Ask for support and receive a reply** — [`bedrock_support_follows_the_player_and_stays_private_from_java`](../../crates/atoll-testkit/tests/all/proxy/bedrock/support.rs)
   opens a ticket from Bedrock, moves both players and checks the staff reply,
   acknowledgement and history. The Java namesake has no conversation and
   neither player sees the staff note.
 
-- Read messages in the chosen language: [`german_bedrock_and_english_java_keep_their_language_across_moves`](../../crates/atoll-testkit/tests/all/proxy/bedrock/support.rs)
+- **Read messages in the chosen language** — [`german_bedrock_and_english_java_keep_their_language_across_moves`](../../crates/atoll-testkit/tests/all/proxy/bedrock/support.rs)
   asks for the same instructions in the lobby, in another world and back.
   [`live_lines_keep_their_ids_and_each_players_language`](../../crates/atoll-testkit/tests/all/bedrock/screens.rs)
   also checks localized in-game text on both clients.
 
-- See edition, address and counts in Studio: [`both_editions_share_filters_private_messages_reports_and_support`](../../crates/atoll/tests/up/bedrock_chat.rs)
+- **See the edition, address and counts in Studio** — [`both_editions_share_filters_private_messages_reports_and_support`](../../crates/atoll/tests/up/bedrock_chat.rs)
   joins through the address returned to Studio and checks both live editions,
   totals beyond page one and filtered counts. Studio's render tests
   [`studio_only_offers_the_join_address_and_port_while_listening`](../../crates/atoll-studio/src/settings/joining/bedrock.rs)
   and [`studio_shows_the_live_edition_and_totals_beyond_the_visible_page`](../../crates/atoll-studio/src/players_board.rs)
   check the Joining and Players views. The address is the server's join address.
 
-- Update and restart without losing players: [`bedrock_and_java_stay_through_an_update_and_a_lobby_restart`](../../crates/atoll/tests/up/bedrock_rollout.rs)
-  publishes a compatible message release, stops the only lobby and brings it
-  back. Both sockets must stay open, regain seats for the same accounts and see
-  each other move. This covers game servers. Restarting the proxy
-  itself closes its connections. Changed item or block tables require a rejoin.
+- **Update and restart servers without losing players** — **partial**.
+  [`bedrock_and_java_stay_through_an_update_and_a_lobby_restart`](../../crates/atoll/tests/up/bedrock_rollout.rs)
+  publishes a message, then stops the only lobby and brings it back. Both
+  sockets must stay open, regain seats for the same accounts and see each
+  other move. This covers game servers. Restarting the proxy itself closes
+  its connections.
+  [`changed_tables_send_the_player_back_to_the_same_proxy_and_on_to_the_game`](../../crates/atoll-testkit/tests/all/proxy/bedrock/rejoin.rs)
+  moves a player to a server with other item and block tables. The client
+  reconnects once and arrives there as the same player.
+  **Missing** — an update that adds an item or a block while a Bedrock
+  player is online.
 
-- Enforce bans across linked accounts: [`a_ban_follows_a_mutual_account_link_on_both_connections_and_rejoin`](../../crates/atoll/tests/up/bedrock_chat.rs)
+- **Enforce bans across linked accounts** — [`a_ban_follows_a_mutual_account_link_on_both_connections_and_rejoin`](../../crates/atoll/tests/up/bedrock_chat.rs)
   links a Java and a Bedrock character, bans the Bedrock account and checks
   both disconnects and both refused returns. A Java namesake on the same
   address stays in play. [`linked_bans_survive_replay_but_do_not_share_warnings_or_outlive_revocation`](../../crates/atoll-moderation/src/feed.rs)
@@ -104,8 +130,8 @@ how the client draws them.
 - **See figures and read signs** — [`figures_turn_and_take_the_same_dialogue_choice`
   and `signs_bind_each_viewers_language_name_and_count`](../../crates/atoll-testkit/tests/all/bedrock/things.rs)
   compare a guide facing each viewer, the same dialogue choice on both
-  clients and a clickable sign with each viewer's name, language and two
-  successive counts.
+  clients and a clickable floating sign with each viewer's name, language
+  and two successive counts.
 
 - **Watch scenes with a moving camera** — [`camera_moves_and_returns_on_sneak_or_disconnect`](../../crates/atoll-testkit/tests/all/bedrock/screens/scenes.rs)
   checks that the Java camera and the Bedrock free camera move to the same
@@ -142,11 +168,15 @@ They cannot confirm how a device draws a frame or plays audio.
   [`moved_items_keep_their_identity_and_both_clients_use_the_same_item`](../../crates/atoll-testkit/tests/all/proxy/bedrock/resources.rs)
   splits a stack, selects the moved token and checks the same use, interaction
   and hit events for both players. A stale hand cannot trigger a use.
-- **Place and break blocks** —
+  No bot has used an item that you hold down, such as food or a bow.
+- **Place and break blocks** — **partial**.
   [`turning_and_mining_a_light_changes_one_cell_for_both_players`](../../crates/atoll-testkit/tests/all/proxy/bedrock/resources.rs)
   places a light in two orientations and mines it each time. Both players
   see the same cell change and return to air. A late arrival sees the
   first orientation in the chunk.
+  **Missing** — an ordinary block such as stone. The light is a custom block,
+  which Atoll places and breaks itself. An ordinary block goes through the
+  engine's own code, and no Bedrock bot has placed or broken one yet.
 - **Read the sidebar, bars and titles** —
   [`live_lines_keep_their_ids_and_each_players_language`](../../crates/atoll-testkit/tests/all/bedrock/screens.rs)
   checks the sidebar, action bar, boss bar, title and subtitle, including
