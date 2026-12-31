@@ -59,6 +59,7 @@ fn quests() -> InstalledPart {
         issuer: "installer".into(),
         grants: Default::default(),
         defines: Default::default(),
+        listens: Default::default(),
         exports: Default::default(),
         requires: Default::default(),
         choices: Default::default(),

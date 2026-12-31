@@ -192,6 +192,7 @@ fn a_review_names_words_and_lists_that_no_part_knows() -> TestResult {
         issuer: "installer".into(),
         grants: Default::default(),
         defines: Default::default(),
+        listens: Default::default(),
         exports: Default::default(),
         requires: Default::default(),
         choices: Default::default(),

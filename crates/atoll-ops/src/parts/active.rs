@@ -2,6 +2,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     sync::Arc,
+    time::{Duration, Instant},
 };
 
 use atoll_part::{ActiveSet, Checked, Manifest, Problem, Replacement};
@@ -135,7 +136,10 @@ pub(super) fn filled(
 ) -> Result<BTreeMap<String, (String, String)>, ApiError> {
     let mut steps = BTreeMap::new();
     for (id, part) in set.parts.iter().filter(|(_, part)| part.enabled) {
-        let (_, manifest) = folder(store, tx, network, part)?;
+        // A folder that cannot be read fills nothing. The review names it.
+        let Ok((_, manifest)) = folder(store, tx, network, part) else {
+            continue;
+        };
         for (_, change) in manifest.replace {
             if change.recipe == recipe {
                 steps.insert(change.step, (id.clone(), change.with));
@@ -143,6 +147,20 @@ pub(super) fn filled(
         }
     }
     Ok(steps)
+}
+
+/// Why a set cannot run, and the part to blame if there is one.
+pub(super) struct Fault {
+    pub(super) part: Option<String>,
+    // Boxed because a good result is the rule and should stay small.
+    pub(super) error: Box<ApiError>,
+}
+
+fn blame(id: &str) -> impl Fn(ApiError) -> Fault {
+    move |error| Fault {
+        part: Some(id.to_owned()),
+        error: Box::new(error),
+    }
 }
 
 /// Rebuild every edge in dependency order. Only explicitly uploaded folders
@@ -154,87 +172,209 @@ pub(super) fn check(
     set: &InstalledSet,
     incoming: &BTreeMap<String, Files>,
     relock: &BTreeSet<String>,
-    deadline: Option<std::time::Instant>,
-) -> Result<Vec<Checked>, ApiError> {
+    deadline: Option<Instant>,
+) -> Result<Vec<Checked>, Fault> {
     let mut headers = Vec::new();
     let mut stored = BTreeMap::new();
     for (id, part) in &set.parts {
         let manifest = if let Some(files) = incoming.get(id) {
-            header(files.get("part.toml").ok_or_else(damaged)?)?
+            files
+                .get("part.toml")
+                .ok_or_else(damaged)
+                .and_then(|bytes| header(bytes))
+                .map_err(blame(id))?
         } else if part.enabled {
-            let (pins, manifest) = folder(store, tx, network, part)?;
+            let (pins, manifest) = folder(store, tx, network, part).map_err(blame(id))?;
             stored.insert(id.clone(), pins);
             manifest
         } else {
             continue;
         };
         if manifest.id != *id || manifest.version.to_string() != part.version {
-            return Err(damaged());
+            return Err(blame(id)(damaged()));
         }
         headers.push(manifest);
     }
-    let resolution = atoll_part::resolve(&headers).map_err(problems)?;
+    let resolution = atoll_part::resolve(&headers).map_err(|errors| Fault {
+        // A problem of the whole set names the folder of the part it is in.
+        part: errors
+            .first()
+            .and_then(|problem| Some(problem.file.split_once('/')?.0.to_owned())),
+        error: Box::new(problems(errors)),
+    })?;
     for (id, git) in &resolution.sources {
         if set.parts.get(id).and_then(|p| p.git.as_ref())
             != Some(&(git.url.clone(), git.commit.clone()))
         {
-            return Err(invalid(format!(
+            return Err(blame(id)(invalid(format!(
                 "Fetch {id} from the exact Git commit required by its dependent part"
-            )));
+            ))));
         }
     }
     let mut checked = Vec::new();
     for id in resolution.order {
-        if deadline.is_some_and(|end| std::time::Instant::now() >= end) {
-            return Err(ApiError::new(
-                ErrorCode::Unavailable,
-                "Checking the parts took too long. Try a smaller set",
-            ));
+        if deadline.is_some_and(|end| Instant::now() >= end) {
+            return Err(Fault {
+                part: None,
+                error: Box::new(ApiError::new(
+                    ErrorCode::Unavailable,
+                    "Checking the parts took too long. Try a smaller set",
+                )),
+            });
         }
-        let installed = set.parts.get(&id).ok_or_else(damaged)?;
-        let files = if let Some(files) = incoming.get(&id) {
-            files.clone()
-        } else {
-            stored
-                .remove(&id)
-                .ok_or_else(damaged)?
-                .into_iter()
-                .map(|(name, pin)| Ok((name, get(store, pin)?)))
-                .collect::<Result<Files, ApiError>>()?
+        let mut one = || -> Result<Checked, ApiError> {
+            let installed = set.parts.get(&id).ok_or_else(damaged)?;
+            let files = if let Some(files) = incoming.get(&id) {
+                files.clone()
+            } else {
+                stored
+                    .remove(&id)
+                    .ok_or_else(damaged)?
+                    .into_iter()
+                    .map(|(name, pin)| Ok((name, get(store, pin)?)))
+                    .collect::<Result<Files, ApiError>>()?
+            };
+            let part =
+                atoll_part::check_files(files, &checked, &choices(installed), &installed.recipes)
+                    .map_err(problems)?;
+            if !incoming.contains_key(&id)
+                && !relock.contains(&id)
+                && digest(&part.lock)? != installed.release
+            {
+                return Err(invalid(format!(
+                    "{id} needs the previous version of a dependency. Update its lock first"
+                )));
+            }
+            Ok(part)
         };
-        let part =
-            atoll_part::check_files(files, &checked, &choices(installed), &installed.recipes)
-                .map_err(problems)?;
-        if !incoming.contains_key(&id)
-            && !relock.contains(&id)
-            && digest(&part.lock)? != installed.release
-        {
-            return Err(invalid(format!(
-                "{id} needs the previous version of a dependency. Update its lock first"
-            )));
-        }
+        let part = one().map_err(blame(&id))?;
         checked.push(part);
     }
     Ok(checked)
 }
 
+/// Why a part that is switched on does not run.
+#[derive(Clone, Debug)]
+pub enum Broken {
+    /// It does not pass its own check, for this reason.
+    Fault(String),
+    /// It needs this part, which does not pass its check.
+    Needs(String),
+}
+
+impl Broken {
+    /// Name the way out on the page of the part. As long as a part does not
+    /// run, nothing else can be installed.
+    pub(crate) fn text(&self) -> String {
+        match self {
+            Self::Fault(reason) => format!(
+                "This part does not run. {reason}. You can also update exactly this part or switch it off. New parts and updates of other parts have to wait until then."
+            ),
+            Self::Needs(id) => format!(
+                "This part does not run because it needs {id}, which has a problem. Look at {id} first."
+            ),
+        }
+    }
+
+    /// A notice in the review of a change that goes on without this part.
+    pub(super) fn line(&self, id: &str) -> String {
+        match self {
+            Self::Fault(reason) => format!("{id} does not run. {reason}."),
+            Self::Needs(root) => format!("{id} does not run because it needs {root}."),
+        }
+    }
+}
+
+/// Off in this copy of the set only. A part does not run without the ones
+/// that it needs either.
+pub(super) fn leave_out(
+    set: &mut InstalledSet,
+    broken: &mut BTreeMap<String, Broken>,
+    root: &str,
+    reason: &str,
+) {
+    let mut out = vec![root.to_owned()];
+    while let Some(id) = out.pop() {
+        for (name, part) in &mut set.parts {
+            if !part.enabled {
+                continue;
+            }
+            if *name == id {
+                part.enabled = false;
+                broken.insert(id.clone(), Broken::Needs(root.to_owned()));
+            } else if part.requires.contains_key(&id) {
+                out.push(name.clone());
+            }
+        }
+    }
+    broken.insert(root.to_owned(), Broken::Fault(reason.to_owned()));
+}
+
+/// Everything that is switched on and passes its checks, and why the rest
+/// does not. One broken part must not take the others down with it.
+pub(super) fn healthy(
+    store: &Store,
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    set: &InstalledSet,
+    deadline: Option<Instant>,
+) -> Result<(Vec<Checked>, BTreeMap<String, Broken>), ApiError> {
+    let mut set = set.clone();
+    let mut broken = BTreeMap::new();
+    let (incoming, relock) = Default::default();
+    loop {
+        let Fault { part, error } =
+            match check(store, tx, network, &set, &incoming, &relock, deadline) {
+                Ok(checked) => return Ok((checked, broken)),
+                Err(fault) => fault,
+            };
+        match part.filter(|id| set.parts.get(id).is_some_and(|part| part.enabled)) {
+            Some(id) => leave_out(&mut set, &mut broken, &id, &error.message),
+            None => return Err(*error),
+        }
+    }
+}
+
+/// How long a part stays out before its files are read again. It can recover
+/// without a switch, for example once they are restored from a backup.
+pub const RECHECK: Duration = Duration::from_secs(60);
+
+/// One generation of a network's parts.
+pub struct Loaded {
+    /// The parts that run.
+    pub active: ActiveSet,
+    /// Parts that are switched on and do not run, each with the reason.
+    pub broken: BTreeMap<String, Broken>,
+    at: Instant,
+}
+
+impl Loaded {
+    /// Whether this still describes the given generation.
+    pub fn current(&self, generation: u64) -> bool {
+        self.active.generation() == generation
+            && (self.broken.is_empty() || self.at.elapsed() < RECHECK)
+    }
+}
+
 /// Load one coherent generation for this network. Bytes are checked at
 /// assembly and again on demand. No Git, checkout or guest is needed.
-pub fn active(store: &Store, network: NetworkId) -> Result<ActiveSet, ApiError> {
-    let (set, checked) = store.read(|tx| {
+pub fn loaded(store: &Store, network: NetworkId) -> Result<Loaded, ApiError> {
+    let at = Instant::now();
+    let (set, checked, broken) = store.read(|tx| {
         let (_, set) = load(tx, network)?;
-        let checked = check(
-            store,
-            tx,
-            network,
-            &set,
-            &BTreeMap::new(),
-            &BTreeSet::new(),
-            None,
-        )?;
-        Ok((set, checked))
+        let (checked, broken) = healthy(store, tx, network, &set, None)?;
+        Ok((set, checked, broken))
     })?;
-    assemble(store, &set, checked, HashMap::new())
+    Ok(Loaded {
+        active: assemble(store, &set, checked, HashMap::new())?,
+        broken,
+        at,
+    })
+}
+
+/// The parts of this network that run.
+pub fn active(store: &Store, network: NetworkId) -> Result<ActiveSet, ApiError> {
+    Ok(loaded(store, network)?.active)
 }
 
 pub(super) fn assemble(

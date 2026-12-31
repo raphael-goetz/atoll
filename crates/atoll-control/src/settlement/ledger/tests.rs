@@ -241,7 +241,10 @@ fn erasure_scrubs_only_the_selected_endpoints_and_cannot_reopen_spent_receipts()
         assert!(!text.contains(&payee.to_string()));
         assert!(!text.contains(&receipt));
         assert!(privacy::discover(tx, network, &id)?);
+        assert_eq!(payments(tx, network, PART)?, 3);
         privacy::erase(tx, network, &id)?;
+        // The other two still name the other side.
+        assert_eq!(payments(tx, network, PART)?, 2);
         assert!(!privacy::discover(tx, network, &id)?);
         assert!(privacy::export(tx, network, &id, 0)?.is_empty());
         assert_eq!(
@@ -252,6 +255,7 @@ fn erasure_scrubs_only_the_selected_endpoints_and_cannot_reopen_spent_receipts()
             unreachable!()
         };
         privacy::erase_records(tx, network, &[record].into())?;
+        assert_eq!(payments(tx, network, PART)?, 1);
         assert_eq!(balance(tx, network, &till())?, Balance::default());
         let serialized = serde_json::to_string(
             &tx.scan(MOVEMENTS)?
@@ -300,7 +304,10 @@ fn pruning_at_the_cutoff_keeps_the_balance_and_prevents_repayment() -> Result<()
         grant(tx)?;
         assert_eq!(privacy::expired(tx, 1)?, 0);
         assert_eq!(privacy::expired(tx, 2)?, 1);
+        assert_eq!(payments(tx, network, PART)?, 1);
+        assert_eq!(payments(tx, network, "test.other")?, 0);
         assert_eq!(privacy::retain(tx, 2)?, 1);
+        assert_eq!(payments(tx, network, PART)?, 0);
         assert_eq!(privacy::retain(tx, 2)?, 0);
         assert_eq!(balance(tx, network, &wallet(player))?.amount, 10);
         Ok(())

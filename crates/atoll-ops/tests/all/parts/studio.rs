@@ -55,6 +55,9 @@ async fn each_person_gets_the_pages_and_controls_that_are_open_to_them() {
     assert_eq!(all["generation"], 1);
     let quests = page(&all, "quests").unwrap();
     assert_eq!(quests["kind"], "page");
+    for item in all["items"].as_array().unwrap() {
+        assert_eq!(item["part"], PART);
+    }
     assert_eq!(quests["title"], "Beacon quests");
     assert_eq!(quests["area"], "content");
     assert_eq!(quests["operations"].as_array().unwrap().len(), 10);
@@ -124,6 +127,7 @@ async fn each_person_gets_the_pages_and_controls_that_are_open_to_them() {
     let form = json!({"generation":1,"address":"quest_form"});
     let form = read(&n, &writer, "part.studio.get", form).await.unwrap();
     assert_eq!(form["page"]["address"], "quest_form");
+    assert_eq!(form["owner"], PART);
     let schema = &form["definitions"]["trail.quest"];
     assert_eq!(schema["references"]["/steps/*/map"], "atoll.map");
 

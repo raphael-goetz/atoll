@@ -107,6 +107,9 @@ struct Word {
 enum Item {
     /// A page with at least one control that you can use.
     Page {
+        /// Part that supplies it. Show this next to the title, which the part
+        /// chooses itself.
+        part: String,
         address: String,
         title: String,
         /// Place in Studio's navigation.
@@ -115,7 +118,11 @@ enum Item {
         operations: BTreeSet<String>,
     },
     /// A recipe of a part that is switched on.
-    Recipe { recipe: String, title: String },
+    Recipe {
+        part: String,
+        recipe: String,
+        title: String,
+    },
 }
 
 // A recipe has no title of its own. Its permanent name says what it does.
@@ -165,7 +172,7 @@ impl ReadOperation for List {
                 return Ok(Listed::default());
             };
             let store = &ctx.service::<WriteServices>()?.store;
-            Ok(store.write(|tx| {
+            Ok(store.preview_write(|tx| {
                 let set = current(tx, network, active)?;
                 let recipes = ctx.principal.authorize(SEE_PARTS, Some(tx)).is_ok();
                 let writes = ctx.principal.authorize(WRITE_CONTENT, Some(tx)).is_ok();
@@ -198,6 +205,7 @@ impl ReadOperation for List {
                                 continue;
                             };
                             listed.items.push(Item::Page {
+                                part: part.manifest.id.clone(),
                                 address: page.address,
                                 title: page.title,
                                 area: page.area,
@@ -205,6 +213,7 @@ impl ReadOperation for List {
                             });
                         } else if recipes && part.documents.recipes.contains_key(&item.id) {
                             listed.items.push(Item::Recipe {
+                                part: part.manifest.id.clone(),
                                 recipe: item.id.clone(),
                                 title: title(&item.id),
                             });
@@ -239,7 +248,7 @@ pub(super) struct Opened {
     /// Types that the page's forms edit.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     definitions: BTreeMap<String, Value>,
-    /// Part that the recipe belongs to.
+    /// Part that the page or recipe belongs to.
     #[serde(skip_serializing_if = "Option::is_none")]
     owner: Option<String>,
     /// The recipe that runs now.
@@ -314,7 +323,7 @@ fn page(
         })
         .ok_or_else(closed)?;
     let store = &ctx.service::<WriteServices>()?.store;
-    let rights = store.write(|tx| {
+    let rights = store.preview_write(|tx| {
         let set = current(tx, network, active)?;
         let part = set.parts.get(&part.manifest.id).ok_or_else(changed)?;
         Ok(usable(ctx, tx, network, part)?)
@@ -327,6 +336,7 @@ fn page(
         definitions.insert(id.to_owned(), schema);
     }
     Ok(Opened {
+        owner: Some(part.manifest.id.clone()),
         page: Some(page),
         definitions,
         ..Default::default()

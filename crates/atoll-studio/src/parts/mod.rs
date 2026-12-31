@@ -10,7 +10,7 @@ use atoll_ui::{
 };
 use dioxus::prelude::*;
 pub(crate) use index::{Index, Rows, Target, Word, rows, use_directory, words};
-pub(crate) use review::lists;
+pub(crate) use review::{lists, notices};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -45,6 +45,7 @@ pub(crate) fn Open() -> Element {
     // Drop every private result immediately if this page loses a grant.
     let key = format!("{route}/{operations:?}");
     rsx! {
+        p { class:"ui-page-summary", {item.origin()} }
         if let Some(last_success) = state.stale_since() {
             live::RefreshNotice { last_success, on_retry:directory.refresh }
         }

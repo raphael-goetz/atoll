@@ -66,6 +66,23 @@ impl PartContent {
         })
     }
 
+    /// Leave what these parts contribute as it is. They are switched on and
+    /// come back once their problem is solved, without another switch.
+    pub(crate) fn keep(
+        &mut self,
+        tx: &impl ReadTransaction,
+        parts: &BTreeSet<String>,
+    ) -> Result<(), ApiError> {
+        self.types.keep(tx, self.network, parts)?;
+        let mut files = PartAssets::active(tx, self.network)?;
+        files.retain(|name, _| binding(name).is_some_and(|(origin, _)| parts.contains(origin)));
+        if let Some(assets) = &mut self.assets {
+            assets.keep(files.clone());
+        }
+        self.files.extend(files);
+        Ok(())
+    }
+
     pub(crate) fn file_changes(
         &self,
         tx: &impl ReadTransaction,
@@ -136,15 +153,17 @@ impl PartContent {
     }
 }
 
+// The part of a pack file and the path that it takes in the pack.
+fn binding(name: &str) -> Option<(&str, &str)> {
+    name.strip_prefix("part/")?.split_once('/')
+}
+
 // Every import replaces one origin. A target can change hands only after
 // its previous owner has vacated it. A cycle has no first publication.
 fn check_publication_order(
     published: &BTreeMap<String, BlobId>,
     selected: &BTreeMap<String, BlobId>,
 ) -> Result<(), ApiError> {
-    fn binding(name: &str) -> Option<(&str, &str)> {
-        name.strip_prefix("part/")?.split_once('/')
-    }
     let owners = published
         .keys()
         .filter_map(|name| binding(name))

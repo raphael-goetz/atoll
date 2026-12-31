@@ -645,6 +645,9 @@ impl Registry {
             if name == "system.info" {
                 request.operation_count = self.catalog(ctx)?.descriptors().len();
             }
+            if matches!(name, "part.list" | "part.inspect") {
+                request = request.with_service(self.part_problems(ctx)?);
+            }
             if name.starts_with("part.studio.") {
                 request = request.with_service(self.catalog(ctx)?.directory());
             }

@@ -4,11 +4,43 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{InstanceId, PlayerId, Timestamp, define_id};
+use crate::{AccountId, InstanceId, PlayerId, Timestamp, TokenId, define_id};
 
 define_id!(PlayerRef, "pref");
 define_id!(SessionEpoch, "epoch");
 define_id!(LinkId, "link");
+
+/// Every ID in a text that leads to a person: a player, session, link,
+/// account or access token, or a UUID without dashes. Other names may
+/// surround it. IDs of operations or content and digests are not among them.
+pub fn personal_ids(text: &str) -> impl Iterator<Item = &str> {
+    let uuids = text
+        .split(|ch: char| !ch.is_ascii_alphanumeric())
+        .filter(|word| word.len() == 32 && word.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    let references = text.match_indices('_').filter_map(move |(at, _)| {
+        // The prefixes have three to five letters. 26 digits follow.
+        (3..=5)
+            .filter_map(|prefix| text.get(at.checked_sub(prefix)?..at + 27))
+            .find(|id| {
+                id.parse::<PlayerRef>().is_ok()
+                    || id.parse::<SessionEpoch>().is_ok()
+                    || id.parse::<LinkId>().is_ok()
+                    || id.parse::<AccountId>().is_ok()
+                    || id.parse::<TokenId>().is_ok()
+            })
+    });
+    uuids.chain(references)
+}
+
+/// Where the first UUID with dashes begins in a text.
+pub fn find_uuid(text: &str) -> Option<usize> {
+    text.as_bytes().windows(36).position(|window| {
+        window.iter().enumerate().all(|(at, byte)| match at {
+            8 | 13 | 18 | 23 => *byte == b'-',
+            _ => byte.is_ascii_hexdigit(),
+        })
+    })
+}
 
 /// Edition of a live connection. A later login can use another edition.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

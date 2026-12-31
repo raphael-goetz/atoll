@@ -355,9 +355,16 @@ to install them.
 Use `part.install` with `upload`, or `part.update` with `id` and `upload`.
 Install dependencies first. Check the network ID, folder lock digest or
 verified Git commit, dependency versions and rights in `impact.changes`.
-Review the additions, removals and affected entries. Resolve issues in `blocked`
-and plan again. The host checks the upload and active generation again on
-apply. It keeps earlier releases for readers that still use them.
+Review the additions, removals and affected entries and read `notices`.
+Resolve issues in `blocked` and plan again. The host checks the upload and
+active generation again on apply. It keeps earlier releases for readers that
+still use them.
+
+An update cannot give a record type another version or key while the network
+still has records of the old one, because their fields would become
+unreadable. `blocked` names the record type. Keep its version, or save the
+new records under another name. A notice says if this server does not run the
+code of parts, which is so under `atoll api serve`.
 
 Updating a provider rechecks its enabled dependents, including indirect
 ones. A compatible part can keep its installed files and receive a new lock.
@@ -394,7 +401,10 @@ show their provider and stay read-only until it is installed and enabled.
 
 Use `part.disable` or `part.enable` with `id`. Removal requires
 `part.remove` with `id` and `data: "keep"` and a reviewer with
-`ops.production`. Removal never erases progress. Before removing a type,
+`ops.production`. Removal never erases progress. A later part with the same
+ID takes over its records, alarms, failed events and payments, also if
+somebody else wrote it. A notice in the plan of that installation counts
+them. Before removing a type,
 resolve open drafts and proposals, retire its authored entries and publish releases without those entries
 in every environment that uses them. To set a local recipe
 choice, call `part.replace` with `id`, `recipe`, `step` and `with` (the
@@ -425,6 +435,15 @@ the ID of a `recipe`. A page comes without the controls that are closed to
 you, and with the `definitions` its forms need. A recipe comes as `saved`
 and `original`, with the `signatures` of the steps that fit. If the active
 set changed since the list, the answer is a conflict. List again.
+
+`part.list` and `part.inspect` name the `problem` of a part that does not
+run or could not finish a delivery. If a part fails its checks, for example
+because a file is damaged, it stays out together with the parts that need
+it. All other parts and the built-in operations keep working. Restore the
+file, update exactly this part or switch it off. The same folder is enough
+if only a file was lost. New parts and updates of other parts have to wait
+until then, and `blocked` names the part. Switching off and removing always
+work, starting with what needs the broken part.
 
 Each switch requires staff confirmation. An MCP client must keep its
 `approval_token` and wait for a person to confirm the exact plan with

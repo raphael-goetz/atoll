@@ -20,9 +20,10 @@ use crate::{
 };
 
 pub(crate) use active::damaged;
-pub use active::{active, authorize};
+pub use active::{Broken, Loaded, RECHECK, active, authorize, loaded};
 pub use atoll_part::encode_folder;
 pub(crate) use studio::Directory;
+pub(crate) use view::Problems;
 
 pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
     registry.register_mutation(Fetch)?;

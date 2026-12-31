@@ -1,9 +1,49 @@
 //! Portable player payloads retain the native UUID alongside distinct typed IDs.
 #![cfg(test)]
 
-use atoll_types::players::{Identity, LinkId, PlayerRef, Session, SessionEpoch, SessionTarget};
+use atoll_types::players::{
+    Identity, LinkId, PlayerRef, Session, SessionEpoch, SessionTarget, find_uuid, personal_ids,
+};
 use schemars::schema_for;
 use serde_json::{Value, json};
+
+#[test]
+fn a_personal_id_is_found_between_other_names() {
+    let ids = [
+        "pref_01J00000000000000000000000",
+        "epoch_01J00000000000000000000000",
+        "link_01J00000000000000000000000",
+        "acc_01J00000000000000000000000",
+        "tok_01J00000000000000000000000",
+        "00000000000040008000000000000001",
+    ];
+    for id in ids {
+        for text in [
+            id.to_owned(),
+            format!("Grüße, {id}!"),
+            format!("harvest_{id}_3"),
+            format!("/path/{id}?ok=1"),
+        ] {
+            assert_eq!(personal_ids(&text).collect::<Vec<_>>(), [id], "{text}");
+        }
+    }
+    assert_eq!(personal_ids(&ids.join("_")).count(), ids.len());
+    for text in [
+        "op_01J00000000000000000000000",
+        "cnt_01J00000000000000000000000",
+        "pref_01J0000000000000000000000",
+        "pref_",
+        "_",
+        "ä_ö",
+        &"0".repeat(64),
+    ] {
+        assert_eq!(personal_ids(text).next(), None, "{text}");
+    }
+    let uuid = "00000000-0000-4000-8000-000000000001";
+    assert_eq!(find_uuid(uuid), Some(0));
+    assert_eq!(find_uuid(&format!("ä {uuid}")), Some(3));
+    assert_eq!(find_uuid(&uuid[1..]), None);
+}
 
 #[test]
 fn player_and_session_payloads_preserve_types_and_timestamps() {

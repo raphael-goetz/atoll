@@ -20,6 +20,16 @@ const MOVEMENTS: Table<(NetworkId, BlobId), Option<Movement>> =
 // The original receipt, not the guest's choice of reversal name, is unique.
 const REVERSALS: Table<(NetworkId, BlobId), BlobId> = Table::new("control.part_reversals", 1);
 
+// How many movements of a part still have their details. Their receipts do
+// not name it, and a later part with its ID can reverse them.
+const PAYMENTS: Table<(NetworkId, String), u64> = Table::new("control.part_payments", 1);
+
+/// How many payments of this part the history still holds.
+pub fn payments(tx: &impl ReadTransaction, network: NetworkId, part: &str) -> Result<u64> {
+    let count = tx.get(PAYMENTS, &(network, part.to_owned()))?;
+    Ok(count.map_or(0, |row| row.value))
+}
+
 /// A host-resolved owner. Never accept these identities from a proposal.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -375,6 +385,13 @@ impl<'a> Ledger<'a> {
             )?;
         }
         tx.put(MOVEMENTS, &key, &Some(movement), Some(0))?;
+        let count = payments(tx, self.network, self.part)?.saturating_add(1);
+        tx.put(
+            PAYMENTS,
+            &(self.network, self.part.to_owned()),
+            &count,
+            None,
+        )?;
         self.remaining = remaining;
         Ok(receipt.to_string())
     }

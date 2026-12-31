@@ -8,11 +8,16 @@ use std::{
     sync::Arc,
 };
 
+use atoll_control::settlement::{
+    Service, clock, failures, ledger,
+    records::{self, State},
+};
 use atoll_kraken::{
     Kraken,
     history::{Attribution, Reason},
     operations::{Query, Search},
 };
+use atoll_part::Kind;
 use atoll_store::{
     BlobHold, BlobId, ReadTransaction, Storage, WriteTransaction, WriteTx,
     parts::{self, FILES, InstalledPart, InstalledSet},
@@ -251,6 +256,8 @@ struct Changes {
     #[serde(skip)]
     refusal: Option<String>,
     affected: Vec<String>,
+    /// What else to know before agreeing, each in full sentences.
+    notices: Vec<String>,
     blocked: Vec<String>,
     coordinated: Vec<String>,
     /// The lists name every changed step already.
@@ -275,6 +282,8 @@ struct Proposal {
     _hold: Option<BlobHold>,
     content: Option<PartContent>,
     disabled_updates: Vec<DisabledUpdate>,
+    /// Records that the uploaded folders declare.
+    states: Vec<State>,
     changes: Changes,
     grant: bool,
     removed_types: Vec<String>,
@@ -312,6 +321,46 @@ fn refusal(name: &str, right: &str, previous: &InstalledSet, next: &InstalledSet
             "{name} needs the right {right}, which you do not have in this network. An owner can make this change"
         ),
     }
+}
+
+/// A removal keeps the data of a part, and the next part with its ID gets it.
+fn inheritance(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    id: &str,
+) -> Result<Option<String>, ApiError> {
+    let left = [
+        (records::saved(tx, network, id)?, "record"),
+        (clock::pending(tx, network, id)?.into(), "alarm"),
+        (
+            failures::positions(tx, network, id)?.len() as u64,
+            "failed event",
+        ),
+        (ledger::payments(tx, network, id)?, "payment"),
+    ];
+    let left: Vec<_> = left
+        .iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, name)| format!("{count} {name}{}", if *count == 1 { "" } else { "s" }))
+        .collect();
+    Ok((!left.is_empty()).then(|| {
+        format!(
+            "An earlier part with the ID {id} left {} in this network. The new one takes them over.",
+            left.join(", ")
+        )
+    }))
+}
+
+/// An API server on its own manages parts, but no recipe runs in it.
+fn idle(ctx: &Context, id: &str, part: &InstalledPart) -> Option<String> {
+    let code =
+        |(kind, _): &(String, _)| matches!(kind.as_str(), "service" | "recipe" | "operation");
+    let runs = ctx
+        .service::<Arc<dyn Service>>()
+        .is_ok_and(|service| service.runs());
+    (!runs && part.exports.values().any(code)).then(|| {
+        format!("The code of {id} does not run on this server. Start the network with atoll up.")
+    })
 }
 
 fn dependencies(display: &InstalledPart, next: &InstalledSet) -> Vec<String> {
@@ -496,12 +545,34 @@ impl Proposal {
             }
         }
         if changes.blocked.is_empty() {
-            match folders.resolve(ctx, tx, network, &previous, &mut next) {
-                Ok(checked) => providers = Some(checked),
+            let gains = grant.then_some(id.as_str());
+            match folders.resolve(ctx, tx, network, &previous, &mut next, gains) {
+                Ok(checked) => {
+                    providers = Some(checked);
+                    let out = folders.broken.iter();
+                    changes.notices.extend(out.map(|(id, why)| why.line(id)));
+                }
                 Err(error) if error.code == ErrorCode::InvalidInput => {
                     changes.blocked.push(error.message)
                 }
                 Err(error) => return Err(error),
+            }
+        }
+        let mut states = Vec::new();
+        for found in providers.iter().flatten() {
+            let id = &found.lock.id;
+            if !folders.handles.contains_key(id) {
+                continue;
+            }
+            for (_, item) in &found.manifest.provide {
+                if let Kind::State { .. } = item.kind {
+                    let definition = found
+                        .documents
+                        .definitions
+                        .get(&item.id)
+                        .ok_or_else(damaged)?;
+                    states.push(State::new(network, id, item, definition)?);
+                }
             }
         }
         // The check has compared the parts that are switched on. A part that
@@ -567,6 +638,10 @@ impl Proposal {
                 ));
             }
         }
+        if grant && action.checks_entries() {
+            let part = next.parts.get(&id).ok_or_else(missing)?;
+            changes.notices.extend(idle(ctx, &id, part));
+        }
         let can_read = action.checks_entries() && ctx.principal.allows("content.read");
         let mut releases = None;
         if !removed_types.is_empty() {
@@ -631,12 +706,10 @@ impl Proposal {
                     .filter(|name| *name != &id)
                     .map(String::as_str),
             );
-            Some(PartContent::prepare_many(
-                network,
-                origins,
-                publish.then(|| store.blobs()),
-                &active,
-            )?)
+            let blobs = publish.then(|| store.blobs());
+            let mut content = PartContent::prepare_many(network, origins, blobs, &active)?;
+            content.keep(tx, &folders.broken.into_keys().collect())?;
+            Some(content)
         } else {
             None
         };
@@ -652,6 +725,7 @@ impl Proposal {
             _hold: hold,
             content,
             disabled_updates,
+            states,
             changes,
             grant,
             removed_types,
@@ -703,6 +777,18 @@ impl Proposal {
                 .types
                 .check_install(tx, self.network, self.can_read)?;
             disabled.texts.check_install(tx, &cms, false)?;
+        }
+        for state in &self.states {
+            if let Some(version) = state.outdated(tx)? {
+                changes.blocked.push(format!(
+                    "There are saved records of {} in version {version}, and converting them is not available yet. Keep that version and its key, or give the new record another name",
+                    state.id()
+                ));
+            }
+        }
+        if self.before.is_none() {
+            let left = inheritance(tx, self.network, &self.id)?;
+            changes.notices.extend(left);
         }
         let mut text_review = BTreeMap::new();
         if let Some(content) = &self.content {

@@ -4,7 +4,7 @@ mod source;
 
 use atoll_types::NetworkId;
 use atoll_ui::{
-    Button, ButtonVariant, Checkbox, Switch,
+    Alert, AlertTone, Button, ButtonVariant, Checkbox, Switch,
     page::{Details, Mood, PageLink, Row, StateText, Waiting},
 };
 use dioxus::prelude::*;
@@ -30,6 +30,7 @@ struct Part {
     version: String,
     enabled: bool,
     summary: String,
+    problem: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Deserialize)]
@@ -80,11 +81,11 @@ fn title(id: &str) -> String {
     name
 }
 
-fn status(enabled: bool) -> Element {
-    let (mood, text) = if enabled {
-        (Mood::Good, "On")
-    } else {
-        (Mood::Idle, "Off")
+fn status(part: &Part) -> Element {
+    let (mood, text) = match part.enabled {
+        true if part.problem.is_some() => (Mood::Attention, "Has a problem"),
+        true => (Mood::Good, "On"),
+        false => (Mood::Idle, "Off"),
     };
     rsx! { StateText { mood, text } }
 }
@@ -140,8 +141,8 @@ fn Installed() -> Element {
                         for item in &list.items {
                             Row { key:"{item.id}",
                                 title:format!("{} · {}", title(&item.id), item.version),
-                                detail:format!("{} · {}", item.id, item.summary),
-                                href:link(item.id.clone()), actions:status(item.enabled) }
+                                detail:format!("{} · {}", item.id, item.problem.as_ref().unwrap_or(&item.summary)),
+                                href:link(item.id.clone()), actions:status(item) }
                         }
                     }
                 }
@@ -210,7 +211,7 @@ fn PartPage(description: Description, stale: bool, on_changed: EventHandler<()>)
     let disabled = stale || !session.connected() || sending() || request.read().is_some();
     rsx! {
         div { class:"ui-row",
-            {status(part.enabled)}
+            {status(&part)}
             span { "{part.id} · Version {part.version}" }
             if allowed(op) {
                 Button { id:"part-toggle", label:action, disabled, on_press:move |_| {
@@ -218,6 +219,9 @@ fn PartPage(description: Description, stale: bool, on_changed: EventHandler<()>)
                         summary:String::new(), destructive:false }));
                 } }
             }
+        }
+        if let Some(problem) = &part.problem {
+            Alert { title:"This part has a problem", tone:AlertTone::Warning, body:problem.clone() }
         }
         section { class:"ui-stack", h2 { "What it brings" }
             if !description.requires.is_empty() {
@@ -369,7 +373,11 @@ pub(super) fn review(op: &str, changes: &Value) -> Vec<String> {
         ("changed", "Changes"),
         ("removed", "Removes"),
     ]));
-    lines.push(group(&[("affected", "This affects")]));
+    let notes = [
+        crate::parts::notices(changes),
+        group(&[("affected", "This affects")]),
+    ];
+    lines.push(notes.join(" ").trim().to_owned());
     lines.push(group(&[("blocked", "Cannot continue.")]));
     lines
 }
@@ -387,6 +395,7 @@ mod tests {
             "rights":["content.read"],"defines":["events.lobby.read"],"denied":["rewards.settle"],
             "added":["new page"],"changed":["rules"],"removed":["old table"],
             "affected":["lobby game"],"blocked":["remove the reference first"],
+            "notices":["An earlier part left 2 records."],
             "digest":"not part of the summary"
         });
         let lines = review("part.update", &changes);
@@ -404,7 +413,7 @@ mod tests {
             "new page",
             "rules",
             "old table",
-            "lobby game",
+            "An earlier part left 2 records. This affects lobby game.",
             "remove the reference first",
         ] {
             assert!(text.contains(phrase), "{text}");

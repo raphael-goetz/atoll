@@ -12,7 +12,9 @@ use atoll_store::{BlobId, ReadTransaction, Storage, Store, WriteTx, parts};
 use atoll_types::{ApiError, ErrorCode, NetworkId, OperationId};
 use serde_json::{Value, json};
 
+mod health;
 mod places;
+mod records;
 mod studio;
 
 struct Network {
@@ -206,13 +208,15 @@ async fn a_failed_delivery_is_visible_until_retry_without_exposing_the_outbox()
         .await?;
     let generation = n.generation();
     let id = "test.first";
-    let sequence = Some(12345);
-    n.store
-        .write(|tx| failures::record(tx, n.network, id, generation, sequence))?;
-    for expected in [
-        "This part could not finish a delivery. 1 text file",
-        "1 text file",
-    ] {
+    // One failure stays behind when the part recovers.
+    let positions = |left| if left == 64 { 2..=64 } else { 1..=1 };
+    n.store.write(|tx| {
+        for sequence in 1..=64 {
+            failures::record(tx, n.network, id, generation, Some(sequence))?;
+        }
+        Ok(())
+    })?;
+    for left in [64, 1, 0] {
         let list = n
             .registry
             .dispatch(&n.ctx.fresh(), "part.list", Call::default())
@@ -228,11 +232,22 @@ async fn a_failed_delivery_is_visible_until_retry_without_exposing_the_outbox()
                 },
             )
             .await?;
-        assert_eq!(list["items"][0]["summary"], expected);
-        assert_eq!(inspect["summary"], expected);
+        let part = &list["items"][0];
+        assert_eq!(part["summary"], "1 text file");
+        assert_eq!(part["problem"], inspect["problem"]);
         assert_eq!(inspect["contributions"][0]["id"], "test.first_text");
-        n.store
-            .write(|tx| failures::clear(tx, n.network, id, generation, sequence))?;
+        let problem = part["problem"].as_str();
+        match left {
+            64 => assert!(problem.unwrap().contains("This part is stuck.")),
+            1 => assert!(problem.unwrap().contains("could not finish a delivery")),
+            _ => assert_eq!(problem, None),
+        }
+        n.store.write(|tx| {
+            for sequence in positions(left) {
+                failures::clear(tx, n.network, id, generation, Some(sequence))?;
+            }
+            Ok(())
+        })?;
     }
     Ok(())
 }
@@ -901,6 +916,32 @@ fn version(files: &mut Files, version: &str) {
         .replacen("1.0.0", version, 1);
     files.insert("part.toml".into(), text.into_bytes());
     files.remove("part.lock");
+}
+
+#[tokio::test]
+async fn the_plan_says_when_this_server_does_not_run_the_code_of_a_part() {
+    use atoll_control::settlement::{DeliveryRequest, PreparedDelivery, Service};
+
+    struct Host;
+    impl Service for Host {
+        fn prepare(&self, _: &DeliveryRequest) -> Result<Box<dyn PreparedDelivery>, ApiError> {
+            Err(ApiError::new(ErrorCode::Unavailable, "Nothing runs here"))
+        }
+    }
+
+    let mut n = Network::new();
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/parts/beacon-quests");
+    let quests = atoll_part::read_folder(&path).unwrap();
+    let says = async |n: &Network, files: &Files| {
+        let plan = n.plan("part.install", &n.upload(files)).await;
+        let notices = plan.impact.changes["notices"].to_string();
+        notices.contains("trail.beacon_quests does not run on this server")
+    };
+    assert!(says(&n, &quests).await);
+    assert!(!says(&n, &words("first", "")).await);
+    let host: std::sync::Arc<dyn Service> = std::sync::Arc::new(Host);
+    n.ctx = n.ctx.clone().with_service(host);
+    assert!(!says(&n, &quests).await);
 }
 
 #[tokio::test]
@@ -1720,7 +1761,7 @@ async fn backup_reopens_offline_and_refuses_a_missing_part_file()
         n.store.backup(&repo, &options),
         Err(BackupError::DamagedSource(_))
     ));
-    assert!(active(&n.store, n.network).is_err());
+    assert!(active(&n.store, n.network)?.part("test.book").is_none());
     let target = tempfile::tempdir().unwrap();
     let path = target.path().join("restored");
     repo.restore(Some(&backup.id), &key, &path).unwrap();

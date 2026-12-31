@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use atoll_control::settlement::failures;
+use atoll_control::settlement::{failures, records};
 use atoll_part::Kind;
 use atoll_store::{ReadTransaction, Storage, parts::InstalledPart};
 use atoll_types::{ApiError, ErrorCode, NetworkId};
@@ -33,6 +33,9 @@ struct Summary {
     version: String,
     enabled: bool,
     summary: String,
+    /// What keeps the part from doing its work, in one or two sentences.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    problem: Option<String>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -133,20 +136,52 @@ fn summary(id: &str, part: &InstalledPart) -> Summary {
         version: part.version.clone(),
         enabled: part.enabled,
         summary: describes(part.exports.values().map(|(kind, _)| kind.as_str())),
+        problem: None,
     }
+}
+
+/// Parts that do not run or lack their operations, each with what helps.
+#[derive(Default)]
+pub(crate) struct Problems(pub(crate) BTreeMap<String, String>);
+
+const FULL: &str = "This part has saved 10 million records or 4 GiB in this network. It can change and delete them, but not add more. Ask its author to keep less.";
+
+fn problem(health: failures::Health) -> Option<String> {
+    let text = match health {
+        failures::Health { stuck: true, .. } => {
+            "This part is stuck. Too many finished rounds or other events wait for it, and the next one that fails holds up the rest. Atoll keeps trying. Update the part or turn it off.".into()
+        }
+        failures::Health { waiting: 1, .. } => {
+            "This part could not finish a delivery, such as a finished round or an alarm. Atoll keeps trying.".into()
+        }
+        failures::Health { waiting: 2.., .. } => format!(
+            "This part could not finish {} deliveries, such as a finished round or an alarm. Atoll keeps trying.",
+            health.waiting
+        ),
+        failures::Health { click: true, .. } => {
+            "The last click on something of this part failed. The player can click again.".into()
+        }
+        _ => return None,
+    };
+    Some(text)
 }
 
 impl Summary {
     // Keep changing service health out of the installation plan and its
-    // digest. Only the live list and inspection read this status.
-    fn show_failure(
+    // digest. Only the live list and inspection read this status. Nothing is
+    // delivered to a part that is off.
+    fn show_problem(
         &mut self,
         tx: &impl ReadTransaction,
         network: NetworkId,
+        known: Option<&String>,
     ) -> atoll_store::Result<()> {
-        if failures::failed(tx, network, &self.id)? {
-            self.summary
-                .insert_str(0, "This part could not finish a delivery. ");
+        if self.enabled {
+            self.problem = match known {
+                Some(text) => Some(text.clone()),
+                None if records::full(tx, network, &self.id)? => Some(FULL.into()),
+                None => problem(failures::health(tx, network, &self.id)?),
+            };
         }
         Ok(())
     }
@@ -215,8 +250,7 @@ impl Operation for List {
     type Output = ListOutput;
     const NAME: &'static str = "part.list";
     const SUMMARY: &'static str = "List installed parts";
-    const DESCRIPTION: &'static str =
-        "See each part's version, contributions and on or off state in the selected network.";
+    const DESCRIPTION: &'static str = "See each part's version, contributions, on or off state and problems in the selected network.";
     const CAPABILITY: &'static str = "parts.read";
     const RISK: Risk = Risk::Read;
     const IDEMPOTENT: bool = true;
@@ -225,6 +259,7 @@ impl Operation for List {
 impl ReadOperation for List {
     async fn execute(&self, ctx: &Context, _: Empty) -> Result<ListOutput, ApiError> {
         let n = super::network(ctx)?;
+        let known = ctx.service::<Problems>()?.0.clone();
         let store = ctx.service::<WriteServices>()?.store.clone();
         Ok(tokio::task::spawn_blocking(move || {
             store.read(|tx| {
@@ -234,7 +269,7 @@ impl ReadOperation for List {
                     items: set.parts.iter().map(|(id, p)| summary(id, p)).collect(),
                 };
                 for part in &mut output.items {
-                    part.show_failure(tx, n)?;
+                    part.show_problem(tx, n, known.get(&part.id))?;
                 }
                 Ok(output)
             })
@@ -249,7 +284,7 @@ impl Operation for Inspect {
     type Output = Detail;
     const NAME: &'static str = "part.inspect";
     const SUMMARY: &'static str = "Inspect an installed part";
-    const DESCRIPTION: &'static str = "See the part's contributions, the rights it asks for and defines, dependencies, the lists and commands for players and local recipe choices in the selected network.";
+    const DESCRIPTION: &'static str = "See the part's contributions, problems, the rights it asks for and defines, dependencies, the lists and commands for players and local recipe choices in the selected network.";
     const CAPABILITY: &'static str = "parts.read";
     const RISK: Risk = Risk::Read;
     const IDEMPOTENT: bool = true;
@@ -258,13 +293,14 @@ impl Operation for Inspect {
 impl ReadOperation for Inspect {
     async fn execute(&self, ctx: &Context, input: Target) -> Result<Detail, ApiError> {
         let n = super::network(ctx)?;
+        let known = ctx.service::<Problems>()?.0.get(&input.id).cloned();
         let store = ctx.service::<WriteServices>()?.store.clone();
         Ok(tokio::task::spawn_blocking(move || {
             store.read(|tx| {
                 let (_, set) = load(tx, n)?;
                 let part = set.parts.get(&input.id).ok_or_else(missing)?;
                 let mut output = detail(&input.id, part);
-                output.part.show_failure(tx, n)?;
+                output.part.show_problem(tx, n, known.as_ref())?;
                 Ok(output)
             })
         })

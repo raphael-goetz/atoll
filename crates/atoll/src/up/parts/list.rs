@@ -1,11 +1,7 @@
 //! Rows of a list for the one player who opened it. Every entry costs one
 //! call under the same snapshot and one work allowance. A call that wants to
 //! change or pay anything is refused, so there is nothing to settle.
-use std::{
-    collections::BTreeMap,
-    thread,
-    time::{Duration, Instant},
-};
+use std::collections::BTreeMap;
 
 use atoll_control::{
     LIST_BYTES, ListRow, ListView,
@@ -17,11 +13,10 @@ use atoll_part::{
     list::{LIST_ENTRIES, List, item},
 };
 use atoll_store::{ReadTransaction, Result, Snapshot, Storage, parts::SETS};
-use atoll_types::ErrorCode;
 use serde_json::{Value, json};
 
 use super::{
-    Host, Permit,
+    Host, Turn,
     access::{self, Access},
     denied, guest_error, invalid,
     reads::{Inputs, Reads},
@@ -31,8 +26,6 @@ use super::{
 /// Longest name and longest line, in characters. A window cuts more.
 const NAME: usize = 64;
 const LINE: usize = 160;
-/// How long an opening waits while others are read.
-const PATIENCE: Duration = Duration::from_secs(2);
 
 type Texts = BTreeMap<String, String>;
 
@@ -143,22 +136,6 @@ impl Host {
         Ok(())
     }
 
-    // Several players open a list at the same moment. Let them wait for a
-    // place instead of showing that something is wrong.
-    fn seat<'a>(&'a self, part: &'a str) -> Result<Permit<'a>> {
-        let until = Instant::now() + PATIENCE;
-        loop {
-            match self.admit(part) {
-                Err(atoll_store::Error::Rejected(error))
-                    if error.code == ErrorCode::RateLimited && Instant::now() < until =>
-                {
-                    thread::sleep(Duration::from_millis(20));
-                }
-                result => return result,
-            }
-        }
-    }
-
     /// Entries of the player's content, and those that this player started
     /// with the graph from that time, in the order of their keys.
     fn entries(
@@ -205,7 +182,8 @@ impl Host {
         texts: &Texts,
         reading: &Reading,
     ) -> Result<Vec<ListRow>> {
-        let _seat = self.seat(&owner.manifest.id)?;
+        let turn = Turn::of(&Caller::Player(reading.player));
+        let _place = self.gate.enter(&owner.manifest.id, turn)?;
         let request = |pins: Pins| DeliveryRequest {
             network: self.network,
             generation: active.generation(),
@@ -231,8 +209,9 @@ impl Host {
         // The person who installed the part can lose a right at any time.
         // Every call needs the same rights, so one check is enough.
         let access = Access::resolve(active, &request(first))?;
-        self.store
-            .write(|tx| access.check(&self.context, tx, self.network, active.generation()))?;
+        self.store.preview_write(|tx| {
+            access.check(&self.context, tx, self.network, active.generation())
+        })?;
         let (provider, service, function) = access::function(active, &list.uses)?;
         let bytes = provider.file(&service.file).map_err(|_| unavailable())?;
         let mut budget = self.sandbox()?.recipe();
@@ -285,8 +264,8 @@ impl Host {
         let texts = texts(owner, &reading.locale)?;
         let say = |id: &str| texts.get(id).map(|text| clean(text, LINE));
         let rows = self.rows(&active, owner, list, &texts, reading);
-        let (part, generation) = (&owner.manifest.id, active.generation());
-        let network = self.network;
+        let outcome = [(owner.manifest.id.clone(), rows.is_ok())];
+        failures::clicked(&self.store, self.network, active.generation(), &outcome)?;
         let mut view = ListView {
             title: say(&list.title).unwrap_or_default(),
             ..Default::default()
@@ -297,20 +276,10 @@ impl Host {
                     view.note = say(&list.empty);
                 }
                 view.rows = rows;
-                // Nothing is written for a list that works.
-                if self
-                    .store
-                    .read(|tx| failures::contains(tx, network, part, None))?
-                {
-                    self.store
-                        .write(|tx| failures::clear(tx, network, part, generation, None))?;
-                }
             }
             Err(error) => {
                 tracing::warn!(list = %reading.list, %error, "The rows of a list were not read");
                 view.note = say(&list.failed);
-                self.store
-                    .write(|tx| failures::record(tx, network, part, generation, None))?;
             }
         }
         Ok(view)

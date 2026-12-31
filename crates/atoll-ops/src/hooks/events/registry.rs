@@ -4,9 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use atoll_part::{ActivePart, ActiveSet, Contribution, Kind, PublicEvent};
-use atoll_store::{
-    BlobId, Event, ReadTransaction, Storage, WriteTransaction, WriteTx, parts::SETS,
-};
+use atoll_store::{BlobId, Event, ReadTransaction, WriteTransaction, WriteTx, parts::SETS};
 use atoll_types::{ApiError, ErrorCode, EventEnvelope, NetworkId, OperationId, Timestamp};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -160,13 +158,14 @@ impl EventDescriptor {
     }
 
     /// Check the live credential, provider and approving account again.
+    /// Every listener asks several times a second, so leave the disk alone.
     pub fn check(&self, ctx: &Context) -> Result<(), ApiError> {
         if self.pin.is_none() {
             return self.check_in(ctx, None);
         }
         ctx.service::<WriteServices>()?
             .store
-            .write(|tx| Ok(self.check_in(ctx, Some(tx))?))?;
+            .preview_write(|tx| Ok(self.check_in(ctx, Some(tx))?))?;
         Ok(())
     }
 
@@ -232,18 +231,16 @@ impl Registry {
             .collect();
         if let Some(index) = self.index(ctx)? {
             let network = kraken::network(ctx)?;
-            for part in index.active.parts() {
+            for part in index.loaded.active.parts() {
                 for (_, item) in &part.manifest.provide {
-                    if !matches!(item.kind, Kind::Event { .. }) {
-                        continue;
-                    }
-                    if item.id == TEST
+                    // A name of this host stays with the host, and the other
+                    // events stay available.
+                    if !matches!(item.kind, Kind::Event { .. })
+                        || item.id == TEST
                         || self.descriptor(&item.id).is_some()
                         || catalog.contains_key(&item.id)
                     {
-                        return Err(conflict(
-                            "A part uses an event name already registered on this host",
-                        ));
+                        continue;
                     }
                     catalog.insert(
                         item.id.clone(),
@@ -273,7 +270,7 @@ impl Registry {
         }
         ctx.service::<WriteServices>()?
             .store
-            .write(|tx| Ok(filter(Some(tx))?))
+            .preview_write(|tx| Ok(filter(Some(tx))?))
             .map_err(Into::into)
     }
 }

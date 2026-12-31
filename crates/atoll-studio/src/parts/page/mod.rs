@@ -488,7 +488,8 @@ mod tests {
             .iter()
             .map(|page| {
                 json!({
-                    "kind":"page","address":page.address,"title":page.title,"area":page.area,
+                    "kind":"page","part":"trail.beacon_quests",
+                    "address":page.address,"title":page.title,"area":page.area,
                     "operations":page.reads.values().map(|call|&call.operation).collect::<Vec<_>>()
                 })
             })

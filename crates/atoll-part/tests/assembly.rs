@@ -60,7 +60,7 @@ provide=[{kind="recipe",id="demo.a",file="a.json"},{kind="recipe",id="demo.b",fi
         let dir = folder(
             part,
             &format!(
-                "require=[{{id='demo.base',version='*'}}]\n[[replace]]\nrecipe='demo.{first}'\nstep='send'\nwith='demo.{second}'"
+                "rights=['messages.send']\nrequire=[{{id='demo.base',version='*'}}]\n[[replace]]\nrecipe='demo.{first}'\nstep='send'\nwith='demo.{second}'"
             ),
         );
         check_with(dir.path(), std::slice::from_ref(&base)).unwrap()

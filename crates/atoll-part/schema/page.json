@@ -33,7 +33,8 @@
     },
     "title": {
       "description": "Heading and navigation label.",
-      "type": "string"
+      "type": "string",
+      "maxLength": 80
     },
     "version": {
       "description": "Positive revision of this view.",
@@ -101,7 +102,8 @@
         },
         "label": {
           "description": "Accessible name.",
-          "type": "string"
+          "type": "string",
+          "maxLength": 80
         },
         "widget": {
           "description": "Built-in renderer and its data.",
@@ -159,7 +161,8 @@
         },
         "label": {
           "description": "Visible heading.",
-          "type": "string"
+          "type": "string",
+          "maxLength": 80
         }
       },
       "additionalProperties": false,
@@ -175,7 +178,8 @@
       "properties": {
         "label": {
           "description": "Accessible field label.",
-          "type": "string"
+          "type": "string",
+          "maxLength": 80
         },
         "path": {
           "description": "Use * to descend through each member of a repeated object.",
@@ -211,28 +215,32 @@
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "maxLength": 200
         },
         "error": {
           "description": "Failure with recovery advice.",
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "maxLength": 200
         },
         "loading": {
           "description": "Read in progress.",
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "maxLength": 200
         },
         "stale": {
           "description": "Last known result.",
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "maxLength": 200
         }
       },
       "additionalProperties": false

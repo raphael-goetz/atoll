@@ -38,7 +38,11 @@ fn the_lock_pins_the_actual_provider_and_a_missing_or_mistyped_export_fails() {
     write(
         user,
         "part.toml",
-        &(header("owner.room") + DEP + &export.replace("old.select", "owner.room")),
+        // The provider's recipe sends a message, so its user needs the right.
+        &(header("owner.room")
+            + "rights=['messages.send']\n"
+            + DEP
+            + &export.replace("old.select", "owner.room")),
     );
     let recipe = r#"{"version":1,"inputs":{"label":"atoll.text"},"outputs":{},"steps":[{"id":"show","uses":"old.select"}],"connections":[{"id":"text","from":"input.label","to":"show.label"}]}"#;
     write(user, "select.json", recipe);

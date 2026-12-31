@@ -1,8 +1,8 @@
 //! An immutable network snapshot. Descriptions are indexed once. A consumer
 //! opens a component or asset by its checked name only when needed.
 use crate::{
-    Checked, Contribution, Documents, Lock, Manifest, Problem, Resolution, documents::validate,
-    recipe::Signature,
+    Checked, Contribution, Documents, Lock, Manifest, Problem, Resolution, authority::Names,
+    documents::validate, recipe::Signature,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -157,13 +157,19 @@ impl ActiveSet {
 
     /// Every step that a recipe of this part can use, with its ports. These
     /// are the functions, facts and inner recipes of the part and its direct
-    /// dependencies, and the host's actions within its granted rights.
+    /// dependencies, and the host's actions, all within its granted rights.
     pub fn steps(&self, part: &ActivePart) -> BTreeMap<String, Signature> {
         let direct = part.manifest.require.iter();
         let owners = std::iter::once(part)
             .chain(direct.filter_map(|(_, dep)| self.part(&dep.id)))
             .map(|part| (&part.manifest, &part.documents));
-        validate::steps(owners, &part.grants)
+        let mut steps = validate::steps(owners, &part.grants);
+        let names = Names::new(self.parts().map(|p| (&p.manifest, &p.documents)));
+        steps.retain(|step, _| {
+            let refusal = names.refusal(&part.manifest.id, &part.grants, step);
+            refusal.is_none()
+        });
+        steps
     }
 
     /// The ports of one step. A consumer can put its own recipe in place of

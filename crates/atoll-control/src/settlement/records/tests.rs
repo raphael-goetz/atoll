@@ -97,6 +97,92 @@ fn deletion_and_restart_never_reopen_an_earlier_version() -> Result<()> {
 }
 
 #[test]
+fn a_second_form_is_refused_until_the_last_old_record_is_erased() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let store = Store::open(temp.path())?;
+    let network = NetworkId::generate();
+    let old = state(network, "garden.tally", &[("owner", KeyKind::Player)], &[]);
+    let renamed = state(network, "garden.tally", &[("player", KeyKind::Player)], &[]);
+    let newer = State {
+        schema: 2,
+        ..old.clone()
+    };
+    let owner = PlayerRef::generate();
+    let save = |state: &State, key: &str| {
+        store.write(|tx| {
+            let row = state.get(tx, &json!({key:owner}))?;
+            state.change(tx, &row, Some(json!(1)), None, Timestamp::now())
+        })
+    };
+    save(&old, "owner")?;
+    save(&old, "owner")?;
+    store.read(|tx| {
+        assert_eq!(old.outdated(tx)?, None);
+        assert_eq!(newer.outdated(tx)?, Some(1));
+        assert_eq!(renamed.outdated(tx)?, Some(1));
+        Ok(())
+    })?;
+    assert!(save(&renamed, "player").is_err());
+    store.write(|tx| erase(tx, network, owner))?;
+    assert_eq!(store.read(|tx| newer.outdated(tx))?, None);
+    save(&newer, "owner")?;
+    assert_eq!(store.read(|tx| old.outdated(tx))?, Some(2));
+    Ok(())
+}
+
+#[test]
+fn a_part_that_saved_too_much_can_change_and_delete_but_not_add() -> Result<()> {
+    use usage::{MAX_BYTES, MAX_RECORDS, USAGE, Usage};
+
+    let temp = tempfile::tempdir()?;
+    let store = Store::open(temp.path())?;
+    let network = NetworkId::generate();
+    let notes = state(network, "garden.notes", &[("name", KeyKind::Text)], &[]);
+    let part = (network, "garden.team".to_owned());
+    let save = |name: &str, value: Option<Value>| {
+        store.write(|tx| {
+            let row = notes.get(tx, &json!({"name":name}))?;
+            notes.change(tx, &row, value, None, Timestamp::now())
+        })
+    };
+    // Pretend that another state of the part holds nearly everything.
+    let other = |records, bytes| {
+        let usage = Usage {
+            schema: 1,
+            columns: Vec::new(),
+            records,
+            bytes,
+        };
+        let key = (part.clone(), "garden.other".to_owned());
+        store.write(|tx| tx.put(USAGE, &key, &usage, None).map(drop))
+    };
+    let full = || store.read(|tx| full(tx, network, "garden.team"));
+    for (records, bytes) in [(MAX_RECORDS - 1, 0), (1, MAX_BYTES - 40)] {
+        other(records, bytes)?;
+        save("first", Some(json!("a long note")))?;
+        assert!(full()?);
+        let error: ApiError = save("second", Some(json!("another note")))
+            .unwrap_err()
+            .into();
+        assert!(error.message.contains("cannot add more"), "{error}");
+        save("first", Some(json!("short")))?;
+        save("first", None)?;
+        // The failed attempt has left nothing behind.
+        assert_eq!(
+            store
+                .read(|tx| tx.get(USAGE, &(part.clone(), "garden.notes".into())))?
+                .map(drop),
+            None
+        );
+        other(1, 1)?;
+        assert!(!full()?);
+        save("second", Some(json!("another note")))?;
+        save("second", None)?;
+    }
+    Ok(())
+}
+
+#[test]
 fn two_prepared_creations_cannot_both_claim_an_absent_record() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = Store::open(temp.path())?;
@@ -284,6 +370,61 @@ fn a_non_player_record_holds_its_graph_until_expiry() -> Result<()> {
         assert!(retained_releases(tx, network)?.is_empty());
         Ok(())
     })
+}
+
+#[test]
+fn an_id_outside_the_key_and_the_marked_fields_is_never_saved() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let store = Store::open(temp.path())?;
+    let network = NetworkId::generate();
+    let notes = state(
+        network,
+        "garden.notes",
+        &[("owner", KeyKind::Player), ("name", KeyKind::Text)],
+        &["/friends"],
+    );
+    let [owner, friend, other] = std::array::from_fn(|_| PlayerRef::generate());
+    let save = |name: &str, value: Value| -> std::result::Result<(), ApiError> {
+        Ok(store.write(|tx| {
+            let row = notes.get(tx, &json!({"owner":owner, "name":name}))?;
+            notes.change(tx, &row, Some(value), None, Timestamp::now())
+        })?)
+    };
+    let refused = |name: &str, value: Value| {
+        let error = save(name, value).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+        assert!(error.message.contains("Mark the field"), "{error}");
+    };
+    for id in [
+        other.to_string(),
+        AccountId::generate().to_string(),
+        "00000000-0000-4000-8000-000000000001".into(),
+        "00000000000040008000000000000001".into(),
+    ] {
+        refused("a", json!({"who":id}));
+        refused("a", json!({"note":format!("for {id}")}));
+        refused("a", json!({"rows":[1, {"who":id}], "friends":[friend]}));
+        refused("a", json!({"scores":{format!("day_{id}"):5}}));
+        refused(&id, json!({}));
+    }
+    assert!(!store.read(|tx| discover(tx, network, owner))?);
+
+    // The record goes with each of its own players, wherever they stand.
+    let operation = atoll_types::OperationId::generate();
+    let value = json!({
+        "friends":[friend], "note":format!("{owner} met {friend}"),
+        "met":{friend.to_string():3}, "receipt":BlobId::digest(b"x"), "operation":operation,
+    });
+    save("a", value)?;
+    save(&owner.to_string(), json!({}))?;
+    store.write(|tx| erase(tx, network, friend))?;
+    assert_eq!(
+        store
+            .read(|tx| export(tx, network, owner, Timestamp::now()))?
+            .len(),
+        1
+    );
+    Ok(())
 }
 
 #[test]

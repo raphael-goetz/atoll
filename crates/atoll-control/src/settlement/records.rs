@@ -7,6 +7,7 @@ mod key;
 mod privacy;
 #[cfg(test)]
 mod tests;
+mod usage;
 
 use std::{collections::BTreeSet, ops::ControlFlow, time::Duration};
 
@@ -20,6 +21,7 @@ use super::Pins;
 use index::{Index, VERSIONS, replace};
 pub use index::{enrolments, retained_releases};
 pub use privacy::{TABLES, discover, erase, expired, export, retain};
+pub use usage::{full, saved};
 
 type Group = (NetworkId, String, String);
 type Address = (Group, String);
@@ -122,6 +124,10 @@ fn invalid(message: &'static str) -> Error {
     ApiError::new(ErrorCode::InvalidInput, message).into()
 }
 
+fn outdated() -> Error {
+    crate::conflict("The saved records of this part have another version").into()
+}
+
 fn digest(value: &impl Serialize) -> Result<BlobId> {
     Ok(BlobId::digest(&serde_json::to_vec(value)?))
 }
@@ -181,7 +187,7 @@ impl State {
 
     fn snapshot(&self, address: Address, saved: Saved) -> Result<Row> {
         if saved.schema != self.schema || self.encode(&saved.key, false)? != address.1 {
-            return Err(crate::conflict("Migrate the saved record before reading it").into());
+            return Err(outdated());
         }
         Ok(Row {
             id: digest(&address)?,
@@ -287,6 +293,8 @@ impl State {
                 return Err(invalid("Keep a record within 64 KiB"));
             }
             self.add_players(&value, &mut subjects)?;
+            self.check_marks(&row.key, &value, &subjects)?;
+            self.claim(tx)?;
             Some(Saved {
                 version: 0, // Assigned by the durable version index below.
                 schema: self.schema,

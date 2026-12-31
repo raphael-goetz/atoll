@@ -41,10 +41,17 @@ part is removed or an update drops it. Choose a name outside `atoll` and the
 first words that Atoll uses for its own rights, such as `players`. It must
 not belong to another part or lie under that part's names.
 
+A function can have a `right` too. It opens the function to other parts.
+Without one, they can only use a function that decides or calculates. It
+has no `reads` and no effect other than `atoll.notify`. A part needs every
+right behind each step that it names in a recipe, a replacement or an
+operation, on top of the author of that step. This holds through the inner
+recipes of a dependency and for recipes that an operator saves.
+
 | Kind | File and extra fields |
 | --- | --- |
 | `type` | JSON with positive `version`, `json_schema`, optional `references`, `players` and `migrations` from earlier versions. A reference such as `/steps/*/map` crosses each array member. |
-| `state` | The same schema shape, with an ordered `key` and positive `retention_days` on the declaration. Mark fields holding player IDs in `players` so the host can export and erase them. |
+| `state` | The same schema shape, with an ordered `key` and positive `retention_days` on the declaration. Mark fields holding player IDs in `players` so the host can export and erase them. A record with the ID of a person in another field or in a text key is not saved. `migrations` are not available here yet. An update with another version or key is refused while a network still has records of the old one. |
 | `fact` | JSON with `version`, `state`, a scalar `field`, a read `right` and optional `equals`. The host evaluates the projection privately. |
 | `event` | A versioned schema for reviewed public fields and a subscription `right`. Explicitly list and close each object. Omit private references and player fields. |
 | `service` | A [network component](../atoll-game-sdk/wit/service/service.wit), permitted `definitions` and declared `functions`. |
@@ -52,7 +59,7 @@ not belong to another part or lie under that part's names.
 | `operation` | JSON with `version`, `summary`, the function it `uses`, `right`, `risk` and self-contained `input` and `output` schemas. A condition on the caller in `requires` is not available yet. |
 | `page` | [Page JSON Schema](schema/page.json). Bind named reads and actions to controls. Content and the standard loading, empty, stale and error messages are defaults. |
 | `list` | [List JSON Schema](schema/list.json) for rows that a player opens in the game, with an optional chat `command`. |
-| `recipe` | [Recipe JSON Schema](schema/recipe.json). Connect named ports of the same type. A recipe with `on` subscribes to an event. Omit it on an inner recipe. |
+| `recipe` | [Recipe JSON Schema](schema/recipe.json). Connect named ports of the same type. A recipe with `on` subscribes to an event of a part or of Atoll (`atoll.*`), from the installation or the update that adds it. Events that go to webhooks, such as `case.opened`, cannot start a recipe yet. Omit `on` on an inner recipe. |
 | `texts` | JSON map of message IDs to text for one locale. Name the file after the locale, such as `texts/en.json`. |
 | `pack` | An asset with a namespaced `target` relative to the pack's assets directory. |
 
@@ -65,7 +72,8 @@ cannot be used as a checked installation.
 
 Declare a function once under its component with named `inputs` and
 `outputs`, `reads`, authorized `facts`, `accounts` and permitted `effects`.
-All six default to empty. A step names the function as
+All six default to empty. The optional `right` is described above. A step
+names the function as
 `component_id.local_name`, another recipe, a fact or a catalogue action.
 Give each step and connection a permanent ID. Supply inputs by wire or by
 typed constants. Never make a player, delivery or proposal from a constant.
@@ -109,6 +117,11 @@ Use a read name or form ID for another binding. Constants are strings.
 An entry form can load a `source` such as `draft.payload`. An
 `operation_form` edits fields from the operation's input schema. Bind the
 values to a separate action. The host always controls confirmation.
+
+Studio names your part above its pages and in every window that a page
+opens. Do not ask for a password, a passphrase, a recovery code or a sign-in
+code in a title, a label or the summary of an operation. The checker refuses
+such words.
 
 ## Talk with players
 
@@ -207,9 +220,12 @@ the publisher.
 | 32 KiB per page, 16 reads, 128 controls, eight levels and 32 columns per table | Keep on-demand loading, layout and keyboard traversal manageable. |
 | 32 KiB per list description, 16 looks, eight messages per look, 48 characters per title and 120 per message | Fit the window of a player in both editions. |
 | 128 entries and 128 rows per opened list | Each entry costs one call of the function. A window shows 45 rows and turns pages without asking again. |
+| 80 characters per title or label, 200 per page message or operation summary | Keep navigation, tables and buttons readable, also on a small screen. |
 | Eight key fields, 96 bytes per text key, one page of at most 256 records | Bound index width and the host's read set. |
 | 128 functions per component, 128 inputs and 128 outputs per signature | Keep function lookup and argument review manageable. |
 | 128 steps, 512 connections and 1,024 total ports or constants per recipe | Bound planning, graph traversal and review. Execution needs its own host budgets. |
+| 10 million records or 4 GiB of saved data per part and network | Stop a part that saves without end. A hundred records for each of 100,000 players fit. Changing and deleting records stays possible. |
+| 64 alarms per part, each 30 seconds after it was set at the earliest | Stop a part that sets its next alarm from the last one without a pause. |
 | 32 local schema jumps per lookup | Stop cycles and repeated expansion of shared fields. |
 | 256 problems, 1 KiB per field and 64 KiB of diagnostic text | Preserve space for a notice when a folder has too many errors to show at once. |
 

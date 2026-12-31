@@ -14,7 +14,7 @@ use atoll_types::{OperationId, Timestamp};
 use serde_json::{Value, json};
 
 use super::{
-    Access, Host, Reads, access, denied,
+    Access, Host, Reads, Turn, access, denied,
     effects::{self, Effects, Settling},
     guest_error, invalid,
     reads::Inputs,
@@ -44,7 +44,7 @@ impl Prepared {
         )
     }
 
-    fn evaluate(&mut self, inputs: &Inputs<'_>, host: &Host) -> Result<Value> {
+    fn evaluate(&mut self, inputs: &Inputs<'_>, host: &Host, turn: Turn) -> Result<Value> {
         let active = inputs.active;
         let request = inputs.request;
         let (owner, item) = active.contribution(&request.consumer).ok_or_else(invalid)?;
@@ -72,7 +72,7 @@ impl Prepared {
             // A shared dependency must not evade its own admission limit by
             // being called from recipes belonging to several other parts.
             let _dependency = (provider.manifest.id != owner.manifest.id)
-                .then(|| host.admit(&provider.manifest.id))
+                .then(|| host.gate.step(&provider.manifest.id, turn))
                 .transpose()?;
             let (delivery, handles) = inputs.load(&mut self.reads, uses, &args)?;
             let bytes = provider.file(&service.file).map_err(|_| unavailable())?;
@@ -105,7 +105,8 @@ impl Host {
         active: &ActiveSet,
         request: &DeliveryRequest,
     ) -> Result<Box<dyn PreparedDelivery>> {
-        self.prepare_after(active, request, &History::default())
+        let turn = Turn::of(&request.caller);
+        self.prepare_after(active, request, &History::default(), turn)
     }
 
     pub(super) fn prepare_after(
@@ -113,6 +114,7 @@ impl Host {
         active: &ActiveSet,
         request: &DeliveryRequest,
         history: &History,
+        turn: Turn,
     ) -> Result<Box<dyn PreparedDelivery>> {
         if request.network != self.network
             || request.generation != active.generation()
@@ -123,7 +125,7 @@ impl Host {
             return Err(denied());
         }
         let (owner, item) = active.contribution(&request.consumer).ok_or_else(invalid)?;
-        let _permit = self.admit(&owner.manifest.id)?;
+        let _permit = self.gate.enter(&owner.manifest.id, turn)?;
         let operation = owner.documents.operations.get(&item.id);
         let read_only = operation.is_some_and(|op| op.risk == Risk::Read);
         let mut plan = Prepared {
@@ -140,7 +142,7 @@ impl Host {
         };
         // Installer authority can change without a new parts generation.
         // Check before disclosing private state and again at acceptance.
-        self.store.write(|tx| plan.check(tx))?;
+        self.store.preview_write(|tx| plan.check(tx))?;
         if let Some(op) = operation {
             effects::validate(&op.input, &request.arguments)?;
         }
@@ -155,7 +157,7 @@ impl Host {
                 plan.output = answer.output;
                 plan.replay = true;
             } else {
-                plan.output = plan.evaluate(&inputs, self)?;
+                plan.output = plan.evaluate(&inputs, self, turn)?;
             }
             Ok(())
         })?;
@@ -166,7 +168,7 @@ impl Host {
         // Recheck before releasing that output too. Erasure may have
         // removed the saved answer while this snapshot was open.
         if plan.operation {
-            self.store.write(|tx| {
+            self.store.preview_write(|tx| {
                 plan.check(tx)?;
                 if plan.replay && receipts::replay(tx, request)?.is_none() {
                     return Err(denied());

@@ -29,6 +29,9 @@ const MAX_NAME_BYTES: usize = 96;
 const MAX_BODY_BYTES: usize = 8 * 1024;
 const MAX_RUNNING: usize = 8;
 const DELIVERY_TIMEOUT: Duration = Duration::from_secs(30);
+// A part can set its next alarm from the last one, also for a time that has
+// passed. Without a pause it would write without end.
+const PAUSE_MS: u64 = 30_000;
 
 type Name = (String, String);
 type Deadline = (String, String, String);
@@ -118,6 +121,7 @@ fn remove(tx: &mut WriteTx, scheduled: &Scheduled) -> Result<()> {
 
 /// Apply an authorized wake effect in the proposal's transaction. No time
 /// means cancel. A cancellation for an absent name succeeds without a write.
+/// An alarm rings 30 seconds after it was set at the earliest.
 pub fn set(
     tx: &mut WriteTx,
     network: NetworkId,
@@ -140,12 +144,27 @@ pub fn set_with_pins(
     body: &str,
     pins: Option<&Pins>,
 ) -> Result<()> {
+    let first = now_ms().saturating_add(PAUSE_MS);
+    let times = at.map(|at| (at, at.max(first)));
+    schedule(tx, network, part, name, times, body, pins)
+}
+
+// The deadline that the part chose and the first moment to deliver it.
+fn schedule(
+    tx: &mut WriteTx,
+    network: NetworkId,
+    part: &str,
+    name: &str,
+    times: Option<(u64, u64)>,
+    body: &str,
+    pins: Option<&Pins>,
+) -> Result<()> {
     if name.trim().is_empty() || name.len() > MAX_NAME_BYTES || name.chars().any(char::is_control) {
         return Err(crate::invalid("name", "Choose an alarm name of up to 96 bytes").into());
     }
     let key = (network, (part.to_owned(), name.to_owned()));
     let previous = tx.get(ALARMS, &key)?;
-    let Some(at) = at else {
+    let Some((at, next)) = times else {
         if let Some(row) = previous {
             remove(tx, &row.value)?;
         }
@@ -179,7 +198,7 @@ pub fn set_with_pins(
             pins: pins.cloned(),
             id,
         },
-        next: at,
+        next,
         failures: 0,
     };
     tx.put(ALARMS, &key, &scheduled, None)?;
@@ -214,23 +233,25 @@ pub fn ack(tx: &mut WriteTx, alarm: &Alarm) -> Result<()> {
     remove(tx, &row.value)
 }
 
+/// How many alarms of this part have not rung yet.
+pub fn pending(tx: &impl ReadTransaction, network: NetworkId, part: &str) -> Result<u32> {
+    let count = tx.get(COUNTS, &(network, part.to_owned()))?;
+    Ok(count.map_or(0, |row| row.value))
+}
+
 // Alarm failures belong to the occurrence, not the most recent direct
 // click. Cancellation, replacement and acknowledgement remove the flag.
-pub(super) fn failed(tx: &impl ReadTransaction, network: NetworkId, part: &str) -> Result<bool> {
+pub(super) fn failed(tx: &impl ReadTransaction, network: NetworkId, part: &str) -> Result<usize> {
     // Keys sort by encoded JSON. Space and '!' sort before the closing
     // quote of an empty string. Start below every permitted alarm name.
     let start = (part.to_owned(), " ".repeat(MAX_NAME_BYTES));
-    let mut found = false;
+    let mut found = 0;
     tx.visit_group_from(ALARMS, &network, Some(&start), |(owner, _), row| {
         if owner != part {
             return Ok(ControlFlow::Break(()));
         }
-        found = row.value.failures > 0;
-        Ok(if found {
-            ControlFlow::Break(())
-        } else {
-            ControlFlow::Continue(())
-        })
+        found += usize::from(row.value.failures > 0);
+        Ok(ControlFlow::Continue(()))
     })?;
     Ok(found)
 }

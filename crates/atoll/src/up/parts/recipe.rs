@@ -31,7 +31,7 @@ fn invalid() -> Error {
 }
 
 fn too_large() -> Error {
-    ApiError::new(ErrorCode::RateLimited, "The recipe exceeds its work limit").into()
+    ApiError::new(ErrorCode::Unavailable, "The recipe exceeds its work limit").into()
 }
 
 /// Only subscriptions start deliveries. Dependency order and then the
@@ -101,12 +101,25 @@ fn event_fields(ports: &Ports, request: &DeliveryRequest) -> Result<Value> {
     Ok(Value::Object(fields))
 }
 
+/// One call of the expansion, and the parts that answer for it.
+pub(super) struct Use {
+    pub name: String,
+    pub by: BTreeSet<String>,
+}
+
 /// Preflight and execution share the same expansion, including operator
 /// choices on nested steps. Count each call even if two use the same name.
+pub(super) fn uses(active: &ActiveSet, id: &str) -> Result<Vec<Use>> {
+    let mut uses = Vec::new();
+    plan(active, id)?.visit(&BTreeSet::new(), &mut uses);
+    Ok(uses)
+}
+
 pub(super) fn steps(active: &ActiveSet, id: &str) -> Result<Vec<String>> {
-    let mut names = Vec::new();
-    plan(active, id)?.visit(&mut names);
-    Ok(names)
+    Ok(uses(active, id)?
+        .into_iter()
+        .map(|step| step.name)
+        .collect())
 }
 
 /// The authenticated event is passed separately in the guest interface.
@@ -141,6 +154,7 @@ struct Wire<'a> {
 }
 
 struct Plan<'a> {
+    owner: &'a str,
     recipe: &'a Recipe,
     inputs: BTreeMap<&'a str, Vec<Wire<'a>>>,
     order: Vec<Call<'a>>,
@@ -149,6 +163,8 @@ struct Plan<'a> {
 struct Call<'a> {
     step: &'a Step,
     uses: &'a str,
+    /// Another part than the recipe's owner that puts `uses` here.
+    filled: Option<&'a str>,
     nested: Option<Plan<'a>>,
     function: Option<&'a Function>,
 }
@@ -188,6 +204,8 @@ fn expand<'a>(
 
     // Break ties by the author's declared order. Each pass removes one
     // step. A blocked graph or an incompatible replacement fails closed.
+    let (owner, _) = active.contribution(id).ok_or_else(invalid)?;
+    let owner = owner.manifest.id.as_str();
     let bindings = active.resolution().bindings.get(id);
     let mut pending: Vec<_> = graph.steps.iter().collect();
     let mut ready = BTreeSet::from(["input"]);
@@ -202,10 +220,11 @@ fn expand<'a>(
             })
             .ok_or_else(invalid)?;
         let step = pending.remove(index);
-        let uses = bindings
-            .and_then(|choices| choices.get(&step.id))
-            .unwrap_or(&step.uses)
-            .as_str();
+        let choice = bindings.and_then(|choices| choices.get(&step.id));
+        let uses = choice.unwrap_or(&step.uses).as_str();
+        let filled = choice
+            .and_then(|_| filler(active, id, &step.id))
+            .filter(|part| *part != owner);
         let nested = recipe(active, uses)
             .map(|child| expand(active, uses, child, depth + 1, remaining))
             .transpose()?;
@@ -219,25 +238,48 @@ fn expand<'a>(
         order.push(Call {
             step,
             uses,
+            filled,
             nested,
             function,
         });
         ready.insert(&step.id);
     }
     Ok(Plan {
+        owner,
         recipe: graph,
         inputs,
         order,
     })
 }
 
+/// The part whose folder or local choice replaces this step.
+fn filler<'a>(active: &'a ActiveSet, recipe: &str, step: &str) -> Option<&'a str> {
+    let mut parts = active.parts();
+    let part = parts.find(|part| {
+        let mut choices = part.manifest.replace.iter();
+        choices.any(|(_, choice)| choice.recipe == recipe && choice.step == step)
+    })?;
+    Some(&part.manifest.id)
+}
+
 impl Plan<'_> {
-    fn visit(&self, names: &mut Vec<String>) {
+    /// Everyone on the way to a call answers for it. A part that fills a
+    /// step of another one does so in place of those above that step.
+    fn visit(&self, above: &BTreeSet<String>, uses: &mut Vec<Use>) {
+        let mut own = above.clone();
+        own.insert(self.owner.to_owned());
         for call in &self.order {
+            let by = match call.filled {
+                Some(part) => BTreeSet::from([part.to_owned()]),
+                None => own.clone(),
+            };
             if let Some(inner) = &call.nested {
-                inner.visit(names);
+                inner.visit(&by, uses);
             } else {
-                names.push(call.uses.to_owned());
+                uses.push(Use {
+                    name: call.uses.to_owned(),
+                    by,
+                });
             }
         }
     }
