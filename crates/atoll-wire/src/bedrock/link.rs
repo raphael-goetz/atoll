@@ -50,6 +50,18 @@ impl Tables {
     pub const fn new(blocks: [u8; 32], items: [u8; 32]) -> Self {
         Self { blocks, items }
     }
+
+    /// Decode the first authenticated reply from [`Link::receive`] after
+    /// checking for a player-specific refusal.
+    pub fn from_reply(frame: &[u8]) -> io::Result<Self> {
+        if frame.len() != 66 || frame[..2] != [MARKER, b'T'] {
+            return Err(refused());
+        }
+        Ok(Self::new(
+            frame[2..34].try_into().map_err(|_| refused())?,
+            frame[34..].try_into().map_err(|_| refused())?,
+        ))
+    }
 }
 
 /// The current engine's built-in tables. Custom registries need their own
@@ -272,14 +284,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Link<S> {
     /// Only a signed table reply can trigger a reconnect. A disconnect,
     /// malformed control frame or ordinary game packet is a failed placement.
     pub async fn receive_tables(&mut self) -> io::Result<Tables> {
-        let frame = self.receive().await?;
-        if frame.len() != 66 || frame[..2] != [MARKER, b'T'] {
-            return Err(refused());
-        }
-        Ok(Tables::new(
-            frame[2..34].try_into().map_err(|_| refused())?,
-            frame[34..].try_into().map_err(|_| refused())?,
-        ))
+        Tables::from_reply(&self.receive().await?)
     }
 
     /// A cancelled write ends the connection. Never append a second frame.

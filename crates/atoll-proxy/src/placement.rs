@@ -300,8 +300,7 @@ impl Proxy {
                 passport,
                 self.companion(Some(&assignment.backend)).await?,
             )
-            .await
-            .map_err(|_| ProxyError::Backend)?;
+            .await?;
             return Ok((Peer::Managed(Box::new(game)), Vec::new(), None, proof));
         }
         let mut backend = Link::new(socket, Side::Backend, &self.metrics.backend)?;

@@ -38,16 +38,21 @@ impl World {
         })
     }
 
-    async fn offer(&self, secret: &str) -> Result<(Link<TcpStream>, Header, handoff::Pending)> {
+    async fn accept(&self, secret: &str) -> Result<(Link<TcpStream>, Header, handoff::Pending)> {
         let (mut socket, _) = self.listener.accept().await?;
         let seat = handoff::accept(&mut socket, secret.as_bytes(), (self.id, 1)).await?;
-        let (mut link, header) = Link::accept(socket, secret.as_bytes()).await?;
+        let (link, header) = Link::accept(socket, secret.as_bytes()).await?;
         assert!(header.matches(
             seat.claim().member.player,
             seat.claim().member.epoch,
             seat.claim().expires_at,
             seat.spectator()
         ));
+        Ok((link, header, seat))
+    }
+
+    async fn offer(&self, secret: &str) -> Result<(Link<TcpStream>, Header, handoff::Pending)> {
+        let (mut link, header, seat) = self.accept(secret).await?;
         link.send_tables(self.tables).await?;
         Ok((link, header, seat))
     }
@@ -100,6 +105,61 @@ async fn cancel_is_suggested_only_until_the_waiting_player_arrives() -> Result {
         .await?;
     until(|| seats.inspect_queues().is_ok_and(|q| q.tickets.is_empty())).await?;
     bot.disconnect().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refusal_before_tables_or_spawn_never_tries_another_lobby() -> Result {
+    use atoll_wire::bedrock::login;
+
+    let packets = login::decode(&login::disconnect("Private game diagnostic", true)?)?;
+    assert_eq!(packets.len(), 1);
+    for after_tables in [false, true] {
+        let root = tempfile::tempdir()?;
+        let key = secret()?;
+        let lobby = World::new(true, TABLES).await?;
+        let spare = World::new(true, TABLES).await?;
+        let (mut publish, directory) =
+            DirectoryPublisher::new(Snapshot::new(1, vec![lobby.backend.clone()])?);
+        let seats = Authority::standalone();
+        let proxy = Proxy::new(
+            offline(),
+            key.clone(),
+            Arc::new(directory),
+            Arc::new(Sessions::default()),
+        )
+        .await?
+        .with_authority(seats.clone());
+        let (edge, address) = listen(proxy, root.path()).await?;
+        let join = bedrock::Bot::connect(address, bedrock::BotOptions::named("Visitor"));
+        tokio::pin!(join);
+        let (mut link, _, _seat) = tokio::select! {
+            arrival = timeout(WAIT, lobby.accept(&key)) => arrival??,
+            _ = &mut join => return Err("client finished before game admission".into()),
+        };
+        publish.replace(Snapshot::new(
+            2,
+            vec![lobby.backend.clone(), spare.backend.clone()],
+        )?)?;
+        if after_tables {
+            link.send_tables(TABLES).await?;
+        }
+        link.send(&packets[0]).await?;
+        tokio::select! {
+            biased;
+            _ = spare.listener.accept() => return Err("a login refusal started a fallback".into()),
+            answer = timeout(WAIT, &mut join) => {
+                assert!(matches!(answer?, Err(bedrock::Error::Disconnected(reason))
+                    if reason == "The game server refused your connection."));
+            }
+        }
+        until(|| {
+            edge.switches.occupied().is_empty()
+                && seats.inspect().is_ok_and(|s| s.reservations.is_empty())
+                && seats.inspect_queues().is_ok_and(|q| q.tickets.is_empty())
+        })
+        .await?;
+    }
     Ok(())
 }
 

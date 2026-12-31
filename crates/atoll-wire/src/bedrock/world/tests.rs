@@ -265,6 +265,14 @@ fn waiting_room_negotiates_once_and_sends_terrain_before_spawn() -> io::Result<(
 
 #[test]
 fn malformed_input_and_kicks_are_terminal_but_shutdown_can_recover() -> io::Result<()> {
+    for (reason, public) in [
+        (43, "You are already connected to this game server."),
+        (45, "This game server does not allow you to join."),
+        (55, "The game server refused your connection."),
+    ] {
+        let packet = encode(&CDisconnect::new(reason, "Private diagnostic".into()))?;
+        assert_eq!(player_refusal(&packet), Some(public));
+    }
     for reason in [48, 49, 50, 55, 56, 57, 90] {
         assert!(player_kick(&encode(&CDisconnect::new(
             reason,

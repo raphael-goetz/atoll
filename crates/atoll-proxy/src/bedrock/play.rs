@@ -113,14 +113,27 @@ pub(crate) struct Game {
 }
 
 impl Game {
+    // Both the first reply and the world opening can carry a signed
+    // disconnect. A refusal must survive preparation and the pack exchange.
+    async fn opening_frame(link: &mut Link<TcpStream>) -> Result<Vec<u8>, ProxyError> {
+        let frame = link.receive().await.map_err(|_| ProxyError::Backend)?;
+        if let Some(reason) = world::player_refusal(&frame) {
+            return Err(ProxyError::Refused(reason.into()));
+        }
+        if world::disconnected(&frame) {
+            return Err(ProxyError::Backend);
+        }
+        Ok(frame)
+    }
+
     pub(crate) async fn prepare(
         socket: TcpStream,
         secret: &[u8],
         claim: &Claim,
         passport: &Passport,
         resources: Option<Arc<Companion>>,
-    ) -> io::Result<Self> {
-        socket.set_nodelay(true)?;
+    ) -> Result<Self, ProxyError> {
+        socket.set_nodelay(true).map_err(|_| ProxyError::Backend)?;
         let identity = &passport.identity;
         let dimension = passport.dimension.load(Relaxed);
         let header = Header {
@@ -138,8 +151,11 @@ impl Game {
             tables: passport.tables.get().copied().unwrap_or(TABLES),
             resources: resources.as_ref().map(|r| r.pin),
         };
-        let mut link = Link::connect(socket, secret, &header).await?;
-        let tables = link.receive_tables().await?;
+        let mut link = Link::connect(socket, secret, &header)
+            .await
+            .map_err(|_| ProxyError::Backend)?;
+        let first = Self::opening_frame(&mut link).await?;
+        let tables = Tables::from_reply(&first).map_err(|_| ProxyError::Backend)?;
         let mut game = Self {
             link,
             opening: VecDeque::new(),
@@ -161,24 +177,25 @@ impl Game {
         Ok(game)
     }
 
-    async fn open(&mut self, passport: &Passport) -> io::Result<()> {
+    async fn open(&mut self, passport: &Passport) -> Result<(), ProxyError> {
         if let Some(pack) = self.pending.take() {
             pack.supply(&mut self.link, passport.resources.get())
-                .await?;
+                .await
+                .map_err(|_| ProxyError::Backend)?;
         }
         let opening = &mut self.opening;
         let mut bytes = 0;
         loop {
-            let packet = self.link.receive().await?;
+            let packet = Self::opening_frame(&mut self.link).await?;
             bytes += packet.len();
-            if opening.len() >= 64 || bytes > 8 << 20 || world::disconnected(&packet) {
-                return Err(io::ErrorKind::InvalidData.into());
+            if opening.len() >= 64 || bytes > 8 << 20 {
+                return Err(ProxyError::Backend);
             }
-            let start = world::start(&packet)?;
+            let start = world::start(&packet).map_err(|_| ProxyError::Backend)?;
             opening.push_back(packet);
             if let Some(spawn) = start {
                 if spawn.entity != passport.entity as u64 {
-                    return Err(io::ErrorKind::InvalidData.into());
+                    return Err(ProxyError::Backend);
                 }
                 self.spawn = Some(spawn);
                 return Ok(());
@@ -451,9 +468,7 @@ impl Client {
             None => return self.limbo(entity).await,
         };
         if game.pending.is_some() {
-            game.open(&self.passport)
-                .await
-                .map_err(|_| ProxyError::Backend)?;
+            game.open(&self.passport).await?;
         }
         let spawn = game.spawn.ok_or(ProxyError::Backend)?;
         let mut progress = None;
@@ -610,7 +625,7 @@ mod tests {
         offset: Option<u64>,
         dimension: i32,
         tables: Tables,
-    ) -> io::Result<io::Result<Game>> {
+    ) -> io::Result<Result<Game, ProxyError>> {
         prepare_destination(offset, dimension, tables, None).await
     }
 
@@ -619,7 +634,7 @@ mod tests {
         dimension: i32,
         tables: Tables,
         keep: Option<tokio::sync::oneshot::Sender<Link<TcpStream>>>,
-    ) -> io::Result<io::Result<Game>> {
+    ) -> io::Result<Result<Game, ProxyError>> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let socket = TcpStream::connect(listener.local_addr()?).await?;
         let (backend, _) = listener.accept().await?;
@@ -688,8 +703,14 @@ mod tests {
     #[tokio::test]
     async fn acceptance_requires_a_world_with_the_players_existing_entity_number()
     -> anyhow::Result<()> {
-        assert!(destination(None, 1, TABLES).await?.is_err());
-        assert!(destination(Some(1), 1, TABLES).await?.is_err());
+        assert!(matches!(
+            destination(None, 1, TABLES).await?,
+            Err(ProxyError::Backend)
+        ));
+        assert!(matches!(
+            destination(Some(1), 1, TABLES).await?,
+            Err(ProxyError::Backend)
+        ));
         let mut game = destination(Some(0), 1, TABLES).await??;
         assert_eq!(game.spawn.expect("compatible destination").entity, 1 << 30);
         let mut replayed = world::World::default();

@@ -29,12 +29,21 @@ pub fn disconnected(packet: &[u8]) -> bool {
 /// A player-specific refusal must not be retried on another game server.
 /// Parse only the reason code. Backend diagnostic text stays private.
 pub fn player_kick(packet: &[u8]) -> bool {
+    player_refusal(packet).is_some()
+}
+
+/// A safe login explanation for a player-specific disconnect. Capacity,
+/// shutdown and network errors still allow another destination.
+pub fn player_refusal(packet: &[u8]) -> Option<&'static str> {
     let Ok((SDisconnect::PACKET_ID, mut body)) = split(packet) else {
-        return false;
+        return None;
     };
-    // Invalid player or account, forbidden packet, kick, exploit, idle, bad packet.
-    VarInt::read(&mut body)
-        .is_ok_and(|code| matches!(code.0, 42..=43 | 45..=46 | 48..=50 | 55..=57 | 90))
+    match VarInt::read(&mut body).ok()?.0 {
+        43 => Some("You are already connected to this game server."),
+        45 => Some("This game server does not allow you to join."),
+        42 | 46 | 48..=50 | 55..=57 | 90 => Some("The game server refused your connection."),
+        _ => None,
+    }
 }
 
 /// Is this the server's signal that terrain is ready for the player?

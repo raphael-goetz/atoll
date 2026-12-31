@@ -225,8 +225,15 @@ impl Accepted {
         let admit = async {
             // Even a signed table change must not send a player back to a
             // destination that already knows it would refuse this account.
-            if !client.can_complete_login(&profile, server).await
-                || link.send_tables(tables).await.is_err()
+            if !client.can_complete_login(&profile, server).await {
+                // The normal relay does not start for a rejected login.
+                // This is still the first authenticated reply, before tables.
+                if let Some(packet) = client.forwarded_disconnect() {
+                    let _ = write_game(&mut link, packet).await;
+                }
+                return None;
+            }
+            if link.send_tables(tables).await.is_err()
                 || !compatible
                 || crate::bedrock_resources::install(&mut link, header.resources, &client)
                     .await
@@ -243,7 +250,7 @@ impl Accepted {
         let admitted = if let Some(slot) = slot {
             let engine = server.clone();
             let connection = client.clone();
-            load_on_worker(slot, move || {
+            let loaded = load_on_worker(slot, move || {
                 if engine.stop_token.is_cancelled()
                     || Instant::now() >= deadline
                     || connection.is_closed()
@@ -256,7 +263,16 @@ impl Accepted {
                     Some(config),
                 )
             })
-            .await
+            .await;
+            // add_player can still refuse the player, for example when
+            // access changed during the pack exchange. Only append a frame
+            // here, after the last resource write completed successfully.
+            if loaded.is_none()
+                && let Some(packet) = client.forwarded_disconnect()
+            {
+                let _ = timeout_at(deadline, write_game(&mut link, packet)).await;
+            }
+            loaded
         } else {
             None
         };
@@ -508,7 +524,16 @@ mod tests {
         })
         .await?;
         let key: [u8; 32] = rand::random();
-        for restricted in [true, false] {
+        let checked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let access = checked.clone();
+        crate::build::install(
+            &engine.server,
+            Some(Arc::new(move |_| {
+                access.store(true, Ordering::Relaxed);
+                None
+            })),
+        )?;
+        for (restricted, compatible) in [(true, false), (false, false), (false, true)] {
             engine
                 .server
                 .white_list
@@ -533,7 +558,11 @@ mod tests {
                 expires_at: seat.expires_at,
                 spectator: false,
                 dimension: Some(0),
-                tables: atoll_wire::bedrock::link::Tables::new([1; 32], [2; 32]),
+                tables: if compatible {
+                    TABLES
+                } else {
+                    atoll_wire::bedrock::link::Tables::new([1; 32], [2; 32])
+                },
                 resources: None,
             };
             let (mut proxy, incoming) = tokio::try_join!(
@@ -546,12 +575,23 @@ mod tests {
             accepted
                 .serve(&engine.server, seat, 1, None, Duration::from_secs(5))
                 .await;
-            let response = proxy.receive_tables().await;
             if restricted {
-                assert!(response.is_err());
+                let packet = proxy.receive().await?;
+                assert_eq!(
+                    world::player_refusal(&packet),
+                    Some("This game server does not allow you to join.")
+                );
             } else {
-                assert!(response? == TABLES);
+                assert!(proxy.receive_tables().await? == TABLES);
+                if compatible {
+                    // This denial is inside add_player, after loading data.
+                    assert_eq!(
+                        world::player_refusal(&proxy.receive().await?),
+                        Some("The game server refused your connection.")
+                    );
+                }
             }
+            assert_eq!(checked.load(Ordering::Relaxed), compatible);
             assert!(engine.online_players().is_empty());
         }
         engine.shutdown().await?;
