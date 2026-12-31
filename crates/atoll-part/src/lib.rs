@@ -35,7 +35,7 @@ pub use documents::{About, Definition, Documents, Operation, Pace, PublicEvent, 
 pub use folder::{
     Checked, Draft, Lock, Pin, check, check_draft, check_files, check_set, check_with, read_folder,
 };
-pub use function::{Cutoff, Fact, FactUse, Function, Key, KeyKind, Read};
+pub use function::{Cutoff, Fact, FactUse, Function, Key, KeyKind, Read, followed};
 pub use manifest::{
     Contribution, Dependency, Git, Kind, Manifest, Replacement, StandIn, Word, parse,
 };

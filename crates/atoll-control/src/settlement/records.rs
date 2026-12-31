@@ -8,6 +8,7 @@
 mod index;
 mod key;
 mod privacy;
+mod tally;
 #[cfg(test)]
 mod tests;
 mod usage;
@@ -25,6 +26,7 @@ use crate::calendar::{Calendar, Period};
 use index::{Index, Subject, VERSIONS, replace};
 pub use index::{enrolled, enrolments, retained_releases};
 pub use privacy::{TABLES, discover, erase, expired, export, retain};
+pub use tally::Tally;
 pub use usage::{full, saved};
 
 type Group = (NetworkId, String, String);
