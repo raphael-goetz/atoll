@@ -262,9 +262,7 @@ impl Registry {
                     Ok(()) => {
                         allowed.insert(name, descriptor);
                     }
-                    Err(e) if matches!(e.code, ErrorCode::Forbidden | ErrorCode::Unauthorized) => {
-                        ()
-                    }
+                    Err(e) if matches!(e.code, ErrorCode::Forbidden | ErrorCode::Unauthorized) => {}
                     Err(e) => return Err(e),
                 }
             }

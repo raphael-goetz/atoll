@@ -415,9 +415,7 @@ impl Registry {
                     match op.check(ctx, None, tx) {
                         Ok(()) => parts.push(op.clone()),
                         Err(e)
-                            if matches!(e.code, ErrorCode::Forbidden | ErrorCode::Unauthorized) =>
-                        {
-                            ()
+                            if matches!(e.code, ErrorCode::Forbidden | ErrorCode::Unauthorized) => {
                         }
                         Err(e) => return Err(e.into()),
                     }
