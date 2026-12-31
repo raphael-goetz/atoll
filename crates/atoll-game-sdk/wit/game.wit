@@ -208,6 +208,10 @@ interface stats {
     /// Returns the player's new total in this match.
     /// Only valid during a round, including its closing callback.
     add-stat: func(player: player-id, stat: string, delta: s64) -> result<s64, host-error>;
+
+    /// Completed rounds since this player's last positive change, zero
+    /// for the latest round. None outside the server's recent history.
+    rounds-since-stat: func(player: player-id, stat: string) -> result<option<u32>, host-error>;
 }
 
 /// Capability `results`: the durable result of a round.

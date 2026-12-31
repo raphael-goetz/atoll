@@ -38,6 +38,72 @@ impl Room {
 }
 
 #[tokio::test]
+async fn a_short_start_returns_only_the_connected_player_to_the_same_room() {
+    for (menu, failed_start) in [(false, false), (false, true), (true, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let room = Room::start(&dir, "arena", Some(b"component"), 2, menu).await;
+        let (assignment, mut record) = room.start_game().await;
+        let other = room
+            .seats
+            .active_claims()
+            .unwrap()
+            .into_iter()
+            .find(|(claim, _)| claim.member == room.players[1])
+            .unwrap()
+            .0;
+        room.seats.edge_lost(&other).unwrap();
+        record["winner"] = Value::Null;
+        record["stats"] = json!([]);
+        record["placements"] = json!([]);
+        if failed_start {
+            let now = Timestamp::now();
+            record["result_at"] = json!(now);
+            record["sealed_at"] = json!(now);
+            record["summary"] = json!("Could not start. Return players to the queue.");
+        }
+        let report = json!({
+            "network_id":room.f.network, "node_id":room.f.node.id, "instance_id":assignment["id"],
+            "generation":assignment["generation"], "records":[record]
+        });
+        let node = room.f.node.client(&room.host);
+        assert_eq!(
+            node.change(control::NODE_RESULTS, report.clone()).await["stored"],
+            1
+        );
+        let view = room.seats.inspect_queues().unwrap();
+        assert_eq!(view.matches[0].phase, MatchPhase::Closing);
+        if !failed_start {
+            assert!(view.tickets.is_empty(), "a blank finish is a normal end");
+            continue;
+        }
+        assert_eq!(view.retained, 1);
+        room.advance();
+        room.report(Some(4), None).await;
+        room.advance();
+        let (key, position) = room
+            .seats
+            .enqueue_at(
+                room.players[0],
+                &Entrance::Fallback {
+                    host: "hub.example".into(),
+                },
+                &[],
+                Default::default(),
+            )
+            .unwrap();
+        assert!(position.room);
+        assert_eq!(position.menu_host.is_some(), menu);
+        assert_eq!(position.group, Some(view.matches[0].group));
+        assert_eq!(
+            node.change(control::NODE_RESULTS, report).await["duplicates"],
+            1
+        );
+        assert!(room.seats.queue_position(key, true).unwrap().room);
+        assert_eq!(room.seats.inspect_queues().unwrap().tickets.len(), 1);
+    }
+}
+
+#[tokio::test]
 async fn a_score_before_the_start_heartbeat_fences_even_a_reconnect_in_progress() {
     for loading in [false, true] {
         let dir = tempfile::tempdir().unwrap();

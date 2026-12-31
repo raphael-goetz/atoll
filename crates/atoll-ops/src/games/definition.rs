@@ -165,6 +165,12 @@ pub(super) struct BotMap {
 }
 
 impl BotMap {
+    pub(super) fn terrain(&self) -> Result<&PinnedBlocks, Issue> {
+        self.blocks
+            .as_ref()
+            .ok_or_else(|| Issue::new("/map", "The saved terrain is missing."))
+    }
+
     pub(super) fn load(
         store: &Store,
         template: Template,
@@ -180,10 +186,29 @@ impl BotMap {
     fn scenario(
         &self,
         template: Template,
-        guest: &GuestManifest,
+        guest: &mut GuestManifest,
+        players: u32,
         seed: u64,
         pushed: Option<&Pushed>,
     ) -> Result<Scenario, Issue> {
+        // An author's script can replace the walk, but the live draw still
+        // needs a route to every key block on this revision.
+        if template == Template::GhostHouse {
+            let blocks = self.terrain()?;
+            if let Some(draws) = super::template::check_vaults(
+                &self.metadata,
+                |at| blocks.get(&at),
+                Some((&guest.settings, players as usize)),
+            )? {
+                if guest.settings.len() >= 64 {
+                    return Err(Issue::new(
+                        "/settings",
+                        "Leave one setting free for playable vault draws.",
+                    ));
+                }
+                guest.settings.insert("vault_draws".into(), draws);
+            }
+        }
         match pushed.and_then(|p| p.scenario.as_ref()) {
             Some(script) => Ok(script.clone()),
             None => template.scenario_for(&guest.settings, seed, self),
@@ -197,6 +222,8 @@ impl BotMap {
 struct Walk {
     world: BlobId,
     seed: u64,
+    players: u32,
+    draws: Option<String>,
     settings: BTreeMap<String, String>,
     map: Arc<BotMap>,
     scenario: Scenario,
@@ -357,7 +384,7 @@ pub(super) fn generate(source: &Source<'_>) -> Result<Generated, ApiError> {
         dependencies: bundle.dependencies,
         loot_tables: BTreeMap::new(),
     };
-    let guest = GuestManifest {
+    let mut guest = GuestManifest {
         game: key.into(),
         version: version_label(source.component),
         capabilities: source
@@ -370,7 +397,13 @@ pub(super) fn generate(source: &Source<'_>) -> Result<Generated, ApiError> {
     };
     let scenario = source
         .map
-        .scenario(template, &guest, source.seed, source.pushed)
+        .scenario(
+            template,
+            &mut guest,
+            game.players.max,
+            source.seed,
+            source.pushed,
+        )
         .map_err(|issue| refuse(&[issue]))?;
     let mut listed = entries
         .iter()
@@ -703,7 +736,7 @@ fn derive(
         Err(issue) => return Ok(Err(at_game(issue))),
     };
     let pushed = record.author(component);
-    let guest = GuestManifest {
+    let mut guest = GuestManifest {
         game: key.into(),
         version: version_label(component),
         capabilities: pushed.map_or_else(
@@ -719,12 +752,23 @@ fn derive(
     let (bot_map, scenario) = if let Some(walk) = prepared.and_then(OnceLock::get)
         && walk.world == world
         && walk.seed == record.seed
+        && walk.players == game.players.max
         && walk.settings == guest.settings
     {
+        if let Some(draws) = &walk.draws {
+            guest.settings.insert("vault_draws".into(), draws.clone());
+        }
         (walk.map.clone(), walk.scenario.clone())
     } else {
         let map = Arc::new(BotMap::load(store, record.template, world, metadata)?);
-        let scenario = match map.scenario(record.template, &guest, record.seed, pushed) {
+        let original = guest.settings.clone();
+        let scenario = match map.scenario(
+            record.template,
+            &mut guest,
+            game.players.max,
+            record.seed,
+            pushed,
+        ) {
             Ok(scenario) => scenario,
             Err(issue) => return Ok(Err(at_game(issue))),
         };
@@ -732,7 +776,9 @@ fn derive(
             slot.get_or_init(|| Walk {
                 world,
                 seed: record.seed,
-                settings: guest.settings.clone(),
+                players: game.players.max,
+                draws: guest.settings.get("vault_draws").cloned(),
+                settings: original,
                 map: map.clone(),
                 scenario: scenario.clone(),
             });

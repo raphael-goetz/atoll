@@ -67,10 +67,12 @@ pub(super) fn load(g: &mut Game) {
             i as u32 + 10,
         );
     }
+    // The native mock has no block writer. Supply the closed state the
+    // guest reads back after placement. The host suite checks delivery.
     for p in g.game().manor.locks.clone() {
         g.mock().blocks.insert(
             [p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32],
-            42,
+            10,
         );
     }
 }
@@ -179,6 +181,42 @@ fn hit(g: &mut Game, from: usize, to: usize) {
 fn reconnect(g: &mut Game, i: usize, new: u32) {
     let name = state(g).seats[i].name.clone();
     g.player_joined(Player { id: new, name });
+}
+
+#[test]
+fn a_short_roster_gets_a_ghost_or_releases_the_arena_after_thirty_seconds() {
+    for returns in [false, true] {
+        let mut g = Game::create(info(&[("house", "0")])).unwrap();
+        let player = |id| Player {
+            id,
+            name: format!("Guest{id}"),
+        };
+        g.player_joined(player(1));
+        g.round_started(1);
+        g.tick(30 * SECOND - 1);
+        assert!(g.game().round.is_none());
+        assert!(!g.mock().take().contains(&Action::FinishRound));
+        if returns {
+            g.player_joined(player(2));
+        }
+        g.tick(30 * SECOND);
+        if returns {
+            assert_eq!(state(&g).seats.len(), 2);
+            assert!(state(&g).hunter.is_none());
+            assert!(!g.mock().take().contains(&Action::FinishRound));
+        } else {
+            g.tick(30 * SECOND + 1);
+            assert!(g.game().round.is_none());
+            assert_eq!(
+                g.mock().take(),
+                [
+                    Action::Commit(atoll_game_sdk::progress::Outcome::failed_start()),
+                    Action::FinishRound,
+                ]
+            );
+        }
+    }
+    assert!(state(&with_options(1, &[])).hunter.is_some());
 }
 
 #[test]
@@ -321,6 +359,35 @@ fn a_reservation_expires_at_thirty_seconds_and_the_keys_stay_in_reach() {
 }
 
 #[test]
+fn a_reserved_ghost_survives_the_clock_but_an_expired_seat_does_not() {
+    for lights_on in [false, true] {
+        for (remaining, delay) in [(SECOND, 0), (SECOND, 30 * SECOND), (30 * SECOND, 0)] {
+            let mut g = if lights_on {
+                lights(2)
+            } else {
+                let mut g = with_options(2, &[]);
+                begin_hunt(&mut g);
+                g
+            };
+            let deadline = state(&g).deadline;
+            let ghost = state(&g).seats[0].id;
+            g.tick(deadline - remaining);
+            g.player_left(ghost);
+            g.tick(deadline + delay);
+            let verdict = if remaining == 30 * SECOND {
+                Verdict::GhostsDead
+            } else if lights_on {
+                Verdict::SlippedAway
+            } else {
+                Verdict::NightOver
+            };
+            assert_eq!(state(&g).verdict, Some(verdict));
+            assert_eq!(state(&g).turned() > 0, lights_on);
+        }
+    }
+}
+
+#[test]
 fn the_clock_never_accepts_a_late_turn_or_a_second_verdict() {
     let mut g = with_options(2, &[("keys", "1")]);
     begin_hunt(&mut g);
@@ -342,6 +409,40 @@ fn the_clock_never_accepts_a_late_turn_or_a_second_verdict() {
             .filter(|a| matches!(a, Action::Commit(_)))
             .count(),
         1
+    );
+}
+
+#[test]
+fn longer_waits_raise_the_odds_without_changing_the_vault_draw() {
+    let mut picked = [0; 3];
+    for seed in 0..256 {
+        let mut specs = info(&[]);
+        specs.seed = seed;
+        let mut g = Game::create(specs).unwrap();
+        for id in 1..=3 {
+            g.player_joined(Player {
+                id,
+                name: format!("Guest{id}"),
+            });
+        }
+        g.mock().stat_ages.insert((1, "ghost_rounds".into()), 0);
+        g.mock().stat_ages.insert((2, "ghost_rounds".into()), 5);
+        g.round_started(1);
+        let r = state(&g);
+        picked[r.seats[0].id as usize - 1] += 1;
+        if seed == 1 {
+            let fresh = with_options(3, &[]);
+            assert!(
+                r.vaults
+                    .iter()
+                    .map(|v| v.block())
+                    .eq(state(&fresh).vaults.iter().map(|v| v.block()))
+            );
+        }
+    }
+    assert!(
+        picked[2] > 128 && picked[1] > picked[0] && picked[0] > 0,
+        "{picked:?}"
     );
 }
 
@@ -722,6 +823,29 @@ fn the_last_sample_counts_a_swing_and_a_candlestick_use_alike() {
             assert_eq!(u64::from(state(&g).hunter.as_ref().unwrap().hits), n + 1);
         }
         assert_eq!(state(&g).verdict, Some(Verdict::GhostsDead));
+    }
+}
+
+#[test]
+fn the_weapon_announcements_match_the_slots_at_night_and_at_lights() {
+    for count in [1, 2] {
+        let mut g = with_options(count, &[("keys", "1")]);
+        let haunted = state(&g).seats.len() - 1;
+        g.tick(state(&g).deadline);
+        let night = g.mock().take();
+        if count == 2 {
+            assert!(night.iter().any(|a| matches!(a, Action::Message(None, text)
+                if text.contains("sickle in slot 1"))));
+            assert!(night.iter().any(|a| matches!(a, Action::Equip(_, _, items)
+                if items.iter().any(|e| e.slot == 0 && e.item == assets::SICKLE))));
+        }
+        turn(&mut g, haunted, 0);
+        g.tick(state(&g).since + state(&g).settings.turn);
+        let lit = g.mock().take();
+        assert!(lit.iter().any(|a| matches!(a, Action::Message(None, text)
+            if text.contains("candlestick in slot 2") && (count == 2 || text.contains("three times")))));
+        assert!(lit.iter().any(|a| matches!(a, Action::Equip(_, _, items)
+            if items.iter().any(|e| e.slot == 1 && e.item == assets::CANDLESTICK))));
     }
 }
 

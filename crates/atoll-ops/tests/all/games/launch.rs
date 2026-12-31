@@ -4,6 +4,27 @@ mod rollout;
 
 const LAUNCH: &str = "game.launch";
 
+#[tokio::test]
+async fn the_manor_collects_friends_in_the_queue_before_freezing_the_roster() {
+    let f = Fixture::new().await;
+    f.servers(false).await;
+    f.lobby("dev").await;
+    f.change(
+        "game.scaffold",
+        json!({"template":"ghost-house","key":"manor","name":"Manor"}),
+    )
+    .await;
+    f.test("manor").await;
+    let key = json!({"key":"manor"});
+    f.change("game.publish", key.clone()).await;
+    let plan = f.call(LAUNCH, Mode::DryRun, &key).await.unwrap();
+    let room = &plan["changes"]["room"];
+    assert_eq!(room["minimum"], 1);
+    assert_eq!(room["countdown_seconds"], 5);
+    assert_eq!(room["shorten_at"], room["capacity"]);
+    assert_eq!(room["short_seconds"], 0);
+}
+
 impl Fixture {
     async fn approve_change(&self, name: &str, input: Value) -> Value {
         let plan: Plan =

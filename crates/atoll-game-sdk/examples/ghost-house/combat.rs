@@ -230,7 +230,6 @@ pub(super) fn hit(ctx: &Ctx, r: &mut Round, gear: &Gear, hit: HitInfo) {
         hit.damage
     };
     let s = &mut r.seats[i];
-    s.opening = None;
     if damage >= s.hp.current {
         catch(
             ctx,
@@ -242,6 +241,7 @@ pub(super) fn hit(ctx: &Ctx, r: &mut Round, gear: &Gear, hit: HitInfo) {
             },
         );
     } else {
+        super::objectives::interrupt(ctx, s, super::objectives::HIT);
         s.hp.current -= damage;
         s.corrected_hit = Some(now);
         check(ctx, ctx.set_health(s.id, s.hp));

@@ -60,6 +60,13 @@ impl Outcome {
         }
     }
 
+    /// Ask managed matchmaking to requeue a roster that fell below its
+    /// minimum before play. Commit this without scores, then finish the
+    /// round. The exact summary is reserved for this signal on the wire.
+    pub fn failed_start() -> Self {
+        Self::draw().summary("Could not start. Return players to the queue.")
+    }
+
     /// Add a player's place.
     pub fn place(mut self, player: PlayerId, rank: u32, score: i32) -> Self {
         self.placements.push(Placement {

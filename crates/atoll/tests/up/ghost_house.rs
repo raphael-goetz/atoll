@@ -567,18 +567,31 @@ async fn visit_forecourt(ready: &Ready, staff: &Client, game: GroupId) -> Result
     ))?;
     let questions = lobby["questions"].as_array().context("missing questions")?;
     ensure!(questions.len() == 4);
-    for question in questions {
-        ask(
-            &mut bot,
-            caretaker,
+    let mut screen = greet(&mut bot, caretaker).await?;
+    for (index, question) in questions.iter().enumerate() {
+        if index != 0 {
+            choose_reply(&bot, &screen, "Back").await?;
+            screen = dialogue(&mut bot).await?;
+            ensure!(
+                screen.text == lobby["welcome"].as_str().context("missing welcome")?,
+                "{screen:?}"
+            );
+        }
+        choose_reply(
+            &bot,
+            &screen,
             question["ask"].as_str().context("missing question")?,
         )
         .await?;
-        let reply = dialogue(&mut bot).await?;
+        screen = dialogue(&mut bot).await?;
         ensure!(
-            reply.text == question["answer"].as_str().context("missing answer")?
-                && reply.buttons.is_empty(),
-            "{reply:?}"
+            screen.text == question["answer"].as_str().context("missing answer")?
+                && screen
+                    .buttons
+                    .iter()
+                    .any(|(label, _)| label == "Open the gate")
+                && screen.buttons.iter().any(|(label, _)| label == "Back"),
+            "{screen:?}"
         );
     }
     // Lobby and arena serve the same pack, so the client keeps it both ways.
@@ -596,7 +609,7 @@ async fn visit_forecourt(ready: &Ready, staff: &Client, game: GroupId) -> Result
             }
         }
     });
-    ask(&mut bot, caretaker, "Open the gate").await?;
+    choose_reply(&bot, &screen, "Open the gate").await?;
     bot.wait_for(
         |event| {
             matches!(event, BotEvent::SystemMessage(text)
@@ -653,7 +666,8 @@ async fn through_gate(ready: &Ready, name: &str, x: f64) -> Result<Bot> {
     // Face the caretaker from either side of the road.
     bot.look((x - 2.5).atan2(-2.).to_degrees() as f32, 0.)
         .await?;
-    ask(&mut bot, caretaker, "Open the gate").await?;
+    let screen = greet(&mut bot, caretaker).await?;
+    choose_reply(&bot, &screen, "Open the gate").await?;
     Ok(bot)
 }
 
@@ -727,6 +741,7 @@ async fn arrive(bot: &mut Bot) -> Result<i32> {
     let (mut night, mut wind, mut gate, mut flying, mut landed) =
         (false, false, false, false, false);
     let mut pack = false;
+    let mut instructions = false;
     let sign = "GHOST HOUSE\nThe house is empty. It does not like that.";
     bot.wait_for(
         |event| {
@@ -743,16 +758,22 @@ async fn arrive(bot: &mut Bot) -> Result<i32> {
                         caretaker = Some(*entity);
                     }
                     gate |= data.text.as_deref() == Some(sign);
+                    instructions |= data.text.as_deref().is_some_and(|text| {
+                        text.lines().count() == 3
+                            && text.contains("Right-click the caretaker")
+                            && text.contains("slot 9")
+                            && text.contains("slot 2")
+                    });
                 }
                 _ => {}
             }
-            pack && night && wind && gate && landed && caretaker.is_some()
+            pack && night && wind && gate && instructions && landed && caretaker.is_some()
         },
         WAIT,
     )
     .await
     .with_context(|| format!(
-        "entering the forecourt, pack={pack}, night={night}, wind={wind}, gate={gate}, flight={flying}/{landed}, caretaker={caretaker:?}"
+        "entering the forecourt, pack={pack}, night={night}, wind={wind}, gate={gate}, instructions={instructions}, flight={flying}/{landed}, caretaker={caretaker:?}"
     ))?;
     caretaker.context("missing caretaker")
 }
@@ -770,7 +791,7 @@ async fn dialogue(bot: &mut Bot) -> Result<DialogScreen> {
     Ok(screen)
 }
 
-async fn ask(bot: &mut Bot, caretaker: i32, label: &str) -> Result<()> {
+async fn greet(bot: &mut Bot, caretaker: i32) -> Result<DialogScreen> {
     // The engine coalesces repeated clicks for a few ticks. Wait for a
     // fresh dialogue before choosing a button with its single-use ID.
     let screen = timeout(WAIT, async {
@@ -782,11 +803,15 @@ async fn ask(bot: &mut Bot, caretaker: i32, label: &str) -> Result<()> {
         }
     })
     .await
-    .with_context(|| format!("asking the caretaker {label}"))??;
+    .context("greeting the caretaker")??;
     ensure!(
         screen.text == "Back so soon? No? Then you are new. They are always new.",
         "{screen:?}"
     );
+    Ok(screen)
+}
+
+async fn choose_reply(bot: &Bot, screen: &DialogScreen, label: &str) -> Result<()> {
     let (_, button) = screen
         .buttons
         .iter()

@@ -16,6 +16,7 @@ use atoll_world::{GameField, MapMetadata};
 
 use super::{Issue, KitItem, Number, NumberGroup, Values, number, stack};
 
+pub(in crate::games) use bots::check_vaults;
 pub(super) use bots::on_map;
 
 pub(super) const EARLIER: &str =
@@ -105,7 +106,7 @@ pub(super) fn settings(
     kits: &Settings,
     map: &MapMetadata,
 ) -> Result<(), Issue> {
-    check_rules(settings, game.players.max)?;
+    check_rules(settings, game.players.min)?;
     for side in ["ghost", "haunted"] {
         let kit = kits
             .get(side)
@@ -136,14 +137,14 @@ fn check_deal(settings: &Settings, players: u32, locks: usize) -> Result<(), Iss
     Ok(())
 }
 
-fn check_rules(settings: &Settings, players: u32) -> Result<(), Issue> {
+fn check_rules(settings: &Settings, minimum: u32) -> Result<(), Issue> {
     if settings.contains_key("hunt_minutes") {
         return Err(Issue::new("/settings/hunt_minutes", EARLIER));
     }
-    if players < 2 && settings.get("house").is_some_and(|mode| mode == "0") {
+    if minimum < 2 && settings.get("house").is_some_and(|mode| mode == "0") {
         return Err(Issue::new(
             "/settings/house",
-            "Allow a second player or let the house hunt.",
+            "Require at least two players or let the house hunt.",
         ));
     }
     Ok(())

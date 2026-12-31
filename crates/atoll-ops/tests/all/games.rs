@@ -679,6 +679,35 @@ async fn ghost_house_settings_drive_the_map_kits_and_bot_route() {
 }
 
 #[tokio::test]
+async fn turning_off_the_house_in_a_draft_requires_a_two_player_minimum() {
+    let f = Fixture::new().await;
+    let written = f
+        .change(
+            "game.scaffold",
+            json!({"template":"ghost-house","key":"manor","name":"Manor","values":{"players":4}}),
+        )
+        .await;
+    let draft = &written["draft_id"];
+    let id = id_of(&written, "games:manor/game");
+    let entry = f.entry(draft, &id).await;
+    assert_eq!(entry["payload"]["players"], json!({"min":1,"max":4}));
+
+    f.patch(draft, &id, "/settings/house", json!(0)).await;
+    let game = f.read("game.get", json!({"key":"manor"})).await;
+    assert_eq!(game["problems"][0]["entry"], "games:manor/game");
+    assert_eq!(game["problems"][0]["path"], "/settings/house");
+    assert!(game["candidate"].is_null());
+    let report = f.test("manor").await;
+    assert_eq!(report["report"]["problems"], game["problems"]);
+    assert!(f.lab.trials.lock().unwrap().is_empty());
+
+    f.patch(draft, &id, "/players/min", json!(2)).await;
+    let repaired = f.read("game.get", json!({"key":"manor"})).await;
+    assert_eq!(repaired["problems"], json!([]));
+    assert!(repaired["candidate"].is_object());
+}
+
+#[tokio::test]
 async fn deployment_pins_the_light_of_the_tested_game_definition() {
     let f = Fixture::new().await;
     let node = f.servers(false).await;
@@ -2112,7 +2141,7 @@ async fn the_first_manor_deployment_opens_one_room_and_preserves_operator_edits(
     assert_eq!(first["minimum"], 1);
     assert_eq!(first["capacity"], 8);
     assert_eq!(first["matchmaking"]["team_size"], 8);
-    assert_eq!(first["countdown_seconds"], 2);
+    assert_eq!(first["countdown_seconds"], 5);
     let before = f.read("queue.settings.get", network.clone()).await;
     assert_eq!(before["policy"]["rooms"], json!([]));
     f.change("game.deploy", game.clone()).await;

@@ -420,10 +420,25 @@ queues an engine effect:
   It accepts changes from round start through the `round-ended` callback.
   Between rounds it returns `invalid-argument` and leaves both totals unchanged.
   A round changes at most 768 statistics, counted by player and name.
+- During a round, `stats.rounds-since-stat` looks up a current player's
+  most recent positive change to a named statistic. Zero means the previous
+  round. A missing value means no increase in the available history.
+  At round start, the host snapshots up to 16 rounds of the same game
+  from its last 64 finished rounds with statistics. Aborts and delivery
+  retries do not count. The history stays in memory on that host and
+  starts empty after a restart. Hosts without a progress sink, including
+  offline replays, have no history.
 - `results.commit` and `results.commit-team` share one result per active
   round, with at most 256 placements of current players. The first binds a
   winning name to a unique matching player. The second requires a team
   label and never assigns the victory to a player by name.
+- When a game cannot start, it can commit `Outcome::failed_start()` and
+  finish the round. The SDK reserves the exact draw summary
+  `Could not start. Return players to the queue.` with no placements or
+  statistics for this request. If the roster has fallen below the room
+  minimum, Control tries to requeue the remaining players under current
+  admission and capacity limits. Finishing without a result ends the
+  round normally.
 
 When a round ends (finished, aborted by the host, at close, or by a trap)
 the host seals one immutable `RoundRecord` with the match, game, build
