@@ -193,6 +193,10 @@ const LINES: &[(&str, &str)] = &[
         "network.resources.set",
         "changed how much of the machine the network may use",
     ),
+    (
+        "network.time_zone.set",
+        "changed in which time zone a new day begins",
+    ),
     ("node.cordon", "changed if a machine takes new servers"),
     ("node.ports.set", "changed the ports of a machine"),
     ("node.register", "added a machine"),

@@ -7,6 +7,7 @@
 
 pub mod access;
 pub mod bedrock;
+pub mod calendar;
 pub mod chat;
 mod error;
 pub mod game;
