@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{name, qualified};
+use crate::name;
 
 /// Most entries that one opening of a list asks for, in the order of their
 /// keys. Every entry costs one call of the function.
@@ -88,6 +88,7 @@ pub fn item(id: &str) -> bool {
             .is_some_and(|id| !id.is_empty() && id.split('/').all(name))
 }
 
+#[cfg(unix)]
 impl List {
     /// Every message with the places where numbers may stand in it.
     pub(crate) fn messages(&self) -> impl Iterator<Item = (&str, bool)> {
@@ -126,7 +127,7 @@ impl List {
             }
         }
         for (id, _) in self.messages() {
-            if !qualified(id) {
+            if !crate::qualified(id) {
                 issue(id, "Name a message from the texts of this part");
             }
         }
