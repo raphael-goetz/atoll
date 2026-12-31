@@ -24,7 +24,7 @@ use super::{
     Host, Turn,
     access::{self, Access},
     denied, gate, guest_error, invalid,
-    reads::{Inputs, Reads},
+    reads::{Inputs, Reads, Releases},
     recipe, unavailable,
 };
 
@@ -163,11 +163,12 @@ impl Host {
     fn entries(
         &self,
         tx: &impl ReadTransaction,
+        releases: &Releases,
         family: &str,
         reading: &Reading,
     ) -> Result<Vec<Pins>> {
         let cms = Kraken::new(self.store.clone(), self.network);
-        let manifest = cms.release(reading.release)?;
+        let manifest = releases.get(&cms, reading.release)?;
         let mut entries: BTreeMap<_, _> = manifest
             .content
             .iter()
@@ -204,8 +205,8 @@ impl Host {
         texts: &Texts,
         reading: &Reading,
     ) -> Result<(Vec<ListRow>, Lists)> {
-        let turn = Turn::of(&Caller::Player(reading.player));
-        let _place = self.gate.enter(&owner.manifest.id, turn)?;
+        let _place = self.gate.enter(&owner.manifest.id, Turn::list())?;
+        let releases = Releases::default();
         let request = |pins: Pins| DeliveryRequest {
             network: self.network,
             generation: active.generation(),
@@ -224,7 +225,7 @@ impl Host {
             pins: Some(pins),
             arguments: json!({}),
         };
-        let entries = |tx: &Snapshot| self.entries(tx, &list.entry, reading);
+        let entries = |tx: &Snapshot| self.entries(tx, &releases, &list.entry, reading);
         let Some(first) = self.store.read(entries)?.pop() else {
             return Ok(Default::default());
         };
@@ -247,6 +248,7 @@ impl Host {
                         tx,
                         request,
                         active,
+                        releases: &releases,
                     };
                     inputs.load(reads, &list.uses, &request.arguments)
                 };

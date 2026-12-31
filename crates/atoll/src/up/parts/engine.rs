@@ -17,7 +17,7 @@ use super::{
     Access, Host, Reads, Turn, about, access, denied,
     effects::{self, Effects, Settling},
     guest_error, invalid,
-    reads::Inputs,
+    reads::{Inputs, Releases},
     recipe, unavailable,
 };
 
@@ -193,6 +193,7 @@ impl Host {
                 tx,
                 request,
                 active,
+                releases: &Releases::default(),
             };
             if !read_only && let Some(answer) = receipts::replay(tx, request)? {
                 plan.output = answer.output;

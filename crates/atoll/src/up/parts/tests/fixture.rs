@@ -94,10 +94,10 @@ fn content(store: &Store, network: NetworkId) -> Kraken {
     with_part_check(cms, store.clone())
 }
 
-fn publish(cms: &Kraken, name: &str, edit: DraftEdit) -> anyhow::Result<ReleaseId> {
+fn publish(cms: &Kraken, name: &str, edits: &[DraftEdit]) -> anyhow::Result<ReleaseId> {
     let reviewer = AccountId::generate();
     let draft = cms.create_draft("dev", name, reviewer)?;
-    let draft = cms.save_draft(draft.id, draft.edit_version, &[edit])?;
+    let draft = cms.save_draft(draft.id, draft.edit_version, edits)?;
     let candidate = cms.submit_draft(draft.id, draft.edit_version)?;
     Ok(cms.publish(draft.id, candidate.digest, reviewer)?.release)
 }
@@ -182,7 +182,7 @@ impl Quest {
         second["id"] = json!("second");
         payload["steps"].as_array_mut().unwrap().insert(1, second);
         let quest = cms.create("test:trip".parse()?, "trail.quest", 1, payload)?;
-        let release = publish(&cms, "Two wins", DraftEdit::Pin(quest.reference()))?;
+        let release = publish(&cms, "Two wins", &[DraftEdit::Pin(quest.reference())])?;
         Ok(Self {
             network,
             player,
@@ -206,7 +206,7 @@ impl Quest {
         payload["title"] = json!(title);
         let quest = cms.update(quest.id, quest.revision, 1, payload)?;
         Ok(Pins {
-            release: publish(&cms, title, DraftEdit::Pin(quest.reference()))?,
+            release: publish(&cms, title, &[DraftEdit::Pin(quest.reference())])?,
             root: quest.reference(),
             family: quest.schema,
         })
@@ -215,8 +215,21 @@ impl Quest {
     /// Take the quest out of the content.
     pub(super) fn retire(&self, store: &Store) -> anyhow::Result<()> {
         let edit = DraftEdit::Remove(self.pins.root.id);
-        publish(&content(store, self.network), "No quest", edit)?;
+        publish(&content(store, self.network), "No quest", &[edit])?;
         Ok(())
+    }
+
+    /// Publish so many copies of the quest beside it.
+    pub(super) fn copy(&self, store: &Store, count: usize) -> anyhow::Result<ReleaseId> {
+        let cms = content(store, self.network);
+        let quest = cms.get(self.pins.root.id, None)?.unwrap();
+        let mut edits = Vec::new();
+        for n in 0..count {
+            let key = format!("test:copy_{n}").parse()?;
+            let copy = cms.create(key, "trail.quest", 1, quest.payload.clone())?;
+            edits.push(DraftEdit::Pin(copy.reference()));
+        }
+        publish(&cms, "Copies", &edits)
     }
 
     /// A quest that somebody has written, but nobody has published.

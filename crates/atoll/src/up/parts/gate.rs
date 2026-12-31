@@ -31,6 +31,9 @@ pub(super) fn crowded() -> Error {
 pub(super) enum Line {
     /// Clicks, operations and the reads of Studio.
     Call,
+    /// Lists that players open. Many do so at once, for example with a
+    /// command, and nobody's click has to wait for them.
+    List,
     /// Confirmed rounds, releases, public events and alarms.
     Delivery,
 }
@@ -38,7 +41,7 @@ pub(super) enum Line {
 impl Line {
     const fn per_part(self) -> usize {
         match self {
-            Self::Call => 2,
+            Self::Call | Self::List => 2,
             Self::Delivery => 1,
         }
     }
@@ -46,7 +49,7 @@ impl Line {
     const fn total(self) -> usize {
         match self {
             Self::Call => 8,
-            Self::Delivery => 4,
+            Self::List | Self::Delivery => 4,
         }
     }
 }
@@ -60,6 +63,14 @@ pub(super) struct Turn {
 }
 
 impl Turn {
+    /// For the rows of a list. As many as this line lets in are read at once.
+    pub(super) fn list() -> Self {
+        Self {
+            line: Line::List,
+            until: Instant::now() + PATIENCE,
+        }
+    }
+
     pub(super) fn of(caller: &Caller) -> Self {
         let (line, wait) = match caller {
             Caller::Player(_) | Caller::Staff(_) => (Line::Call, PATIENCE),
@@ -236,6 +247,21 @@ mod tests {
         drop((crowd, round));
         assert!(gate.lock().parts.is_empty());
         assert!(gate.lock().recipes.values().all(|n| *n == 0));
+        Ok(())
+    }
+
+    #[test]
+    fn a_crowd_with_lists_never_takes_the_place_of_a_click() -> Result<()> {
+        let gate = Gate::default();
+        let now = |line| turn(line, Duration::ZERO);
+        let lists = [
+            gate.enter("quests", now(Line::List))?,
+            gate.enter("quests", now(Line::List))?,
+        ];
+        let refused = gate.enter("quests", now(Line::List));
+        assert!(refused.is_err_and(|error| busy(&error)));
+        drop(gate.enter("quests", now(Line::Call))?);
+        drop(lists);
         Ok(())
     }
 

@@ -38,10 +38,12 @@ that takes longer than ten seconds.
 A part runs two calls at a time and all parts together eight. Clicks and
 reads wait up to two seconds for a place, then the player or the page is
 told that the part is busy. The clicks on one part take at most three of the
-eight places that all of them share. Rounds, releases, public events and
-alarms have places of their own, one per part and four in total, and wait
-longer. A step in another part has its own place there, so two parts that
-use each other never wait for each other.
+eight places that all of them share. Lists that players open have places of
+their own, two per part and four in total, so a crowd with the same list
+never holds up a click. Rounds, releases, public events and alarms have
+their own as well, one per part and four in total, and wait longer. A step
+in another part has its own place there, so two parts that use each other
+never wait for each other.
 
 A delivery that fails is tried again after five seconds and then with growing
 pauses of up to five minutes, at most one for each new event. A player who

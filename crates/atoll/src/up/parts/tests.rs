@@ -1,6 +1,7 @@
 //! Exercise the shipped component from installation through durable settlement.
 //! Game events enter at the private adapter boundary, with no socket required.
 
+mod crowd;
 mod fixture;
 mod reset;
 mod stock;
