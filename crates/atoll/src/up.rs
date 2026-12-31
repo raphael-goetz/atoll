@@ -23,6 +23,7 @@ use atoll_api::Api;
 use atoll_auth::Authenticator;
 use atoll_control::{
     Assignment, Group, GroupRef, Instance, Intent, Phase, PortRange, RoutingPublication, Shutdown,
+    calendar,
 };
 use atoll_node::Orphan;
 use atoll_observe::{LogFormat, ObserveConfig};
@@ -83,6 +84,11 @@ pub(super) fn command() -> Command {
                 .value_parser(port_range),
         )
         .arg(arg!(--"offline-dev" "Skip Mojang verification for loopback development only"))
+        .arg(
+            arg!(--"days-ahead" <DAYS> "Let quests and other content of parts live this many days ahead, to try out the next day or week")
+                .value_parser(value_parser!(u16).range(..=366))
+                .requires("offline-dev"),
+        )
         .arg(
             arg!(--"listen-api" <ADDR> "Loopback Studio, API and MCP listener (default port 8080)")
                 .value_parser(socket),
@@ -265,6 +271,12 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
     }
     let studio = studio::load(browser, dir)?;
     let seed = seed::provision(&bootstrap::directory(args)?, &store, &auth, &registry).await?;
+    let days = args.get_one::<u16>("days-ahead").copied();
+    store.write(|tx| {
+        calendar::adopt_time_zone(tx, seed.network_id)?;
+        let ahead = Duration::from_secs(u64::from(days.unwrap_or_default()) * 86_400);
+        calendar::look_ahead(tx, seed.network_id, ahead)
+    })?;
     let appeals = appeals::open(args, &store, &seed).await?;
     // A new network can hold every kind of content at once. Later runs add the
     // types that this build brings and leave installed ones alone.
