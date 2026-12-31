@@ -115,6 +115,15 @@ impl Sandbox {
         }
     }
 
+    /// Start a list, which asks one function about each of its entries. They
+    /// share the time of one recipe.
+    pub fn list(&self, entries: usize) -> RecipeBudget<'_> {
+        RecipeBudget {
+            remaining: bounds::Remaining::list(entries),
+            ..self.recipe()
+        }
+    }
+
     /// Run one standalone function. For a sequence, use [`Self::recipe`].
     pub fn handle(&self, bytes: &[u8], delivery: &Delivery) -> Result<Proposal, ServiceError> {
         self.recipe().handle(bytes, delivery)

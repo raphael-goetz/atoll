@@ -215,7 +215,7 @@ impl Host {
         })?;
         let (provider, service, function) = access::function(active, &list.uses)?;
         let bytes = provider.file(&service.file).map_err(|_| unavailable())?;
-        let mut budget = self.sandbox()?.recipe();
+        let mut budget = self.sandbox()?.list(LIST_ENTRIES);
         let mut rows = self.store.read(|tx| {
             let mut rows = Vec::new();
             // The player can have started another entry since the first look.
