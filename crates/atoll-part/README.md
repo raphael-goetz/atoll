@@ -58,7 +58,7 @@ recipes of a dependency and for recipes that an operator saves.
 | `game` | A [match component](../atoll-game-sdk/wit/game.wit) with typed `settings`, `functions`, separate `start` and `end` functions and named `capabilities`. |
 | `operation` | JSON with `version`, `summary`, the function it `uses`, `right`, `risk` and self-contained `input` and `output` schemas. A condition on the caller in `requires` is not available yet. |
 | `page` | [Page JSON Schema](schema/page.json). Bind named reads and actions to controls. Content and the standard loading, empty, stale and error messages are defaults. |
-| `recipe` | [Recipe JSON Schema](schema/recipe.json). Connect named ports of the same type. A recipe with `on` subscribes to an event. Omit it on an inner recipe. |
+| `recipe` | [Recipe JSON Schema](schema/recipe.json). Connect named ports of the same type. A recipe with `on` subscribes to an event, from the installation or the update that adds it. Omit it on an inner recipe. |
 | `texts` | JSON map of message IDs to text for one locale. Name the file after the locale, such as `texts/en.json`. |
 | `pack` | An asset with a namespaced `target` relative to the pack's assets directory. |
 

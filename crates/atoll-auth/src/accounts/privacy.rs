@@ -169,6 +169,7 @@ fn erasure_revokes_only_the_installers_approvals_across_networks() -> atoll_stor
         issuer: id.to_string(),
         grants: Default::default(),
         defines: Default::default(),
+        listens: Default::default(),
         exports: Default::default(),
         requires: Default::default(),
         choices: Default::default(),

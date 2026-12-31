@@ -58,6 +58,18 @@ impl Source {
             _ => None,
         }
     }
+
+    /// The position after which a part hears this source. A subscription that
+    /// an update adds does not reach back to earlier events.
+    fn since(&self, listens: &BTreeMap<String, u64>) -> u64 {
+        let names: &[&str] = match self {
+            Self::Round => &["atoll.round.confirmed"],
+            Self::Entry => &["atoll.entry.released", "atoll.entry.retired"],
+            Self::Publication(kind, _) => &[kind],
+        };
+        let known = names.iter().filter_map(|name| listens.get(*name));
+        known.min().copied().unwrap_or_default()
+    }
 }
 
 /// Failed events of one part and the time of their next try. The store keeps
@@ -235,13 +247,23 @@ impl Consumer {
     async fn follow(self: Arc<Self>, mut notices: watch::Receiver<u64>) -> Result<()> {
         let this = self.clone();
         let initial = *notices.borrow();
-        let (mut after, failed) = spawn_blocking(move || {
+        let (mut after, sources, failed) = spawn_blocking(move || {
             let n = this.host.network;
             this.host.store.read(|tx| {
                 let start = tx
                     .get(CURSORS, &(n, this.part.clone()))?
                     .map_or(initial, |r| r.value);
-                Ok((start, failures::positions(tx, n, &this.part)?))
+                let set = tx.get(SETS, &n)?.map(|row| row.value);
+                let part = set.and_then(|mut set| set.parts.remove(&this.part));
+                let listens = part.map(|part| part.listens).unwrap_or_default();
+                let sources: BTreeMap<_, _> = this
+                    .sources
+                    .iter()
+                    .map(|source| (source.clone(), source.since(&listens)))
+                    .collect();
+                let first = sources.values().min().copied().unwrap_or_default();
+                let failed = failures::positions(tx, n, &this.part)?;
+                Ok((start.max(first), sources, failed))
             })
         })
         .await??;
@@ -263,7 +285,9 @@ impl Consumer {
                 let event = stream.recv().await?.ok_or_else(unavailable)?;
                 let position = event.seq;
                 if event.payload["network"] == network
-                    && Source::event(&event).is_some_and(|s| self.sources.contains(&s))
+                    && Source::event(&event)
+                        .and_then(|source| sources.get(&source))
+                        .is_some_and(|since| position > *since)
                 {
                     match self.process(event).await? {
                         Outcome::Accepted => {}
@@ -368,9 +392,12 @@ impl Host {
 mod tests {
     use super::*;
     use atoll_ops::{Context, Principal};
-    use atoll_store::{Store, parts::InstalledSet};
+    use atoll_store::{
+        BlobId, Store,
+        parts::{InstalledSet, save},
+    };
     use atoll_types::NetworkId;
-    use serde_json::json;
+    use serde_json::{Value, json};
     use std::{
         path::Path,
         sync::{
@@ -480,6 +507,62 @@ mod tests {
         .await;
         drop(send);
         worker.await.unwrap();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_update_that_adds_a_subscription_does_not_replay_earlier_rounds() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let network = NetworkId::generate();
+        let round =
+            |tx: &mut atoll_store::WriteTx| tx.append(ROUND_CONFIRMED, json!({"network":network}));
+        let released =
+            |tx: &mut atoll_store::WriteTx| tx.append(entries::TOPIC, json!({"network":network}));
+        let switch = |tx: &mut atoll_store::WriteTx, generation: u64, listens: Value| {
+            let part = serde_json::from_value(json!({
+                "version":"1.0.0", "enabled":true, "release":BlobId::digest(b"release"),
+                "git":null, "issuer":"reviewer", "grants":[], "exports":{}, "requires":{},
+                "choices":{}, "listens":listens,
+            }))?;
+            let set = InstalledSet {
+                generation,
+                parts: BTreeMap::from([(PART.to_owned(), part)]),
+            };
+            let version = tx.get(SETS, &network)?.map_or(0, |row| row.version);
+            save(tx, network, &set, version).map(drop)
+        };
+        let (pending, new) = store.write(|tx| {
+            switch(tx, 1, json!({"atoll.entry.released":0}))?;
+            round(tx)?;
+            let pending = released(tx)?;
+            round(tx)?;
+            switch(
+                tx,
+                2,
+                json!({"atoll.entry.released":0,"atoll.round.confirmed":0}),
+            )?;
+            Ok((pending, round(tx)?))
+        })?;
+        let (host, active) = quests(&store, network);
+        let mut consumer = Consumer::new(
+            host,
+            active,
+            PART,
+            BTreeSet::from([Source::Round, Source::Entry]),
+            Arc::new(Semaphore::new(1)),
+        );
+        consumer.generation = 2;
+        let delivered = Arc::new(Mutex::new(Vec::new()));
+        let seen = delivered.clone();
+        consumer.deliver = Box::new(move |event| {
+            seen.lock().unwrap().push(event.seq);
+            Ok(())
+        });
+        let (send, recv) = watch::channel(new);
+        drop(send);
+        Arc::new(consumer).follow(recv).await?;
+        assert_eq!(*delivered.lock().unwrap(), [pending, new]);
         Ok(())
     }
 

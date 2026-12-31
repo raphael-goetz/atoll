@@ -1,9 +1,6 @@
 //! One compare-and-set point per network. The active index never contains
 //! file bytes. Keep exact old file sets for readers draining a generation.
-use std::{
-    borrow::Cow,
-    collections::{BTreeMap, BTreeSet, HashSet},
-};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use atoll_types::NetworkId;
 use serde::{Deserialize, Serialize};
@@ -74,6 +71,11 @@ pub struct InstalledPart {
     /// facts. They exist as long as the part is installed, even switched off.
     #[serde(default)]
     pub defines: BTreeSet<String>,
+    /// Stored events that its recipes wait for, by name. Each counts from the
+    /// outbox position after which this part began to hear it. [save] fills
+    /// in the positions.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub listens: BTreeMap<String, u64>,
     /// Public export name to its kind and checked file digest.
     pub exports: BTreeMap<String, (String, BlobId)>,
     /// Actual providers, including stand-ins. Only unresolved previews
@@ -116,23 +118,12 @@ pub fn save(
         });
     }
     let ended = save_rights(tx, network, set)?;
-    let mut set = Cow::Borrowed(set);
-    let lost = |part: &InstalledPart, right: &String| {
-        ended.contains(right) && !part.defines.contains(right)
-    };
-    if set
-        .parts
-        .values()
-        .any(|part| part.grants.iter().any(|right| lost(part, right)))
-    {
-        for part in set.to_mut().parts.values_mut() {
-            let mut grants = std::mem::take(&mut part.grants);
-            grants.retain(|right| !lost(part, right));
-            part.grants = grants;
-        }
+    let mut set = set.clone();
+    for part in set.parts.values_mut() {
+        let defines = &part.defines;
+        part.grants
+            .retain(|right| !ended.contains(right) || defines.contains(right));
     }
-    let set = &*set;
-    tx.put(SETS, &network, set, Some(expected))?;
     let position = tx.append(
         CHANGED,
         Changed {
@@ -140,9 +131,21 @@ pub fn save(
             generation: set.generation,
         },
     )?;
+    let running = |id: &String| {
+        let old = current.as_ref()?.value.parts.get(id)?;
+        old.enabled.then_some(old)
+    };
+    // What happened before a part began to listen never reaches it, neither
+    // after an installation nor after an update that adds a subscription.
+    for (id, part) in &mut set.parts {
+        for (event, since) in &mut part.listens {
+            let before = running(id).and_then(|old| old.listens.get(event));
+            *since = before.copied().unwrap_or(position);
+        }
+    }
+    tx.put(SETS, &network, &set, Some(expected))?;
     for (id, part) in &set.parts {
-        let prior = current.as_ref().and_then(|row| row.value.parts.get(id));
-        if part.enabled && prior.is_none_or(|old| !old.enabled) {
+        if part.enabled && running(id).is_none() {
             tx.put(CURSORS, &(network, id.clone()), &position, None)?;
         }
     }
@@ -224,6 +227,7 @@ mod tests {
                 issuer: "reviewer".into(),
                 grants: Default::default(),
                 defines: Default::default(),
+                listens: Default::default(),
                 exports: Default::default(),
                 choices: Default::default(),
                 recipes: Default::default(),
@@ -240,6 +244,29 @@ mod tests {
             set.generation += 1;
             save(tx, network, &set, version)?;
             assert_eq!(tx.get(CURSORS, &key)?.unwrap().value, 2);
+
+            // Each subscription counts from the change that adds it.
+            let mut listen = |tx: &mut WriteTx, enabled: bool, events: &[&str]| {
+                let part = set.parts.get_mut(&key.1).unwrap();
+                part.enabled = enabled;
+                part.listens = events.iter().map(|name| ((*name).into(), 0)).collect();
+                set.generation += 1;
+                let version = tx.get(SETS, &network)?.unwrap().version;
+                save(tx, network, &set, version)?;
+                let mut parts = tx.get(SETS, &network)?.unwrap().value.parts;
+                let since = parts.remove(&key.1).unwrap().listens;
+                Ok::<_, Error>((since, tx.outbox_tail()?))
+            };
+            let (since, first) = listen(tx, true, &["round"])?;
+            assert_eq!(since["round"], first);
+            tx.append("new.event", ())?;
+            let (since, second) = listen(tx, true, &["round", "entry"])?;
+            assert_eq!((since["round"], since["entry"]), (first, second));
+            // A part that is off hears nothing, and later no history.
+            let _ = listen(tx, false, &["round", "entry"])?;
+            let (since, back) = listen(tx, true, &["round", "entry"])?;
+            assert_eq!((since["round"], since["entry"]), (back, back));
+            assert_eq!(tx.get(CURSORS, &key)?.unwrap().value, back);
             Ok(())
         })
     }
@@ -256,6 +283,7 @@ mod tests {
             issuer: "reviewer".into(),
             grants: Default::default(),
             defines: rights.iter().map(|name| (*name).to_owned()).collect(),
+            listens: Default::default(),
             exports: Default::default(),
             choices: Default::default(),
             recipes: Default::default(),

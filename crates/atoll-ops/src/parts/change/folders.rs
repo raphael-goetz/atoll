@@ -121,6 +121,7 @@ impl Folders {
             grants: manifest.rights.clone(),
             // Known once the set is checked. A dependency may own a name.
             defines: BTreeSet::new(),
+            listens: BTreeMap::new(),
             exports,
             requires: manifest
                 .require
@@ -176,6 +177,10 @@ impl Folders {
             let id = &found.lock.id;
             let part = next.parts.get_mut(id).ok_or_else(damaged)?;
             part.defines.clone_from(&found.documents.rights);
+            let recipes = found.documents.recipes.values();
+            part.listens = recipes
+                .filter_map(|recipe| Some((recipe.on.as_ref()?.event.clone(), 0)))
+                .collect();
             let release = digest(&found.lock)?;
             if !self.handles.contains_key(id) {
                 if part.release == release {
