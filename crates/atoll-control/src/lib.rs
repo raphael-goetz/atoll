@@ -8,6 +8,7 @@ mod access;
 pub mod admission;
 pub mod admission_privacy;
 mod arena;
+pub mod calendar;
 mod commands;
 mod content;
 mod deploy;
