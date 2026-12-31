@@ -9,6 +9,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::{name, qualified};
 
+/// Characters of a title or label. Navigation, tables and buttons are narrow.
+const LABEL: usize = 80;
+/// Characters of a message, which can also say what to do next.
+pub(crate) const SENTENCE: usize = 200;
+
 /// Existing Studio destinations. A part cannot create a new top-level area.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -51,15 +56,19 @@ pub struct Call {
 #[serde(deny_unknown_fields)]
 pub struct States {
     /// Read in progress.
+    #[schemars(length(max = SENTENCE))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub loading: Option<String>,
     /// No rows.
+    #[schemars(length(max = SENTENCE))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub empty: Option<String>,
     /// Last known result.
+    #[schemars(length(max = SENTENCE))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stale: Option<String>,
     /// Failure with recovery advice.
+    #[schemars(length(max = SENTENCE))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -84,6 +93,7 @@ pub struct Page {
     #[schemars(range(min = 1))]
     pub version: u32,
     /// Heading and navigation label.
+    #[schemars(length(max = LABEL))]
     pub title: String,
     /// One slug under the protected parts route.
     pub address: String,
@@ -106,6 +116,7 @@ pub struct Block {
     /// Permanent within the page.
     pub id: String,
     /// Accessible name.
+    #[schemars(length(max = LABEL))]
     pub label: String,
     /// Built-in renderer and its data.
     pub widget: Widget,
@@ -118,6 +129,7 @@ pub struct Column {
     /// Permanent within this table.
     pub id: String,
     /// Visible heading.
+    #[schemars(length(max = LABEL))]
     pub label: String,
     /// Field of the current row.
     pub field: String,
@@ -192,6 +204,7 @@ pub struct Field {
     /// Use * to descend through each member of a repeated object.
     pub path: String,
     /// Accessible field label.
+    #[schemars(length(max = LABEL))]
     pub label: String,
     /// Reference family of a picker. Must agree with the type.
     pub picker: Option<String>,
@@ -240,6 +253,10 @@ pub(crate) fn credentials(text: &str) -> bool {
 }
 
 pub(crate) const CREDENTIALS: &str = "Choose other words. Only Studio's own pages ask for a password, a passphrase, a recovery code or a sign-in code";
+
+pub(crate) fn too_long(text: &str, limit: usize) -> Option<String> {
+    (text.chars().count() > limit).then(|| format!("Use at most {limit} characters in this text"))
+}
 
 fn remaining(
     blocks: &[Block],
@@ -297,22 +314,25 @@ impl Page {
             .collect()
     }
 
-    /// Every text that the page puts on the screen, with its control.
-    fn texts(&self) -> Vec<(&str, &str)> {
-        let mut texts = vec![("title", self.title.as_str())];
-        texts.extend(self.states.labels().map(|text| ("states", text)));
+    /// Every text that the page puts on the screen, with its control and the
+    /// characters that it can have.
+    fn texts(&self) -> Vec<(&str, &str, usize)> {
+        let mut texts = vec![("title", self.title.as_str(), LABEL)];
+        let states = self.states.labels();
+        texts.extend(states.map(|text| ("states", text, SENTENCE)));
         for block in all(&self.blocks) {
-            let id = block.id.as_str();
-            texts.push((id, &block.label));
+            let mut labels = vec![&block.label];
             match &block.widget {
                 Widget::Table { columns, .. } => {
-                    texts.extend(columns.iter().map(|column| (id, column.label.as_str())));
+                    labels.extend(columns.iter().map(|column| &column.label));
                 }
                 Widget::Form { fields, .. } | Widget::OperationForm { fields, .. } => {
-                    texts.extend(fields.iter().map(|field| (id, field.label.as_str())));
+                    labels.extend(fields.iter().map(|field| &field.label));
                 }
                 _ => {}
             }
+            let labels = labels.into_iter();
+            texts.extend(labels.map(|text| (block.id.as_str(), text.as_str(), LABEL)));
         }
         texts
     }
@@ -400,9 +420,12 @@ impl Page {
                 "Give each custom state a label or omit it to use Studio's text",
             );
         }
-        for (id, text) in self.texts() {
+        for (id, text, limit) in self.texts() {
             if credentials(text) {
                 issue(id, CREDENTIALS);
+            }
+            if let Some(message) = too_long(text, limit) {
+                issue(id, &message);
             }
         }
         // Keep the first render small and prevent a request per row.

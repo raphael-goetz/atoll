@@ -544,37 +544,54 @@ fn a_form_can_edit_a_named_read_but_missing_sources_and_read_cycles_are_errors()
     assert!(errors.iter().any(|e| e.contains("initial value")));
 }
 
+// The control of each text that `shop` takes.
+const PLACES: [&str; 5] = ["title", "goods", "goods", "order", "states"];
+
+fn shop(words: [&str; 5]) -> page::Page {
+    let [title, label, column, field, empty] = words;
+    serde_json::from_value(serde_json::json!({
+        "version":1,"title":title,"address":"shop","states":{"empty":empty},
+        "reads":{"goods":{"operation":"example.list"}},
+        "blocks":[
+            {"id":"goods","label":label,"widget":{"kind":"table","read":"goods","rows":null,
+             "columns":[{"id":"price","label":column,"field":"price"}]}},
+            {"id":"order","label":"Order","widget":{"kind":"operation_form",
+             "operation":"example.order","fields":[{"path":"/code","label":field}]}}
+        ]
+    }))
+    .unwrap()
+}
+
+fn refused(page: &page::Page) -> Vec<String> {
+    let mut refused = Vec::new();
+    page.validate(&mut |id, reason| refused.push(format!("{id}: {reason}")));
+    refused
+}
+
+#[test]
+fn every_text_of_a_page_has_a_length_limit() {
+    let limits = [80, 80, 80, 80, 200];
+    let longest = limits.map(|limit| "ä".repeat(limit));
+    let words = longest.each_ref().map(String::as_str);
+    assert_eq!(refused(&shop(words)), [""; 0]);
+    for (place, id) in PLACES.into_iter().enumerate() {
+        let long = format!("{}!", words[place]);
+        let mut words = words;
+        words[place] = &long;
+        let limit = limits[place];
+        assert_eq!(
+            refused(&shop(words)),
+            [format!("{id}: Use at most {limit} characters in this text")]
+        );
+    }
+}
+
 #[test]
 fn no_text_of_a_page_can_ask_for_a_password_or_a_sign_in_code() {
-    let page = |words: [&str; 5]| -> page::Page {
-        let [title, label, column, field, empty] = words;
-        serde_json::from_value(serde_json::json!({
-            "version":1,"title":title,"address":"shop","states":{"empty":empty},
-            "reads":{"goods":{"operation":"example.list"}},
-            "blocks":[
-                {"id":"goods","label":label,"widget":{"kind":"table","read":"goods","rows":null,
-                 "columns":[{"id":"price","label":column,"field":"price"}]}},
-                {"id":"order","label":"Order","widget":{"kind":"operation_form",
-                 "operation":"example.order","fields":[{"path":"/code","label":field}]}}
-            ]
-        }))
-        .unwrap()
-    };
-    let refused = |page: page::Page| {
-        let mut refused = Vec::new();
-        page.validate(&mut |id, reason| refused.push(format!("{id}: {reason}")));
-        refused
-    };
     // Players pay with tokens here, and doors in a game have codes.
     let honest = ["Tokens", "Door codes", "Price in tokens", "Code", "Signs"];
-    assert_eq!(refused(page(honest)), [""; 0]);
-    for (place, id) in [
-        (0, "title"),
-        (1, "goods"),
-        (2, "goods"),
-        (3, "order"),
-        (4, "states"),
-    ] {
+    assert_eq!(refused(&shop(honest)), [""; 0]);
+    for (place, id) in PLACES.into_iter().enumerate() {
         for words in [
             "Your Password",
             "Pass\u{200b}phrase",
@@ -584,7 +601,7 @@ fn no_text_of_a_page_can_ask_for_a_password_or_a_sign_in_code() {
         ] {
             let mut texts = honest;
             texts[place] = words;
-            let refused = refused(page(texts));
+            let refused = refused(&shop(texts));
             assert_eq!(refused.len(), 1, "{words}: {refused:?}");
             assert!(refused[0].starts_with(&format!("{id}: Choose other words.")));
         }

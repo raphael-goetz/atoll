@@ -214,6 +214,9 @@ pub(crate) fn documents(
                 if page::credentials(&op.summary) {
                     report("summary", page::CREDENTIALS);
                 }
+                if let Some(message) = page::too_long(&op.summary, page::SENTENCE) {
+                    report("summary", &message);
+                }
                 if !part.rights.contains(&op.right) {
                     report("right", "Request this right in part.toml");
                 }

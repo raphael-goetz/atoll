@@ -162,6 +162,7 @@ the publisher.
 | 256 parts, 32 direct dependencies, 64 rights, 128 contributions and 64 replacements per part | Keep dependency resolution, permission review and the startup index bounded. |
 | 8 MiB per component and 256 KiB per JSON description | Match the game compilation guard and ordinary management request size. |
 | 32 KiB per page, 16 reads, 128 controls, eight levels and 32 columns per table | Keep on-demand loading, layout and keyboard traversal manageable. |
+| 80 characters per title or label, 200 per page message or operation summary | Keep navigation, tables and buttons readable, also on a small screen. |
 | Eight key fields, 96 bytes per text key, one page of at most 256 records | Bound index width and the host's read set. |
 | 128 functions per component, 128 inputs and 128 outputs per signature | Keep function lookup and argument review manageable. |
 | 128 steps, 512 connections and 1,024 total ports or constants per recipe | Bound planning, graph traversal and review. Execution needs its own host budgets. |
