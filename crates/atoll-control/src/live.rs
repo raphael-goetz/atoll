@@ -5,6 +5,9 @@
 //! file per click into its `clicks` directory. The owning node hands them over
 //! with `node.live` and writes the answer, which also carries the current
 //! network values, to [`LIVE_FILE`]. Both are bound to one process generation.
+//!
+//! The control plane is updated before the nodes. A node ignores what it does
+//! not know in an answer, while a request with an unknown field is refused.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -66,7 +69,6 @@ pub struct RowClick {
 
 /// A list for one player, in the player's language and ready to draw.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct ListView {
     /// Above the rows.
     pub title: String,
@@ -80,7 +82,6 @@ pub struct ListView {
 
 /// One entry in a list.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct ListRow {
     /// Entry that a click belongs to.
     pub entry: ContentId,
@@ -98,7 +99,6 @@ pub struct ListRow {
 
 /// The rows for one request.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct ListAnswer {
     /// Sequence of the click that asked.
     pub sequence: u64,
@@ -171,7 +171,6 @@ pub enum ClickOutcome {
 
 /// The end of one click.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct ClickAnswer {
     /// The click's sequence.
     pub sequence: u64,
@@ -192,11 +191,14 @@ pub struct LiveExchange {
     /// New clicks, at most [`CLICKS_PER_EXCHANGE`].
     #[serde(default)]
     pub clicks: Vec<MenuClick>,
+    /// This agent reads the chat commands of parts. An earlier version refuses
+    /// every answer that names them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub commands: bool,
 }
 
 /// What one server may show and which clicks ended.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct LiveValues {
     /// Server.
     pub instance_id: InstanceId,
@@ -225,6 +227,7 @@ pub struct LiveValues {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lists: Vec<ListAnswer>,
     /// Chat commands of installed parts and the list that each one opens.
+    /// Only for an agent that asks for them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub commands: BTreeMap<String, String>,
     /// Clicks to resend with their original timestamps after the next report.
@@ -356,12 +359,28 @@ pub fn server_delivery(
 
 /// The file a node writes for one server.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct LiveFile {
     /// When the node received the values, by its own clock.
     pub at: Timestamp,
     /// The values.
     pub values: LiveValues,
+}
+
+#[test]
+fn a_node_reads_what_it_knows_in_the_answer_of_a_later_version() {
+    let entry = ContentId::generate();
+    let values = serde_json::json!({
+        "instance_id":InstanceId::generate(), "generation":1, "server":"lobby-1", "group":"lobby",
+        "online":1, "group_online":1, "queue":{}, "later":1,
+        "answers":[{"sequence":7, "outcome":"done", "later":1}],
+        "lists":[{"sequence":7, "later":1, "view":{"title":"Quests", "later":1, "rows":[
+            {"entry":entry, "picture":"minecraft:compass", "name":"First steps", "later":1}
+        ]}}],
+    });
+    let file = serde_json::json!({"at":Timestamp::now(), "values":values, "later":1});
+    let file: LiveFile = serde_json::from_value(file).unwrap();
+    assert_eq!(file.values.answers[0].sequence, 7);
+    assert_eq!(file.values.lists[0].view.rows[0].entry, entry);
 }
 
 /// One running server of a node.

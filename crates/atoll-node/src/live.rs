@@ -242,6 +242,7 @@ impl Agent {
             node_id: self.config.node_id,
             sent_at: Timestamp::now(),
             clicks,
+            commands: true,
         };
         let answer = self
             .client

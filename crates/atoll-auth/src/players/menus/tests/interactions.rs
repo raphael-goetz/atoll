@@ -88,6 +88,7 @@ impl Host {
                     node_id: self.node,
                     sent_at: Timestamp::now(),
                     clicks,
+                    commands: true,
                 },
             )
             .unwrap()
