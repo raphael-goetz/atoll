@@ -74,7 +74,7 @@ pub struct TableRow {
     pub id: String,
     /// Primary link label.
     pub label: String,
-    /// Destination of the primary link.
+    /// Internal destination, or an empty string for a plain row heading.
     pub href: String,
     /// Secondary cells in column order.
     pub cells: Vec<TableCell>,
@@ -447,29 +447,33 @@ pub fn DataTable(
                                         }
                                     }
                                     th { scope:"row",
-                                        a { id: "{id}-link-{row.id}", href: "{row.href}",
-                                            onclick: {
-                                                let href = row.href.clone();
-                                                move |event| { crate::shell::follow(event, &href, navigate); }
-                                            },
-                                            onkeydown: {
-                                                let id = id.clone();
-                                                let ids = ids.clone();
-                                                move |event: KeyboardEvent| {
-                                                    if !event.default_action_enabled() || event.is_composing() || !event.modifiers().is_empty() { return; }
-                                                    let target = match event.key() {
-                                                        Key::ArrowUp => index.saturating_sub(1),
-                                                        Key::ArrowDown => (index + 1).min(ids.len() - 1),
-                                                        Key::Home => 0,
-                                                        Key::End => ids.len() - 1,
-                                                        _ => return,
-                                                    };
-                                                    event.prevent_default();
-                                                    event.stop_propagation();
-                                                    focus_id(&format!("{id}-link-{}", ids[target]));
-                                                }
-                                            },
-                                            "{row.label}"
+                                        if row.href.is_empty() {
+                                            span { id: "{id}-link-{row.id}", tabindex: "-1", "{row.label}" }
+                                        } else {
+                                            a { id: "{id}-link-{row.id}", href: "{row.href}",
+                                                onclick: {
+                                                    let href = row.href.clone();
+                                                    move |event| { crate::shell::follow(event, &href, navigate); }
+                                                },
+                                                onkeydown: {
+                                                    let id = id.clone();
+                                                    let ids = ids.clone();
+                                                    move |event: KeyboardEvent| {
+                                                        if !event.default_action_enabled() || event.is_composing() || !event.modifiers().is_empty() { return; }
+                                                        let target = match event.key() {
+                                                            Key::ArrowUp => index.saturating_sub(1),
+                                                            Key::ArrowDown => (index + 1).min(ids.len() - 1),
+                                                            Key::Home => 0,
+                                                            Key::End => ids.len() - 1,
+                                                            _ => return,
+                                                        };
+                                                        event.prevent_default();
+                                                        event.stop_propagation();
+                                                        focus_id(&format!("{id}-link-{}", ids[target]));
+                                                    }
+                                                },
+                                                "{row.label}"
+                                            }
                                         }
                                         if has_details {
                                             details { class: "ui-row-details",
@@ -704,7 +708,7 @@ mod tests {
             let rows = ["Lobby", "Survival"].map(|label| TableRow {
                 id: label.to_lowercase(),
                 label: label.to_owned(),
-                href: format!("#{label}"),
+                href: String::new(),
                 cells: vec![],
                 selected: label == "Survival",
                 actions: vec![],
@@ -722,6 +726,7 @@ mod tests {
         });
         dom.rebuild_in_place();
         let html = dioxus::ssr::render(&dom);
+        assert!(html.contains("groups-link-lobby") && !html.contains("href=\"\""));
         assert_eq!(html.matches("class=\"ui-check\"").count(), 5);
         assert_eq!(html.matches("type=\"checkbox\"").count(), 3);
         assert_eq!(html.matches("type=\"radio\"").count(), 2);
