@@ -275,13 +275,21 @@ async fn skirmish_counts_a_bedrock_sword_hit_on_a_java_player() -> Result<()> {
         .await?;
         bed.wait_until(
             |s| {
-                s.position == attacker
+                at_spawn(s.position, attacker)
                     && s.inventory().first().and_then(|i| s.item_name(i))
                         == Some("minecraft:wooden_sword")
             },
             WAIT,
         )
-        .await?;
+        .await
+        .with_context(|| {
+            let state = bed.state();
+            let weapon = state.inventory().first().and_then(|i| state.item_name(i));
+            format!(
+                "waiting for the sword at {attacker:?}, got {weapon:?} at {:?}",
+                state.position
+            )
+        })?;
         bed.select_hotbar(0).await?;
         bed.look(90., 0.).await?;
         bed.attack(java.entity_id()).await?;
@@ -289,7 +297,8 @@ async fn skirmish_counts_a_bedrock_sword_hit_on_a_java_player() -> Result<()> {
             |e| matches!(e,BotEvent::Player(PlayerPacket::Health{health,..}) if *health<20.),
             WAIT,
         )
-        .await?;
+        .await
+        .context("Java health after the Bedrock sword hit")?;
         let result = arena.result().await?;
         ensure!(
             result.winner.is_some()
