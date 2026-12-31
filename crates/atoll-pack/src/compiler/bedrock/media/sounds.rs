@@ -1,7 +1,7 @@
 //! Bedrock sound events contain recordings, never other events. Preserve the
 //! choice at each branch when flattening a nested event onto one weighted list.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use atoll_content::{AssetRef, ContentId, Definition, Sound, SoundChannel, SoundSource};
 use atoll_store::BlobId;
@@ -9,44 +9,25 @@ use serde_json::json;
 
 use super::{Builder, Diagnostic, DiagnosticCode, Renderer, resource};
 
-fn channels(
-    out: &mut Builder<'_>,
-    source: &Renderer<'_>,
-) -> BTreeMap<ContentId, BTreeSet<SoundChannel>> {
-    let mut channels = BTreeMap::<_, BTreeSet<_>>::new();
+fn check_emitters(out: &mut Builder<'_>, source: &Renderer<'_>) {
     for entry in &source.content.entries {
-        match &entry.definition {
-            Definition::SoundEmitter(emitter) => {
-                if let Some(id) = emitter.sound.content_id() {
-                    channels.entry(id).or_default().insert(emitter.channel);
-                } else {
-                    out.warn(
-                        entry.id,
-                        "This built-in Java sound may be missing on Bedrock.",
-                    );
-                }
+        let Definition::SoundEmitter(emitter) = &entry.definition else {
+            continue;
+        };
+        if let Some(id) = emitter.sound.content_id() {
+            if emitter.channel != SoundChannel::Neutral && category(emitter.channel) == "neutral" {
+                out.warn(
+                    id,
+                    "Bedrock uses the neutral slider for ambient, master and voice sounds.",
+                );
             }
-            Definition::Block(block) => {
-                let s = &block.sounds;
-                for id in [s.place, s.break_sound, s.step, s.hit, s.interact, s.fall]
-                    .into_iter()
-                    .flatten()
-                {
-                    channels.entry(id).or_default().insert(SoundChannel::Blocks);
-                }
-            }
-            Definition::Item(item) => {
-                if let Some(id) = item.components.equippable.as_ref().and_then(|e| e.sound) {
-                    channels
-                        .entry(id)
-                        .or_default()
-                        .insert(SoundChannel::Players);
-                }
-            }
-            _ => {}
+        } else {
+            out.warn(
+                entry.id,
+                "This built-in Java sound may be missing on Bedrock.",
+            );
         }
     }
-    channels
 }
 
 const CHANNELS: [SoundChannel; 11] = [
@@ -194,7 +175,7 @@ fn flatten<'a>(
 }
 
 pub(super) fn generate(out: &mut Builder<'_>, source: &Renderer<'_>) -> Result<(), Diagnostic> {
-    let channels = channels(out, source);
+    check_emitters(out, source);
     let events: BTreeMap<_, _> = source
         .content
         .entries
@@ -230,23 +211,6 @@ pub(super) fn generate(out: &mut Builder<'_>, source: &Renderer<'_>) -> Result<(
                 continue;
             }
             let samples = flatten(out, id, event, &resolved, &mut remaining)?;
-            let uses = channels.get(&id);
-            let default = if uses.is_some_and(|set| set.contains(&SoundChannel::Music)) {
-                SoundChannel::Music
-            } else {
-                uses.and_then(BTreeSet::first)
-                    .copied()
-                    .unwrap_or(SoundChannel::Neutral)
-            };
-            if uses.is_some_and(|set| {
-                set.iter()
-                    .any(|&c| c != SoundChannel::Neutral && category(c) == "neutral")
-            }) {
-                out.warn(
-                    id,
-                    "Bedrock uses the neutral slider for ambient, master and voice sounds.",
-                );
-            }
             let max = samples.iter().map(|s| s.range).max().ok_or_else(limit)?;
             if samples.iter().any(|s| s.range != max) {
                 out.warn(
@@ -285,7 +249,9 @@ pub(super) fn generate(out: &mut Builder<'_>, source: &Renderer<'_>) -> Result<(
             let entry = &out.index.entries[&id];
             let mut names = BTreeMap::new();
             for channel in CHANNELS {
-                let name = if channel == default {
+                // A lobby emitter must not rename an event in an otherwise
+                // identical game pack. The runtime selects the slider by name.
+                let name = if channel == SoundChannel::Neutral {
                     entry.name.clone()
                 } else {
                     format!("atoll:s{}.{}", entry.number, channel.name())
