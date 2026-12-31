@@ -72,6 +72,20 @@ impl CLevelChunk<'_> {
         cache_enabled: bool,
         block_actors: &[NbtCompound],
     ) -> Result<EncodedChunk, Error> {
+        Self::encode_for(chunk, dimension, cache_enabled, block_actors, Vec::new)
+    }
+
+    pub(super) fn encode_for(
+        chunk: &ChunkData,
+        dimension: i32,
+        cache_enabled: bool,
+        block_actors: &[NbtCompound],
+        cells: impl FnOnce() -> Vec<(
+            pumpkin_util::math::position::BlockPos,
+            pumpkin_data::BlockStateId,
+            u32,
+        )>,
+    ) -> Result<EncodedChunk, Error> {
         let mut writer = Vec::new();
 
         VarInt(chunk.x).write(&mut writer)?;
@@ -97,6 +111,18 @@ impl CLevelChunk<'_> {
         let min_y_section = (chunk.section.min_y >> 4) as i8;
 
         let mut subchunk_bytes_list = Vec::with_capacity(sub_chunk_count);
+        let mut overrides = std::collections::BTreeMap::new();
+        for (pos, state, id) in cells() {
+            let p = pos.0;
+            if p.x >> 4 != chunk.x || p.z >> 4 != chunk.z {
+                continue;
+            }
+            let index = ((p.x & 15) << 8) | ((p.z & 15) << 4) | (p.y & 15);
+            overrides
+                .entry(p.y >> 4)
+                .or_insert_with(Vec::new)
+                .push((index as usize, state, id));
+        }
 
         for (i, block_palette) in block_sections.iter().take(sub_chunk_count).enumerate() {
             let mut subchunk_buf = Vec::new();
@@ -106,7 +132,11 @@ impl CLevelChunk<'_> {
             let num_storages = if water_layer.is_some() { 2 } else { 1 };
             subchunk_buf.write_all(&[VERSION, num_storages, y as u8])?;
 
-            write_block_storage(&mut subchunk_buf, block_palette.convert_be_network())?;
+            let cells = overrides.get(&i32::from(y)).map_or(&[][..], Vec::as_slice);
+            write_block_storage(
+                &mut subchunk_buf,
+                block_palette.convert_be_network_with(cells),
+            )?;
             if let Some(water_layer) = water_layer {
                 write_block_storage(&mut subchunk_buf, water_layer)?;
             }

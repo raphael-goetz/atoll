@@ -13,11 +13,7 @@ use atoll_routing::{
     seats::{Claim, Role},
 };
 use atoll_types::{GroupId, PlayerId};
-use atoll_wire::{
-    commands,
-    limbo::{self, Piece},
-    switch::ClientPacket,
-};
+use atoll_wire::{commands, limbo::Piece, switch::ClientPacket};
 use tokio::task::JoinHandle;
 
 use super::{Play, Relay, lobby};
@@ -66,6 +62,18 @@ pub(super) struct Desk {
 }
 
 impl Desk {
+    /// Keep the last list in the Bedrock palette when an invitation changes.
+    pub(super) fn suggestions(&self) -> Vec<&str> {
+        let Some((_, Some(open))) = &self.known else {
+            return Vec::new();
+        };
+        open.games
+            .iter()
+            .take(LISTED * 2)
+            .map(|game| game.key.as_str())
+            .collect()
+    }
+
     pub(super) fn allow(&mut self, now: Instant) -> bool {
         self.recent.retain(|at| now.duration_since(*at) < MINUTE);
         let allowed = self.recent.len() < COMMANDS;
@@ -456,7 +464,7 @@ impl Play<'_> {
             return Ok(false);
         };
         if !reply.is_empty() {
-            self.client.link.send(limbo::line(&reply)?).await?;
+            self.client.link.line(&reply).await?;
         }
         Ok(true)
     }
@@ -616,12 +624,13 @@ impl Play<'_> {
             return Ok(());
         }
         self.games.greeted = true;
-        let line = hint(
-            &open,
-            &mut self.games,
-            self.client.state.locale().starts_with("de_"),
-        );
-        self.client.link.send(limbo::line(&line)?).await
+        let german = self.german();
+        let line = hint(&open, &mut self.games, german);
+        if matches!(self.client.link, crate::transport::Peer::Bedrock(_)) {
+            self.games.known = Some((Instant::now(), Some(open)));
+            self.command_palette().await?;
+        }
+        self.client.link.line(&line).await
     }
 }
 

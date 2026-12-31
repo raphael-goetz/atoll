@@ -92,7 +92,10 @@ impl BedrockClient {
             Self::stop_gliding(player, on_ground);
         }
 
-        let new_pos = player.feet_from_bedrock_pos(packet.position.to_f64());
+        let mut new_pos = player.feet_from_bedrock_pos(packet.position.to_f64());
+        if on_ground {
+            new_pos.y = landing_height(new_pos.y, packet.position.y, player.bedrock_y_offset());
+        }
         player.apply_client_move(
             server,
             ClientMove {
@@ -109,6 +112,41 @@ impl BedrockClient {
             vehicle.set_paddle_state(
                 flags.get(InputData::PaddlingLeft as usize),
                 flags.get(InputData::PaddlingRight as usize),
+            );
+        }
+
+        // A touch can arrive with movement instead of a separate inventory
+        // transaction. This form only names the selected main-hand slot.
+        if self.forwarded_entity_id().is_some()
+            && let Some(input) = packet.item_interaction
+        {
+            use pumpkin_protocol::bedrock::server::inventory_transaction::{
+                HandSlot, UseItemTransactionData,
+            };
+            let use_item = input.transaction;
+            self.handle_inventory_action(
+                player,
+                SInventoryTransaction {
+                    legacy_request_id: input.legacy_request_id,
+                    legacy_set_item_slots: input.legacy_slots,
+                    has_value: false,
+                    actions: input.actions,
+                    transaction_type: VarUInt(2),
+                    transaction_data: TransactionData::UseItem(UseItemTransactionData {
+                        action_type: use_item.action_type,
+                        trigger_type: use_item.trigger_type,
+                        block_position: use_item.block_position,
+                        block_face: use_item.block_face,
+                        hot_bar_slot: use_item.hot_bar_slot,
+                        hand: HandSlot::Mainhand,
+                        item_in_hand: use_item.item_in_hand,
+                        player_position: use_item.player_position,
+                        click_position: use_item.click_position,
+                        block_runtime_id: use_item.block_runtime_id,
+                        client_prediction: use_item.client_prediction,
+                        client_cooldown_state: use_item.client_cooldown_state,
+                    }),
+                },
             );
         }
 
@@ -183,7 +221,6 @@ impl BedrockClient {
     /// Returns true while still waiting.
     fn await_teleport(&self, player: &Arc<Player>, packet: &SPlayerAuthInput) -> bool {
         const TELEPORT_ERROR: f32 = 0.1;
-        const RESEND_INPUTS: u32 = 20;
 
         let mut awaiting = player
             .awaiting_teleport
@@ -212,16 +249,21 @@ impl BedrockClient {
             player.set_client_loaded(true);
             // Vanilla `handleAcceptTeleportPacket` -> `getChunkSource().move(player)`
             chunker::update_position(player);
-        } else if self
-            .teleport_unconfirmed_inputs
-            .fetch_add(1, Ordering::Relaxed)
-            + 1
-            >= RESEND_INPUTS
-        {
-            drop(awaiting);
-            player.send_bedrock_teleport(self);
         }
         true
+    }
+}
+
+// Eye coordinates are f32. Subtracting the eye offset in f64 can leave the
+// player a few millionths above the floor, beyond the support and fall damage
+// tolerances. Recover a block or partial block surface only if it would have
+// produced exactly the same coordinate on the wire.
+fn landing_height(feet_y: f64, eye_y: f32, offset: f64) -> f64 {
+    let surface = (feet_y * 16.0).round() / 16.0;
+    if (surface + offset) as f32 == eye_y {
+        surface
+    } else {
+        feet_y
     }
 }
 
@@ -317,4 +359,24 @@ fn analog_move(analog: Vector2<f32>) -> (bool, bool, bool, bool) {
         analog.x > 0.0,
         analog.x < 0.0,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::landing_height;
+
+    #[test]
+    fn landing_recovers_the_surface_but_preserves_distinct_eye_coordinates() {
+        let offset = f64::from(1.62_f32);
+        for surface in [-62.0, 63.0, 70.0, 70.0625, 255.5, 320.0] {
+            let eye = (surface + offset) as f32;
+            assert_eq!(
+                landing_height(f64::from(eye) - offset, eye, offset),
+                surface
+            );
+            let above = eye.next_up();
+            let feet = f64::from(above) - offset;
+            assert_eq!(landing_height(feet, above, offset), feet);
+        }
+    }
 }

@@ -47,29 +47,35 @@ struct FileConfig {
 struct Packs {
     catalog: PathBuf,
     scope: String,
-    public_base: String,
-    listen: String,
+    public_base: Option<String>,
+    listen: Option<String>,
     prompt: Option<String>,
     timeout_ms: Option<u64>,
 }
 
 impl Packs {
-    async fn install(self, proxy: Proxy) -> Result<(Proxy, TcpListener, axum::Router)> {
+    async fn install(self, proxy: Proxy) -> Result<(Proxy, Option<(TcpListener, axum::Router)>)> {
         let host = PackHost::new(
             tokio::task::spawn_blocking(move || Store::open(self.catalog))
                 .await?
                 .context("opening pack catalog")?,
         );
-        let mut config = PackConfig::new(host.clone(), self.scope, self.public_base.parse()?);
+        let mut config = match self.public_base {
+            Some(base) => PackConfig::new(host.clone(), self.scope, base.parse()?),
+            None => PackConfig::game_port(host.clone(), self.scope),
+        };
         config.prompt = self.prompt;
         if let Some(ms) = self.timeout_ms {
             config.timeout = Duration::from_millis(ms);
         }
         let proxy = proxy.with_packs(config)?;
-        let listener = TcpListener::bind(self.listen)
+        let Some(listen) = self.listen else {
+            return Ok((proxy, None));
+        };
+        let listener = TcpListener::bind(listen)
             .await
             .context("binding pack listener")?;
-        Ok((proxy, listener, router(host, PackLimits::default())))
+        Ok((proxy, Some((listener, router(host, PackLimits::default())))))
     }
 }
 
@@ -215,10 +221,7 @@ async fn main() -> Result<()> {
         }
     }
     let (proxy, downloads) = match config.packs {
-        Some(settings) => {
-            let (proxy, listener, router) = settings.install(proxy).await?;
-            (proxy, Some((listener, router)))
-        }
+        Some(settings) => settings.install(proxy).await?,
         None => (proxy, None),
     };
     proxy.export_stats();
@@ -276,7 +279,8 @@ mod tests {
             Arc::new(MojangVerifier::new()?),
         )
         .await?;
-        let (_proxy, listener, _downloads) = settings.install(proxy).await?;
+        let (_proxy, downloads) = settings.install(proxy).await?;
+        let (listener, _router) = downloads.context("missing listener")?;
         assert!(listener.local_addr()?.ip().is_loopback());
         Ok(())
     }

@@ -189,7 +189,11 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
         && std::env::var_os("RUST_LOG").is_none()
         && std::io::stderr().is_terminal();
     let _logs = atoll_observe::try_init(if calm {
-        ObserveConfig::calm()
+        ObserveConfig {
+            // Even the short terminal log shows the outcome of a phone join.
+            filter: Some("warn,atoll_proxy::bedrock::join=info".into()),
+            ..ObserveConfig::calm()
+        }
     } else {
         ObserveConfig {
             // MCP libraries log client-supplied metadata at info level.
@@ -284,7 +288,10 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
     let players = Arc::new(build::Guests::new(auth.clone(), seed.network_id));
     let builds = build::host(&bootstrap::directory(args)?, &store, &seed, players.clone())?;
     let games = crate::games::lab(&store)?;
+    let bedrock = atoll_ops::bedrock::Host::new(seed.network_id, !offline, doors::home);
+    let identity_key = seed.proxy_dir.join("bedrock.key");
     let service = service
+        .with_bedrock_listener(bedrock.clone())
         .with_java_listener(atoll_ops::control::JavaListener {
             network: seed.network_id,
             address: public,
@@ -373,7 +380,7 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
     };
 
     // Subscribe before the first snapshot so no concurrent heartbeat is missed.
-    let changes = DirectoryChanges::new(&store)?;
+    let changes = DirectoryChanges::new(&store, Some(bedrock.clone()))?;
     let mut node = Node::start(&seed, api, calm).await?;
     let mut server = tokio::spawn(async move { axum::serve(http, router).await });
     let catalog = atoll_pack::host::PackHost::new(store.clone());
@@ -389,7 +396,7 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
         _ = pack_door => Err(unavailable("Resource pack listener stopped")),
         _ = appeals::serve(appeals) => Err(unavailable("Appeal listener stopped")),
         // The proxy reconciles over the management listener before serving Java.
-        result = async { proxy.with_sanctions(sanctions).await?.with_chat_handle(chat)?.serve(java).await } => result.map_err(proxy_error),
+        result = async { proxy.with_sanctions(sanctions).await?.with_chat_handle(chat)?.serve_managed_bedrock(java, bedrock, identity_key).await } => result.map_err(proxy_error),
         () = consumer.run() => Err(unavailable("Proxy content worker stopped")),
         () = crate::serve::autoscale(store.clone()) => Err(unavailable("Scaling worker stopped")),
         () = crate::serve::rollouts(&registry, auth.clone()) => Err(unavailable("Rollout worker stopped")),
@@ -620,13 +627,22 @@ async fn local_inventory(
 struct DirectoryChanges {
     store: atoll_store::Store,
     events: Subscription,
+    bedrock: Option<atoll_ops::bedrock::Host>,
 }
 
 impl DirectoryChanges {
-    fn new(store: &atoll_store::Store) -> Result<Self, ApiError> {
+    fn new(
+        store: &atoll_store::Store,
+        bedrock: Option<atoll_ops::bedrock::Host>,
+    ) -> Result<Self, ApiError> {
+        let events = store.subscribe_from(store.read(|tx| tx.outbox_tail())?);
+        if let Some(host) = &bedrock {
+            host.refresh(store)?;
+        }
         Ok(Self {
             store: store.clone(),
-            events: store.subscribe_from(store.read(|tx| tx.outbox_tail())?),
+            events,
+            bedrock,
         })
     }
 
@@ -643,7 +659,16 @@ impl DirectoryChanges {
             // concurrent commits remain visible, then refresh both since
             // any skipped notification could be a policy publication.
             self.events = self.store.subscribe_from(tail);
+            if let Some(host) = &self.bedrock {
+                host.refresh(&self.store)?;
+            }
             return Ok(true);
+        }
+        if event.topic == Applied::TOPIC
+            && event.payload["operation"] == "network.bedrock.set"
+            && let Some(host) = &self.bedrock
+        {
+            host.refresh(&self.store)?;
         }
         Ok(event.topic == Applied::TOPIC && event.payload["operation"] == "routing.policy.publish")
     }
@@ -880,7 +905,7 @@ mod tests {
 
         let dir = tempfile::tempdir()?;
         let store = Store::open(dir.path())?;
-        let mut changes = DirectoryChanges::new(&store)?;
+        let mut changes = DirectoryChanges::new(&store, None)?;
         let publish = json!({"operation":"routing.policy.publish"});
         store.write(|tx| {
             tx.append("other", ())?;

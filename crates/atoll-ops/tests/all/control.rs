@@ -822,6 +822,65 @@ async fn party_seats_require_the_committed_roster_and_pinned_role_limits() {
 }
 
 #[tokio::test]
+async fn bedrock_switch_is_scoped_planned_and_preserves_advanced_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let network = NetworkId::generate();
+    let get = "network.bedrock.get";
+    let set = "network.bedrock.set";
+    let mut op = host.operator();
+    op.denied(get, json!({})).await;
+    let mut reader = Principal::new("reader", ["network.read"]);
+    reader.scope = format!("network:{network}");
+    host.client(reader.clone()).denied(get, json!({})).await;
+    host.client(reader)
+        .denied(set, json!({"enabled":true}))
+        .await;
+    op.ctx.principal.scope = format!("network:{network}");
+    let live =
+        atoll_ops::bedrock::Host::new(network, true, || vec!["192.168.1.20".parse().unwrap()]);
+    op.ctx = op.ctx.with_service(live.clone());
+    let first = op.read(get, json!({})).await;
+    assert_eq!(first["settings"]["enabled"], false);
+    assert_eq!(first["settings"]["port"], 19132);
+    let on = json!({"enabled":true,"port":19135,"name_mark":"!"});
+    let plan = op.plan(set, &on).await;
+    assert_eq!(op.read(get, json!({})).await, first);
+    op.apply(set, on, &plan).await.unwrap();
+    live.refresh(&host.store).unwrap();
+    let settings = live.subscribe().borrow().clone();
+    assert!(settings.enabled);
+    assert_eq!(settings.port, 19135);
+    assert_eq!(op.read(get, json!({})).await["listening"], false);
+    live.report(&settings, Ok(()));
+    for _ in 0..10 {
+        live.failed("The client closed the connection.");
+    }
+    let view = op.read(get, json!({})).await;
+    assert_eq!(view["listening"], true);
+    assert_eq!(view["addresses"], json!(["192.168.1.20"]));
+    assert_eq!(view["failures"].as_array().unwrap().len(), 8);
+    let off = op.change(set, json!({"enabled":false})).await;
+    assert_eq!(off["name_mark"], "!");
+    assert_eq!(off["port"], 19135);
+    for input in [
+        json!({"enabled":true,"port":0}),
+        json!({"enabled":true,"name_mark":"A"}),
+        json!({"enabled":true,"public_address":"0.0.0.0"}),
+    ] {
+        assert_eq!(
+            op.preview(set, input).await.unwrap_err().code,
+            ErrorCode::InvalidInput
+        );
+    }
+    op.ctx.principal.scope = format!("network:{}", NetworkId::generate());
+    let other = op.read(get, json!({})).await;
+    assert_eq!(other["settings"]["enabled"], false);
+    assert_eq!(other["failures"], json!([]));
+    assert!(other["accounts_checked"].is_null());
+}
+
+#[tokio::test]
 async fn join_addresses_use_the_scoped_java_listener_and_the_current_host_rules() {
     let dir = tempfile::tempdir().unwrap();
     let host = Host::open(&dir);

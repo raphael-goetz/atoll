@@ -20,9 +20,10 @@ use super::{
 };
 
 // Increment when archive or registry generation changes independently of the
-// workspace version. Revision 6 changes atlas generation only, so revision 5
-// registries with measured glyphs and shader profiles remain compatible.
-const COMPILER_REVISION: u32 = 6;
+// workspace version. Revision 6 changed atlas generation. Revision 7 adds
+// optional skin images for native player profiles. Keep earlier artifacts
+// byte-identical when no such images are included.
+const COMPILER_REVISION: u32 = 7;
 
 // Step 33 records predate the versioned stack. Keep their allocations readable
 // for a rebuild, but only accept registries binding all downloads for hosting.
@@ -45,7 +46,7 @@ pub struct Artifact {
 }
 
 impl Artifact {
-    fn new(bytes: &[u8]) -> Self {
+    pub(super) fn new(bytes: &[u8]) -> Self {
         Self {
             blake3: BlobId::digest(bytes),
             size: bytes.len() as u64,
@@ -95,6 +96,12 @@ pub struct LayerManifest {
 /// Server-side build record. Hashes of the ZIP live outside the ZIP.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PackManifest {
+    /// Companion resources and private index for a dual-edition build.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bedrock: Option<super::bedrock::BedrockManifest>,
+    /// Keep reservations if a Bedrock-only capacity limit prevented a download.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bedrock_omission: Option<super::bedrock::BedrockOmission>,
     /// Selected profile, capabilities and budgets.
     pub target: TargetProfile,
     /// Version of the pack generator.
@@ -146,6 +153,8 @@ pub struct PackManifest {
 /// Complete, unpublished artifacts for a single target.
 #[derive(Debug, PartialEq)]
 pub struct CompiledPack {
+    /// Companion artifact built from the same frozen inputs by [super::compile_release].
+    pub bedrock: Option<super::bedrock::BedrockPack>,
     /// Resource pack ready for storage.
     pub zip: Vec<u8>,
     /// Additional ZIPs ordered as in [`PackManifest::layers`].
@@ -205,6 +214,10 @@ struct Registry {
     // Absent in registries without rigs and in those of earlier compilers.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     motions: BTreeMap<ContentId, RigMotion>,
+    // Only the figure runtime needs the pixels. Other registry readers skip
+    // this field, including every reader in a Java-only world.
+    #[serde(skip_deserializing, skip_serializing_if = "BTreeMap::is_empty")]
+    npc_skins: BTreeMap<String, String>,
     glyph_advances: GlyphAdvances,
     // Measured lengths by recording. Omitted without sounds, which keeps the
     // registry of every other release byte for byte.
@@ -218,7 +231,7 @@ struct Registry {
     fallbacks: Vec<VanillaFallback>,
 }
 
-fn encode(value: &impl Serialize) -> Result<Vec<u8>, Diagnostic> {
+pub(crate) fn encode(value: &impl Serialize) -> Result<Vec<u8>, Diagnostic> {
     canonical_json(&serde_json::to_value(value).map_err(packaging)?)
 }
 
@@ -303,6 +316,7 @@ pub(super) fn package(
     options: &CompileOptions<'_>,
     selected: &[&OptionalLayer],
     mut warnings: Vec<Diagnostic>,
+    with_skins: bool,
 ) -> Result<CompiledPack, Diagnostic> {
     warnings.extend(unplaced(&renderer)?);
     HudRegistry::compile(
@@ -313,6 +327,31 @@ pub(super) fn package(
     .map_err(|error| {
         Diagnostic::error(DiagnosticCode::InvalidAsset, "/entries", error.to_string())
     })?;
+    let mut npc_skins = BTreeMap::new();
+    let mut skin_budget = renderer.profile.max_bytes;
+    if with_skins {
+        for entry in &renderer.content.entries {
+            if let Definition::Npc(npc) = &entry.definition
+                && let Some(skin) = &npc.skin
+            {
+                let name = atoll_content::Npc::texture(skin);
+                let path = file(&name, "textures", ".png");
+                let png = renderer
+                    .files
+                    .get(&path)
+                    .ok_or_else(|| integrity("/npc_skins"))?;
+                if let std::collections::btree_map::Entry::Vacant(slot) = npc_skins.entry(name) {
+                    let Some(remaining) = skin_budget.checked_sub(2 * png.len() as u64) else {
+                        npc_skins.clear();
+                        warnings.push(skin_limit());
+                        break;
+                    };
+                    skin_budget = remaining;
+                    slot.insert(hex::encode(png));
+                }
+            }
+        }
+    }
     let split = renderer.split(selected)?;
     let (zip, members) = write_zip(renderer.files)?;
     let base = PackLayer::base(Artifact::new(&zip), delivery_hash(&zip), options.required);
@@ -367,7 +406,7 @@ pub(super) fn package(
         .iter()
         .map(|entry| (entry.id, entry.patch.clone()))
         .collect();
-    let data = Registry {
+    let mut data = Registry {
         content: snapshot,
         target: renderer.profile.clone(),
         allocations,
@@ -378,15 +417,28 @@ pub(super) fn package(
         recordings: renderer.recordings,
         shader_profiles,
         compiler_version: env!("CARGO_PKG_VERSION").into(),
-        compiler_revision: COMPILER_REVISION,
+        compiler_revision: if npc_skins.is_empty() {
+            6
+        } else {
+            COMPILER_REVISION
+        },
+        npc_skins,
         schema_version: SCHEMA_VERSION,
         packs: std::iter::once(base.clone())
             .chain(layers.iter().map(|layer| layer.delivery.clone()))
             .collect(),
         fallbacks,
     };
-    let registry = encode(&data)?;
+    let mut registry = encode(&data)?;
+    if !data.npc_skins.is_empty() && registry.len() as u64 > data.target.max_bytes {
+        warnings.push(skin_limit());
+        data.npc_skins.clear();
+        data.compiler_revision = 6;
+        registry = encode(&data)?;
+    }
     let manifest = PackManifest {
+        bedrock: None,
+        bedrock_omission: None,
         target: data.target,
         compiler_version: data.compiler_version,
         compiler_revision: data.compiler_revision,
@@ -408,6 +460,7 @@ pub(super) fn package(
         fallbacks: data.fallbacks,
     };
     Ok(CompiledPack {
+        bedrock: None,
         zip,
         layer_zips,
         registry,
@@ -452,7 +505,7 @@ fn unplaced(renderer: &Renderer<'_>) -> Result<Vec<Diagnostic>, Diagnostic> {
         .collect())
 }
 
-fn write_zip(files: Files) -> Result<(Vec<u8>, BTreeMap<String, Artifact>), Diagnostic> {
+pub(super) fn write_zip(files: Files) -> Result<(Vec<u8>, BTreeMap<String, Artifact>), Diagnostic> {
     let options = SimpleFileOptions::DEFAULT
         .system(System::Unix)
         .unix_permissions(0o644)
@@ -478,7 +531,19 @@ impl CompiledPack {
     /// Validate every ZIP and its binding to the registry before staging.
     pub fn verify(&self) -> Result<(), Diagnostic> {
         self.manifest
-            .verify_all(&self.zips().collect::<Vec<_>>(), &self.registry)
+            .verify_all(&self.zips().collect::<Vec<_>>(), &self.registry)?;
+        if self.manifest.bedrock_omission.is_some() && self.manifest.bedrock.is_some() {
+            return Err(integrity("/bedrock"));
+        }
+        match (&self.bedrock, &self.manifest.bedrock) {
+            (None, None) => Ok(()),
+            (Some(pack), Some(meta)) if meta.source_revision == self.manifest.source_revision => {
+                let data: Registry =
+                    serde_json::from_slice(&self.registry).map_err(|_| integrity("/registry"))?;
+                pack.verify(meta, &data.content)
+            }
+            _ => Err(integrity("/bedrock")),
+        }
     }
 }
 
@@ -526,7 +591,10 @@ impl PackManifest {
                 .values()
                 .try_fold(budget, |remaining, file| remaining.checked_sub(file.size))
                 .ok_or_else(|| integrity("/files"))?;
-            verify_members(zip, files)?;
+            if !files.contains_key("pack.mcmeta") {
+                return Err(integrity("/files"));
+            }
+            verify_members(zip, files, |_, _| {})?;
         }
         self.registries(registry).map(|_| ())
     }
@@ -577,7 +645,7 @@ impl PackManifest {
             || data.shader_profiles != self.shader_profiles
             || !self.valid_shaders(&data.content)
             || data.target != self.target
-            || !matches!(data.compiler_revision, 5 | COMPILER_REVISION)
+            || !matches!(data.compiler_revision, 5..=COMPILER_REVISION)
             || data.schema_version != SCHEMA_VERSION
             || data.compiler_version != self.compiler_version
             || data.compiler_revision != self.compiler_revision
@@ -640,6 +708,39 @@ impl PackManifest {
         }
         Ok((items, blocks, hud))
     }
+}
+
+fn skin_limit() -> Diagnostic {
+    Diagnostic {
+        severity: Severity::Warning,
+        code: DiagnosticCode::BedrockDifference,
+        path: "/entries".into(),
+        message: "NPC skins exceed the server registry limit. Bedrock will use the default look."
+            .into(),
+    }
+}
+
+/// Read the NPC textures of a verified private registry. Older and Java-only
+/// releases have no local images. Each texture name binds the exact PNG.
+pub fn release_npc_skins(registry: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, Diagnostic> {
+    #[derive(Deserialize)]
+    struct Images<'a> {
+        #[serde(default, borrow)]
+        npc_skins: BTreeMap<&'a str, &'a str>,
+    }
+    let invalid = || integrity("/registry/npc_skins");
+    let images: Images<'_> = serde_json::from_slice(registry).map_err(|_| invalid())?;
+    images
+        .npc_skins
+        .into_iter()
+        .map(|(name, encoded)| {
+            let png = hex::decode(encoded).map_err(|_| invalid())?;
+            if name != format!("atoll:npc/{}", BlobId::digest(&png)) {
+                return Err(invalid());
+            }
+            Ok((name.to_owned(), png))
+        })
+        .collect()
 }
 
 /// Load the gameplay registries from a release's private registry artifact
@@ -812,10 +913,14 @@ pub fn release_sound_registry(registry: &[u8]) -> Result<Option<SoundRegistry>, 
     }
 }
 
-fn verify_members(zip: &[u8], files: &BTreeMap<String, Artifact>) -> Result<(), Diagnostic> {
+pub(super) fn verify_members(
+    zip: &[u8],
+    files: &BTreeMap<String, Artifact>,
+    mut accept: impl FnMut(&str, &mut Vec<u8>),
+) -> Result<(), Diagnostic> {
     let invalid = |_| integrity("/files");
     let mut archive = ZipArchive::new(Cursor::new(zip)).map_err(invalid)?;
-    if archive.len() != files.len() || !files.contains_key("pack.mcmeta") {
+    if archive.len() != files.len() {
         return Err(integrity("/files"));
     }
     let mut bytes = Vec::new();
@@ -831,6 +936,7 @@ fn verify_members(zip: &[u8], files: &BTreeMap<String, Artifact>) -> Result<(), 
         if Artifact::new(&bytes) != *expected {
             return Err(integrity("/files"));
         }
+        accept(name, &mut bytes);
     }
     Ok(())
 }

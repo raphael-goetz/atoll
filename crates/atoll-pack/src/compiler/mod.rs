@@ -42,6 +42,7 @@
 
 mod allocation;
 mod archive;
+pub mod bedrock;
 mod carriers;
 mod fonts;
 mod layers;
@@ -62,7 +63,7 @@ pub use allocation::Allocations;
 pub use archive::{
     Artifact, CompiledPack, FurnitureModel, LayerManifest, PackLayer, PackManifest, ReleaseMobs,
     ReleaseRig, RigMotion, release_furniture, release_hud_registry, release_mobs,
-    release_registries, release_sound_registry,
+    release_npc_skins, release_registries, release_sound_registry,
 };
 pub use carriers::carrier_state;
 pub use layers::{LayerAssets, OptionalLayer, ShaderProfile, VanillaFallback};
@@ -230,6 +231,8 @@ pub enum DiagnosticCode {
     Storage,
     /// Target cannot express the requested feature.
     UnsupportedFeature,
+    /// A non-blocking difference specific to the Bedrock companion.
+    BedrockDifference,
     /// Invalid or conflicting retained assignment.
     AllocationConflict,
     /// No more free glyphs.
@@ -311,6 +314,28 @@ pub fn compile(
     blobs: &dyn AssetSource,
     options: CompileOptions<'_>,
 ) -> Result<CompiledPack, CompileError> {
+    compile_targets(content, blobs, options, None)
+}
+
+/// Build both editions in one pass over the same validated snapshot.
+/// Pass the last [PackManifest::bedrock_allocations] on subsequent builds.
+/// A Bedrock-only capacity limit leaves the Java edition available, with a
+/// warning and no Bedrock ZIP. Integrity and storage failures abort the build.
+pub fn compile_release(
+    content: &ContentSet,
+    blobs: &dyn AssetSource,
+    options: CompileOptions<'_>,
+    previous: &bedrock::BedrockAllocations,
+) -> Result<CompiledPack, CompileError> {
+    compile_targets(content, blobs, options, Some(previous))
+}
+
+fn compile_targets(
+    content: &ContentSet,
+    blobs: &dyn AssetSource,
+    options: CompileOptions<'_>,
+    previous: Option<&bedrock::BedrockAllocations>,
+) -> Result<CompiledPack, CompileError> {
     let profile = options.target.profile();
     let mut warnings = Vec::new();
     let selected = layers::select(options.layers, options.target, &mut warnings)?;
@@ -356,5 +381,37 @@ pub fn compile(
     }
     output.merge(options.overlays)?;
     warnings.append(&mut output.warnings);
-    archive::package(output, &options, &selected, warnings).map_err(Into::into)
+    let companion = previous.map(|last| (last, bedrock::generate(&output, last)));
+    let with_skins = companion.as_ref().is_some_and(|(_, result)| result.is_ok());
+    let mut pack = archive::package(output, &options, &selected, warnings, with_skins)?;
+    if let Some((last, result)) = companion {
+        match result.and_then(|(builder, allocations)| {
+            builder.finish(allocations, pack.manifest.source_revision)
+        }) {
+            Ok((resources, meta)) => {
+                pack.warnings.extend(meta.diagnostics(content));
+                pack.bedrock = Some(resources);
+                pack.manifest.bedrock = Some(meta);
+            }
+            Err(mut warning)
+                if matches!(
+                    warning.code,
+                    DiagnosticCode::GlyphExhausted | DiagnosticCode::LimitExceeded
+                ) =>
+            {
+                warning.severity = Severity::Warning;
+                warning.message = format!(
+                    "{}, so this release has no Bedrock pack.",
+                    warning.message.trim_end_matches('.')
+                );
+                pack.warnings.push(warning.clone());
+                pack.manifest.bedrock_omission = Some(bedrock::BedrockOmission {
+                    allocations: last.clone(),
+                    warning,
+                });
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(pack)
 }

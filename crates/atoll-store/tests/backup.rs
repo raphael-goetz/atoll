@@ -190,6 +190,11 @@ fn restore_rebuilds_records_blobs_keys_and_world_checkpoints() -> TestResult {
     let data = tempfile::tempdir()?;
     let repo_dir = tempfile::tempdir()?;
     let store = installation(data.path())?;
+    // The listener identity travels with the installation. Only the derived
+    // enforcement database under proxy/sanctions is disposable.
+    fs::create_dir_all(data.path().join("proxy/sanctions"))?;
+    fs::write(data.path().join("proxy/bedrock.key"), [7; 96])?;
+    fs::write(data.path().join("proxy/sanctions/cache"), b"transient")?;
     let key = RecoveryKey::generate()?;
     let repo = Repository::init(repo_dir.path(), &key.recipient())?;
     let first = store.backup(&repo, &options(1_000))?;
@@ -214,6 +219,8 @@ fn restore_rebuilds_records_blobs_keys_and_world_checkpoints() -> TestResult {
         .collect();
     assert_eq!(rows, before);
     assert_eq!(fs::read(restored_dir.join("webhooks.key"))?, [1; 32]);
+    assert_eq!(fs::read(restored_dir.join("proxy/bedrock.key"))?, [7; 96]);
+    assert!(!restored_dir.join("proxy/sanctions/cache").exists());
     let world = restored_dir.join("node/dev/instances/ins_survival/world");
     assert_eq!(fs::read(world.join("level.dat"))?, b"saved level");
     assert_eq!(fs::read(world.join("region/r.0.0.mca"))?, vec![3; 9000]);
@@ -229,6 +236,7 @@ fn restore_rebuilds_records_blobs_keys_and_world_checkpoints() -> TestResult {
     let next = restored.backup(&repo, &options(9_000))?;
     let last = target.path().join("last");
     repo.restore(Some(&next.id), &key, &last)?;
+    assert_eq!(fs::read(last.join("proxy/bedrock.key"))?, [7; 96]);
     assert_eq!(fs::read_to_string(last.join("node/dev/restored"))?, next.id);
     assert!(!restored_dir.join("build").exists());
     assert!(

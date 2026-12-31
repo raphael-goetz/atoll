@@ -1,5 +1,9 @@
 use super::World;
-use pumpkin_protocol::java::client::play::{CGameEvent, GameEvent};
+use pumpkin_protocol::{
+    bedrock::client::level_event::CLevelEvent,
+    codec::var_int::VarInt,
+    java::client::play::{CGameEvent, GameEvent},
+};
 use rand::RngExt;
 
 // Weather timing constants
@@ -13,6 +17,15 @@ const THUNDER_DURATION_MIN: i32 = 3_600;
 const THUNDER_DURATION_MAX: i32 = 15_600;
 
 const WEATHER_TRANSITION_SPEED: f32 = 0.01;
+
+// Bedrock uses world-wide level events, with a separate stop event at zero.
+fn weather_event(level: f32, start: i32, stop: i32) -> CLevelEvent {
+    CLevelEvent {
+        event_id: VarInt(if level > 0.0 { start } else { stop }),
+        position: Default::default(),
+        data: VarInt((level * f32::from(u16::MAX)).round() as i32),
+    }
+}
 
 pub struct Weather {
     pub clear_weather_time: i32,
@@ -104,19 +117,28 @@ impl Weather {
             self.thunder_level = (self.thunder_level - WEATHER_TRANSITION_SPEED).max(0.0);
         }
 
-        // Broadcast level changes if needed
-        if (self.old_rain_level - self.rain_level).abs() > f32::EPSILON {
-            world.broadcast_packet_all(&CGameEvent::new(
-                GameEvent::RainLevelChange,
-                self.rain_level,
-            ));
+        self.send_levels(world, false);
+    }
+
+    /// Send both intensities after replacing the weather without a transition.
+    pub fn broadcast_levels(&self, world: &World) {
+        self.send_levels(world, true);
+    }
+
+    fn send_levels(&self, world: &World, force: bool) {
+        // Even a tiny final step to zero must send the stop event.
+        if force || self.old_rain_level.to_bits() != self.rain_level.to_bits() {
+            world.broadcast_editioned(
+                &CGameEvent::new(GameEvent::RainLevelChange, self.rain_level),
+                &weather_event(self.rain_level, 3001, 3003),
+            );
         }
 
-        if (self.old_thunder_level - self.thunder_level).abs() > f32::EPSILON {
-            world.broadcast_packet_all(&CGameEvent::new(
-                GameEvent::ThunderLevelChange,
-                self.thunder_level,
-            ));
+        if force || self.old_thunder_level.to_bits() != self.thunder_level.to_bits() {
+            world.broadcast_editioned(
+                &CGameEvent::new(GameEvent::ThunderLevelChange, self.thunder_level),
+                &weather_event(self.thunder_level, 3002, 3004),
+            );
         }
     }
 

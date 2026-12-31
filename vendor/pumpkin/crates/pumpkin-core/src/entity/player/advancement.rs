@@ -450,7 +450,7 @@ impl PlayerAdvancement {
 
     /// Saves the player's advancement progress to disk as JSON.
     pub async fn save(&self) -> Result<(), AdvancementDataError> {
-        let _writes = self.manager.writes.lock().await;
+        let _write = self.manager.write_for(&self.path).await;
         let Some(json) = self.serialize_for_save()? else {
             return Ok(());
         };

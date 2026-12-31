@@ -82,6 +82,7 @@
 
 - [Overview](architecture/overview.md)
 - [Crate map](architecture/crate-map.md)
+- [Bedrock on an Atoll network](architecture/bedrock.md)
 - [The operation registry](architecture/operations.md)
 - [Connect an agent](architecture/ai.md)
 - [Server distros](architecture/distros.md)
@@ -103,6 +104,7 @@
 - [Backups](architecture/backups.md)
 - [Store versions and upgrades](architecture/store-versions.md)
 - [Pack hosting](architecture/pack-hosting.md)
+- [Bedrock resource packs](architecture/bedrock-pack.md)
 - [Pack Studio](architecture/pack-studio.md)
 - [Map metadata](architecture/map-metadata.md)
 - [Map tiles](architecture/map-tiles.md)
@@ -125,6 +127,7 @@
   - [Security and privacy](adr/0013-security-and-privacy.md)
   - [Observability](adr/0014-observability.md)
   - [Parts and recipes](adr/0015-parts-and-recipes.md)
+  - [Native Bedrock connections](adr/0016-native-bedrock.md)
 
 # Requirements
 

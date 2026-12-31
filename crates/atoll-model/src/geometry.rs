@@ -25,6 +25,10 @@ pub struct Cube {
     pub inflate: f64,
     /// Apply Blockbench's rotation-dependent rescaling when rendering.
     pub rescale: bool,
+    /// Minimum light level on this cube, from zero to full brightness at 15.
+    #[serde(default, skip_serializing_if = "crate::geometry::unlit")]
+    #[schemars(range(max = 15))]
+    pub light_emission: u8,
     /// Local visibility, before applying ancestor visibility.
     pub visibility: bool,
     /// Whether Blockbench includes the cube in exports.
@@ -100,6 +104,10 @@ fn yes() -> bool {
     true
 }
 
+pub(crate) fn unlit(level: &u8) -> bool {
+    *level == 0
+}
+
 #[derive(Deserialize)]
 struct RawCube {
     uuid: String,
@@ -115,6 +123,8 @@ struct RawCube {
     inflate: f64,
     #[serde(default)]
     rescale: bool,
+    #[serde(default)]
+    light_emission: u8,
     #[serde(default = "yes")]
     visibility: bool,
     #[serde(default = "yes")]
@@ -179,6 +189,12 @@ pub(crate) fn cube(
     report: &mut CompatibilityReport,
 ) -> Result<Cube, ImportError> {
     let raw: RawCube = read(value, path)?;
+    if raw.light_emission > 15 {
+        return Err(ImportError::invalid(
+            format!("{path}/light_emission"),
+            "expected a light level from 0 to 15",
+        ));
+    }
     if raw.stretch.is_some_and(|stretch| stretch != [1.0; 3]) {
         return Err(ImportError::invalid(
             format!("{path}/stretch"),
@@ -194,6 +210,7 @@ pub(crate) fn cube(
         rotation: raw.rotation,
         inflate: raw.inflate,
         rescale: raw.rescale,
+        light_emission: raw.light_emission,
         visibility: raw.visibility,
         export: raw.export,
         box_uv: raw.box_uv.unwrap_or(box_uv),

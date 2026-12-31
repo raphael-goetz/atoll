@@ -14,7 +14,7 @@ use pumpkin_data::{
     item::Item,
     item_stack::ItemStack,
     packet::CURRENT_MC_VERSION,
-    tracked_data::{TrackedData, interaction, item_display as field},
+    tracked_data::{TrackedData, interaction, item_display as field, text_display},
 };
 use pumpkin_protocol::{
     ClientPacket, VarInt,
@@ -228,6 +228,30 @@ pub(crate) fn interaction(entity: i32, uuid: Uuid, volume: &Volume) -> Option<[B
         Vector3::new(0., 0., 0.),
     ))?;
     Some([spawn, interaction_size(entity, volume)?])
+}
+
+pub(super) fn label(entity: i32, uuid: Uuid, [x, y, z]: [f64; 3]) -> Option<Bytes> {
+    encode(&CSpawnEntity::new(
+        VarInt(entity),
+        uuid,
+        VarInt(i32::from(EntityType::TEXT_DISPLAY.id)),
+        Vector3::new(x, y, z),
+        0.,
+        0.,
+        0.,
+        VarInt(0),
+        Vector3::default(),
+    ))
+}
+
+pub(super) fn caption(entity: i32, text: &str) -> Option<Bytes> {
+    let mut entries = Entries::new();
+    entries.put(text_display::DATA_BILLBOARD_RENDER_CONSTRAINTS_ID, 3_i8)?;
+    entries.put(
+        text_display::DATA_TEXT_ID,
+        pumpkin_util::text::TextComponent::text(text.to_owned()),
+    )?;
+    entries.finish(entity)
 }
 
 /// Size of a clickable box. The client answers a click with an arm swing.

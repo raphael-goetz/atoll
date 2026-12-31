@@ -320,6 +320,8 @@
   "moderation.support.summary": {"input":{"type":"object"},"right":"moderation.read","risk":"read"},
   "network.access.get": {"input":{"type":"object"},"right":"network.read","risk":"read"},
   "network.access.set": {"input":{"$defs":{"Access":{},"Timestamp":{"type":"string"}},"properties":{"access":{"$ref":"#/$defs/Access"},"message":{"type":["string","null"]},"reopens_at":{},"send_home":{"type":"boolean"}},"required":["access"],"type":"object"},"right":"network.write","risk":"write"},
+  "network.bedrock.get": {"input":{"type":"object"},"right":"network.write","risk":"read"},
+  "network.bedrock.set": {"input":{"properties":{"enabled":{"type":"boolean"},"name_mark":{"type":["string","null"]},"port":{"type":["integer","null"]},"public_address":{"type":["string","null"]}},"required":["enabled"],"type":"object"},"right":"network.write","risk":"write"},
   "network.create": {"input":{"$defs":{"Resources":{"properties":{"cpu_millis":{"type":"integer"},"memory_mib":{"type":"integer"}},"required":["cpu_millis","memory_mib"],"type":"object"}},"properties":{"budget":{"$ref":"#/$defs/Resources"},"headroom":{"$ref":"#/$defs/Resources"},"name":{"type":"string"}},"required":["name","budget"],"type":"object"},"right":"network.write","risk":"write"},
   "network.directory": {"input":{"type":"object"},"right":"network.discover","risk":"read"},
   "network.guest.add": {"input":{"properties":{"names":{"items":{"type":"string"},"type":"array"}},"required":["names"],"type":"object"},"right":"network.write","risk":"write"},

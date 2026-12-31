@@ -184,6 +184,7 @@ const LINES: &[(&str, &str)] = &[
     ),
     ("moderation.staff.set", "added or changed a moderator"),
     ("network.access.set", "changed who can join"),
+    ("network.bedrock.set", "changed how Bedrock players join"),
     ("network.create", "created a network"),
     ("network.guest.add", "invited somebody to the network"),
     ("network.guest.remove", "took somebody off the guest list"),

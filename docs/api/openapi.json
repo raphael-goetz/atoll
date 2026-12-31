@@ -73047,6 +73047,195 @@
         "title": "AccessView",
         "type": "object"
       },
+      "network.bedrock.get.Input": {
+        "additionalProperties": false,
+        "title": "Empty",
+        "type": "object"
+      },
+      "network.bedrock.get.Output": {
+        "$defs": {
+          "BedrockSettings": {
+            "description": "Desired state of one network's Bedrock listener.",
+            "properties": {
+              "enabled": {
+                "description": "Accept new connections. Existing connections survive a change.",
+                "type": "boolean"
+              },
+              "name_mark": {
+                "description": "Prefix separating a gamertag from a Java name.",
+                "type": "string"
+              },
+              "port": {
+                "description": "Shared TCP and UDP port.",
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "public_address": {
+                "description": "IPv4 address advertised through a router, if configured.",
+                "format": "ipv4",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "enabled",
+              "port",
+              "name_mark",
+              "public_address"
+            ],
+            "type": "object"
+          },
+          "JoinFailure": {
+            "description": "A failed attempt contains no player identity or network address.",
+            "properties": {
+              "at": {
+                "$ref": "#/components/schemas/network.bedrock.get.Output/$defs/Timestamp",
+                "description": "When the attempt ended."
+              },
+              "reason": {
+                "description": "A single sentence selected by the listener.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "at",
+              "reason"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "Current network setting, local observations and recent failures.",
+        "properties": {
+          "accounts_checked": {
+            "description": "Whether this host verifies Xbox accounts, if it runs the proxy.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "addresses": {
+            "description": "Addresses to share, without the port. Never a wildcard bind address.",
+            "items": {
+              "format": "ipv4",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "failures": {
+            "description": "Most recent failures first, for this run only.",
+            "items": {
+              "$ref": "#/components/schemas/network.bedrock.get.Output/$defs/JoinFailure"
+            },
+            "type": "array"
+          },
+          "listening": {
+            "description": "Both local sockets are listening with the saved settings.",
+            "type": "boolean"
+          },
+          "settings": {
+            "$ref": "#/components/schemas/network.bedrock.get.Output/$defs/BedrockSettings",
+            "description": "Stored setting, including edits that have not reached the listener yet."
+          },
+          "status": {
+            "description": "What has and has not been verified about reachability.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "settings",
+          "listening",
+          "accounts_checked",
+          "addresses",
+          "status",
+          "failures"
+        ],
+        "title": "BedrockView",
+        "type": "object"
+      },
+      "network.bedrock.set.Input": {
+        "additionalProperties": false,
+        "description": "A switch alone preserves the owner's advanced settings.",
+        "properties": {
+          "enabled": {
+            "description": "Turn new Bedrock admissions on or off.",
+            "type": "boolean"
+          },
+          "name_mark": {
+            "description": "Choose one of . ! ~ + -",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "port": {
+            "description": "Use the same nonzero port for TCP and UDP.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "public_address": {
+            "description": "A public IPv4 address. An empty string restores automatic selection.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "SetBedrock",
+        "type": "object"
+      },
+      "network.bedrock.set.Output": {
+        "description": "Desired state of one network's Bedrock listener.",
+        "properties": {
+          "enabled": {
+            "description": "Accept new connections. Existing connections survive a change.",
+            "type": "boolean"
+          },
+          "name_mark": {
+            "description": "Prefix separating a gamertag from a Java name.",
+            "type": "string"
+          },
+          "port": {
+            "description": "Shared TCP and UDP port.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "public_address": {
+            "description": "IPv4 address advertised through a router, if configured.",
+            "format": "ipv4",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "enabled",
+          "port",
+          "name_mark",
+          "public_address"
+        ],
+        "title": "BedrockSettings",
+        "type": "object"
+      },
       "network.create.Input": {
         "$defs": {
           "Resources": {
@@ -81179,6 +81368,9 @@
           },
           "Issue": {
             "properties": {
+              "bedrock_only": {
+                "type": "boolean"
+              },
               "entry": {
                 "anyOf": [
                   {
@@ -81215,7 +81407,8 @@
               "path",
               "entry",
               "schema",
-              "version"
+              "version",
+              "bedrock_only"
             ],
             "type": "object"
           },
@@ -83223,6 +83416,10 @@
                 },
                 "type": "array"
               },
+              "edition": {
+                "$ref": "#/components/schemas/player.directory.Output/$defs/Edition",
+                "description": "Edition of this connection, discarded when the player leaves."
+              },
               "former_name": {
                 "description": "Somebody else has this name now. The person gets their new one when\nthey connect again.",
                 "type": "boolean"
@@ -83253,6 +83450,7 @@
               }
             },
             "required": [
+              "edition",
               "reference",
               "name",
               "server",
@@ -83261,6 +83459,21 @@
               "actions"
             ],
             "type": "object"
+          },
+          "Edition": {
+            "description": "Edition of a live connection. A later login can use another edition.",
+            "oneOf": [
+              {
+                "const": "java",
+                "description": "Also used by older proxies that only accepted Java connections.",
+                "type": "string"
+              },
+              {
+                "const": "bedrock",
+                "description": "Native Bedrock connection through the proxy.",
+                "type": "string"
+              }
+            ]
           },
           "InstanceId": {
             "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
@@ -83334,6 +83547,12 @@
           "as_of": {
             "$ref": "#/components/schemas/player.directory.Output/$defs/Timestamp"
           },
+          "bedrock": {
+            "description": "Matching Bedrock players, including those beyond the limit.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
           "players": {
             "items": {
               "$ref": "#/components/schemas/player.directory.Output/$defs/DirectoryEntry"
@@ -83350,6 +83569,7 @@
         "required": [
           "players",
           "total",
+          "bedrock",
           "as_of"
         ],
         "title": "Directory",
@@ -126678,6 +126898,222 @@
           }
         ],
         "summary": "Choose who may join this network",
+        "x-capability": "network.write",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/network.bedrock.get": {
+      "post": {
+        "description": "Read the saved Bedrock setting, local listener status, addresses to share and up to eight recent failed attempts. Requires network.write because addresses can identify a private network.",
+        "operationId": "network.bedrock.get",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/network.bedrock.get.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/network.bedrock.get.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Show how Bedrock players can join",
+        "x-capability": "network.write",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/network.bedrock.set": {
+      "post": {
+        "description": "Enable or stop new Bedrock connections on the bundled proxy. Checked accounts can join from other computers. Offline development stays on this computer. Omitted port, name mark and public address keep their values. Players already connected stay online.",
+        "operationId": "network.bedrock.set",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/network.bedrock.set.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/network.bedrock.set.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Let Bedrock players join this network",
         "x-capability": "network.write",
         "x-idempotent": false,
         "x-risk": "write",

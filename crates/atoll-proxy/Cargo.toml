@@ -15,6 +15,7 @@ atoll-chat.workspace = true
 atoll-control.workspace = true
 atoll-kraken = { workspace = true, features = ["client"] }
 atoll-moderation.workspace = true
+atoll-nethernet.workspace = true
 atoll-observe.workspace = true
 atoll-routing.workspace = true
 atoll-social.workspace = true

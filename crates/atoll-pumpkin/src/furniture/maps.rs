@@ -77,6 +77,7 @@ impl FurnitureContent {
         match Rig::new(stand(&kind.rig, &kind.shape, record.turn)) {
             Ok(rig) => {
                 let mut spec = ActorSpec::new(Arc::new(rig), Vec::new(), record.origin());
+                spec.model = Some((record.definition, record.turn));
                 spec.release = self.release;
                 Some(spec)
             }

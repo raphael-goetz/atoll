@@ -10,6 +10,7 @@
 //! through [`BlockChunk::encode`] for chunks, single changes and section
 //! updates alike (patch P053 lets the packet hook replace a payload).
 
+mod bedrock;
 mod events;
 mod store;
 mod view;
@@ -480,6 +481,10 @@ impl RunningEngine {
             ));
         }
         self.guard_blocks(world);
+        world
+            .bedrock_blocks
+            .set(runtime.clone())
+            .map_err(|_| EngineError::InvalidConfig("custom block view already installed"))?;
         events::register(&self.server, &runtime);
         // With only retired cells there is no substitution to make.
         if !runtime.from_engine.is_empty() {

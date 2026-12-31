@@ -216,6 +216,15 @@ fn preview_player_and_status_surfaces_in_two_locales() -> TestResult {
         let Preview::Sidebar(Some(board)) = render(SIDEBAR, sidebar())? else {
             panic!("sidebar")
         };
+        let atoll_kraken::builtin::Presentation::Sidebar(template) =
+            catalog.compile(SIDEBAR, &sidebar())?
+        else {
+            panic!("sidebar template")
+        };
+        assert_eq!(template.refresh_ticks(), board.refresh_ticks);
+        let mut hidden = values.clone();
+        hidden.insert("spectator".into(), Value::Bool(true));
+        assert!(template.render(locale, &hidden)?.is_none());
         assert_eq!(board.title.component, json!({"bold":true,"text":title}));
         assert_eq!(
             board
@@ -225,6 +234,20 @@ fn preview_player_and_status_surfaces_in_two_locales() -> TestResult {
                 .collect::<Vec<_>>(),
             [hello, queue, "Online 12"]
         );
+        let atoll_kraken::builtin::Presentation::TabList(template) =
+            catalog.compile(TAB_LIST, &tab())?
+        else {
+            panic!("tab list")
+        };
+        let mut viewer = values.clone();
+        viewer.remove("rank");
+        viewer.remove("player");
+        let [above, below] = template.captions(locale, &viewer)?;
+        assert_eq!(
+            (above.plain.as_str(), below.plain.as_str()),
+            (header, footer)
+        );
+        assert_eq!(template.refresh_ticks(), 1200);
         let Preview::TabList(list) = render(TAB_LIST, tab())? else {
             panic!("tab list")
         };

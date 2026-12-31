@@ -17,13 +17,54 @@ use std::{
 };
 use tracing::{debug, error};
 
+/// A session already serializes final writes for one UUID. Only snapshots
+/// and shutdown need exclusive access across all UUIDs.
+#[derive(Default)]
+pub struct SaveBarrier(Arc<tokio::sync::RwLock<()>>, Arc<tokio::sync::Mutex<()>>);
+
+impl SaveBarrier {
+    // At most one periodic writer waits or runs. Tokio queues it ahead of
+    // later departures, without blocking the simulation thread.
+    fn queue_periodic(
+        &self,
+        runtime: &tokio::runtime::Handle,
+        save: impl FnOnce() + Send + 'static,
+    ) -> bool {
+        let Ok(pending) = self.1.clone().try_lock_owned() else {
+            return false;
+        };
+        let writes = self.0.clone();
+        runtime.spawn(async move {
+            let permit = writes.write_owned().await;
+            tokio::task::spawn_blocking(move || {
+                let _guards = (pending, permit);
+                save();
+            });
+        });
+        true
+    }
+
+    pub async fn lock(&self) -> tokio::sync::RwLockWriteGuard<'_, ()> {
+        self.0.write().await
+    }
+
+    /// The same exclusive access for a thread that may wait.
+    pub fn blocking_lock(&self) -> tokio::sync::RwLockWriteGuard<'_, ()> {
+        self.0.blocking_write()
+    }
+
+    pub(crate) async fn departure(&self) -> tokio::sync::RwLockReadGuard<'_, ()> {
+        self.0.read().await
+    }
+}
+
 /// Helper for managing player data in the server context.
 ///
 /// This struct provides server-wide access to the `PlayerDataStorage` and
 /// convenience methods for player handling.
 pub struct ServerPlayerData {
-    /// Serializes background snapshots, disconnects and coordinated saves.
-    pub writes: Arc<tokio::sync::Mutex<()>>,
+    /// Keeps background snapshots and coordinated saves clear of disconnects.
+    pub writes: SaveBarrier,
     pub(crate) failed: Arc<AtomicBool>,
     storage: Arc<PlayerDataStorage>,
     save_interval: Duration,
@@ -83,7 +124,7 @@ impl ServerPlayerData {
         base: Option<PathBuf>,
     ) -> Self {
         Self {
-            writes: Arc::default(),
+            writes: SaveBarrier::default(),
             failed: Arc::default(),
             storage: Arc::new(PlayerDataStorage::new(data_path, enabled).with_base(base)),
             save_interval,
@@ -119,7 +160,7 @@ impl ServerPlayerData {
     ///
     /// This function is called synchronously on the server tick loop to check
     /// if it is time to save player data.
-    pub fn tick(&self, server: &Server) {
+    pub fn tick(&self, server: &Arc<Server>) {
         let now = Instant::now();
 
         // Only save players periodically based on save_interval
@@ -127,41 +168,25 @@ impl ServerPlayerData {
         let should_save = now.duration_since(last_save) >= self.save_interval;
 
         if should_save && self.storage.is_save_enabled() {
-            let Ok(permit) = self.writes.clone().try_lock_owned() else {
-                return;
-            };
-            let failed = self.failed.clone();
-            self.last_save.store(now);
-            // Snapshot all online players periodically across all worlds
-            let mut snapshots = Vec::new();
-            for world in server.worlds.load().iter() {
-                for player in world.players.load().iter() {
-                    if !player.client.should_persist_player_data() {
-                        continue;
-                    }
-                    let mut nbt = NbtCompound::new();
-                    player.write_nbt(&mut nbt);
-                    snapshots.push((player.gameprofile.id, nbt));
-                }
-            }
-
-            if snapshots.is_empty() {
-                return;
-            }
-
-            let storage = self.storage.clone();
-            // The tick runs on a simulation thread with no Tokio context, so use the
-            // server's runtime handle instead of `tokio::task::spawn_blocking`.
-            server.runtime.spawn_blocking(move || {
-                let _permit = permit;
-                for (uuid, nbt) in snapshots {
-                    if let Err(e) = storage.save_player_data(&uuid, nbt) {
-                        failed.store(true, Ordering::Release);
-                        error!(error = %e, "Failed to save player data");
+            let owner = server.clone();
+            if self.writes.queue_periodic(&server.runtime, move || {
+                // A departing player may have completed their final save while
+                // we waited. Only snapshot players still present under the permit.
+                let data = &owner.player_data_storage;
+                for world in owner.worlds.load().iter() {
+                    for player in world.players.load().iter() {
+                        if let Some((uuid, nbt)) = data.extract(player)
+                            && let Err(e) = data.storage.save_player_data(&uuid, nbt)
+                        {
+                            data.failed.store(true, Ordering::Release);
+                            error!(error = %e, "Failed to save player data");
+                        }
                     }
                 }
                 debug!("Periodic player data save completed");
-            });
+            }) {
+                self.last_save.store(now);
+            }
         }
     }
 
@@ -244,7 +269,11 @@ impl ServerPlayerData {
     }
 
     fn extract(&self, player: &Player) -> Option<(uuid::Uuid, NbtCompound)> {
-        if !self.storage.is_save_enabled() || !player.client.should_persist_player_data() {
+        if !self.storage.is_save_enabled()
+            || !player.client.should_persist_player_data()
+            || (player.client.bedrock().is_some()
+                && !player.has_played_before.load(Ordering::Acquire))
+        {
             return None;
         }
         let mut nbt = NbtCompound::new();
@@ -262,6 +291,82 @@ mod test {
     use std::time::Instant;
     use tempfile::tempdir;
     use uuid::Uuid;
+
+    #[tokio::test]
+    async fn due_snapshot_gets_a_turn_before_later_departures() {
+        let writes = super::SaveBarrier::default();
+        let slow = writes.departure().await;
+        let runtime = tokio::runtime::Handle::current();
+        let (done, saved) = tokio::sync::oneshot::channel();
+        assert!(writes.queue_periodic(&runtime, move || done.send(()).unwrap()));
+        assert!(!writes.queue_periodic(&runtime, || panic!("duplicate snapshot")));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while writes.0.try_read().is_ok() {
+                tokio::task::yield_now().await;
+            }
+            drop(slow);
+            let _later = writes.departure().await;
+            saved.await.unwrap();
+        })
+        .await
+        .expect("periodic save never took its turn");
+    }
+
+    #[tokio::test]
+    async fn independent_departures_do_not_delay_each_other_but_block_checkpoints() {
+        let dir = tempdir().unwrap();
+        let data = ServerPlayerData::new(dir.path(), Duration::from_secs(60), true);
+        let id = Uuid::new_v4();
+        let session = data.open_session(id).unwrap();
+        let slow = data.writes.departure().await;
+        let other = tokio::time::timeout(Duration::from_secs(1), data.writes.departure())
+            .await
+            .unwrap();
+        assert!(data.open_session(id).is_none());
+        assert!(data.writes.0.try_write().is_err());
+        drop(other);
+        assert!(data.writes.0.try_write().is_err());
+        drop(slow);
+        drop(session);
+        assert!(data.writes.0.try_write().is_ok());
+        assert!(data.open_session(id).is_some());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn interrupted_first_spawn_cannot_save_the_placeholder_position()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::{
+            entity::{ai::test_support, player::Player},
+            net::{ClientPlatform, GameProfile, PlayerConfig, bedrock::nethernet::test_client},
+        };
+        use pumpkin_data::dimension::Dimension;
+        use pumpkin_util::GameMode;
+        use std::sync::{Arc, atomic::Ordering};
+
+        let dir = tempdir()?;
+        let server = test_support::server(&dir).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let data = ServerPlayerData::new(dir.path(), Duration::from_secs(60), true);
+        let id = Uuid::new_v4();
+        let player = Player::new(
+            Arc::new(ClientPlatform::Bedrock(test_client(&server).await?)),
+            GameProfile {
+                id,
+                name: "Visitor".into(),
+                properties: Default::default(),
+                profile_actions: None,
+            },
+            PlayerConfig::default(),
+            &world,
+            GameMode::Survival,
+        );
+        data.extract_data_and_save_player(&player)?;
+        assert!(data.load_data(&id)?.is_none());
+        player.has_played_before.store(true, Ordering::Release);
+        data.extract_data_and_save_player(&player)?;
+        assert!(data.load_data(&id)?.is_some());
+        Ok(())
+    }
 
     #[tokio::test]
     async fn player_data_storage_new() {

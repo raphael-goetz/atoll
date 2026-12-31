@@ -22,6 +22,7 @@ use crate::plugin::player::player_toggle_sneak_event::PlayerToggleSneakEvent;
 use crate::plugin::player::player_toggle_sprint_event::PlayerToggleSprintEvent;
 use crate::server::Server;
 use crate::world::chunker;
+use crate::world::entity_tracker::encode_pos;
 
 use super::Player;
 use super::statistics::StatisticCategory;
@@ -508,7 +509,7 @@ impl Player {
         );
     }
 
-    fn broadcast_client_move(
+    pub(crate) fn broadcast_client_move(
         &self,
         sender: std::sync::MutexGuard<'_, crate::net::ChunkSender>,
         last_pos: Vector3<f64>,
@@ -526,31 +527,23 @@ impl Player {
         let yaw = Self::packed_rot(entity.yaw.load());
         let pitch = Self::packed_rot(entity.pitch.load());
         let head = Self::packed_rot(entity.head_yaw.load());
-        let teleport = (pos - last_pos).length_squared() >= 64.0;
+        let delta = packed_delta(last_pos, pos);
+        let teleport = delta.is_none();
 
-        if teleport {
-            self.sync_position_to_trackers(on_ground);
-        } else if pos_changed && rot_changed {
-            world.send_to_tracking_players(
+        match delta {
+            None => self.sync_position_to_trackers(on_ground),
+            Some(delta) if pos_changed && rot_changed => world.send_to_tracking_players(
                 entity,
-                &CUpdateEntityPosRot::new(
-                    entity_id.into(),
-                    packed_delta(last_pos, pos),
-                    yaw,
-                    pitch,
-                    on_ground,
-                ),
-            );
-        } else if pos_changed {
-            world.send_to_tracking_players(
+                &CUpdateEntityPosRot::new(entity_id.into(), delta, yaw, pitch, on_ground),
+            ),
+            Some(delta) if pos_changed => world.send_to_tracking_players(
                 entity,
-                &CUpdateEntityPos::new(entity_id.into(), packed_delta(last_pos, pos), on_ground),
-            );
-        } else if rot_changed {
-            world.send_to_tracking_players(
+                &CUpdateEntityPos::new(entity_id.into(), delta, on_ground),
+            ),
+            Some(_) => world.send_to_tracking_players(
                 entity,
                 &CUpdateEntityRot::new(entity_id.into(), yaw, pitch, on_ground),
-            );
+            ),
         }
 
         if rot_changed {
@@ -572,16 +565,57 @@ impl Player {
     }
 }
 
-fn packed_delta(last_pos: Vector3<f64>, pos: Vector3<f64>) -> Vector3<i16> {
-    Vector3::new(
-        pos.x.mul_add(4096.0, -(last_pos.x * 4096.0)) as i16,
-        pos.y.mul_add(4096.0, -(last_pos.y * 4096.0)) as i16,
-        pos.z.mul_add(4096.0, -(last_pos.z * 4096.0)) as i16,
-    )
+/// The step between two encoded positions, which is what viewers add up. The
+/// encoded step would lose a fraction every time and drift away from the player.
+/// `None` for a jump, which needs the absolute position.
+fn packed_delta(last_pos: Vector3<f64>, pos: Vector3<f64>) -> Option<Vector3<i16>> {
+    if (pos - last_pos).length_squared() >= 64.0 {
+        return None;
+    }
+    let axis = |last, now| i16::try_from(encode_pos(now) - encode_pos(last)).ok();
+    Some(Vector3::new(
+        axis(last_pos.x, pos.x)?,
+        axis(last_pos.y, pos.y)?,
+        axis(last_pos.z, pos.z)?,
+    ))
 }
 
 fn dismount_if_riding(entity: &crate::entity::Entity) {
     if let Some(vehicle) = entity.get_vehicle() {
         vehicle.get_entity().remove_passenger(entity.entity_id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn many_small_steps_end_where_the_player_stands() {
+        let start = Vector3::new(4.5, 65.0, -4.5);
+        let step = Vector3::new(0.2159, 0.0101, -0.0999);
+        let mut pos = start;
+        let mut seen = [start.x, start.y, start.z].map(encode_pos);
+        for _ in 0..1000 {
+            let next = pos + step;
+            let delta = packed_delta(pos, next).expect("a step is no jump");
+            for (seen, delta) in seen.iter_mut().zip([delta.x, delta.y, delta.z]) {
+                *seen += i64::from(delta);
+            }
+            pos = next;
+        }
+        assert_eq!(seen, [pos.x, pos.y, pos.z].map(encode_pos));
+    }
+
+    #[test]
+    fn a_step_that_does_not_fit_is_sent_as_a_jump() {
+        let at = |x| Vector3::new(x, 65.0, 0.0);
+        // 7.99999 blocks are shorter than a jump, but round up to 8 when encoded.
+        assert_eq!(packed_delta(at(0.0), at(7.999_99)), None);
+        assert_eq!(packed_delta(at(0.0), at(8.0)), None);
+        assert_eq!(
+            packed_delta(at(0.0), at(-7.5)),
+            Some(Vector3::new(-30720, 0, 0))
+        );
     }
 }

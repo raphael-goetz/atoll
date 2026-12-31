@@ -351,7 +351,7 @@ async fn serve(
     actors.menu = crate::menus::install(
         &engine,
         pinned.as_ref(),
-        staged.as_deref(),
+        staged.clone(),
         games.clone(),
         network,
         crate::menus::Site {
@@ -360,6 +360,9 @@ async fn serve(
             furniture,
         },
     )?;
+    if let Some(huds) = actors.hud.huds() {
+        actors.menu.bind_captions(huds);
+    }
     // Placed sounds play while this handle lives, which includes the drain.
     let sounds = crate::sounds::install(
         &engine,

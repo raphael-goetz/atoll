@@ -2,6 +2,8 @@
 //! hostile or broken one ends at its limit with the right level.
 #![cfg(test)]
 
+#[path = "games/bedrock.rs"]
+mod bedrock;
 #[path = "support/ghost_guest.rs"]
 mod ghost_guest;
 #[path = "games/ghost_house.rs"]

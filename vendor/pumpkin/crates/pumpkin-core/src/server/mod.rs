@@ -1547,22 +1547,6 @@ impl Server {
         let player = Arc::new(player);
         // Joining already sends play packets, which must reach `PacketSentEvent` for translation.
         player.client.set_player(player.clone());
-        if self.level_options.static_world.is_none()
-            || self.advanced_config.networking.bedrock.enabled
-        {
-            let player_clone = player.clone();
-            self.spawn_task(async move {
-                let properties = player_clone.gameprofile.properties.load().clone();
-                if let Some(mut skin) = Player::fetch_skin(&properties).await {
-                    if skin.skin_id == "Standard_Custom" {
-                        let skin_id = format!("pumpkin:{}", player_clone.gameprofile.id);
-                        skin.skin_id.clone_from(&skin_id);
-                        skin.full_id = skin_id;
-                    }
-                    player_clone.bedrock_skin.store(Arc::new(skin));
-                }
-            });
-        }
         player
             .advancements
             .lock()
@@ -2295,7 +2279,9 @@ impl Server {
         });
         drop(admission);
         for player in world.players.load().iter() {
-            player.kick(DisconnectReason::Kicked, reason);
+            // P331: a Bedrock proxy only reads the code. The world ended, the
+            // player did nothing wrong, so it may look for another server.
+            player.kick(DisconnectReason::Shutdown, reason);
         }
         found
     }

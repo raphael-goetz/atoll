@@ -79,6 +79,20 @@ fn matches(entry: &Entry, prefix: &str, server: &str) -> bool {
         && entry.name.to_ascii_lowercase().starts_with(prefix)
 }
 
+fn edition_counts(live: &Listing) -> Element {
+    let bedrock = live.bedrock;
+    let java = live.total.saturating_sub(bedrock);
+    rsx! { p { class: "players-muted", "Online across the network · {java} Java · {bedrock} Bedrock" } }
+}
+
+fn live_location(location: String, entry: &Entry) -> Element {
+    let edition = match entry.edition {
+        atoll_types::players::Edition::Java => "Java",
+        atoll_types::players::Edition::Bedrock => "Bedrock",
+    };
+    rsx! { td { "{location} · {edition}" } }
+}
+
 fn capped(live: &Listing) -> bool {
     live.total as usize > live.players.len()
 }
@@ -378,6 +392,7 @@ fn Rows(prefix: String, server: String, sort: usize) -> Element {
     };
     let result = page.read();
     let data = result.as_ref().and_then(|r| r.as_ref().ok());
+    let counts = edition_counts(live);
     let live = data.and_then(|d| d.narrowed.as_ref()).unwrap_or(live);
     let rows = merge(
         live,
@@ -393,6 +408,7 @@ fn Rows(prefix: String, server: String, sort: usize) -> Element {
     rsx! {
         section { class: "players-directory", aria_label: "Players", aria_busy: "{busy}",
             {crate::live::reads::warning(delay, "past players")}
+            {counts}
             if reset() && !busy && data.is_some() {
                 p { role: "status", "That page is no longer available. Showing the first page." }
             }
@@ -407,7 +423,7 @@ fn Rows(prefix: String, server: String, sort: usize) -> Element {
                             tr { key: "{row.reference()}", class: if selected.as_deref() == Some(&row.reference().to_string()) { "players-selected" },
                                 th { scope: "row", PlayerName { reference: row.reference(), name: row.name().to_owned() } }
                                 match row {
-                                    Row::Here(entry) => rsx! { td { "{roster.location(entry)}" } },
+                                    Row::Here(entry) => live_location(roster.location(entry), entry),
                                     Row::Visit(player) if player.online => rsx! { td { "Online" } },
                                     Row::Visit(player) => rsx! { td { class: "players-muted",
                                         if let Some(at) = player.last_seen {
@@ -494,6 +510,7 @@ mod tests {
 
     fn here(name: &str) -> Entry {
         Entry {
+            edition: Default::default(),
             reference: PlayerRef::generate(),
             name: name.into(),
             server: InstanceId::generate(),
@@ -515,6 +532,26 @@ mod tests {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn studio_shows_the_live_edition_and_totals_beyond_the_visible_page() {
+        let java = here("Visitor");
+        let mut phone = here(".Visitor");
+        phone.edition = atoll_types::players::Edition::Bedrock;
+        let render = dioxus::ssr::render_element;
+        assert!(render(live_location("Lobby".into(), &java)).contains("Lobby · Java"));
+        assert!(render(live_location("Lobby".into(), &phone)).contains("Lobby · Bedrock"));
+        let mut page = Listing {
+            players: vec![java],
+            total: 3,
+            bedrock: 2,
+        };
+        assert!(render(edition_counts(&page)).contains("1 Java · 2 Bedrock"));
+        page.total = 1;
+        page.bedrock = 0;
+        assert!(render(edition_counts(&page)).contains("1 Java · 0 Bedrock"));
+    }
+
     fn names(rows: Vec<Row<'_>>) -> Vec<String> {
         rows.into_iter().map(|row| row.name().to_owned()).collect()
     }
@@ -526,6 +563,7 @@ mod tests {
         let live = Listing {
             players: vec![first.clone(), later.clone()],
             total: 2,
+            bedrock: 0,
         };
         let records = [
             visit(&here("Pier"), false),
@@ -549,6 +587,7 @@ mod tests {
         let live = Listing {
             players: vec![wanted, other, here("Sail")],
             total: 3,
+            bedrock: 0,
         };
         let records = [visit(&here("Salmon"), false)];
         let rows = merge(&live, &records, "sa", &server, true, 0, |_| String::new());
@@ -562,6 +601,7 @@ mod tests {
         let live = Listing {
             players: (0..500).map(|i| here(&format!("Diver{i}"))).collect(),
             total: 501,
+            bedrock: 0,
         };
         assert!(capped(&live));
         let extra = visit(&here("Whale"), true);

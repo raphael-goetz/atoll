@@ -17,8 +17,9 @@ out of the three permissive libraries, including transitive dependencies.
 | `atoll-client` | lib | Typed API client for native (CLI, node, servers) and WASM (Studio) | permissive | no | yes |
 | `atoll-control` | lib | Control plane: nodes, groups, templates, instances, desired state, scheduling, autoscaling, deployments | GPL | no | no |
 | `atoll-node` | lib | Supervises server processes, ports, resource budgets, logs, health and draining on a node | GPL | no | no |
-| `atoll-wire` | lib | Version-pinned Java protocol facade on Pumpkin's protocol crate, shared by proxy, limbo and test bots | GPL | yes | no |
-| `atoll-proxy` | lib | Edge proxy: listeners, Mojang auth, encryption, compression, Velocity-modern forwarding, switching, built-in limbo, transfer and cookies, server list from the followed content release | GPL | via `atoll-wire` | no |
+| `atoll-wire` | lib | Java and Bedrock packet codecs on Pumpkin, Bedrock login verification, authenticated private link and world transitions | GPL | yes | no |
+| `atoll-nethernet` | lib | Bedrock HTTP signalling, persistent listener identity and WebRTC sessions on a shared UDP port | GPL | no | no |
+| `atoll-proxy` | lib | Public Java and optional Bedrock listeners, sign-in, admission, routing, forwarding, switching, waiting rooms, transfers and server list | GPL | via `atoll-wire` | no |
 | `atoll-routing` | lib | Routing rules, registry snapshots, seat reservations, admission, queues, party-aware matchmaking | GPL | no | no |
 | `atoll-social` | lib | Friends, parties, blocks, presence, cross-server invites | GPL | no | no |
 | `atoll-pumpkin` | lib | The only adapter to Pumpkin internals: host lifecycle, events, world, entity, item and pack operations | GPL | yes | no |

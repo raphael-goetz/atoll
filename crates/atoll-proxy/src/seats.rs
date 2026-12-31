@@ -13,7 +13,10 @@ use atoll_routing::{
     seats::{Claim, Member, RequestId, ReservationId, SeatError, Status},
 };
 use atoll_types::{PlayerId, Timestamp, players::SessionEpoch};
-use tokio::{sync::watch, task::spawn_blocking};
+use tokio::{
+    sync::{OwnedSemaphorePermit, Semaphore, watch},
+    task::spawn_blocking,
+};
 
 use crate::{
     Backend, Proxy, ProxyError, SwitchHandle,
@@ -33,52 +36,103 @@ pub(super) struct Seats {
     pub(crate) network: Option<Network>,
     authority: Authority,
     pending: Arc<Mutex<Retirements>>,
+    releases: Arc<Semaphore>,
     hosted: bool,
 }
 
+struct Writer(Seats, PlayerId);
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        let mut pending = self.0.pending();
+        if let Some(sender) = pending.writers.get(&self.1) {
+            sender.send_modify(|count| *count -= 1);
+            if *sender.borrow() == 0 {
+                pending.writers.remove(&self.1);
+            }
+        }
+    }
+}
+
 impl Seats {
-    pub(super) fn new(authority: Authority) -> Self {
+    pub(super) fn new(authority: Authority, limit: usize) -> Self {
         Self {
             network: None,
             authority,
             pending: Arc::default(),
+            // A move can hold the old and new seat, or a ticket and a seat.
+            // Reserve extra room for a burst of slow departures.
+            releases: Arc::new(Semaphore::new(limit * 2 + 32)),
             hosted: false,
         }
     }
 
     /// Seats on engines inside this process. Nothing about them reaches the
     /// network's authority, and they end with the process.
-    pub(super) fn hosted() -> Self {
+    pub(super) fn hosted(limit: usize) -> Self {
         Self {
             hosted: true,
-            ..Self::new(Authority::standalone())
+            ..Self::new(Authority::standalone(), limit)
         }
     }
 
-    pub(super) fn detach(&self, key: atoll_control::queues::Attachment, retain: bool) {
-        if let Some(network) = self.network.clone() {
-            tokio::spawn(async move {
-                if network
-                    .call::<()>(Operation::Leave { key, retain })
-                    .await
-                    .is_err()
-                {
-                    tracing::debug!("Queue leave deferred");
-                }
-            });
+    // Reserve room before asking for a durable attachment. Drop cannot await
+    // capacity, and it must never discard an already granted release.
+    pub(super) fn release_slot(&self) -> Result<OwnedSemaphorePermit, SeatError> {
+        self.releases
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| SeatError::Unavailable)
+    }
+
+    fn cleanup(
+        &self,
+        slot: Option<OwnedSemaphorePermit>,
+        remote: Operation,
+        local: impl FnOnce(&Authority) -> Result<(), SeatError> + Send + 'static,
+        finish: impl FnOnce(Result<(), SeatError>) + Send + 'static,
+    ) {
+        if !self.managed() && self.network.is_none() {
+            finish(local(&self.authority));
             return;
         }
-        let authority = self.authority.clone();
-        let detach = move || {
-            if let Err(reason) = authority.leave_queue(key, retain) {
-                tracing::warn!(?reason, "Queue cleanup deferred until lease expiry");
+        let seats = self.clone();
+        tokio::spawn(async move {
+            static WORKERS: Semaphore = Semaphore::const_new(8);
+            let Ok(worker) = WORKERS.acquire().await else {
+                finish(Err(SeatError::Unavailable));
+                return;
+            };
+            if let Some(network) = seats.network {
+                let _slot = slot;
+                finish(network.call(remote).await);
+            } else {
+                let result = spawn_blocking(move || {
+                    let _capacity = (slot, worker);
+                    local(&seats.authority)
+                })
+                .await;
+                finish(result.unwrap_or(Err(SeatError::Unavailable)));
             }
-        };
-        if self.managed() {
-            spawn_blocking(detach);
-        } else {
-            detach();
-        }
+        });
+    }
+
+    pub(super) fn detach(
+        &self,
+        key: atoll_control::queues::Attachment,
+        retain: bool,
+        slot: OwnedSemaphorePermit,
+    ) {
+        self.cleanup(
+            Some(slot),
+            Operation::Leave { key, retain },
+            move |authority| authority.leave_queue(key, retain),
+            |result| {
+                if let Err(reason) = result {
+                    tracing::warn!(?reason, "Queue cleanup deferred until lease expiry");
+                }
+            },
+        );
     }
 
     pub(super) fn managed(&self) -> bool {
@@ -91,6 +145,30 @@ impl Seats {
         self.pending
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn writer(&self, player: PlayerId) -> Writer {
+        self.pending()
+            .writers
+            .entry(player)
+            .or_insert_with(|| watch::channel(0).0)
+            .send_modify(|count| *count += 1);
+        Writer(self.clone(), player)
+    }
+
+    /// Dropping the relay detaches the worker. Keep the writer with the
+    /// result, after the seat in drop order, so fallback never sees a gap
+    /// between the outstanding reservation and retirement of a late seat.
+    async fn own_reservation(
+        &self,
+        player: PlayerId,
+        work: impl Future<Output = Result<Seat, SeatError>> + Send + 'static,
+    ) -> Result<Seat, SeatError> {
+        let writer = self.writer(player);
+        let (result, _writer) = tokio::spawn(async move { (work.await, writer) })
+            .await
+            .map_err(|_| SeatError::Unavailable)?;
+        result
     }
 
     /// Retry exact failed departures before presenting this listener's
@@ -146,9 +224,17 @@ impl Seats {
     ) -> Result<T, SeatError> {
         if self.managed() {
             let authority = self.authority.clone();
-            spawn_blocking(move || operation(&authority))
+            static REQUESTS: Semaphore = Semaphore::const_new(16);
+            let permit = REQUESTS
+                .acquire()
                 .await
-                .map_err(|_| SeatError::Unavailable)?
+                .map_err(|_| SeatError::Unavailable)?;
+            spawn_blocking(move || {
+                let _permit = permit;
+                operation(&authority)
+            })
+            .await
+            .map_err(|_| SeatError::Unavailable)?
         } else {
             operation(&self.authority)
         }
@@ -188,30 +274,38 @@ impl Proxy {
         } else {
             self.seats.clone()
         };
+        let slot = seats.release_slot()?;
         let budget = self
             .packs
             .as_ref()
             .filter(|_| backend.release.is_some())
             .map_or(std::time::Duration::ZERO, |packs| packs.timeout);
-        if let Some(network) = &seats.network {
-            let claim: Claim = network
-                .call(Operation::Reserve {
-                    id,
-                    member,
-                    route: Box::new(route.clone()),
-                    target: backend.candidate().target(),
-                    reclaim,
-                    budget,
+        if let Some(network) = seats.network.clone() {
+            let target = backend.candidate().target();
+            let request = Operation::Reserve {
+                order: network.hold_order()?,
+                id,
+                member,
+                route: Box::new(route.clone()),
+                target: target.clone(),
+                reclaim,
+                budget,
+            };
+            let owner = seats.clone();
+            return seats
+                .own_reservation(member.player, async move {
+                    let claim: Claim = network.call(request).await?;
+                    if claim.member != member || claim.target != target {
+                        return Err(SeatError::Stale);
+                    }
+                    Ok(Seat {
+                        release: Some(slot),
+                        seats: owner,
+                        claim,
+                        end: End::Release,
+                    })
                 })
-                .await?;
-            if claim.member != member || claim.target != backend.candidate().target() {
-                return Err(SeatError::Stale);
-            }
-            return Ok(Seat {
-                seats,
-                claim,
-                end: End::Release,
-            });
+                .await;
         }
         let route = route.clone();
         let replica = backend.candidate();
@@ -232,6 +326,7 @@ impl Proxy {
                     budget,
                 )?;
                 Ok(Seat {
+                    release: Some(slot),
                     seats,
                     claim,
                     end: End::Release,
@@ -245,7 +340,10 @@ impl Proxy {
     #[must_use]
     pub fn with_authority(mut self, authority: Authority) -> Self {
         if self.seats.network.is_none() {
-            self.seats = Seats::new(authority.with_metrics(self.metrics.seats.clone()));
+            self.seats = Seats::new(
+                authority.with_metrics(self.metrics.seats.clone()),
+                self.config.max_connections,
+            );
         }
         self
     }
@@ -267,6 +365,7 @@ pub(crate) enum End {
 
 pub(super) struct Seat {
     seats: Seats,
+    release: Option<OwnedSemaphorePermit>,
     pub(super) claim: Claim,
     end: End,
 }
@@ -381,40 +480,26 @@ impl Drop for Seat {
             at: Timestamp::now(),
         };
         let player = self.claim.member.player;
-        let remote = seats.network.clone();
-        let local = seats.authority.clone();
         let job = retirement.clone();
+        let writer = seats.writer(player);
         let cleanup = move |result: Result<(), SeatError>| {
-            let mut pending = seats.pending();
             if let Err(reason) = result {
-                pending.failed.insert(retirement.key(), retirement);
+                seats.pending().failed.insert(retirement.key(), retirement);
                 tracing::warn!(?reason, "Seat retirement requires reconciliation");
             }
-            if let Some(sender) = pending.writers.get(&player) {
-                sender.send_modify(|count| *count -= 1);
-                if *sender.borrow() == 0 {
-                    pending.writers.remove(&player);
-                }
-            }
+            drop(writer);
         };
-        if !self.seats.managed() && remote.is_none() {
-            cleanup(job.apply(&local));
+        if !self.seats.managed() && self.seats.network.is_none() {
+            cleanup(job.apply(&self.seats.authority));
             return;
         }
 
-        self.seats
-            .pending()
-            .writers
-            .entry(player)
-            .or_insert_with(|| watch::channel(0).0)
-            .send_modify(|count| *count += 1);
-        if let Some(network) = remote {
-            tokio::spawn(async move {
-                cleanup(network.call(Operation::Retire(job)).await);
-            });
-        } else {
-            spawn_blocking(move || cleanup(job.apply(&local)));
-        }
+        self.seats.cleanup(
+            self.release.take(),
+            Operation::Retire(job.clone()),
+            move |authority| job.apply(authority),
+            cleanup,
+        );
     }
 }
 
@@ -431,6 +516,81 @@ mod tests {
     use serde_json::Value;
     use std::net::Ipv4Addr;
     use uuid::Uuid;
+
+    #[tokio::test]
+    async fn fallback_waits_for_a_cancelled_reservation_and_its_late_release() -> anyhow::Result<()>
+    {
+        let seats = Seats::new(Authority::standalone(), 1);
+        let member = Member {
+            player: PlayerId(Uuid::from_u128(42)),
+            epoch: SessionEpoch::generate(),
+            reference: None,
+        };
+        let replica = Backend::ready("test", 1, (Ipv4Addr::LOCALHOST, 25565).into(), 1).candidate();
+        let reserve = || {
+            seats.authority.reserve(
+                RequestId::generate(),
+                member,
+                &RouteRequest::default(),
+                &replica,
+                false,
+            )
+        };
+        let late = Seat {
+            release: Some(seats.release_slot()?),
+            seats: seats.clone(),
+            claim: reserve()?,
+            end: End::Release,
+        };
+        let (started, committed) = tokio::sync::oneshot::channel();
+        let (reply, receive) = tokio::sync::oneshot::channel();
+        let work = async move {
+            let _ = started.send(());
+            receive.await.map_err(|_| SeatError::Unavailable)?;
+            Ok(late)
+        };
+        // The old server dies while the new reservation is in flight.
+        tokio::select! {
+            _ = seats.own_reservation(member.player, work) => panic!("early reservation reply"),
+            result = committed => result?,
+        }
+        assert!(seats.pending().writers.contains_key(&member.player));
+        assert_eq!(seats.authority.inspect()?.held, 1);
+        assert!(reply.send(()).is_ok());
+        seats.settled(member.player).await?;
+        assert_eq!(seats.authority.inspect()?.held, 0);
+        seats.authority.release(&reserve()?)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stalled_cleanup_holds_its_slot_until_the_write_ends() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().to_owned();
+        let db = spawn_blocking(move || Store::open(path)).await??;
+        let mut seats = Seats::new(Authority::managed(db, NetworkId::generate()), 1);
+        seats.releases = Arc::new(Semaphore::new(1));
+        let (started, running) = tokio::sync::oneshot::channel();
+        let (finish, release) = tokio::sync::oneshot::channel();
+        let (complete, completed) = tokio::sync::oneshot::channel();
+        seats.cleanup(
+            Some(seats.release_slot()?),
+            Operation::Available,
+            move |_| {
+                let _ = started.send(());
+                release.blocking_recv().map_err(|_| SeatError::Unavailable)
+            },
+            move |result| {
+                let _ = complete.send(result);
+            },
+        );
+        running.await?;
+        assert!(matches!(seats.release_slot(), Err(SeatError::Unavailable)));
+        assert!(finish.send(()).is_ok());
+        completed.await??;
+        assert!(seats.release_slot().is_ok());
+        Ok(())
+    }
 
     /// A temporary unreadable row exercises the real store error path without
     /// modifying the production store or guessing whether a write committed.
@@ -453,7 +613,7 @@ mod tests {
             .await??;
             Ok(())
         };
-        let seats = Seats::new(Authority::managed(db.clone(), network));
+        let seats = Seats::new(Authority::managed(db.clone(), network), 2);
         let switches = SwitchHandle::default();
         let now = Timestamp::now();
         let replica =
@@ -488,6 +648,7 @@ mod tests {
         install(Value::Null).await?;
         let player = failed.member.player;
         drop(Seat {
+            release: Some(seats.release_slot()?),
             seats: seats.clone(),
             claim: failed,
             end: End::Reconcile,

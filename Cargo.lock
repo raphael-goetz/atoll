@@ -755,6 +755,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "atoll-nethernet"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "bytes",
+ "getrandom 0.4.4",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "p384",
+ "rtc-ice",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "webrtc",
+]
+
+[[package]]
 name = "atoll-node"
 version = "0.0.0"
 dependencies = [
@@ -858,6 +879,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha1 0.11.0",
+ "sha2 0.11.3",
  "tempfile",
  "thiserror 2.0.21",
  "url",
@@ -894,6 +916,7 @@ dependencies = [
  "atoll-control",
  "atoll-kraken",
  "atoll-moderation",
+ "atoll-nethernet",
  "atoll-observe",
  "atoll-ops",
  "atoll-pack",
@@ -1122,6 +1145,7 @@ name = "atoll-testkit"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "atoll-api",
  "atoll-auth",
  "atoll-content",
@@ -1138,20 +1162,27 @@ dependencies = [
  "atoll-types",
  "atoll-wire",
  "axum",
+ "base64 0.22.1",
  "blake3",
+ "bytes",
+ "flate2",
  "getrandom 0.4.4",
  "hex",
  "md5",
+ "p384",
+ "rand 0.10.5",
  "reqwest 0.13.5",
  "rustix",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "sysinfo",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "ulid",
  "uuid",
+ "webrtc",
 ]
 
 [[package]]
@@ -1208,6 +1239,7 @@ dependencies = [
  "hex",
  "hkdf",
  "hmac 0.13.0",
+ "pumpkin-auth",
  "pumpkin-data",
  "pumpkin-nbt",
  "pumpkin-protocol",

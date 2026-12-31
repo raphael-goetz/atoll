@@ -9,3 +9,5 @@ pub mod compiler;
 pub mod host;
 pub mod offer;
 pub mod parts;
+
+pub use compiler::bedrock;

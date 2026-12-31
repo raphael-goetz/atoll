@@ -371,6 +371,8 @@ impl<'a> Change<'a> {
 /// Facts bound to the review. No caller-supplied rank, policy version, issuer
 /// or approval identity is authoritative.
 pub struct Assessment {
+    /// Opaque second target, bound to the review without exposing a name.
+    pub ban_partner: Option<PlayerRef>,
     /// Policy version read in the same snapshot as the subject.
     pub policy_revision: u64,
     /// Current effective terms when amending an existing decision.
@@ -533,9 +535,20 @@ pub(crate) fn assess(
         }
     };
     policy.value.check(requester, "you", &terms, change, now)?;
+    let ban_partner = if terms.kind == SanctionKind::Ban {
+        feed::pairs::partner(tx, network, subject)?
+    } else {
+        None
+    };
+    if let Some(partner) = ban_partner {
+        let mut linked = terms.clone();
+        linked.subject = partner;
+        policy.value.check(requester, "you", &linked, change, now)?;
+    }
     let permanent = endless(terms.expires_at, now)
         && !matches!(terms.kind, SanctionKind::Warn | SanctionKind::Kick { .. });
     Ok(Assessment {
+        ban_partner,
         policy_revision: policy.version,
         before,
         permanent,
@@ -627,6 +640,17 @@ pub(crate) fn commit_inner(
         account: confirmation.reviewer,
         manages: managers.reviewer,
     };
+    if let Some(partner) = review.ban_partner {
+        let mut linked = review.terms.clone();
+        linked.subject = partner;
+        directory(tx, network)?.value.check(
+            reviewer,
+            "the confirming reviewer",
+            &linked,
+            change,
+            now,
+        )?;
+    }
     directory(tx, network)?.value.check(
         reviewer,
         "the confirming reviewer",

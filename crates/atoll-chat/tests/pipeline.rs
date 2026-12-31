@@ -498,6 +498,7 @@ fn edge_checks_the_live_projection_and_refuses_a_stale_or_missing_view() -> Resu
                 Projection {
                     revision,
                     restrictions,
+                    ban_partner: None,
                 },
             )]
             .into(),
@@ -622,6 +623,7 @@ fn a_player_learns_about_their_own_mutes_and_never_about_a_neighbours() -> Resul
     let projection = |term: &Restriction| Projection {
         revision: 1,
         restrictions: vec![term.clone()],
+        ban_partner: None,
     };
     edge.install(Snapshot {
         network: w.network,

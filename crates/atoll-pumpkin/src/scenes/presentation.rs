@@ -32,6 +32,11 @@ pub(super) fn burst(
     cue: &ParticleCue,
 ) -> Result<(), SceneError> {
     let (kind, data) = particle(cue)?;
+    if player.client.bedrock().is_some() {
+        // Java particle options have no general Bedrock representation.
+        // An unsupported decoration must not cancel the camera or later cues.
+        return Ok(());
+    }
     let packet = CParticle::new(
         false,
         false,
@@ -80,6 +85,7 @@ pub(super) fn text(content: &SceneContent, spans: &RichText) -> Result<TextCompo
 
 #[derive(Default)]
 pub(super) struct Title {
+    native_fade: bool,
     claimed: bool,
     visible: bool,
     text: Option<TextComponent>,
@@ -125,6 +131,15 @@ impl Title {
         fade: Fade,
     ) -> Result<(), SceneError> {
         let timing = [fade.fade_in_ticks, fade.stay_ticks, fade.fade_out_ticks];
+        if let Some(client) = player.client.bedrock() {
+            let packet = atoll_wire::bedrock::world::camera::fade(timing)
+                .map_err(|_| SceneError::Delivery)?;
+            if !client.try_enqueue_packet_data(packet.into()) {
+                return Err(SceneError::Delivery);
+            }
+            self.native_fade = true;
+            return Ok(());
+        }
         self.fade_until = Some(now + timing.into_iter().map(u64::from).sum::<u64>());
         let line = serde_json::from_value(json!({
             "text": SCENE_FADE_GLYPH, "font": SCENE_FADE_FONT, "color":"black"
@@ -154,6 +169,12 @@ impl Title {
     }
 
     pub(super) fn release(&mut self, player: &Player, owner: Uuid, content: &SceneContent) {
+        if std::mem::take(&mut self.native_fade)
+            && let Some(client) = player.client.bedrock()
+            && let Ok(packet) = atoll_wire::bedrock::world::camera::fade([0, 0, 0])
+        {
+            client.try_enqueue_packet_data(packet.into());
+        }
         if !std::mem::take(&mut self.claimed) {
             return;
         }

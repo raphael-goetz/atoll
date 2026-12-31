@@ -158,6 +158,7 @@ impl BedrockClient {
             world_template_id_and_version: PackIdVersion::new(uuid::Uuid::nil(), String::new()),
             resource_packs: entries,
         };
+        self.pack_login.offer();
         self.enqueue_client_packet(&packs_info).await;
 
         let new_config = PlayerConfig {
@@ -199,18 +200,15 @@ impl BedrockClient {
         Ok(PacketHandlerResult::ReadyToPlay(profile, new_config))
     }
 
-    async fn can_complete_login(
+    /// Apply the server's admission checks to an authenticated profile,
+    /// including when a trusted host has already completed public sign-in.
+    pub async fn can_complete_login(
         self: &Arc<Self>,
         profile: &GameProfile,
         server: &Arc<Server>,
     ) -> bool {
-        server
-            .data
-            .user_cache
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .upsert(profile.id, profile.name.clone());
-
+        // Server::add_player updates the user cache after admission and only
+        // for persistent worlds. A lobby's in-memory cache has no save path.
         let max_players = server.advanced_config.networking.bedrock.max_players;
         if max_players > 0 && server.get_player_count() >= max_players as usize {
             if self.is_sub_client() {

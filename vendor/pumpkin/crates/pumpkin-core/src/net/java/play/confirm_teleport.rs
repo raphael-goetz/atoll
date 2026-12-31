@@ -26,7 +26,9 @@ fn accept_teleport(
 
 impl JavaClient {
     pub fn handle_confirm_teleport(&self, player: &Player, confirm: &SConfirmTeleport) {
-        let result = {
+        // Before `awaiting_teleport`, as in `commit_teleport`.
+        let sender = player.lock_chunk_sender();
+        let moved = {
             let mut pending = player
                 .awaiting_teleport
                 .lock()
@@ -45,25 +47,30 @@ impl JavaClient {
                         && confirm.pitch.is_finite() =>
                 {
                     let entity = player.get_entity();
+                    let last_pos = entity.pos.load();
                     entity.set_pos(position);
                     // Older clients only acknowledge the id and supply no rotation.
                     if self.version.load() >= JavaMinecraftVersion::V_26_3 {
                         entity.set_rotation(wrap_degrees(confirm.yaw), wrap_degrees(confirm.pitch));
                     }
                     player.is_changing_dimension.store(false, Ordering::Relaxed);
-                    true
+                    Some((last_pos, position))
                 }
-                _ => false,
+                _ => None,
             }
         };
-        if !result {
+        let Some((last_pos, position)) = moved else {
+            drop(sender);
             self.try_kick(&TextComponent::translate_cross(
                 translation::java::MULTIPLAYER_DISCONNECT_INVALID_PLAYER_MOVEMENT,
                 translation::java::MULTIPLAYER_DISCONNECT_INVALID_PLAYER_MOVEMENT,
                 [],
             ));
             return;
-        }
+        };
+        // P335: a push since the teleport is undone here. Viewers saw the push.
+        let on_ground = player.get_entity().on_ground.load(Ordering::Relaxed);
+        player.broadcast_client_move(sender, last_pos, position, on_ground, false);
         // Vanilla `handlePlayerPositionChange` -> `getChunkSource().move(player)`.
         // Without it the view only follows the next client move, which never comes
         // while the client stands in chunks it does not have.

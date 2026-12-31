@@ -508,8 +508,9 @@ usable provider from an unusable one. It spends a few tokens. **Turn off** appli
   resource pack as a test, and `kraken.draft.validate` runs the checks of
   `kraken.review.request` without the request. It returns each problem under
   `findings`, as a sentence with its entry and field. Warnings of a build that
-  succeeded, such as scaled geometry, are `notes`. They are no problems and
-  may be about an entry that was released earlier. The pack check looks at
+  succeeded, such as scaled geometry, are `notes`. They may be about an entry
+  that was released earlier. Bedrock-only warnings appear separately under
+  **Bedrock compatibility** in the pack report. The pack check looks at
   the release the draft was opened on. If the draft names an entry that is
   not in it, but is released by now, Verify says that bones and clips were not
   checked. The findings come from the checks. No model is asked and nothing is spent, but

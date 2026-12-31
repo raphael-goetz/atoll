@@ -45,6 +45,10 @@ struct Ticket {
     room: Option<GroupId>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     menu: bool,
+    // Keep an issued migration proof valid, but fence a renewal that
+    // outlived its socket. A heartbeat lapse alone does not set this.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    detached: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     game_refused: bool,
     live_until: Timestamp,
@@ -289,6 +293,7 @@ impl Book {
             arrived: now,
             room: group,
             menu: false,
+            detached: false,
             game_refused: false,
             ready: false,
             rank: None,
@@ -299,6 +304,7 @@ impl Book {
         ticket.reference = member.reference;
         ticket.owner = owner;
         ticket.epoch = member.epoch;
+        ticket.detached = false;
         ticket.priority = permissions
             .iter()
             .filter_map(|p| policy.priorities.get(p))
@@ -370,6 +376,7 @@ impl Book {
             || ticket.epoch != member.epoch
             || ticket.reference != member.reference
             || !ticket.menu
+            || ticket.detached
             || ticket.expires <= now
         {
             return Err(SeatError::Expired);
@@ -399,6 +406,9 @@ impl Book {
         retain: bool,
     ) {
         let Ok(ticket) = self.ticket(key) else { return };
+        if retain && ticket.menu {
+            ticket.detached = true;
+        }
         if retain && ticket.live_until <= now {
             return;
         }

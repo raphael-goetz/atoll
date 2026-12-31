@@ -639,6 +639,9 @@ impl Runtime {
 }
 
 pub(crate) fn connected(player: &Player) -> bool {
+    if let Some(client) = player.client.bedrock() {
+        return !client.is_closed();
+    }
     player.client.java().is_some_and(|java| {
         !java.is_closed() && java.connection_state.load() == ConnectionState::Play
     })

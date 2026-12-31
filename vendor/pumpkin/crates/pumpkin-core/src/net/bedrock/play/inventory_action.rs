@@ -1,6 +1,7 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use crate::item::registry::should_try_block_placement;
+use crate::plugin::player::player_interact_unknown_entity_event::PlayerInteractUnknownEntityEvent;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_protocol::bedrock::server::inventory_transaction::HandSlot;
 
@@ -31,7 +32,76 @@ impl BedrockClient {
 
     #[allow(clippy::too_many_lines, clippy::collapsible_if, clippy::unreachable)]
     pub fn handle_inventory_action(&self, player: &Arc<Player>, packet: SInventoryTransaction) {
-        tracing::debug!("handle_inventory_action: packet={:?}", packet);
+        // Keep the read-only block inspection below. Legacy inventory
+        // changes run before that handler and must not accompany the click.
+        if player.is_spectator()
+            && (!packet.actions.is_empty()
+                || !packet.legacy_set_item_slots.is_empty()
+                || !matches!(&packet.transaction_data, TransactionData::UseItem(data) if data.action_type.0 == 0))
+        {
+            if packet.legacy_request_id.0 != 0 {
+                self.reject_stack_requests(std::iter::once(packet.legacy_request_id));
+            }
+            return;
+        }
+        // A host can also supply item definitions to a direct connection.
+        // Its custom stacks need the same authoritative checks and use hooks.
+        let mut packet = packet;
+        if !packet.actions.is_empty() || !packet.legacy_set_item_slots.is_empty() {
+            let current = player
+                .current_screen_handler
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            let mut handler = current
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(menu) = handler.bedrock_menu() {
+                menu.click(None);
+                return;
+            }
+        }
+        let managed = self.forwarded_entity_id().is_some() || self.resources.get().is_some();
+        if managed {
+            if !packet.actions.is_empty() || !packet.legacy_set_item_slots.is_empty() {
+                packet.actions.clear();
+                packet.legacy_set_item_slots.clear();
+                player.sync_inventory_to_client();
+            }
+            let check = match &packet.transaction_data {
+                TransactionData::UseItem(data) => {
+                    Some((data.hand, data.hot_bar_slot, &data.item_in_hand))
+                }
+                TransactionData::UseItemOnEntity(data) => {
+                    Some((data.hand, data.hot_bar_slot, &data.item_in_hand))
+                }
+                TransactionData::ReleaseItem(data) => {
+                    Some((data.hand, data.hot_bar_slot, &data.item_in_hand))
+                }
+                _ => None,
+            };
+            if let Some((hand, slot, claimed)) = check {
+                let hand = match hand {
+                    HandSlot::Mainhand => Hand::Right,
+                    HandSlot::Offhand => Hand::Left,
+                };
+                let inv = player.inventory();
+                let actual = self.item_descriptor(&inv.get_stack_in_hand(hand));
+                if slot.0 != i32::from(inv.get_selected_slot())
+                    || claimed.id.0 != i32::from(actual.id)
+                    || claimed.stack_size != actual.stack_size
+                    || claimed.aux_value != actual.aux_value
+                {
+                    let index = if hand == Hand::Right {
+                        usize::from(inv.get_selected_slot())
+                    } else {
+                        PlayerInventory::OFF_HAND_SLOT
+                    };
+                    player.sync_hand_slot(index, inv.get_stack_in_hand(hand));
+                    return;
+                }
+            }
+        }
         let mut inventory_updated = false;
         let mut updates = Vec::new();
         let result = 0u8;
@@ -134,7 +204,7 @@ impl BedrockClient {
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .iter()
-                .map(NetworkItemStackDescriptor::from)
+                .map(|stack| self.item_descriptor(stack))
                 .collect();
             self.try_enqueue_client_packet(&CInventoryContent {
                 container_id: VarUInt(0),
@@ -155,6 +225,11 @@ impl BedrockClient {
                 // Actions are already applied to the inventory screen handler above.
             }
             TransactionData::UseItem(data) => {
+                if data.action_type.0 == 0
+                    && !player.can_interact_with_block_at(&data.block_position, 1.0)
+                {
+                    return;
+                }
                 let face = match data.block_face {
                     0 => BlockDirection::Down,
                     2 => BlockDirection::North,
@@ -164,12 +239,15 @@ impl BedrockClient {
                     _ => BlockDirection::Up,
                 };
                 let world = player.world();
-                let block = world.get_block(&data.block_position);
                 let Some(server) = world.server.upgrade() else {
                     return;
                 };
 
                 if player.gamemode.load() == GameMode::Spectator {
+                    if data.action_type.0 != 0 {
+                        return;
+                    }
+                    let block = world.get_block(&data.block_position);
                     if let Some(factory) = server.block_registry.get_screen_handler_factory(
                         block,
                         player,
@@ -184,16 +262,54 @@ impl BedrockClient {
 
                 if data.action_type.0 == 0 {
                     // Click block
-                    let client_stack = descriptor_to_stack(&data.item_in_hand);
-
-                    // TODO: don't use the client's stack; it can name an item the player doesn't
-                    // hold. `used_hand_stack` keeps it out of the slot, but uses still run with it.
-                    let mut held_item = player.inventory().held_item();
-                    if !client_stack.is_empty()
-                        && (held_item.is_empty() || held_item.item.id != client_stack.item.id)
-                    {
-                        held_item = client_stack;
+                    let block = world.get_block(&data.block_position);
+                    let hand = match data.hand {
+                        HandSlot::Mainhand => Hand::Right,
+                        HandSlot::Offhand => Hand::Left,
+                    };
+                    if managed {
+                        if data.block_face > 5 {
+                            return;
+                        }
+                        let event = PlayerInteractEvent::new(
+                            player,
+                            InteractAction::RightClickBlock,
+                            block,
+                            Some(data.block_position),
+                            Some(face),
+                            hand,
+                        );
+                        if server
+                            .plugin_manager
+                            .fire_blocking(&server, event)
+                            .cancelled
+                            || !Arc::ptr_eq(&world, &player.world())
+                        {
+                            return;
+                        }
+                        let stack = player.inventory().get_stack_in_hand(hand);
+                        if !crate::item::hooks::allow(
+                            player,
+                            &crate::item::hooks::ItemAction::UseOnBlock(hand),
+                            &stack,
+                        ) || world.player_policy.get().is_some_and(|policy| {
+                            !policy.use_item(player, hand, &stack, Some(data.block_position), 0)
+                                || (!policy.may_place()
+                                    && !stack.is_empty()
+                                    && pumpkin_data::Block::from_item_id(stack.item.id).is_some())
+                        }) || world.level.static_world.is_some()
+                            || hand == Hand::Left
+                        {
+                            player.sync_block_state(&world, data.block_position);
+                            player.sync_block_state(
+                                &world,
+                                data.block_position.offset(face.to_offset()),
+                            );
+                            player.sync_inventory_to_client();
+                            return;
+                        }
                     }
+                    let mut held_item = player.inventory().held_item();
 
                     let before_use = held_item.clone();
                     let result = server.block_registry.use_with_item(
@@ -368,18 +484,23 @@ impl BedrockClient {
                     }
                 } else if data.action_type.0 == 1 {
                     // Click air / Use item
-                    let client_stack = descriptor_to_stack(&data.item_in_hand);
-
                     let hand = match data.hand {
                         HandSlot::Mainhand => Hand::Right,
                         HandSlot::Offhand => Hand::Left,
                     };
                     let mut held = player.inventory().get_stack_in_hand(hand);
-                    if !client_stack.is_empty()
-                        && (held.is_empty() || held.item.id != client_stack.item.id)
+                    if managed
+                        && (!crate::item::hooks::allow(
+                            player,
+                            &crate::item::hooks::ItemAction::Use(hand),
+                            &held,
+                        ) || world
+                            .player_policy
+                            .get()
+                            .is_some_and(|policy| !policy.use_item(player, hand, &held, None, 0)))
                     {
-                        held = client_stack;
-                        player.inventory().set_stack_in_hand(hand, held.clone());
+                        player.sync_inventory_to_client();
+                        return;
                     }
                     if !held.is_empty() {
                         player.increment_stat(
@@ -398,6 +519,10 @@ impl BedrockClient {
                         hand,
                     );
 
+                    if managed && world.level.static_world.is_some() {
+                        server.plugin_manager.fire_blocking(&server, event);
+                        return;
+                    }
                     let stack_for_use = held.clone();
 
                     {
@@ -490,12 +615,20 @@ impl BedrockClient {
                     }}
                 }
             }
+            TransactionData::UseItemOnEntity(data) if data.action_type.0 == 1 => {
+                // The shared melee path always uses the main hand.
+                if data.hand == HandSlot::Mainhand
+                    && let Ok(id) = i32::try_from(data.target_entity_runtime_id.0)
+                    && let Some(server) = player.world().server.upgrade()
+                {
+                    crate::entity::combat::attack_entity(player, id, &server);
+                }
+            }
             TransactionData::UseItemOnEntity(data) => {
                 let action = match data.action_type.0 {
                     // Bedrock does not distinguish an entity hit position here. ItemInteract is
                     // therefore exposed as the general Interact action rather than InteractAt.
                     0 | 2 => ActionType::Interact,
-                    1 => ActionType::Attack,
                     action => {
                         tracing::warn!("invalid UseItemOnEntity action type {action}");
                         return;
@@ -510,15 +643,27 @@ impl BedrockClient {
                 };
 
                 let world = player.world();
+                let Some(server) = world.server.upgrade() else {
+                    return;
+                };
                 let Some(target) = world.get_entity_by_id(target_runtime_id) else {
+                    // A host can show an actor to one viewer without adding it
+                    // to the world. The host checks visibility, aim and reach.
+                    if player.has_client_loaded() && !player.living_entity.is_dead_or_dying() {
+                        server.plugin_manager.fire_blocking(
+                            &server,
+                            PlayerInteractUnknownEntityEvent::new(
+                                player,
+                                target_runtime_id,
+                                action,
+                            ),
+                        );
+                    }
                     return;
                 };
                 if !player.can_interact_with_entity(target.as_ref(), 1.0) {
                     return;
                 }
-                let Some(server) = world.server.upgrade() else {
-                    return;
-                };
 
                 let mut event = PlayerInteractEntityEvent::new(
                     player,
@@ -534,14 +679,63 @@ impl BedrockClient {
 
                 match event.action {
                     ActionType::Interact | ActionType::InteractAt => {
-                        let mut stack = player.inventory().held_item();
+                        let hand = if managed && data.hand == HandSlot::Offhand {
+                            Hand::Left
+                        } else {
+                            Hand::Right
+                        };
+                        if managed {
+                            use crate::plugin::player::player_interact_at_entity::PlayerInteractAtEntityEvent;
+                            let pos = data.click_position;
+                            if !pos.x.is_finite() || !pos.y.is_finite() || !pos.z.is_finite() {
+                                return;
+                            }
+                            let hit = PlayerInteractAtEntityEvent::new(
+                                player.clone(),
+                                event.target.get_entity().entity_id,
+                                f64::from(pos.x),
+                                f64::from(pos.y),
+                                f64::from(pos.z),
+                                u8::from(hand == Hand::Left),
+                            );
+                            if server.plugin_manager.fire_blocking(&server, hit).cancelled
+                                || event.target.get_entity().is_removed()
+                                || !Arc::ptr_eq(&world, &player.world())
+                            {
+                                return;
+                            }
+                        }
+                        let mut stack = player.inventory().get_stack_in_hand(hand);
+                        if managed {
+                            use pumpkin_data::entity::EntityType;
+                            let kind = event.target.get_entity().entity_type;
+                            let slot = if hand == Hand::Right {
+                                usize::from(player.inventory().get_selected_slot())
+                            } else {
+                                PlayerInventory::OFF_HAND_SLOT
+                            };
+                            let restricted = world.player_policy.get().is_some_and(|policy| {
+                                (kind == &EntityType::ITEM_FRAME
+                                    || kind == &EntityType::GLOW_ITEM_FRAME
+                                    || kind == &EntityType::ARMOR_STAND)
+                                    && (!policy.may_place()
+                                        || (kind == &EntityType::ARMOR_STAND
+                                            && !policy.may_break())
+                                        || policy.locked_slots(player) & (1 << slot) != 0)
+                            });
+                            let group = stack
+                                .get_use_cooldown()
+                                .and_then(|c| c.cooldown_group.clone())
+                                .unwrap_or_else(|| stack.item.registry_key.to_string());
+                            if restricted || player.is_on_cooldown(&group) {
+                                player.sync_hand_slot(slot, stack);
+                                return;
+                            }
+                        }
                         let item_id = stack.item.id;
                         let before = stack.clone();
-                        let native_interaction = event.target.interact_with_hand(
-                            player,
-                            &mut stack,
-                            pumpkin_util::Hand::Right,
-                        );
+                        let native_interaction =
+                            event.target.interact_with_hand(player, &mut stack, hand);
                         if !native_interaction
                             .unwrap_or_else(|| event.target.interact(player, &mut stack))
                         {
@@ -564,16 +758,23 @@ impl BedrockClient {
                                 player.world().send_entity_status(
                                     player.get_entity(),
                                     crate::entity::equipment_break_status(
-                                        &EquipmentSlot::MAIN_HAND,
+                                        &crate::entity::hand_equipment_slot(hand),
                                     ),
                                     ActorEventID::None,
                                 );
                             }
                         }
-                        // TODO: interaction and statistic listeners may change the hand, this write-back overwrites it
-                        player.inventory().set_held_item(stack);
+                        if !managed
+                            || player
+                                .inventory()
+                                .get_stack_in_hand(hand)
+                                .are_equal(&before)
+                        {
+                            player.inventory().set_stack_in_hand(hand, stack);
+                        }
                     }
-                    ActionType::Attack => player.attack(&event.target),
+                    // A use event cannot bypass the checks for an attack.
+                    ActionType::Attack => return,
                 }
             }
             TransactionData::ReleaseItem(_data) => {

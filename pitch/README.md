@@ -80,6 +80,11 @@ round, so small differences mean nothing, but this one is a factor of two. We do
 Java takes its whole heap at the start and the number would only show our setting. With 20 players Paper’s
 ticks were even shorter than ours. All raw data is in the project.
 
+Later rounds asked how many players the same small network holds on two CPU threads. Atoll kept 20 ticks per
+second with 200 bots. Velocity with two Paper servers kept them with 100, was too slow with 150 and almost stood
+still with 200. The [measurements](../docs/architecture/performance.md#the-same-network-on-two-cpu-threads) also
+say what was not equal. The slide does not show them yet.
+
 ## 10. 400 test players ran on 4 CPU threads
 
 ![Slide 10: 400 test players ran on 4 CPU threads](slides/10-scale.webp)

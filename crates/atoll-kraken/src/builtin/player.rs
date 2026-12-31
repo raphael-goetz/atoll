@@ -140,6 +140,11 @@ impl Sidebar {
 }
 
 impl CompiledSidebar {
+    /// Interval in ticks between visibility checks, including while hidden.
+    pub fn refresh_ticks(&self) -> u16 {
+        self.refresh_ticks
+    }
+
     /// Evaluate conditions before substituting row data. A hidden row needs
     /// only its condition input, never the values in its text.
     pub fn render(&self, locale: &str, values: &Values) -> Result<Option<SidebarPreview>, Problem> {
@@ -256,6 +261,20 @@ impl TabList {
 }
 
 impl CompiledTabList {
+    /// Minimum time between refreshes of these captions, in game ticks.
+    pub fn refresh_ticks(&self) -> u16 {
+        self.refresh_ticks
+    }
+
+    /// Resolve just the two viewer-specific captions. A server with a native
+    /// roster does not need another player's profile or rank to show them.
+    pub fn captions(&self, locale: &str, values: &Values) -> Result<[Rendered; 2], Problem> {
+        Ok([
+            self.header.render(&self.locales, locale, values)?,
+            self.footer.render(&self.locales, locale, values)?,
+        ])
+    }
+
     /// Resolve components and the rank sort key without reading player state.
     pub fn render(&self, locale: &str, values: &Values) -> Result<TabListPreview, Problem> {
         let sort_index = if self.sorting_groups.is_empty() {
@@ -272,10 +291,11 @@ impl CompiledTabList {
                 .position(|group| group == rank)
                 .unwrap_or(self.sorting_groups.len())
         };
+        let [header, footer] = self.captions(locale, values)?;
         Ok(TabListPreview {
             refresh_ticks: self.refresh_ticks,
-            header: self.header.render(&self.locales, locale, values)?,
-            footer: self.footer.render(&self.locales, locale, values)?,
+            header,
+            footer,
             name: self.name_format.render(&self.locales, locale, values)?,
             sort_index,
         })

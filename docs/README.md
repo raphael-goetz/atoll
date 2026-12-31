@@ -18,6 +18,7 @@ or connect programs to it.
 |---|---|
 | Try Atoll on my computer | [Try Atoll on your computer](guide/quickstart.md) |
 | Play with my friends | [Let your friends in](guide/friends.md) |
+| Join from a phone, tablet or Windows | [Let Bedrock players join](guide/let-bedrock-players-join.md) |
 | Get help from others | [Invite somebody to help you](guide/invite-helpers.md) |
 | Choose who gets in | [Who can join](guide/who-can-join.md) |
 | Give my network a name and a picture | [Name and picture in the server list](guide/server-list.md) |

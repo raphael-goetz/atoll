@@ -7298,44 +7298,11 @@ impl Entity {
             // Clean up any remaining reference to the dismounted passenger.
             let (dismount_pos, _) =
                 passenger_entity.dismount_candidate(dismount_pos, passenger_entity.pose.load());
-            passenger_entity.set_pos(dismount_pos);
 
             // Phase 2: Teleport to safety (unblocks movement)
             if let Some(player) = passenger.get_player() {
                 if let Some(id) = teleport_id {
-                    player.get_entity().set_pos(dismount_pos);
-                    // Update awaiting_teleport with the real dismount position, unless a
-                    // newer teleport has replaced it since.
-                    if let Some((pending_id, pending_pos)) = player
-                        .awaiting_teleport
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .as_mut()
-                        && pending_id.0 == id
-                    {
-                        *pending_pos = dismount_pos;
-                    }
-                    // Use send_client_packet so the teleport goes through
-                    // the same packet queue as CSetPassengers, preserving send order.
-                    // Vanilla uses DELTA | ROT flags: position absolute, delta/rotation relative.
-                    // With rotation relative and yaw/pitch=0, the client preserves its current look.
-                    player.send_teleport_packet(&CPlayerPosition::new(
-                        id.into(),
-                        dismount_pos,
-                        Vector3::new(0.0, 0.0, 0.0),
-                        0.0,
-                        0.0,
-                        vec![
-                            PositionFlag::DeltaX,
-                            PositionFlag::DeltaY,
-                            PositionFlag::DeltaZ,
-                            PositionFlag::YRot,
-                            PositionFlag::XRot,
-                        ],
-                    ));
-                    if let Some(client) = player.client.bedrock() {
-                        player.send_bedrock_teleport(client);
-                    }
+                    player.finish_dismount(id, dismount_pos);
                 }
 
                 // Vanilla: setSneaking(false) after dismount via sneak input

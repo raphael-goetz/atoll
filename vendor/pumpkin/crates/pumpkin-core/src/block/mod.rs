@@ -639,8 +639,31 @@ pub(crate) fn drop_rolled_loot(
     }
 }
 
+pub(crate) fn breaking_at(
+    player: &Player,
+    position: &BlockPos,
+    state: &BlockState,
+    block: &'static Block,
+) -> (f32, bool) {
+    if player.client.bedrock().is_some()
+        && let Some(view) = player.world().bedrock_blocks.get()
+        && let Some(hardness) = view.hardness(position, state.id)
+    {
+        return (breaking_speed(player, state, block, hardness), true);
+    }
+    (calc_block_breaking(player, state, block), false)
+}
+
 pub fn calc_block_breaking(player: &Player, state: &BlockState, block: &'static Block) -> f32 {
-    let hardness = block.hardness;
+    breaking_speed(player, state, block, block.hardness)
+}
+
+fn breaking_speed(
+    player: &Player,
+    state: &BlockState,
+    block: &'static Block,
+    hardness: f32,
+) -> f32 {
     #[expect(clippy::float_cmp)]
     if hardness == -1.0 {
         // unbreakable
