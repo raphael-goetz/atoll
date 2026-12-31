@@ -91,6 +91,24 @@ struct Occurrence<'a> {
     pins: Option<&'a Pins>,
 }
 
+/// Deliver to everybody and report the first error at the end. One player who
+/// cannot be served must not cost the others their event. The receipts make
+/// the next try reach only those who are missing. Without a free place none
+/// of the others gets one either, so do not let each of them wait for it.
+fn everyone<T>(
+    all: impl IntoIterator<Item = T>,
+    mut deliver: impl FnMut(T) -> Result<()>,
+) -> Result<()> {
+    let mut first = Ok(());
+    for one in all {
+        match deliver(one) {
+            Err(error) if gate::busy(&error) => return Err(error),
+            result => first = first.and(result),
+        }
+    }
+    first
+}
+
 // Keep the order within each provider. A blocked guest must not use up a
 // different provider's visit deadline. Use the existing blocking worker for
 // a single provider, and at most three additional workers for a shared click.
@@ -350,10 +368,8 @@ impl Host {
             .map(drop)
         };
         if let Some(kind) = family(active, consumer)? {
-            for pins in enrolled.iter().filter(|pins| pins.family == kind) {
-                deliver(Some(pins))?;
-            }
-            Ok(())
+            let enrolled = enrolled.iter().filter(|pins| pins.family == kind);
+            everyone(enrolled, |pins| deliver(Some(pins)))
         } else {
             deliver(None)
         }
@@ -368,11 +384,11 @@ impl Host {
                 .collect::<Vec<_>>()
         };
         let deliver = |trigger: &Trigger, pins: Option<&Pins>, history: &History| -> Result<()> {
-            for consumer in listeners(&trigger.kind, trigger.version) {
+            everyone(listeners(&trigger.kind, trigger.version), |consumer| {
                 if let Some(kind) = family(active, &consumer)?
                     && pins.is_none_or(|p| p.family != kind)
                 {
-                    continue;
+                    return Ok(());
                 }
                 let occurrence = Occurrence {
                     event: trigger,
@@ -387,9 +403,9 @@ impl Host {
                     history,
                     Turn::of(&occurrence.caller),
                     |_| Ok(()),
-                )?;
-            }
-            Ok(())
+                )
+                .map(drop)
+            })
         };
         match event.topic.as_str() {
             ROUND_CONFIRMED => {
@@ -401,11 +417,12 @@ impl Host {
                 if subscribers.is_empty() {
                     return Ok(());
                 }
-                for round in round_deliveries(&self.store, notice)? {
-                    for consumer in &subscribers {
-                        self.participant(active, consumer, &round)?;
-                    }
-                }
+                let rounds = round_deliveries(&self.store, notice)?;
+                return everyone(&rounds, |round| {
+                    everyone(&subscribers, |consumer| {
+                        self.participant(active, consumer, round)
+                    })
+                });
             }
             entries::TOPIC => {
                 if listeners("atoll.entry.released", 1).is_empty()
@@ -413,9 +430,10 @@ impl Host {
                 {
                     return Ok(());
                 }
-                for (event, pins) in entries::deliveries(&self.store, self.network, event)? {
-                    deliver(&event, Some(&pins), &History::default())?;
-                }
+                let changes = entries::deliveries(&self.store, self.network, event)?;
+                return everyone(&changes, |(event, pins)| {
+                    deliver(event, Some(pins), &History::default())
+                });
             }
             effects::PUBLISHED => {
                 let published: Published = serde_json::from_value(event.payload.clone())?;
@@ -463,6 +481,24 @@ impl Interactions for Host {
 mod tests {
     use super::*;
     use std::sync::{Mutex, mpsc};
+
+    #[test]
+    fn a_player_who_cannot_be_served_costs_the_others_nothing() {
+        let mut served = Vec::new();
+        let result = everyone([1, 2, 3, 4], |player| match player {
+            1 => Err(denied()),
+            3 => Err(unavailable()),
+            _ => {
+                served.push(player);
+                Ok(())
+            }
+        });
+        assert_eq!(served, [2, 4]);
+        let Err(Error::Rejected(first)) = result else {
+            panic!("the event has to stay on the list");
+        };
+        assert_eq!(first.code, atoll_types::ErrorCode::Forbidden);
+    }
 
     #[test]
     fn one_listener_can_finish_while_another_is_still_waiting() -> Result<()> {

@@ -24,9 +24,9 @@ use atoll_control::settlement::{
 use atoll_ops::{
     Authority, Call, Context, Mode, Plan, Principal, PrincipalKind, Registry, auth::PartAuthority,
 };
-use atoll_store::{Error, EventStream, ReadTransaction, Result, Storage, Store, WriteTx};
+use atoll_store::{Error, Event, EventStream, ReadTransaction, Result, Storage, Store, WriteTx};
 use atoll_types::{
-    AccountId, ApiError, ErrorCode, InstanceId, NetworkId, PlayerId, TokenId,
+    AccountId, ApiError, ErrorCode, InstanceId, NetworkId, OperationId, PlayerId, TokenId,
     players::{Destination, PlayerRef, Profile},
 };
 use serde_json::{Value, json};
@@ -402,6 +402,94 @@ async fn beacon_quests_retries_conflicting_rounds_and_replays_one_payment_after_
     let expired = store.write(|tx| replay.commit(tx)).unwrap_err();
     assert_eq!(ApiError::from(expired).code, ErrorCode::Conflict);
     assert_eq!(tokens(&store, &quest)?, 10);
+    Ok(())
+}
+
+// Two recipes hear the end of a quest. Nobody can read the message of the
+// first one, because this public event names no player. The second one counts
+// without a page of records, so the port of its cursor stays empty.
+fn with_listeners(mut files: Files) -> anyhow::Result<Files> {
+    files.remove("part.lock");
+    let header = std::str::from_utf8(&files["part.toml"])?.replacen(
+        "provide = [",
+        r#"provide = [
+    { kind="recipe", id="trail.after_a", file="after-a.json" },
+    { kind="recipe", id="trail.after_b", file="after-b.json" },
+    { kind="service", id="trail.counts", file="components/quests.wasm", definitions=[],
+      functions={participation={
+        inputs={quest="atoll.text"},
+        outputs={active="atoll.number", completed="atoll.number", steps="atoll.list", next_cursor="atoll.proposal"}
+      }}
+    },"#,
+        1,
+    );
+    files.insert("part.toml".into(), header.into_bytes());
+    for (file, uses, constants) in [
+        (
+            "after-a.json",
+            "atoll.notify",
+            json!({"message":"trail.accepted"}),
+        ),
+        (
+            "after-b.json",
+            "trail.counts.participation",
+            json!({"quest":"any"}),
+        ),
+    ] {
+        let recipe = json!({
+            "version":1, "on":{"event":"trail.completed","version":1},
+            "inputs":{}, "outputs":{}, "connections":[],
+            "steps":[{"id":"only","uses":uses,"constants":constants}]
+        });
+        files.insert(file.into(), serde_json::to_vec(&recipe)?);
+    }
+    Ok(files)
+}
+
+#[tokio::test]
+async fn a_recipe_that_fails_does_not_keep_an_event_from_the_next_one() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let network = NetworkId::generate();
+    let files = with_listeners(fixture::folder())?;
+    Quest::install(&store, network, PlayerRef::generate(), files).await?;
+    let host = worker(&store, network).0;
+    let event = Event {
+        seq: 1,
+        topic: effects::PUBLISHED.into(),
+        payload: serde_json::to_value(effects::Published {
+            network,
+            source: "trail.beacon_quests".into(),
+            consumer: "trail.turn_in".into(),
+            id: OperationId::generate(),
+            occurred_at: 1,
+            kind: "trail.completed".into(),
+            version: 1,
+            body: json!({"outcome":"completed"}),
+            history: Default::default(),
+        })?,
+    };
+    // The next try has to reach only the recipe that is missing.
+    for _ in 0..2 {
+        let result = host.dispatch(&host.active()?, "trail.beacon_quests", &event);
+        assert_eq!(
+            ApiError::from(result.unwrap_err()).code,
+            ErrorCode::Forbidden
+        );
+    }
+    let registry = atoll_auth::registry()?;
+    let auth = Authenticator::new(store.clone());
+    let auditor = staff(&auth, "local".into(), &["audit.read"]);
+    let filter = json!({"scope":format!("network:{network}"),"outcome":"success","limit":100});
+    let page = read(&registry, &auditor, "audit.query", filter).await?;
+    let delivered: Vec<_> = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["operation"] == "part.deliver")
+        .map(|row| row["target"].clone())
+        .collect();
+    assert_eq!(delivered, [json!("trail.after_b")]);
     Ok(())
 }
 
