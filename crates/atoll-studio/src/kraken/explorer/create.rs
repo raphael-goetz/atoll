@@ -6,7 +6,10 @@ use super::*;
 use crate::kraken::editor::{
     controls::{picker, place},
     entry_key, kept,
-    kinds::{self, Need, menu::games},
+    kinds::{
+        self, Need,
+        menu::{games, rows},
+    },
 };
 use atoll_ui::{Icon, Modal, ModalKind, RadioGroup, TextField};
 
@@ -127,6 +130,9 @@ const RARE: &[&str] = &[
     "atoll.motd",
     "atoll.server_list",
 ];
+
+/// Start of a choice that stands for a list of an installed part.
+const LIST: &str = "list:";
 
 fn capital(name: &str) -> String {
     let mut letters = name.chars();
@@ -451,6 +457,15 @@ pub(super) fn New(
     if menu && games::available(&open_games) {
         methods.push(Choice::new("games", "Your open games"));
     }
+    let lists = if menu && version >= rows::VERSION {
+        crate::parts::rows()
+    } else {
+        Vec::new()
+    };
+    methods.extend(lists.iter().map(|row| {
+        let words = format!("{} · for each player", row.title);
+        Choice::new(format!("{LIST}{}", row.list), words)
+    }));
     match sources.as_slice() {
         [] => {}
         [only] => methods.push(Choice::new(
@@ -494,8 +509,10 @@ pub(super) fn New(
             .unwrap_or_default()
     });
     let missing_source = chosen == "copy" && original.is_none();
-    let missing_need = chosen != "copy"
-        && chosen != "games"
+    let list = chosen.strip_prefix(LIST).map(str::to_owned);
+    // These bring everything that the menu needs.
+    let complete = chosen == "copy" || chosen == "games" || list.is_some();
+    let missing_need = !complete
         && needs.iter().enumerate().any(|(index, need)| {
             !matches!(need, Need::Entry { new: true, .. })
                 && answers.read().get(&index).is_none_or(Value::is_null)
@@ -522,7 +539,9 @@ pub(super) fn New(
                 .filter(|_| original.is_none())
                 .and_then(|index| answers.peek().get(&index).cloned())
                 .or_else(|| (method() == "asset").then(|| asset.read().clone()));
-            let given = if method() == "games" {
+            let given = if let Some(list) = &list {
+                vec![("/pages", json!([])), ("/list", json!(list))]
+            } else if method() == "games" {
                 if !menu || !games::available(&open_games) {
                     error.set(Some("Choose how to start the menu again.".into()));
                     return;
@@ -657,13 +676,15 @@ pub(super) fn New(
                 }
                 if menu && chosen == "games" {
                     p { class:"ui-field-help","Each game gets a button. Players can open the menu with a new compass once you give it to them." }
+                } else if chosen.starts_with(LIST) {
+                    p { class:"ui-field-help","Every player sees rows of their own. The installed part brings the texts and the pictures." }
                 } else if menu && chosen == "empty" {
                     p { class:"ui-field-help","Every page needs one item. It starts without an action." }
                     if matches!(games.as_ref(),Some(Err(_))) {
                         p { class:"ui-field-help","Couldn’t load your open games. You can still add buttons yourself." }
                     }
                 }
-                if chosen != "copy" && chosen != "games" {
+                if !complete {
                     for (index,need) in needs.iter().enumerate() {
                         Asked { key:"{schema}-{index}", schema:schema.clone(), need:*need, index, data:data.clone(), faces, draft:open.clone(), answers, tried:tried() }
                     }

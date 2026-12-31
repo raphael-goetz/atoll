@@ -2,6 +2,7 @@
 //! of the cell it occupies, and is never used as a visible number.
 pub(in crate::kraken) mod games;
 mod openers;
+pub(in crate::kraken) mod rows;
 
 use atoll_ui::{Button, ButtonVariant, Choice, Glyph, Select, Tabs};
 use dioxus::prelude::*;
@@ -27,7 +28,11 @@ use crate::kraken::{
 
 pub(super) const KIND: Kind = Kind {
     schema: "atoll.menu",
-    page: |page| rsx! {Menu {page}},
+    page: |page| {
+        rsx! {
+            if rows::chosen(&page.payload).is_some() { rows::Listed {page} } else { Menu {page} }
+        }
+    },
     check,
     name,
     shown: &[
@@ -37,6 +42,7 @@ pub(super) const KIND: Kind = Kind {
         "/pages/*/slots/*/item",
         "/pages/*/slots/*/label",
         "/pages/*/slots/*/action",
+        "/list",
         "/opened_by",
     ],
     more: &[
@@ -59,6 +65,7 @@ fn name(document: &Value, path: &str) -> Option<String> {
     let parts = path.split('/').skip(1).collect::<Vec<_>>();
     Some(match parts.as_slice() {
         ["opened_by", ..] => "An item that opens the menu".into(),
+        ["list"] => "What players see".into(),
         ["pages", p, field, rest @ ..] => {
             let p = p.parse::<usize>().ok()?;
             let what = match *field {
@@ -213,6 +220,7 @@ fn new_slot(document: &Value, at: usize, item: &str, label: &str) -> Value {
 
 #[component]
 fn Menu(page: Page) -> Element {
+    let whole = page.clone();
     let Page {
         form,
         writable,
@@ -354,7 +362,8 @@ fn Menu(page: Page) -> Element {
                     }
                 }
             } else if total>0 {
-                TextBox { key:"{p}", form:form.clone(),path:title_path,label:"Page title",rows:1 }
+                rows::Contents { key:"{p}", page:whole }
+                TextBox { form:form.clone(),path:title_path,label:"Page title",rows:1 }
                 Select { id:"kr-rows",label:"Rows",options:row_options,value:count.to_string(),
                     hint:(minimum>1).then(||"Move the items out of a row before removing it.".to_owned()),
                     on_select:move |next:String|if let Ok(rows)=next.parse::<usize>() && (minimum..=6).contains(&rows) {

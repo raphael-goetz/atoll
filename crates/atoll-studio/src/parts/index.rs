@@ -18,6 +18,31 @@ pub(super) const GET: &str = "part.studio.get";
 pub(crate) struct Index {
     pub generation: u64,
     pub items: Vec<Listing>,
+    /// Only for people who write content, like the lists.
+    #[serde(default)]
+    words: Vec<Word>,
+    #[serde(default)]
+    lists: Vec<Rows>,
+}
+
+/// What a click can send to a part, in the words of that part.
+#[derive(Clone, PartialEq, Deserialize)]
+pub(crate) struct Word {
+    pub word: String,
+    pub label: String,
+    /// Type of the entry that the click belongs to.
+    pub entry: String,
+}
+
+/// A list of a part. Players see rows of their own in it.
+#[derive(Clone, PartialEq, Deserialize)]
+pub(crate) struct Rows {
+    pub list: String,
+    pub title: String,
+    /// Chat command without the slash.
+    pub command: Option<String>,
+    /// Whether players can use the command.
+    pub on: bool,
 }
 
 #[derive(Clone, Deserialize)]
@@ -128,6 +153,22 @@ impl Index {
 pub(crate) struct Directory {
     pub data: Signal<live::Kept<Index>>,
     pub refresh: Callback<()>,
+}
+
+/// What an author can choose for a click.
+pub(crate) fn words() -> Vec<Word> {
+    offered(|index| &index.words)
+}
+
+/// What an author can choose for a menu.
+pub(crate) fn rows() -> Vec<Rows> {
+    offered(|index| &index.lists)
+}
+
+fn offered<T: Clone>(of: fn(&Index) -> &Vec<T>) -> Vec<T> {
+    try_consume_context::<Directory>()
+        .and_then(|directory| directory.data.read().value.as_ref().map(|i| of(i).clone()))
+        .unwrap_or_default()
 }
 
 pub(crate) fn use_directory(session: Session, heartbeat: Signal<live::Heartbeat>) -> Directory {

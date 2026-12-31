@@ -10,13 +10,16 @@ use dioxus::prelude::*;
 use serde_json::{Value, json};
 
 use super::{Atlas, Faces, World, at, picker::EntryPicker, picker::use_names, problem};
-use crate::kraken::{
-    Cms,
-    editor::{
-        child,
-        fields::{Definition, Form},
-        settle,
+use crate::{
+    kraken::{
+        Cms,
+        editor::{
+            child,
+            fields::{Definition, Form},
+            settle,
+        },
     },
+    parts::Word,
 };
 
 /// Kinds of the type, in the order people need them.
@@ -69,6 +72,31 @@ fn first(kind: &str, world: &World, parts: &[String]) -> Value {
     }
 }
 
+/// The choice that stands for a word of a part.
+fn choice(word: &Word) -> String {
+    format!("word:{}:{}", word.entry, word.word)
+}
+
+/// The word that this action sends, if an installed part knows it.
+fn declared<'a>(words: &'a [Word], action: &Value) -> Option<&'a Word> {
+    words.iter().find(|word| {
+        action["kind"] == "interact"
+            && action["family"] == word.entry.as_str()
+            && action["action"] == word.word.as_str()
+    })
+}
+
+/// The click that sends a word. Another word for the same kind of entry
+/// keeps the entry, such as the quest that somebody offers.
+fn click(word: &Word, before: &Value) -> Value {
+    let same = before["family"] == word.entry.as_str();
+    let kept = |field: &str, empty| {
+        if same { before[field].clone() } else { empty }
+    };
+    json!({"kind":"interact","family":word.entry,"action":word.word,
+        "entry":kept("entry",json!("")),"place":kept("place",Value::Null)})
+}
+
 /// One line that says what an action does: "opens the menu Shop".
 pub(in crate::kraken::editor) fn sentence(form: &Form, action: &Value) -> String {
     let world = consume_context::<Atlas>().read();
@@ -95,11 +123,16 @@ pub(in crate::kraken::editor) fn sentence(form: &Form, action: &Value) -> String
             |name| format!("gives the kit {name}"),
         ),
         Some("give_reward") => "gives a reward".into(),
-        Some("interact") => entry("entry", action["family"].as_str().unwrap_or_default())
-            .map_or_else(
-                || "uses something from a part".into(),
-                |name| format!("uses {name}"),
-            ),
+        Some("interact") => {
+            let name = entry("entry", action["family"].as_str().unwrap_or_default());
+            let words = crate::parts::words();
+            match (declared(&words, action), name) {
+                (Some(word), Some(name)) => format!("“{}” with {name}", word.label),
+                (Some(word), None) => format!("“{}”", word.label),
+                (None, Some(name)) => format!("uses {name}"),
+                (None, None) => "uses something from a part".into(),
+            }
+        }
         Some("run_operation") => "runs a task".into(),
         Some("emit_event") => "tells the game".into(),
         _ => "does nothing".into(),
@@ -130,6 +163,8 @@ pub(in crate::kraken::editor) fn ActionField(
     let kind = action["kind"].as_str().unwrap_or_default().to_owned();
     let id = form.id(&path);
     let parts = from_parts(&form.def);
+    let words = crate::parts::words();
+    let word = declared(&words, &action).cloned();
     let mut options = Vec::new();
     match nothing {
         Some(words) => options.push(Choice::new("nothing", words)),
@@ -139,23 +174,34 @@ pub(in crate::kraken::editor) fn ActionField(
         None => {}
     }
     options.extend(others.iter().cloned());
-    options.extend(
-        KINDS
-            .iter()
-            .filter(|(key, _)| match *key {
-                _ if *key == kind => true,
-                "interact" => !parts.is_empty(),
-                _ => true,
-            })
-            .map(|(key, name)| Choice::new(*key, *name)),
-    );
+    for (key, name) in KINDS {
+        if *key != "interact" {
+            options.push(Choice::new(*key, *name));
+            continue;
+        }
+        options.extend(
+            words
+                .iter()
+                .map(|word| Choice::new(choice(word), &word.label)),
+        );
+        // A word that no part declares can still be written by hand.
+        if !parts.is_empty() || kind == "interact" {
+            let other = "Something else from a part";
+            options.push(Choice::new(
+                *key,
+                if words.is_empty() { *name } else { other },
+            ));
+        }
+    }
     // A newer host can have more kinds. Keep such an action as it is.
     let unknown = !kind.is_empty() && !KINDS.iter().any(|(key, _)| *key == kind);
     if unknown {
         options.push(Choice::new(&kind, crate::kraken::names::words(&kind)));
     }
     let selected = other.filter(|_| kind.is_empty()).unwrap_or_else(|| {
-        if kind.is_empty() {
+        if let Some(word) = &word {
+            choice(word)
+        } else if kind.is_empty() {
             "nothing".into()
         } else {
             kind.clone()
@@ -165,13 +211,14 @@ pub(in crate::kraken::editor) fn ActionField(
         div { class:"kr-stack ce-action",
             Select { id:"{id}-kind", label, value:selected, options,
                 on_select:{
-                    let (path,world,parts) = (path.clone(),world.clone(),parts.clone());
-                    move |choice:String| {
-                        let next = first(&choice,&world,&parts);
-                        if on_kind.is_some_and(|on_kind|on_kind.call((choice.clone(),next.clone()))) {
+                    let (path,world,parts,before) = (path.clone(),world.clone(),parts.clone(),action.clone());
+                    move |chosen:String| {
+                        let word = words.iter().find(|word|choice(word)==chosen);
+                        let next = word.map_or_else(||first(&chosen,&world,&parts),|word|click(word,&before));
+                        if on_kind.is_some_and(|on_kind|on_kind.call((chosen.clone(),next.clone()))) {
                             return;
                         }
-                        if choice == "nothing" || KINDS.iter().any(|(key,_)|*key==choice) {
+                        if word.is_some() || chosen == "nothing" || KINDS.iter().any(|(key,_)|*key==chosen) {
                             body.write().set(&path,next);
                         }
                     }
@@ -180,7 +227,7 @@ pub(in crate::kraken::editor) fn ActionField(
                 "" => rsx! {},
                 "transfer" => rsx! { ServerField { form:form.clone(), path:path.clone(), label:"Where to" } },
                 "run_operation" => rsx! { Task { form:form.clone(), path:path.clone() } },
-                "interact" => rsx! { Interact { form:form.clone(), path:path.clone() } },
+                "interact" => rsx! { Interact { form:form.clone(), path:path.clone(), known:word.is_some() } },
                 _ => rsx! {
                     if let Some((_,field,family,question)) = ENTRIES.iter().find(|row|row.0==kind) {
                         EntryPicker { form:form.clone(), path:child(&path,field), family:*family, label:*question }
@@ -226,9 +273,10 @@ fn places(def: &Definition, entry: &Value) -> BTreeMap<String, String> {
     found
 }
 
-/// Something that a part provides, such as a quest that somebody offers.
+/// Something that a part provides, such as a quest that somebody offers. With
+/// a `known` word only the entry is still to choose.
 #[component]
-fn Interact(form: Form, path: String) -> Element {
+fn Interact(form: Form, path: String, known: bool) -> Element {
     let mut body = form.body;
     let faces = use_context::<Faces>().0;
     let action = at(&form, &path);
@@ -290,18 +338,25 @@ fn Interact(form: Form, path: String) -> Element {
         })
     };
     let unknown = family.is_empty();
+    let question = if known {
+        format!("Which {}", crate::kraken::kind_name(&family))
+    } else {
+        "Which one".into()
+    };
     rsx! {
-        if unknown || kinds.len() > 1 {
+        if !known && (unknown || kinds.len() > 1) {
             Select { id:form.id(&child(&path,"family")), label:"What it is", value:family.clone(), options:kinds,
                 error:unknown.then(||problem(&form,&path)).flatten(),
                 on_select:move |kind:String| choose.call((kind,String::new())) }
         }
         if !unknown {
-            EntryPicker { form:form.clone(), path:child(&path,"entry"), family:family.clone(), label:"Which one",
+            EntryPicker { form:form.clone(), path:child(&path,"entry"), family:family.clone(), label:question,
                 on_select:move |entry:String| choose.call((family.clone(),entry)) }
-            TextField { id:form.id(&at_action), label:"What the player does with it", value:field("action"),
-                hint:"Write a word that the part listens for, such as accept.", error:problem(&form,&at_action),
-                on_edit:move |word:String| body.write().set(&at_action,Value::String(word)) }
+            if !known {
+                TextField { id:form.id(&at_action), label:"What the player does with it", value:field("action"),
+                    hint:"Write a word that the part listens for, such as accept.", error:problem(&form,&at_action),
+                    on_edit:move |word:String| body.write().set(&at_action,Value::String(word)) }
+            }
             if offered {
                 Select { id:form.id(&at_place), label:"Where it counts", value:place.clone(), options, error:problem(&form,&at_place),
                     on_select:move |id:String| {
@@ -565,6 +620,38 @@ mod tests {
         world.settings = vec![("cnt_1".into(), true, json!({"routes":{"hub":"grp_1"}}))];
         let stored = json!({"kind":"transfer","network":"cnt_1","route":"hub"});
         assert_eq!(world.behind(&stored), Some("grp_1"));
+    }
+
+    #[test]
+    fn another_word_keeps_the_entry_only_if_it_fits() {
+        let word = |entry: &str, word: &str| Word {
+            word: word.into(),
+            label: "Do it".into(),
+            entry: entry.into(),
+        };
+        let words = [
+            word("trail.quest", "accept"),
+            word("trail.quest", "turn_in"),
+        ];
+        let mut chosen = click(&words[0], &Value::Null);
+        assert_eq!(chosen["entry"], "");
+        assert!(declared(&words, &chosen).is_some_and(|word| word.word == "accept"));
+        chosen["entry"] = json!("cnt_beacon");
+        chosen["place"] = json!("cnt_pier");
+        let next = click(&words[1], &chosen);
+        assert_eq!(next["action"], "turn_in");
+        assert_eq!([&next["entry"], &next["place"]], ["cnt_beacon", "cnt_pier"]);
+        let other = click(&word("trail.place", "visit"), &next);
+        assert_eq!(other["entry"], "");
+        assert_eq!(other["place"], Value::Null);
+        // Written by hand, or from a part that is gone.
+        assert!(
+            declared(
+                &words,
+                &json!({"kind":"interact","family":"trail.quest","action":"acept"})
+            )
+            .is_none()
+        );
     }
 
     #[test]

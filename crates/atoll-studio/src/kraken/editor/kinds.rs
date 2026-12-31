@@ -107,6 +107,9 @@ pub(super) fn find(schema: &str) -> Option<&'static Kind> {
     KINDS.iter().find(|kind| kind.schema == schema)
 }
 
+/// Fields that an editor leaves out for an entry of an older version.
+const NEWER: &[(&str, &str)] = &[("atoll.menu", "list")];
+
 /// The editor for this entry. An entry of an older version of its type can
 /// miss fields that the editor writes, so it opens as the form.
 pub(super) fn fitting(def: &Definition) -> Option<&'static Kind> {
@@ -116,6 +119,7 @@ pub(super) fn fitting(def: &Definition) -> Option<&'static Kind> {
             .concat()
             .iter()
             .filter_map(|path| path.split('/').nth(1))
+            .filter(|name| !NEWER.contains(&(kind.schema, name)))
             .all(|name| known.get(name).is_some())
     })
 }
