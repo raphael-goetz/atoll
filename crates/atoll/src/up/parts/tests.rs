@@ -31,7 +31,7 @@ use atoll_types::{
 };
 use serde_json::{Value, json};
 
-use super::{Host, effects};
+use super::{Host, effects, gate};
 use fixture::{Files, Quest, Reviewer};
 
 type Job = Box<dyn PreparedDelivery>;
@@ -488,6 +488,18 @@ async fn a_list_shows_every_player_their_own_rows_in_their_language() -> anyhow:
     assert!(failed()?);
     show(&own)?;
     assert!(!failed()?);
+
+    // A crowd waits for its turn. Without one the player reads that, and
+    // nobody takes it for a fault of the part.
+    let place = || {
+        let turn = gate::Turn::of(&Caller::Player(quest.player));
+        host.gate.enter("trail.beacon_quests", turn)
+    };
+    let crowd = [place()?, place()?];
+    assert_eq!(host.read(&own).unwrap_err().code, ErrorCode::RateLimited);
+    assert!(!failed()?);
+    drop(crowd);
+    show(&own)?;
     let mut unknown = own.clone();
     unknown.list = "trail.places".into();
     assert!(host.read(&unknown).is_err());

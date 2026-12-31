@@ -957,11 +957,7 @@ async fn run(registry: &Registry, auth: Authenticator, parts: Option<Arc<dyn Int
                             Ok(Ok(outcome)) => outcome,
                             Ok(Err(error)) => {
                                 tracing::warn!(code = ?error.code, "The interaction did not finish");
-                                if error.code == ErrorCode::RateLimited {
-                                    ClickOutcome::Busy
-                                } else {
-                                    ClickOutcome::Failed
-                                }
+                                unanswered(&error)
                             }
                             Err(_) => ClickOutcome::Failed,
                         }
@@ -979,7 +975,7 @@ async fn run(registry: &Registry, auth: Authenticator, parts: Option<Arc<dyn Int
                             Ok(Ok(Err(outcome))) => outcome,
                             Ok(Err(error)) => {
                                 tracing::warn!(code = ?error.code, "The list was not read");
-                                ClickOutcome::Failed
+                                unanswered(&error)
                             }
                             Err(_) => ClickOutcome::Failed,
                         }
@@ -1030,6 +1026,15 @@ async fn run(registry: &Registry, auth: Authenticator, parts: Option<Arc<dyn Int
             },
             () = more => {}
         }
+    }
+}
+
+/// What the player reads when a part gave no answer.
+fn unanswered(error: &ApiError) -> ClickOutcome {
+    if error.code == ErrorCode::RateLimited {
+        ClickOutcome::Busy
+    } else {
+        ClickOutcome::Failed
     }
 }
 

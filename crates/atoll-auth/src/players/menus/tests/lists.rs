@@ -43,6 +43,19 @@ impl Interactions for Part {
     }
 }
 
+/// A part in which no place became free in time.
+struct Crowd;
+
+impl Interactions for Crowd {
+    fn read(&self, _: &Reading) -> Result<ListView, ApiError> {
+        Err(ApiError::new(ErrorCode::RateLimited, "Too many players"))
+    }
+
+    fn handle(&self, _: &Interaction) -> Result<Vec<String>, ApiError> {
+        panic!("nobody clicked a row")
+    }
+}
+
 fn quests() -> InstalledPart {
     let words = BTreeMap::from([("accept".to_owned(), "Accept a quest".to_owned())]);
     let list = PlayerList {
@@ -74,7 +87,7 @@ fn quests() -> InstalledPart {
 
 impl Host {
     /// Let the worker finish everything up to this click.
-    async fn until(&self, parts: Arc<Part>, key: Key) -> State {
+    async fn until(&self, parts: Arc<dyn Interactions>, key: Key) -> State {
         let mut changed = self.auth.clicks.changed.subscribe();
         let finished = async {
             while !matches!(self.state(key), State::Ended(_)) {
@@ -212,8 +225,13 @@ async fn a_list_opens_from_its_menu_or_command_and_a_row_sends_its_word() {
     assert_eq!(host.state(key(7)), failed);
     assert_eq!(host.until(part.clone(), key(8)).await, State::Ended(Done));
 
+    // Too many others are reading. The player learns that and tries again.
+    host.send_clicks(&node, vec![ask(9, Some(board.id), None)]);
+    let busy = host.until(Arc::new(Crowd), key(9)).await;
+    assert_eq!(busy, State::Ended(ClickOutcome::Busy));
+
     // One player cannot keep the part busy.
-    let many = (9..60).map(|n| ask(n, Some(board.id), None)).collect();
+    let many = (10..60).map(|n| ask(n, Some(board.id), None)).collect();
     host.send_clicks(&node, many);
     assert_eq!(host.state(key(59)), State::Ended(TooSoon));
 }

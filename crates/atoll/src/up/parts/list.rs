@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use super::{
     Host, Turn,
     access::{self, Access},
-    denied, guest_error, invalid,
+    denied, gate, guest_error, invalid,
     reads::{Inputs, Reads},
     recipe, unavailable,
 };
@@ -263,7 +263,11 @@ impl Host {
         let list = list.ok_or_else(invalid)?;
         let texts = texts(owner, &reading.locale)?;
         let say = |id: &str| texts.get(id).map(|text| clean(text, LINE));
-        let rows = self.rows(&active, owner, list, &texts, reading);
+        let rows = match self.rows(&active, owner, list, &texts, reading) {
+            // A crowd is no fault of the part. The player reads it and tries again.
+            Err(error) if gate::busy(&error) => return Err(error),
+            rows => rows,
+        };
         let outcome = [(owner.manifest.id.clone(), rows.is_ok())];
         failures::clicked(&self.store, self.network, active.generation(), &outcome)?;
         let mut view = ListView {
