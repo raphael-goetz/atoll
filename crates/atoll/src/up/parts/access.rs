@@ -217,7 +217,6 @@ mod tests {
             let to = format!("{from}right=\"trail.progress.write\",");
             header = header.replacen(&from, &to, 1);
         }
-        header = header.replacen("rights = [", "rights = [\"trail.progress.write\",", 1);
         files.insert("part.toml".into(), header.into_bytes());
         files
     }

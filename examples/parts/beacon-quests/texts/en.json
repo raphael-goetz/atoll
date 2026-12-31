@@ -3,6 +3,7 @@
   "trail.abandoned": "You left the quest.",
   "trail.advanced": "Step complete. Check your next destination.",
   "trail.completed": "You lit the beacon. Your reward is ready.",
+  "trail.reset": "One of your quests starts over. Accept it again.",
   "trail.list.title": "Quests",
   "trail.list.ready": "Return to the beacon for your reward",
   "trail.list.progress": "{done} of {of} steps done",

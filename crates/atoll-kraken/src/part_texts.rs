@@ -549,7 +549,7 @@ mod tests {
         assert!(cms.get_by_key(&key, None)?.is_none());
         let candidate = cms.submit_draft(draft.id, draft.edit_version)?;
         let live = cms.publish(draft.id, candidate.digest, author)?;
-        assert_eq!(live.content.len(), 13);
+        assert_eq!(live.content.len(), 14);
         let row = cms.get_by_key(&key, None)?.unwrap();
         assert_eq!(row.schema, MESSAGE);
         let message = serde_json::from_value::<Message>(row.payload)?.compile()?;
@@ -632,7 +632,7 @@ mod tests {
             "Welcome aboard!"
         );
         let retire = stage(&empty)?.unwrap();
-        assert_eq!(retire.changes.len(), 12);
+        assert_eq!(retire.changes.len(), 13);
         assert!(!retire.changes.contains_key(&id));
         assert!(stage(&messages)?.is_none());
         assert_eq!(cms.draft(retire.id)?.status, DraftStatus::Discarded);
@@ -642,9 +642,9 @@ mod tests {
         assert_eq!(off.content.len(), 1);
         assert_eq!(off.content[&id].reference(), local.reference());
         let on = publish(stage(&messages)?.unwrap())?;
-        assert_eq!(on.content.len(), 13);
+        assert_eq!(on.content.len(), 14);
         assert_eq!(cms.get_by_key(&key, None)?, Some(local));
-        assert_eq!(stage(&empty)?.unwrap().changes.len(), 12);
+        assert_eq!(stage(&empty)?.unwrap().changes.len(), 13);
         Ok(())
     }
 

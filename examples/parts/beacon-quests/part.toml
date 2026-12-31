@@ -4,7 +4,7 @@ version = "1.0.0"
 host = "^1"
 rights = [
     "content.read", "cms.write", "cms.review", "content.publish",
-    "trail.progress.read", "trail.completed.read", "interactions.read",
+    "trail.progress.read", "trail.progress.write", "trail.completed.read", "interactions.read",
     "players.read", "rewards.settle", "events.publish", "messages.send"
 ]
 
@@ -54,6 +54,11 @@ provide = [
             outputs={active="atoll.number", completed="atoll.number", steps="atoll.list", next_cursor="atoll.text"},
             reads={progress={state="trail.progress", key={quest="quest"}, limit=128}}
         },
+        reset={
+            inputs={quest="trail.quest", player="atoll.player"}, outputs={reset="atoll.boolean"},
+            reads={progress={state="trail.progress", key={quest="quest", player="player"}}},
+            effects=["atoll.change", "atoll.notify"]
+        },
         overview={
             outputs={look="atoll.text", name="atoll.text", done="atoll.number", of="atoll.number"},
             reads={progress={state="trail.progress", key={quest="list.entry", player="caller"}}}
@@ -62,6 +67,7 @@ provide = [
     },
     { kind="list", id="trail.quest_list", file="lists/quests.json", command="quests" },
     { kind="operation", id="trail.participation", file="types/participation.json" },
+    { kind="operation", id="trail.reset", file="types/reset.json" },
 
     { kind="recipe", id="trail.accept", file="recipes/accept.json" },
     { kind="recipe", id="trail.abandon", file="recipes/abandon.json" },
@@ -71,6 +77,7 @@ provide = [
 
     { kind="page", id="trail.quest_form", file="studio/quest-form.json" },
     { kind="page", id="trail.quests_page", file="studio/quests-page.json" },
+    { kind="page", id="trail.players_page", file="studio/players-page.json" },
     { kind="texts", id="trail.messages", file="texts/en.json" },
     { kind="pack", id="trail.beacon_label", file="pack/en_us.json", target="trail/lang/en_us.json" }
 ]

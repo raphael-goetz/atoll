@@ -365,6 +365,37 @@ fn leaving_is_distinct_from_waiting_and_cannot_advance() {
 }
 
 #[test]
+fn a_reset_lets_a_player_start_over_until_the_reward_is_paid() {
+    let reset = |input: &Delivery| {
+        let mut input = input.clone();
+        input.function = "reset".into();
+        input.arguments = json!({"quest":"beacon","player":"visitor"}).to_string();
+        input.caller.kind = CallerKind::Staff;
+        input.caller.id = "helper".into();
+        Quests::handle(input).unwrap()
+    };
+    let nothing = |proposal: Proposal| {
+        assert_eq!(proposal.output, r#"{"reset":false}"#);
+        assert!(proposal.changes.is_empty() && proposal.effects.is_empty());
+    };
+    nothing(reset(&delivery()));
+    let mut input = at_beacon();
+    let proposal = reset(&input);
+    assert_eq!(proposal.output, r#"{"reset":true}"#);
+    assert_eq!(proposal.effects, [Effect::Notify("trail.reset".into())]);
+    let finish = Quests::handle(input.clone()).unwrap();
+    apply(&mut input, &finish);
+    nothing(reset(&input));
+
+    let mut again = at_beacon();
+    apply(&mut again, &proposal);
+    assert!(again.state[0].value.is_none());
+    again.function = "accept".into();
+    again.trigger = delivery().trigger;
+    assert_eq!(Quests::handle(again).unwrap().changes.len(), 1);
+}
+
+#[test]
 fn participation_rejects_mixed_quests_and_undeclared_records() {
     let mut page = overview(round());
     let mut other = page.state[0].clone();

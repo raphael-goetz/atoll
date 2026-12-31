@@ -1845,7 +1845,7 @@ async fn beacon_quests_reaches_a_server_from_an_empty_network_and_retires_safely
         Ok(cms.draft(serde_json::from_value(draft["draft_id"].clone())?)?)
     };
     let imported = import(&cms)?;
-    assert_eq!(imported.changes.len(), 13);
+    assert_eq!(imported.changes.len(), 14);
     let reviewer = AccountId::generate();
     let refused = cms
         .submit_draft(imported.id, imported.edit_version)
