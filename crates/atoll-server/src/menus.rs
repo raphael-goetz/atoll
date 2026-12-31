@@ -267,6 +267,7 @@ fn window(
                     .map(ToString::to_string),
                 count: 1,
                 name: slot.label.component.clone(),
+                lines: Vec::new(),
                 action: slot.action.is_some().then_some(u32::from(slot.index)),
             }
         })
@@ -274,6 +275,7 @@ fn window(
     MenuView {
         title: json!({"text": "", "extra": title}),
         rows: page.rows,
+        list: false,
         slots,
     }
 }
@@ -388,6 +390,7 @@ fn add_paging(view: &mut MenuView, page: usize, pages: usize, locale: &str) -> b
             name: json!({"text": "", "extra": [
                 arrow_name(locale, action == NEXT), {"text": format!(" ({}/{pages})", to + 1)}
             ]}),
+            lines: Vec::new(),
             action: Some(action),
         });
     }
@@ -2924,6 +2927,7 @@ mod tests {
         let full = |rows: u8| MenuView {
             title: json!({"text": ""}),
             rows,
+            list: false,
             slots: (0..rows * 9)
                 .map(|index| MenuStack {
                     index,
@@ -2931,6 +2935,7 @@ mod tests {
                     model: None,
                     count: 1,
                     name: json!({"text": ""}),
+                    lines: Vec::new(),
                     action: None,
                 })
                 .collect(),

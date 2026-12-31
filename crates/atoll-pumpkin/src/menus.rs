@@ -22,7 +22,7 @@ use std::{
 use atoll_types::{PlayerId, ReleaseId, players::SessionEpoch};
 use pumpkin_core::{entity::player::Player, server::Server};
 use pumpkin_data::{
-    data_component_impl::{CustomNameImpl, ItemModelImpl},
+    data_component_impl::{CustomNameImpl, ItemModelImpl, LoreImpl},
     item::Item,
     item_stack::ItemStack,
     screen::WindowType,
@@ -60,6 +60,8 @@ pub struct MenuStack {
     pub count: u8,
     /// Java text component for the stack name.
     pub name: Json,
+    /// Java text components below the name, one per line.
+    pub lines: Vec<Json>,
     /// Action reported for a valid click. Absent for decoration.
     pub action: Option<u32>,
 }
@@ -72,6 +74,10 @@ pub struct MenuView {
     pub title: Json,
     /// Number of nine-slot rows, 1 to 6.
     pub rows: u8,
+    /// The slots are entries to read one after the other, not a picture. A
+    /// client with a list of its own shows them there with all their lines,
+    /// and a stack without an action as text above them.
+    pub list: bool,
     /// Occupied slots.
     pub slots: Vec<MenuStack>,
 }
@@ -325,6 +331,11 @@ fn render(view: &MenuView) -> Result<Rendered, MenuError> {
         stack.set_data_component(CustomNameImpl {
             name: component(&slot.name)?,
         });
+        if !slot.lines.is_empty() {
+            stack.set_data_component(LoreImpl {
+                lines: slot.lines.iter().map(component).collect::<Result<_, _>>()?,
+            });
+        }
         if let Some(model) = &slot.model {
             stack.set_data_component(ItemModelImpl {
                 id: model.clone().into(),
@@ -364,7 +375,8 @@ impl MenuHandler {
     /// asked for, and not long enough for the state counter to come round.
     fn sync(&mut self, keep: bool) {
         if let Some(window) = &mut self.presentation {
-            window.draw(&self.inventory, self.behaviour.sync_id, keep);
+            let sync_id = self.behaviour.sync_id;
+            window.draw(&self.inventory, &self.actions, sync_id, keep);
             return;
         }
         self.sync_state();
