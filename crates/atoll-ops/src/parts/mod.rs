@@ -4,6 +4,7 @@ mod active;
 mod change;
 mod dependents;
 mod git;
+mod studio;
 mod view;
 
 use atoll_part::Git;
@@ -21,11 +22,14 @@ use crate::{
 pub(crate) use active::damaged;
 pub use active::{active, authorize};
 pub use atoll_part::encode_folder;
+pub(crate) use studio::Directory;
 
 pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
     registry.register_mutation(Fetch)?;
     registry.register_read(view::List)?;
     registry.register_read(view::Inspect)?;
+    registry.register_read(studio::List)?;
+    registry.register_read(studio::Get)?;
     change::register(registry)
 }
 

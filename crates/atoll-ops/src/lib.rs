@@ -645,6 +645,9 @@ impl Registry {
             if name == "system.info" {
                 request.operation_count = self.catalog(ctx)?.descriptors().len();
             }
+            if name.starts_with("part.studio.") {
+                request = request.with_service(self.catalog(ctx)?.directory());
+            }
             // Menus name changes too, so whoever saves or releases one asks.
             if name == control::MENU_ACTIONS_APPROVE
                 || matches!(

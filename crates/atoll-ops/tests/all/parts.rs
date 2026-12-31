@@ -12,6 +12,8 @@ use atoll_store::{BlobId, ReadTransaction, Storage, Store, WriteTx, parts};
 use atoll_types::{ApiError, ErrorCode, NetworkId, OperationId};
 use serde_json::{Value, json};
 
+mod studio;
+
 struct Network {
     store: Store,
     network: NetworkId,
@@ -59,6 +61,16 @@ impl Network {
     }
 
     async fn second_operator(&mut self, password: &str) -> Result<Context, ApiError> {
+        self.colleague(password, "operator", "admin").await
+    }
+
+    /// Another person with one role in this network.
+    async fn colleague(
+        &mut self,
+        password: &str,
+        handle: &str,
+        role: &str,
+    ) -> Result<Context, ApiError> {
         let auth = Authenticator::new(self.store.clone());
         let session = auth.login("owner", password, "test")?;
         let installation =
@@ -69,19 +81,19 @@ impl Network {
             .change(
                 "account.create",
                 json!({
-                    "handle":"operator", "display_name":"Operator", "password":password
+                    "handle":handle, "display_name":"Operator", "password":password
                 }),
             )
             .await?;
         let scope = Scope::Network(self.network);
         self.change(
             "role.assign",
-            json!({"account_id":id,"scope":scope,"role":"admin"}),
+            json!({"account_id":id,"scope":scope,"role":role}),
         )
         .await?;
         self.ctx = owner;
-        auth.reset_password("operator", &password)?;
-        let session = auth.login("operator", &password, "test")?;
+        auth.reset_password(handle, &password)?;
+        let session = auth.login(handle, &password, "test")?;
         Ok(auth.context(auth.authenticate(&session.token, PrincipalKind::Staff, Some(scope))?))
     }
 

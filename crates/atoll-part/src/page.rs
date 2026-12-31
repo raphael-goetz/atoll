@@ -204,7 +204,144 @@ pub fn schema() -> schemars::Schema {
     schemars::schema_for!(Page)
 }
 
+/// Every control in reading order, including those inside a section.
+fn all(blocks: &[Block]) -> Vec<&Block> {
+    let mut found = Vec::new();
+    let mut todo: Vec<_> = blocks.iter().rev().collect();
+    while let Some(block) = todo.pop() {
+        if let Widget::Section { children } | Widget::Details { children } = &block.widget {
+            todo.extend(children.iter().rev());
+        }
+        found.push(block);
+    }
+    found
+}
+
+fn remaining(
+    blocks: &[Block],
+    sources: &BTreeSet<String>,
+    usable: &impl Fn(&Call) -> bool,
+) -> Vec<Block> {
+    let mut kept = Vec::new();
+    for block in blocks {
+        let mut block = block.clone();
+        let keep = match &mut block.widget {
+            Widget::Section { children } | Widget::Details { children } => {
+                *children = remaining(children, sources, usable);
+                !children.is_empty()
+            }
+            Widget::Table { read, .. } | Widget::Figure { read, .. } => sources.contains(read),
+            Widget::Form { .. } | Widget::OperationForm { .. } => sources.contains(&block.id),
+            Widget::Preview { form } => sources.contains(form),
+            Widget::Action { call, .. } => {
+                usable(call)
+                    && call.arguments.values().all(|path| {
+                        let source = root(path);
+                        reserved(source) || sources.contains(source)
+                    })
+            }
+        };
+        if keep {
+            kept.push(block);
+        }
+    }
+    kept
+}
+
 impl Page {
+    /// Operations behind this page's reads, forms and actions.
+    pub fn operations(&self) -> BTreeSet<&str> {
+        let calls = self.reads.values().map(|call| call.operation.as_str());
+        let controls = all(&self.blocks)
+            .into_iter()
+            .filter_map(|block| match &block.widget {
+                Widget::OperationForm { operation, .. } => Some(operation.as_str()),
+                Widget::Action { call, .. } => Some(call.operation.as_str()),
+                _ => None,
+            });
+        calls.chain(controls).collect()
+    }
+
+    /// Types that this page edits. Studio needs their schemas.
+    pub fn definitions(&self) -> BTreeSet<&str> {
+        all(&self.blocks)
+            .into_iter()
+            .filter_map(|block| match &block.widget {
+                Widget::Form { definition, .. } => Some(definition.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Whether a form lists other entries to choose from.
+    pub fn picks_entries(&self) -> bool {
+        all(&self.blocks).into_iter().any(|block| {
+            matches!(&block.widget, Widget::Form { fields, .. } | Widget::OperationForm { fields, .. }
+                if fields.iter().any(|field| field.picker.is_some()))
+        })
+    }
+
+    /// The page as somebody sees it who can use only some operations. Each
+    /// control goes together with the operation or the read that it needs,
+    /// and so does a read that nothing shows any more. None if nothing is
+    /// left to see.
+    pub fn only(&self, allowed: impl Fn(&str) -> bool) -> Option<Self> {
+        let mut page = self.clone();
+        let mut sources: BTreeSet<String> = page.reads.keys().cloned().collect();
+        loop {
+            let before = page.reads.len();
+            page.reads.retain(|_, call| {
+                allowed(&call.operation)
+                    && call.arguments.values().all(|path| {
+                        let source = root(path);
+                        reserved(source) || sources.contains(source)
+                    })
+            });
+            sources.retain(|name| page.reads.contains_key(name));
+            if page.reads.len() == before {
+                break;
+            }
+        }
+        for block in all(&self.blocks) {
+            let keep = match &block.widget {
+                Widget::Form { source, .. } => source
+                    .as_ref()
+                    .is_none_or(|path| sources.contains(root(path))),
+                Widget::OperationForm { operation, .. } => allowed(operation),
+                _ => false,
+            };
+            if keep {
+                sources.insert(block.id.clone());
+            }
+        }
+        page.blocks = remaining(&self.blocks, &sources, &|call| allowed(&call.operation));
+        let mut todo = Vec::new();
+        for block in all(&page.blocks) {
+            match &block.widget {
+                Widget::Table { read, .. } | Widget::Figure { read, .. } => {
+                    todo.push(read.clone());
+                }
+                Widget::Form {
+                    source: Some(path), ..
+                } => todo.push(root(path).to_owned()),
+                Widget::Action { call, .. } => {
+                    todo.extend(call.arguments.values().map(|path| root(path).to_owned()));
+                }
+                _ => {}
+            }
+        }
+        let mut shown = BTreeSet::new();
+        while let Some(name) = todo.pop() {
+            if let Some(call) = page.reads.get(&name)
+                && shown.insert(name)
+            {
+                todo.extend(call.arguments.values().map(|path| root(path).to_owned()));
+            }
+        }
+        page.reads.retain(|name, _| shown.contains(name));
+        (!page.blocks.is_empty()).then_some(page)
+    }
+
     /// Report invalid controls and bindings as (field or ID, explanation).
     pub fn validate(&self, issue: &mut impl FnMut(&str, &str)) {
         if self.version == 0 || !name(&self.address) || self.title.trim().is_empty() {

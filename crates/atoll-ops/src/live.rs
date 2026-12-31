@@ -382,7 +382,8 @@ impl Registry {
     /// Rebuild for each discovery request, including the next page of a list.
     pub fn catalog<'a>(&'a self, ctx: &'a Context) -> Result<Catalog<'a>, ApiError> {
         let mut parts = Vec::new();
-        if let Some(index) = self.index(ctx)?
+        let index = self.index(ctx)?;
+        if let Some(index) = &index
             && !index.operations.is_empty()
         {
             ctx.service::<WriteServices>()?.store.write(|tx| {
@@ -401,6 +402,7 @@ impl Registry {
         Ok(Catalog {
             builtins: self.descriptors(&ctx.principal).collect(),
             parts,
+            index,
         })
     }
 }
@@ -410,9 +412,24 @@ impl Registry {
 pub struct Catalog<'a> {
     builtins: Vec<&'a Descriptor>,
     parts: Vec<Arc<Binding>>,
+    index: Option<Arc<Index>>,
 }
 
 impl Catalog<'_> {
+    /// The same generation and the same rights, for the pages in Studio.
+    pub(super) fn directory(&self) -> parts::Directory {
+        let operations = self.descriptors();
+        parts::Directory {
+            active: self.index.as_ref().map(|index| index.active.clone()),
+            operations: Arc::new(
+                operations
+                    .iter()
+                    .map(|op| (op.name.to_owned(), op.capability.to_owned()))
+                    .collect(),
+            ),
+        }
+    }
+
     /// Stable order across both compiled and contributed operations.
     pub fn descriptors<'a>(&'a self) -> Vec<Cow<'a, Contract<'a>>> {
         let mut items = Vec::<Cow<'a, Contract<'a>>>::new();
