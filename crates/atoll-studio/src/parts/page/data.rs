@@ -55,7 +55,8 @@ pub(super) fn text(value: &Value) -> String {
 pub(super) struct Snapshot {
     pub sources: Sources,
     pub redacted: BTreeSet<String>,
-    pub operation_forms: BTreeSet<String>,
+    /// The labels of an operation's inputs, by the name of the form.
+    pub operation_forms: BTreeMap<String, BTreeMap<String, String>>,
     // If a dependency changed, the old reading belongs to a different
     // question. It must not survive even a temporary failure.
     inputs: BTreeMap<String, Value>,
@@ -190,6 +191,9 @@ impl Snapshot {
                         "draft_id" | "edit_version" => "Select a draft first.",
                         _ => "Select an entry first.",
                     })
+                } else if let Some(label) = self.operation_forms.get(root).and_then(|f| f.get(name))
+                {
+                    invalid(format!("Fill in {label} first."))
                 } else {
                     invalid(format!("The field {path} is missing."))
                 }
@@ -217,7 +221,7 @@ impl Snapshot {
                 Err(_)
                     if !needed(name)
                         && path.split_once('.').is_some_and(|(root, _)| {
-                            self.operation_forms.contains(root) && self.value(root).is_ok()
+                            self.operation_forms.contains_key(root) && self.value(root).is_ok()
                         }) => {}
                 Err(error) => return Err(error),
             }

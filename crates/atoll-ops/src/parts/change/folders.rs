@@ -1,6 +1,8 @@
 //! Plan a replacement against the old dependency graph. A new manifest
 //! cannot opt an unrelated installation into this review.
 
+use atoll_store::parts::{Offer, PlayerList};
+
 use super::*;
 use crate::parts::active::{Broken, Fault};
 
@@ -16,8 +18,36 @@ pub(super) struct Folders {
     pub(super) conflicts: Vec<String>,
     /// Parts that do not run and stay out of this change.
     pub(super) broken: BTreeMap<String, Broken>,
+    /// The part only goes back to its original recipes.
+    pub(super) resets: bool,
     consumers: BTreeSet<String>,
     bytes: u64,
+}
+
+/// What this release adds for players, for readers without its files.
+fn offers(found: &atoll_part::Checked) -> Offer {
+    let mut offers = Offer::default();
+    for (_, word) in &found.manifest.words {
+        let words = offers.words.entry(word.entry.clone()).or_default();
+        words.insert(word.name.clone(), word.label.clone());
+    }
+    for (_, item) in &found.manifest.provide {
+        if let atoll_part::Kind::List { command } = &item.kind
+            && let Some(list) = found.documents.lists.get(&item.id)
+        {
+            let title = found.documents.titles.get(&item.id);
+            offers.lists.insert(
+                item.id.clone(),
+                PlayerList {
+                    title: title.unwrap_or(&item.id).clone(),
+                    entry: list.entry.clone(),
+                    command: command.clone(),
+                    words: list.looks.iter().filter_map(|l| l.click.clone()).collect(),
+                },
+            );
+        }
+    }
+    offers
 }
 
 fn consumers(set: &InstalledSet, root: &str) -> BTreeSet<String> {
@@ -126,6 +156,8 @@ impl Folders {
             defines: BTreeSet::new(),
             listens: BTreeMap::new(),
             exports,
+            offers: Offer::default(),
+            muted: before.map(|p| p.muted.clone()).unwrap_or_default(),
             requires: manifest
                 .require
                 .iter()
@@ -249,20 +281,31 @@ impl Folders {
         next: &mut InstalledSet,
         gains: Option<&str>,
     ) -> Result<Vec<atoll_part::Checked>, ApiError> {
+        let store = &ctx.service::<WriteServices>()?.store;
+        let healthy =
+            |set: &InstalledSet| active::healthy(store, tx, network, set, Some(ctx.deadline));
         let (checked, broken) = match gains {
-            Some(target) => self.fit(ctx, tx, network, previous, next, target)?,
+            Some(target) => match self.fit(ctx, tx, network, previous, next, target) {
+                // The part has another problem too. An update solves that, but
+                // only once the own recipes are no longer in its way.
+                Err(_) if self.resets && healthy(previous)?.1.contains_key(target) => {
+                    healthy(next)?
+                }
+                found => found?,
+            },
             // The way out of a broken part is to switch off what needs it and
             // then the part itself. Its own state cannot be in the way.
-            None => {
-                let store = &ctx.service::<WriteServices>()?.store;
-                active::healthy(store, tx, network, next, Some(ctx.deadline))?
-            }
+            None => healthy(next)?,
         };
         self.broken = broken;
         for found in &checked {
             let id = &found.lock.id;
             let part = next.parts.get_mut(id).ok_or_else(damaged)?;
             part.defines.clone_from(&found.documents.rights);
+            part.offers = offers(found);
+            let lists = &part.offers.lists;
+            part.muted
+                .retain(|id| lists.get(id).is_some_and(|list| list.command.is_some()));
             let recipes = found.documents.recipes.values();
             part.listens = recipes
                 .filter_map(|recipe| Some((recipe.on.as_ref()?.event.clone(), 0)))
@@ -311,6 +354,34 @@ impl Folders {
                 .collect::<Result<_, ApiError>>()?;
         }
         Ok(checked)
+    }
+
+    /// Why the code of a new folder cannot run here, if it cannot. The host
+    /// tries it now, so that no click has to find out.
+    pub(super) fn compile(
+        &self,
+        ctx: &Context,
+        checked: &[atoll_part::Checked],
+    ) -> Result<Option<String>, ApiError> {
+        let Ok(host) = ctx.service::<Arc<dyn Service>>() else {
+            return Ok(None);
+        };
+        for found in checked {
+            let Some(files) = self.files.get(&found.lock.id) else {
+                continue;
+            };
+            for (_, item) in &found.manifest.provide {
+                if !matches!(item.kind, Kind::Service { .. }) {
+                    continue;
+                }
+                ctx.check_deadline()?;
+                if let Err(error) = host.compile(files.get(&item.file).ok_or_else(damaged)?) {
+                    let reason = error.message.trim_end_matches('.');
+                    return Ok(Some(format!("{} cannot run here. {reason}", item.id)));
+                }
+            }
+        }
+        Ok(None)
     }
 
     pub(super) fn publish(&self, ctx: &Context) -> Result<BlobHold, ApiError> {

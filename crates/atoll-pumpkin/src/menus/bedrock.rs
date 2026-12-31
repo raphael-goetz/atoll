@@ -1,8 +1,8 @@
 //! Only presentation and reply correlation live here. The menu handler owns
 //! the slots, actions, throttle, visit, rights and lifetime on both editions.
 use super::{
-    Arc, CustomNameImpl, Inventory, ItemModelImpl, ItemStack, MenuHandler, MenuView, Player,
-    SimpleInventory, TextComponent, Weak,
+    Arc, BTreeMap, CustomNameImpl, Inventory, ItemModelImpl, ItemStack, LoreImpl, MenuHandler,
+    MenuView, Player, SimpleInventory, TextComponent, Weak,
 };
 use crate::bedrock_resources::{active, line};
 use pumpkin_core::net::bedrock::BedrockClient;
@@ -25,13 +25,14 @@ use std::{collections::VecDeque, num::NonZero};
 // A list can be reflowed. Preserve authored holes, counters, navigation and
 // decoration in a real grid. Slot order in the input need not be sorted.
 fn list(view: &MenuView) -> bool {
-    !view.slots.is_empty()
-        && view.slots.iter().all(|slot| {
-            usize::from(slot.index) < view.slots.len()
-                && slot.action.is_some()
-                && slot.count == 1
-                && slot.item != "minecraft:arrow"
-        })
+    view.list
+        || !view.slots.is_empty()
+            && view.slots.iter().all(|slot| {
+                usize::from(slot.index) < view.slots.len()
+                    && slot.action.is_some()
+                    && slot.count == 1
+                    && slot.item != "minecraft:arrow"
+            })
 }
 
 pub(super) struct Window {
@@ -92,7 +93,13 @@ impl Window {
         matches!(self.face, Face::List { .. }) == list(view)
     }
 
-    pub(super) fn draw(&mut self, inventory: &SimpleInventory, sync_id: u8, keep: bool) {
+    pub(super) fn draw(
+        &mut self,
+        inventory: &SimpleInventory,
+        actions: &BTreeMap<usize, u32>,
+        sync_id: u8,
+        keep: bool,
+    ) {
         let Some(player) = self.player.upgrade() else {
             return;
         };
@@ -114,16 +121,23 @@ impl Window {
                 }
                 let id = client.next_menu_form();
                 pending.push_back(id);
-                let buttons: Vec<_> = (0..inventory.size())
-                    .map(|i| inventory.get_stack(i))
-                    .filter(|s| !s.is_empty())
-                    .map(|s| button(&player, client, &s))
-                    .collect();
+                let (mut content, mut buttons) = (Vec::new(), Vec::new());
+                for i in 0..inventory.size() {
+                    let stack = inventory.get_stack(i);
+                    if stack.is_empty() {
+                    } else if actions.contains_key(&i) {
+                        buttons.push(button(&player, client, &stack));
+                    } else {
+                        content.push(label(&player, &stack));
+                    }
+                }
+                let content = content.join("\n");
                 client.try_enqueue_client_packet(&CModalFormRequest {
                     form_id: VarUInt(id),
-                    form_ui_json:
-                        json!({"type":"form","title":self.title,"content":"","buttons":buttons})
-                            .to_string(),
+                    form_ui_json: json!({
+                        "type":"form", "title":self.title, "content":content, "buttons":buttons
+                    })
+                    .to_string(),
                 });
             }
             Face::Chest { blocks, tokens } => {
@@ -192,9 +206,16 @@ fn close_form(client: &BedrockClient) {
 }
 
 fn label(player: &Player, stack: &ItemStack) -> String {
-    stack
+    let mut label = stack
         .get_data_component::<CustomNameImpl>()
-        .map_or_else(String::new, |name| line(player, &name.name))
+        .map_or_else(String::new, |name| line(player, &name.name));
+    if let Some(lore) = stack.get_data_component::<LoreImpl>() {
+        for below in &lore.lines {
+            label.push('\n');
+            label.push_str(&line(player, below));
+        }
+    }
+    label
 }
 
 fn button(player: &Player, client: &BedrockClient, stack: &ItemStack) -> serde_json::Value {
@@ -341,7 +362,9 @@ impl BedrockMenu for MenuHandler {
         let Some(data) = answer else {
             return true;
         };
-        let slot = serde_json::from_str::<u8>(data).ok().map(usize::from);
+        let button = serde_json::from_str::<u8>(data).ok().map(usize::from);
+        // Buttons are the slots with an action, in their order.
+        let slot = button.and_then(|button| self.actions.keys().nth(button).copied());
         self.select(slot);
         false
     }

@@ -3,7 +3,9 @@
 mod active;
 mod change;
 mod dependents;
+mod dismiss;
 mod git;
+mod latest;
 mod studio;
 mod view;
 
@@ -22,6 +24,7 @@ use crate::{
 pub(crate) use active::damaged;
 pub use active::{Broken, Loaded, RECHECK, active, authorize, loaded};
 pub use atoll_part::encode_folder;
+pub use latest::{Age, Latest};
 pub(crate) use studio::Directory;
 pub(crate) use view::Problems;
 
@@ -31,6 +34,7 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError>
     registry.register_read(view::Inspect)?;
     registry.register_read(studio::List)?;
     registry.register_read(studio::Get)?;
+    registry.register_mutation(dismiss::Dismiss)?;
     change::register(registry)
 }
 

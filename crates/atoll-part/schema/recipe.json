@@ -148,6 +148,13 @@
           "type": "integer",
           "format": "uint32",
           "minimum": 0
+        },
+        "word": {
+          "description": "Declared word that a click has to carry. Clicks need one, and no\nother event has any.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "additionalProperties": false,

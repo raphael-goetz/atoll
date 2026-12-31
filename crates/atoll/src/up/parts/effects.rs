@@ -112,8 +112,13 @@ impl Effects {
     }
 
     /// Say what the proposal does in the words of the manifest, with its
-    /// amounts. Leave out every name, key and text of the guest.
+    /// amounts and the part behind each effect. Leave out every name, key and
+    /// text of the guest. A player is only called that.
     pub(super) fn describe(&self) -> Value {
+        let holder = |account: &ledger::Account| match account.owner {
+            ledger::Owner::Player(_) => "player",
+            ledger::Owner::Record(_) => "part",
+        };
         let records = self.edits.iter().map(|edit| {
             json!({
                 "effect": "atoll.change",
@@ -121,16 +126,23 @@ impl Effects {
                 "removed": edit.value.is_none(),
             })
         });
-        let actions = self.actions.iter().map(|(_, action)| match action {
-            Action::Pay { slot, reward, .. } => {
-                json!({"effect": "atoll.pay", "slot": slot, "reward": reward})
+        let actions = self.actions.iter().map(|(part, action)| match action {
+            Action::Pay { slot, reward, .. } => json!({
+                "effect": "atoll.pay", "part": part, "to": "player",
+                "slot": slot, "reward": reward,
+            }),
+            Action::Transfer {
+                from, to, amount, ..
+            } => json!({
+                "effect": "atoll.transfer", "part": part,
+                "from": holder(from), "to": holder(to),
+                "currency": from.currency, "amount": amount,
+            }),
+            Action::Reverse(_) => json!({"effect": "atoll.reverse", "part": part}),
+            Action::Wake(_) => json!({"effect": "atoll.wake", "part": part}),
+            Action::Publish { kind, .. } => {
+                json!({"effect": "atoll.publish", "part": part, "event": kind})
             }
-            Action::Transfer { from, amount, .. } => {
-                json!({"effect": "atoll.transfer", "currency": from.currency, "amount": amount})
-            }
-            Action::Reverse(_) => json!({"effect": "atoll.reverse"}),
-            Action::Wake(_) => json!({"effect": "atoll.wake"}),
-            Action::Publish { kind, .. } => json!({"effect": "atoll.publish", "event": kind}),
         });
         let messages = self
             .messages
@@ -439,4 +451,45 @@ fn payment_action(
         player,
         reward: serde_json::from_str(&def.value)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reviewer_reads_who_pays_whom_without_the_name_of_a_player() {
+        let account = |owner| ledger::Account {
+            owner,
+            currency: "demo:coins".into(),
+        };
+        let player = "opaque-player".to_owned();
+        let reward = json!({"grants":[{"kind":"currency","currency":"demo:coins","amount":50}]});
+        let pay = Action::Pay {
+            enrolment: "opaque-entry".into(),
+            slot: "/reward".into(),
+            player: player.clone(),
+            reward: serde_json::from_value(reward.clone()).unwrap(),
+        };
+        let buy = Action::Transfer {
+            name: "opaque-order".into(),
+            from: account(ledger::Owner::Player(player)),
+            to: account(ledger::Owner::Record("opaque-pot".into())),
+            amount: 7,
+        };
+        let effects = Effects {
+            actions: vec![("demo.quests".into(), pay), ("demo.shop".into(), buy)],
+            messages: vec!["demo.shop:thanks".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            effects.describe(),
+            json!([
+                {"effect":"atoll.pay","part":"demo.quests","to":"player","slot":"/reward","reward":reward},
+                {"effect":"atoll.transfer","part":"demo.shop","from":"player","to":"part",
+                 "currency":"demo:coins","amount":7},
+                {"effect":"atoll.notify","message":"demo.shop:thanks"}
+            ])
+        );
+    }
 }

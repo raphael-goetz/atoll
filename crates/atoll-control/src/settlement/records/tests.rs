@@ -342,6 +342,38 @@ fn several_records_share_one_enrolment_and_keep_its_first_release() -> Result<()
     })
 }
 
+// A failed or late delivery reads the entries of today.
+#[test]
+fn a_round_from_before_does_not_count_for_an_entry_taken_up_later() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let store = Store::open(temp.path())?;
+    let network = NetworkId::generate();
+    let player = PlayerRef::generate();
+    let pins = publish(&store, network)?;
+    let columns = [("plot", KeyKind::Entry), ("owner", KeyKind::Player)];
+    let record = state(network, "garden.harvest", &columns, &[]);
+    let key = json!({"plot":pins.root.id,"owner":player});
+    store.write(|tx| {
+        let before = tx.append("round", ())?;
+        let row = record.get(tx, &key)?;
+        record.change(tx, &row, Some(json!({})), Some(&pins), Timestamp::now())?;
+        let after = tx.append("round", ())?;
+        assert!(enrolled(tx, network, player, before)?.is_empty());
+        assert_eq!(enrolled(tx, network, player, after)?, vec![pins.clone()]);
+        // Another change of the same record does not take it up again.
+        let row = record.get(tx, &key)?;
+        record.change(
+            tx,
+            &row,
+            Some(json!({"done":1})),
+            Some(&pins),
+            Timestamp::now(),
+        )?;
+        assert_eq!(enrolled(tx, network, player, after)?, vec![pins.clone()]);
+        Ok(())
+    })
+}
+
 #[test]
 fn a_non_player_record_holds_its_graph_until_expiry() -> Result<()> {
     let temp = tempfile::tempdir()?;

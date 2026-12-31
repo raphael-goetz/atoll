@@ -52,6 +52,29 @@ pub struct DependencyPin {
     pub release: BlobId,
 }
 
+/// What a part offers to players. A click, a menu and the chat find it here
+/// without opening a file.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Offer {
+    /// Declared words by the type of their entry, each with its label.
+    pub words: BTreeMap<String, BTreeMap<String, String>>,
+    /// Lists by public name.
+    pub lists: BTreeMap<String, PlayerList>,
+}
+
+/// One list that a player can open.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PlayerList {
+    /// Its title in English, or in the only language of the part.
+    pub title: String,
+    /// Type of the entries in its rows.
+    pub entry: String,
+    /// Chat command that opens it, without the slash.
+    pub command: Option<String>,
+    /// Words that a click on a row can send.
+    pub words: BTreeSet<String>,
+}
+
 /// Metadata needed to list a release or check a grant without opening blobs.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct InstalledPart {
@@ -88,6 +111,43 @@ pub struct InstalledPart {
     /// The folder keeps the original for a comparison and the way back.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub recipes: BTreeMap<String, Value>,
+    /// Words and lists of this release.
+    #[serde(default)]
+    pub offers: Offer,
+    /// Lists whose command the owner of the network has switched off. The
+    /// choice survives an update of the part.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub muted: BTreeSet<String>,
+}
+
+impl InstalledSet {
+    fn offers(&self) -> impl Iterator<Item = &InstalledPart> {
+        self.parts.values().filter(|part| part.enabled)
+    }
+
+    /// Whether a click with this word on an entry of this type starts
+    /// anything in a part that is switched on.
+    pub fn hears(&self, entry: &str, word: &str) -> bool {
+        self.offers()
+            .filter_map(|part| part.offers.words.get(entry))
+            .any(|words| words.contains_key(word))
+    }
+
+    /// Find a list of a part that is switched on.
+    pub fn list(&self, id: &str) -> Option<&PlayerList> {
+        self.offers().find_map(|part| part.offers.lists.get(id))
+    }
+
+    /// Chat commands that players can use now, with the list of each.
+    pub fn commands(&self) -> BTreeMap<&str, &str> {
+        self.offers()
+            .flat_map(|part| {
+                let lists = part.offers.lists.iter();
+                lists.filter(|(id, _)| !part.muted.contains(*id))
+            })
+            .filter_map(|(id, list)| Some((list.command.as_deref()?, id.as_str())))
+            .collect()
+    }
 }
 
 /// The event carries no source, account or data from the installed part.
@@ -231,6 +291,8 @@ mod tests {
                 exports: Default::default(),
                 choices: Default::default(),
                 recipes: Default::default(),
+                offers: Default::default(),
+                muted: Default::default(),
                 requires: Default::default(),
                 git: None,
             },
@@ -272,6 +334,50 @@ mod tests {
     }
 
     #[test]
+    fn only_a_part_that_is_on_offers_words_lists_and_commands() {
+        let list = PlayerList {
+            title: "Quests".into(),
+            entry: "trail.quest".into(),
+            command: Some("quests".into()),
+            words: BTreeSet::from(["accept".into()]),
+        };
+        let words = BTreeMap::from([("accept".to_owned(), "Accept a quest".to_owned())]);
+        let mut set = InstalledSet::default();
+        set.parts.insert(
+            "trail.quests".into(),
+            InstalledPart {
+                enabled: true,
+                version: "1.0.0".into(),
+                release: BlobId::digest(b"release"),
+                issuer: "reviewer".into(),
+                grants: Default::default(),
+                defines: Default::default(),
+                listens: Default::default(),
+                exports: Default::default(),
+                choices: Default::default(),
+                recipes: Default::default(),
+                offers: Offer {
+                    words: BTreeMap::from([("trail.quest".into(), words)]),
+                    lists: BTreeMap::from([("trail.list".into(), list)]),
+                },
+                muted: Default::default(),
+                requires: Default::default(),
+                git: None,
+            },
+        );
+        assert!(set.hears("trail.quest", "accept"));
+        assert!(!set.hears("trail.place", "accept") && !set.hears("trail.quest", "acept"));
+        assert_eq!(set.commands(), BTreeMap::from([("quests", "trail.list")]));
+        // Without its command a list still opens from a menu.
+        let part = set.parts.get_mut("trail.quests").unwrap();
+        part.muted.insert("trail.list".into());
+        assert!(set.commands().is_empty());
+        assert!(set.list("trail.list").is_some());
+        set.parts.get_mut("trail.quests").unwrap().enabled = false;
+        assert!(!set.hears("trail.quest", "accept") && set.list("trail.list").is_none());
+    }
+
+    #[test]
     fn a_right_ends_with_its_part_and_a_namesake_starts_empty() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let store = Store::open(dir.path())?;
@@ -287,6 +393,8 @@ mod tests {
             exports: Default::default(),
             choices: Default::default(),
             recipes: Default::default(),
+            offers: Default::default(),
+            muted: Default::default(),
             requires: Default::default(),
             git: None,
         };

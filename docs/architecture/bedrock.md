@@ -7,9 +7,10 @@ supported way to add a server by address. Atoll does not offer a workaround.
 [ADR-0016](../adr/0016-native-bedrock.md) records the decision. A check needs
 a passing test for the whole row, with its name and path so another
 contributor can repeat it. The named tests all passed on GitHub on
-31 December 2026 (run 52960958017). A dash means that a part is still
-unproven, and the last column says which one. The sections below describe
-what the tests check.
+31 December 2026 (run 52960958017), except the one for commands of parts,
+which is newer and has only passed on a development machine. A dash means
+that a part is still unproven, and the last column says which one. The
+sections below describe what the tests check.
 
 So far only bots have joined. A real phone has not joined yet, so nobody has
 checked how a device draws or plays any of this.
@@ -24,6 +25,7 @@ checked how a device draws or plays any of this.
 | Join a party and move together | ✅ | `bedrock_joins_a_java_party_and_leads_it_home` in [`proxy/bedrock/party.rs`](../../crates/atoll-testkit/tests/all/proxy/bedrock/party.rs) |
 | See figures and read signs | ✅ | `figures_turn_and_take_the_same_dialogue_choice` and `signs_bind_each_viewers_language_name_and_count` in [`bedrock/things.rs`](../../crates/atoll-testkit/tests/all/bedrock/things.rs) |
 | Open and use menus | ✅ | `open_and_use_a_chest_without_moving_icons_or_replaying_a_page` and `open_and_use_a_list_and_dismiss_only_the_current_form` in [`bedrock/screens/menus.rs`](../../crates/atoll-testkit/tests/all/bedrock/screens/menus.rs) |
+| Type a command of an installed part and answer its list | ✅ | `a_player_finds_a_quest_with_a_command_and_finishes_it_in_the_lobby` in [`up/quest_lobby.rs`](../../crates/atoll/tests/up/quest_lobby.rs) |
 | Move items and use them with a click | ✅ | `moved_items_keep_their_identity_and_both_clients_use_the_same_item` in [`proxy/bedrock/resources.rs`](../../crates/atoll-testkit/tests/all/proxy/bedrock/resources.rs) |
 | Place and break blocks | — | Missing: ordinary blocks such as stone. The test uses a custom block |
 | Place and use furniture | ✅ | `furniture_keeps_its_turn_cells_audience_and_clicks` in [`bedrock/things.rs`](../../crates/atoll-testkit/tests/all/bedrock/things.rs) |
@@ -307,10 +309,16 @@ Both editions join the same chat service. The proxy accepts literal player
 text and external commands, discards any claimed sender or filter result
 and applies the same length limits, audience, filter, mute, quota and
 reporting rules. A listener without the chat service drops Bedrock chat.
-No player chat or command reaches the private game stream. The proxy
-sends the approved display as player text and sends notices separately.
-A local Xbox sender's verified ID accompanies the display. Java senders
-and messages relayed from another proxy have no Xbox ID attached.
+No player chat and no command packet of a client reaches the private game
+stream. The proxy sends the approved display as player text and sends notices
+separately. A local Xbox sender's verified ID accompanies the display. Java
+senders and messages relayed from another proxy have no Xbox ID attached.
+
+There is one exception for commands. The game server answers those of
+[installed parts](hud-menu-runtime.md#lists-of-parts), so the proxy writes a
+packet of its own with nothing but the name, and only for a name that is
+switched on. The game server compares each command with that form byte for byte
+and ends the visit for any other one.
 
 Minecraft receives a command list after the seat is established. Player
 arguments use the client's visible targets. Social actions, pending party

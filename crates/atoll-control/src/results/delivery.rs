@@ -157,7 +157,8 @@ struct Projection {
     world: MapId,
     release: MapReleaseId,
     manifest: BlobId,
-    component: BlobId,
+    /// Missing on the map of a lobby, where no round ends.
+    component: Option<BlobId>,
 }
 
 fn projected_map(
@@ -172,7 +173,7 @@ fn projected_map(
     for (index, item) in maps.enumerate() {
         // Same ceiling as the service definition graph. Never truncate this
         // search and silently miss a second matching projection.
-        if index >= 1024 || item.schema_version != builtin::VERSION {
+        if index >= 1024 || item.schema_version > builtin::MAP_VERSION {
             return Err(ApiError::new(
                 ErrorCode::Unavailable,
                 "The map list is too large or uses an unknown version",
@@ -195,7 +196,9 @@ fn projected_map(
         if map.world != pin.world
             || map.release != pin.release
             || map.manifest != pin.manifest
-            || map.component.to_string() != round.row.record.digest
+            || map
+                .component
+                .is_none_or(|component| component.to_string() != round.row.record.digest)
         {
             continue;
         }

@@ -1568,6 +1568,9 @@ fn Editor(doc: Document, history: bool) -> Element {
         } else if history {
             History { id:id.clone(), head:saved.head.unwrap_or_default(), enabled:can_restore, on_restore:move |revision| save.call(Some(revision)) }
         } else {
+            if let Some(part) = definition.schema["part"].as_str() {
+                p { class:"ui-field-help", "These fields come from the part {part}." }
+            }
             div { id:"kr-entry-form", class:"k-stack",
                 if show_key {
                     TextField { id:"kr-key",label:"Key",value:saved.key.clone(),placeholder:"hub:welcome",

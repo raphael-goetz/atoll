@@ -544,6 +544,7 @@ fn Confirmation(
     if let Some(cost) = &plan.impact.cost {
         sentences.push(format!("Estimated cost · {cost}"));
     }
+    sentences.extend(crate::parts::effects(&plan.impact.changes));
     sentences.extend(plan.impact.recovery.iter().cloned());
     rsx! {
         crate::confirm::Confirm {

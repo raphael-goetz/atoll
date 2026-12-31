@@ -1,7 +1,10 @@
 //! Exercise the shipped component from installation through durable settlement.
 //! Game events enter at the private adapter boundary, with no socket required.
 
+mod crowd;
 mod fixture;
+mod reset;
+mod stock;
 
 use std::{
     sync::{
@@ -17,7 +20,7 @@ use atoll_auth::{
 };
 use atoll_control::settlement::{
     Answer, Caller, DeliveryRequest, PreparedDelivery, Service, failures,
-    interaction::{Interaction, Interactions},
+    interaction::{Interaction, Interactions, Reading},
     ledger::{self, Account, Owner},
     receipts, records,
 };
@@ -26,12 +29,13 @@ use atoll_ops::{
 };
 use atoll_store::{Error, Event, EventStream, ReadTransaction, Result, Storage, Store, WriteTx};
 use atoll_types::{
-    AccountId, ApiError, ErrorCode, InstanceId, NetworkId, OperationId, PlayerId, TokenId,
+    AccountId, ApiError, ContentId, ErrorCode, InstanceId, NetworkId, OperationId, PlayerId,
+    Timestamp, TokenId,
     players::{Destination, PlayerRef, Profile},
 };
 use serde_json::{Value, json};
 
-use super::{Host, effects};
+use super::{Host, effects, gate};
 use fixture::{Files, Quest, Reviewer};
 
 type Job = Box<dyn PreparedDelivery>;
@@ -49,7 +53,7 @@ fn worker(store: &Store, network: NetworkId) -> (Host, Arc<Reviewer>) {
         .context(principal)
         .with_service(reviewer.clone() as Arc<dyn PartAuthority>);
     (
-        Host::new(store.clone(), network, context, Default::default()),
+        Host::new(store.clone(), network, context, auth, Default::default()),
         reviewer,
     )
 }
@@ -100,15 +104,16 @@ fn race(store: &Store, jobs: [Job; 2]) -> [Result<Answer>; 2] {
     })
 }
 
-fn progress(host: &Host, quest: &Quest) -> Result<Value> {
+/// The records of the quests.
+fn state(host: &Host) -> Result<records::State> {
     let active = host.active()?;
     let (owner, item) = active.contribution("trail.progress").unwrap();
-    let state = records::State::new(
-        quest.network,
-        &owner.manifest.id,
-        item,
-        &owner.documents.definitions["trail.progress"],
-    )?;
+    let schema = &owner.documents.definitions["trail.progress"];
+    records::State::new(host.network, &owner.manifest.id, item, schema)
+}
+
+fn progress(host: &Host, quest: &Quest) -> Result<Value> {
+    let state = state(host)?;
     let key = json!({"quest":quest.pins.root.id,"player":quest.player});
     let row = host.store.read(|tx| state.get(tx, &key))?;
     assert_eq!(row.pins.as_ref(), Some(&quest.pins));
@@ -408,6 +413,190 @@ async fn beacon_quests_retries_conflicting_rounds_and_replays_one_payment_after_
     Ok(())
 }
 
+#[tokio::test]
+async fn a_list_shows_every_player_their_own_rows_in_their_language() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let network = NetworkId::generate();
+    let mut files = fixture::folder();
+    files.remove("part.lock");
+    let header = std::str::from_utf8(&files["part.toml"])?.replacen(
+        "provide = [",
+        "provide = [\n    { kind=\"texts\", id=\"trail.german\", file=\"texts/de.json\" },",
+        1,
+    );
+    files.insert("part.toml".into(), header.into_bytes());
+    let german = json!({"trail.list.title":"Aufgaben","trail.list.steps":"{of} Schritte"});
+    files.insert("texts/de.json".into(), serde_json::to_vec(&german)?);
+    let quest = Quest::install(&store, network, PlayerRef::generate(), files).await?;
+    let (host, _) = worker(&store, network);
+    let reading = |player: PlayerRef, locale: &str| Reading {
+        network,
+        player,
+        release: quest.pins.release,
+        list: "trail.quest_list".into(),
+        locale: locale.into(),
+        at: 1,
+    };
+    let show = |reading: &Reading| -> anyhow::Result<_> {
+        let mut view = host.read(reading)?;
+        assert_eq!(view.rows.len(), 1, "{view:?}");
+        let row = view.rows.remove(0);
+        assert_eq!(row.entry, quest.pins.root.id);
+        assert!(!row.name.is_empty() && row.picture.starts_with("minecraft:"));
+        Ok((view.title, row.lines, row.click))
+    };
+    let open = |title: &str, steps: &str| {
+        let lines = vec![steps.to_owned(), "Click to accept".to_owned()];
+        (title.to_owned(), lines, Some("accept".to_owned()))
+    };
+    let own = reading(quest.player, "en-GB");
+    let tail = || store.read(ReadTransaction::outbox_tail);
+    let before = tail()?;
+    assert_eq!(show(&own)?, open("Quests", "3 steps"));
+    // A message without a translation stays English.
+    let german = reading(quest.player, "de-AT");
+    assert_eq!(show(&german)?, open("Aufgaben", "3 Schritte"));
+    assert_eq!(tail()?, before);
+
+    deliver(&host, &quest.interaction("accept"))?;
+    deliver(&host, &quest.win(InstanceId::generate(), 1))?;
+    let (_, lines, click) = show(&own)?;
+    assert_eq!(lines, ["1 of 3 steps done", "Click to give up"]);
+    assert_eq!(click.as_deref(), Some("abandon"));
+    let other = reading(PlayerRef::generate(), "fr");
+    assert_eq!(show(&other)?, open("Quests", "3 steps"));
+
+    // Before the quest was published nobody had one. Whoever has started it
+    // keeps the row.
+    let cms = atoll_kraken::Kraken::new(store.clone(), network);
+    let earlier = cms.release(quest.pins.release)?.parent.unwrap();
+    let mut empty = other.clone();
+    empty.release = earlier;
+    let view = host.read(&empty)?;
+    assert!(view.rows.is_empty());
+    assert_eq!(
+        view.note.as_deref(),
+        Some("There are no quests right now. Look in again later.")
+    );
+    let mut kept = own.clone();
+    kept.release = earlier;
+    assert_eq!(show(&kept)?.1, lines);
+
+    // The player reads a sentence and the owner of the network sees it too.
+    // Another player who reads the list later does not take that away.
+    let part = "trail.beacon_quests";
+    let health = || store.read(|tx| failures::health(tx, network, part));
+    let mut broken = own.clone();
+    broken.release = atoll_types::ReleaseId::generate();
+    let view = host.read(&broken)?;
+    assert_eq!((view.title.as_str(), view.rows.len()), ("Quests", 0));
+    assert!(view.note.unwrap().contains("cannot be shown right now"));
+    show(&own)?;
+    let noted = health()?;
+    assert!(noted.lists.entries && !noted.click);
+    store.write(|tx| failures::forget(tx, network, part))?;
+    show(&own)?;
+    assert_eq!(health()?, failures::Health::default());
+    // Lists and clicks are apart. One that opens repairs no click.
+    let click = |success| failures::clicked(&store, network, 1, &[(part.into(), success)]);
+    click(false)?;
+    show(&own)?;
+    assert!(health()?.click);
+    click(true)?;
+
+    // A crowd waits for its turn. Without one the player reads that, and
+    // nobody takes it for a fault of the part.
+    let place = || host.gate.enter(part, gate::Turn::list());
+    let crowd = [place()?, place()?];
+    assert_eq!(host.read(&own).unwrap_err().code, ErrorCode::RateLimited);
+    assert_eq!(health()?, failures::Health::default());
+    drop(crowd);
+    show(&own)?;
+    let mut unknown = own.clone();
+    unknown.list = "trail.places".into();
+    assert!(host.read(&unknown).is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_entry_that_cannot_be_read_costs_the_player_only_its_own_row() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let network = NetworkId::generate();
+    let player = PlayerRef::generate();
+    let quest = Quest::install(&store, network, player, fixture::folder()).await?;
+    let (host, _) = worker(&store, network);
+    // The player has started another quest, but its release does not have it.
+    let mut gone = quest.pins.clone();
+    gone.root.id = ContentId::generate();
+    let state = state(&host)?;
+    store.write(|tx| {
+        let row = state.get(tx, &json!({"quest":gone.root.id,"player":player}))?;
+        let started = json!({"step":"lighthouse","status":"active"});
+        state.change(tx, &row, Some(started), Some(&gone), Timestamp::now())
+    })?;
+    let mut reading = Reading {
+        network,
+        player,
+        release: quest.pins.release,
+        list: "trail.quest_list".into(),
+        locale: "en".into(),
+        at: 1,
+    };
+    let view = host.read(&reading)?;
+    let shown: Vec<_> = view.rows.iter().map(|row| row.entry).collect();
+    assert_eq!((shown, view.note), (vec![quest.pins.root.id], None));
+    let health = store.read(|tx| failures::health(tx, network, "trail.beacon_quests"))?;
+    assert!(health.lists.entries);
+
+    // With nothing else to show, the player does not read that there are no
+    // quests.
+    let cms = atoll_kraken::Kraken::new(store.clone(), network);
+    reading.release = cms.release(quest.pins.release)?.parent.unwrap();
+    let view = host.read(&reading)?;
+    assert!(view.rows.is_empty());
+    assert!(view.note.unwrap().contains("cannot be shown right now"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_part_that_does_not_run_offers_no_command_until_it_is_whole_again() -> anyhow::Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let network = NetworkId::generate();
+    let files = fixture::folder();
+    let words = files["texts/en.json"].clone();
+    let quest = Quest::install(&store, network, PlayerRef::generate(), files).await?;
+    // Every start of the network reads the files of its parts again.
+    let offered = || -> anyhow::Result<_> {
+        let (host, _) = worker(&store, network);
+        host.offer_commands(&host.active()?)?;
+        let commands = host.auth.part_commands(network);
+        Ok((commands.into_keys().collect::<Vec<_>>(), host))
+    };
+    assert_eq!(offered()?.0, ["quests"]);
+    let hash = atoll_store::BlobId::digest(&words).to_string();
+    let file = dir.path().join("blobs").join(&hash[..2]).join(&hash[2..]);
+    std::fs::remove_file(&file)?;
+    let (commands, host) = offered()?;
+    assert!(commands.is_empty());
+    // Whoever still has the menu open reads that it did not work.
+    let reading = Reading {
+        network,
+        player: quest.player,
+        release: quest.pins.release,
+        list: "trail.quest_list".into(),
+        locale: "en".into(),
+        at: 1,
+    };
+    assert!(host.read(&reading).is_err());
+    std::fs::write(&file, words)?;
+    assert_eq!(offered()?.0, ["quests"]);
+    Ok(())
+}
+
 // Two recipes hear the end of a quest. Nobody can read the message of the
 // first one, because this public event names no player. The second one counts
 // without a page of records, so the port of its cursor stays empty.
@@ -472,14 +661,29 @@ async fn a_recipe_that_fails_does_not_keep_an_event_from_the_next_one() -> anyho
             history: Default::default(),
         })?,
     };
-    // The next try has to reach only the recipe that is missing.
-    for _ in 0..2 {
-        let result = host.dispatch(&host.active()?, "trail.beacon_quests", &event);
-        assert_eq!(
-            ApiError::from(result.unwrap_err()).code,
-            ErrorCode::Forbidden
-        );
+    let active = host.active()?;
+    let send = |open: Option<&failures::Missing>| {
+        host.dispatch(&active, "trail.beacon_quests", &event, open)
+    };
+    let missing = send(None)?;
+    assert_eq!(missing.names.len(), 1);
+    assert_eq!(missing.recipes, ["trail.after_a".to_owned()].into());
+    // The next try reaches only the recipe that is missing. The other one
+    // costs no commit, also when a crash has lost the list.
+    let on_disk = || std::fs::read(store.data_dir().join(atoll_store::DATABASE));
+    let before = on_disk()?;
+    for open in [None, Some(&missing)] {
+        assert_eq!(send(open)?, missing);
     }
+    assert!(
+        on_disk()? == before,
+        "a served recipe has written to the disk"
+    );
+    let stranger = failures::Missing {
+        names: [atoll_store::BlobId::digest(b"nobody")].into(),
+        ..missing
+    };
+    assert_eq!(send(Some(&stranger))?, failures::Missing::default());
     let registry = atoll_auth::registry()?;
     let auth = Authenticator::new(store.clone());
     let auditor = staff(&auth, "local".into(), &["audit.read"]);
@@ -544,17 +748,16 @@ async fn read(
 async fn plan(
     registry: &Registry,
     ctx: &Context,
+    name: &str,
     input: &Value,
-) -> anyhow::Result<(Plan, Context, Call)> {
+) -> std::result::Result<(Plan, Context, Call), ApiError> {
     let mut call = Call {
         mode: Mode::Plan,
         input: input.clone(),
         plan_id: None,
     };
-    let output = registry
-        .dispatch(&ctx.fresh(), "trail.survey", call.clone())
-        .await?;
-    let plan: Plan = serde_json::from_value(output)?;
+    let output = registry.dispatch(&ctx.fresh(), name, call.clone()).await?;
+    let plan: Plan = serde_json::from_value(output).unwrap();
     call.mode = Mode::Apply;
     call.plan_id = Some(plan.plan_id);
     let approved = ctx.fresh().with_approval(&plan, &ctx.principal);
@@ -567,7 +770,8 @@ async fn the_registry_reaches_the_component_and_settles_an_operation_once() -> a
     let store = Store::open(dir.path())?;
     let network = NetworkId::generate();
     let files = with_survey(fixture::folder())?;
-    let quest = Quest::install(&store, network, PlayerRef::generate(), files).await?;
+    let player = fixture::visitor(&store, network)?;
+    let quest = Quest::install(&store, network, player, files).await?;
     let host = Arc::new(worker(&store, network).0);
     let auth = Authenticator::new(store.clone()).with_part_service(host.clone());
     let registry = atoll_auth::registry()?;
@@ -584,7 +788,7 @@ async fn the_registry_reaches_the_component_and_settles_an_operation_once() -> a
     assert_eq!(denied.unwrap_err().code, ErrorCode::Forbidden);
 
     let survey = json!({"quest":quest.pins.root.id,"player":quest.player});
-    let (review, approved, call) = plan(&registry, &ctx, &survey).await?;
+    let (review, approved, call) = plan(&registry, &ctx, "trail.survey", &survey).await?;
     assert_eq!(review.impact.changes, json!({"effects":[],"result":empty}));
     let first = registry
         .dispatch(&approved, "trail.survey", call.clone())
@@ -592,7 +796,7 @@ async fn the_registry_reaches_the_component_and_settles_an_operation_once() -> a
     assert_eq!(first, empty);
 
     // The next plan is bound to a record that its result does not show.
-    let (_, late, stale) = plan(&registry, &ctx, &survey).await?;
+    let (_, late, stale) = plan(&registry, &ctx, "trail.survey", &survey).await?;
     deliver(&host, &quest.interaction("accept"))?;
     let error = registry.dispatch(&late, "trail.survey", stale).await;
     assert!(atoll_ops::is_stale_plan(&error.unwrap_err()));

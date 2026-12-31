@@ -1,7 +1,7 @@
-//! Places for the guests of the installed parts. Every call compiles its
-//! component, so only a few can run at once. Deliveries have places of their
-//! own: a crowd of clicks and reads cannot take a confirmed round from its
-//! players.
+//! Places for the guests of the installed parts. A call can keep a processor
+//! busy, and the first one has to compile its component, so only a few run at
+//! once. Deliveries have places of their own: a crowd of clicks and reads
+//! cannot take a confirmed round from its players.
 use std::{
     collections::BTreeMap,
     sync::{Condvar, Mutex, MutexGuard, PoisonError},
@@ -23,10 +23,17 @@ pub(super) fn busy(error: &Error) -> bool {
     matches!(error, Error::Rejected(e) if e.code == ErrorCode::RateLimited && e.message == BUSY)
 }
 
+pub(super) fn crowded() -> Error {
+    ApiError::new(ErrorCode::RateLimited, BUSY).into()
+}
+
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum Line {
     /// Clicks, operations and the reads of Studio.
     Call,
+    /// Lists that players open. Many do so at once, for example with a
+    /// command, and nobody's click has to wait for them.
+    List,
     /// Confirmed rounds, releases, public events and alarms.
     Delivery,
 }
@@ -34,7 +41,7 @@ pub(super) enum Line {
 impl Line {
     const fn per_part(self) -> usize {
         match self {
-            Self::Call => 2,
+            Self::Call | Self::List => 2,
             Self::Delivery => 1,
         }
     }
@@ -42,7 +49,7 @@ impl Line {
     const fn total(self) -> usize {
         match self {
             Self::Call => 8,
-            Self::Delivery => 4,
+            Self::List | Self::Delivery => 4,
         }
     }
 }
@@ -56,6 +63,14 @@ pub(super) struct Turn {
 }
 
 impl Turn {
+    /// For the rows of a list. As many as this line lets in are read at once.
+    pub(super) fn list() -> Self {
+        Self {
+            line: Line::List,
+            until: Instant::now() + PATIENCE,
+        }
+    }
+
     pub(super) fn of(caller: &Caller) -> Self {
         let (line, wait) = match caller {
             Caller::Player(_) | Caller::Staff(_) => (Line::Call, PATIENCE),
@@ -73,13 +88,20 @@ struct Place {
     part: String,
     /// A step in another part. Its recipe holds a place of the total already
     /// and does nothing else meanwhile. Counting it twice could leave every
-    /// recipe waiting for the others.
+    /// recipe waiting for the others. In that part the step has a place of
+    /// its own, because a recipe there can be waiting for this one's part.
     nested: bool,
+}
+
+impl Place {
+    fn key(&self) -> (Line, bool, String) {
+        (self.line, self.nested, self.part.clone())
+    }
 }
 
 #[derive(Default)]
 struct Places {
-    parts: BTreeMap<(Line, String), usize>,
+    parts: BTreeMap<(Line, bool, String), usize>,
     recipes: BTreeMap<Line, usize>,
     tickets: u64,
     waiting: BTreeMap<u64, Place>,
@@ -89,7 +111,7 @@ impl Places {
     fn free(&self, place: &Place) -> bool {
         let line = place.line;
         let taken = |n: Option<&usize>| n.copied().unwrap_or_default();
-        taken(self.parts.get(&(line, place.part.clone()))) < line.per_part()
+        taken(self.parts.get(&place.key())) < line.per_part()
             && (place.nested || taken(self.recipes.get(&line)) < line.total())
     }
 
@@ -120,8 +142,8 @@ impl Gate {
         self.wait(part, turn, false)
     }
 
-    /// A place for one step in a part that others share. Parts depend on each
-    /// other in one direction only, so this wait always ends.
+    /// A place for one step in a part that others share. Whoever has one
+    /// waits for nothing else, so this wait always ends.
     pub(super) fn step(&self, part: &str, turn: Turn) -> Result<Permit<'_>> {
         self.wait(part, turn, true)
     }
@@ -147,7 +169,7 @@ impl Gate {
         let place = places.waiting.remove(&ticket);
         let entered = place.filter(|_| !wait.timed_out());
         if let Some(place) = &entered {
-            *places.parts.entry((line, place.part.clone())).or_default() += 1;
+            *places.parts.entry(place.key()).or_default() += 1;
             if !nested {
                 *places.recipes.entry(line).or_default() += 1;
             }
@@ -155,10 +177,8 @@ impl Gate {
         drop(places);
         // Someone behind this ticket may be next now.
         self.left.notify_all();
-        entered.map_or_else(
-            || Err(ApiError::new(ErrorCode::RateLimited, BUSY).into()),
-            |place| Ok(Permit { gate: self, place }),
-        )
+        let place = entered.ok_or_else(crowded)?;
+        Ok(Permit { gate: self, place })
     }
 }
 
@@ -169,16 +189,17 @@ pub(super) struct Permit<'a> {
 
 impl Drop for Permit<'_> {
     fn drop(&mut self) {
-        let Place { line, part, nested } = &self.place;
+        let key = self.place.key();
         let mut places = self.gate.lock();
-        let key = (*line, part.clone());
         if let Some(n) = places.parts.get_mut(&key) {
             *n -= 1;
             if *n == 0 {
                 places.parts.remove(&key);
             }
         }
-        if !nested && let Some(n) = places.recipes.get_mut(line) {
+        if !self.place.nested
+            && let Some(n) = places.recipes.get_mut(&self.place.line)
+        {
             *n -= 1;
         }
         drop(places);
@@ -230,6 +251,21 @@ mod tests {
     }
 
     #[test]
+    fn a_crowd_with_lists_never_takes_the_place_of_a_click() -> Result<()> {
+        let gate = Gate::default();
+        let now = |line| turn(line, Duration::ZERO);
+        let lists = [
+            gate.enter("quests", now(Line::List))?,
+            gate.enter("quests", now(Line::List))?,
+        ];
+        let refused = gate.enter("quests", now(Line::List));
+        assert!(refused.is_err_and(|error| busy(&error)));
+        drop(gate.enter("quests", now(Line::Call))?);
+        drop(lists);
+        Ok(())
+    }
+
+    #[test]
     fn a_long_round_lets_a_waiting_alarm_pass_between_two_players() -> Result<()> {
         let gate = Gate::default();
         let (send, order) = mpsc::channel();
@@ -263,6 +299,22 @@ mod tests {
         let recipes = recipes.into_iter().collect::<Result<Vec<_>>>()?;
         drop(gate.step("words", wait())?);
         drop(recipes);
+        Ok(())
+    }
+
+    // The owner of a network can put a recipe of either part into the other.
+    #[test]
+    fn two_parts_that_use_each_other_never_wait_for_each_other() -> Result<()> {
+        let gate = Gate::default();
+        let now = || turn(Line::Delivery, Duration::ZERO);
+        let recipes = [gate.enter("one", now())?, gate.enter("two", now())?];
+        let steps = [gate.step("two", now())?, gate.step("one", now())?];
+        // A part that many share still runs only so many steps at a time.
+        assert!(gate.step("one", now()).is_err_and(|error| busy(&error)));
+        drop(steps);
+        drop(gate.step("one", now())?);
+        drop(recipes);
+        assert!(gate.lock().parts.is_empty());
         Ok(())
     }
 }

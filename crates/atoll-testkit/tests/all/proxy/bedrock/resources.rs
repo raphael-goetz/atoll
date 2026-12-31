@@ -426,12 +426,14 @@ async fn a_delayed_lobby_choice_cannot_select_the_games_first_button() -> Result
     let list = |title: &str| MenuView {
         title: json!({"text":title}),
         rows: 1,
+        list: false,
         slots: vec![MenuStack {
             item: "minecraft:paper".into(),
             index: 0,
             count: 1,
             model: None,
             name: json!({"text":"Join"}),
+            lines: Vec::new(),
             action: Some(1),
         }],
     };

@@ -36,16 +36,24 @@ fn too_large() -> Error {
 
 /// Only subscriptions start deliveries. Dependency order and then the
 /// permanent recipe name give a stable order without opening a component.
-pub(super) fn listeners(active: &ActiveSet, kind: &str, version: u32) -> Vec<String> {
+/// A click starts only the recipes that wait for its word, and only those of
+/// parts that know this word for the type of the clicked entry.
+pub(super) fn listeners(
+    active: &ActiveSet,
+    kind: &str,
+    version: u32,
+    click: Option<(&str, &str)>,
+) -> Vec<String> {
+    let word = click.map(|(word, _)| word);
     active
         .parts()
+        .filter(|part| click.is_none_or(|(word, entry)| active.hears(part, word, entry)))
         .flat_map(|part| &part.documents.recipes)
         .filter(|(_, recipe)| {
             recipe.scope == Execution::Network
-                && recipe
-                    .on
-                    .as_ref()
-                    .is_some_and(|on| on.event == kind && on.version == version)
+                && recipe.on.as_ref().is_some_and(|on| {
+                    on.event == kind && on.version == version && on.word.as_deref() == word
+                })
         })
         .map(|(id, _)| id.clone())
         .collect()
@@ -259,15 +267,17 @@ fn filler<'a>(active: &'a ActiveSet, recipe: &str, step: &str) -> Option<&'a str
 
 impl Plan<'_> {
     /// Everyone on the way to a call answers for it. A part that fills a
-    /// step of another one does so in place of those above that step.
+    /// step of another one does so in place of the author of that step, who
+    /// never agreed to it. Whoever uses the recipe still answers.
     fn visit(&self, above: &BTreeSet<String>, uses: &mut Vec<Use>) {
         let mut own = above.clone();
         own.insert(self.owner.to_owned());
         for call in &self.order {
-            let by = match call.filled {
-                Some(part) => BTreeSet::from([part.to_owned()]),
-                None => own.clone(),
-            };
+            let mut by = own.clone();
+            if let Some(part) = call.filled {
+                by.remove(self.owner);
+                by.insert(part.to_owned());
+            }
             if let Some(inner) = &call.nested {
                 inner.visit(&by, uses);
             } else {
@@ -355,7 +365,7 @@ impl Plan<'_> {
     }
 }
 
-fn check_ports(ports: &Ports, values: &Value) -> Result<()> {
+pub(super) fn check_ports(ports: &Ports, values: &Value) -> Result<()> {
     let fields = values.as_object().ok_or_else(invalid)?;
     if fields.len() != ports.len() {
         return Err(invalid());

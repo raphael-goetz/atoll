@@ -71,6 +71,45 @@ fn overview(mut input: Delivery) -> Delivery {
     input
 }
 
+#[test]
+fn the_list_shows_every_quest_at_the_step_of_this_player() {
+    let row = |mut input: Delivery| -> Value {
+        input.function = "overview".into();
+        input.trigger.kind = "trail.quest_list".into();
+        let proposal = Quests::handle(input).unwrap();
+        assert!(proposal.changes.is_empty() && proposal.effects.is_empty());
+        read(&proposal.output).unwrap()
+    };
+    let title = "Light the beacon";
+    assert_eq!(
+        row(delivery()),
+        json!({"look":"open","name":title,"done":0,"of":2})
+    );
+    assert_eq!(
+        row(round()),
+        json!({"look":"active","name":title,"done":0,"of":2})
+    );
+    let mut at_beacon = at_beacon();
+    assert_eq!(
+        row(at_beacon.clone()),
+        json!({"look":"ready","name":title,"done":1,"of":2})
+    );
+    let finish = Quests::handle(at_beacon.clone()).unwrap();
+    apply(&mut at_beacon, &finish);
+    assert_eq!(
+        row(at_beacon),
+        json!({"look":"done","name":title,"done":2,"of":2})
+    );
+    let mut left = round();
+    left.function = "abandon".into();
+    left.trigger = delivery().trigger;
+    left.trigger.id = "leave".into();
+    left.trigger.body = json!({"action":"abandon","entry":"beacon"}).to_string();
+    let leave = Quests::handle(left.clone()).unwrap();
+    apply(&mut left, &leave);
+    assert_eq!(row(left)["look"], "");
+}
+
 fn apply(input: &mut Delivery, proposal: &Proposal) {
     let state = &mut input.state[0];
     assert_eq!(proposal.changes.len(), 1);
@@ -323,6 +362,37 @@ fn leaving_is_distinct_from_waiting_and_cannot_advance() {
         report["steps"],
         json!([{"step":"lighthouse","waiting":1,"abandoned":1}])
     );
+}
+
+#[test]
+fn a_reset_lets_a_player_start_over_until_the_reward_is_paid() {
+    let reset = |input: &Delivery| {
+        let mut input = input.clone();
+        input.function = "reset".into();
+        input.arguments = json!({"quest":"beacon","player":"visitor"}).to_string();
+        input.caller.kind = CallerKind::Staff;
+        input.caller.id = "helper".into();
+        Quests::handle(input).unwrap()
+    };
+    let nothing = |proposal: Proposal| {
+        assert_eq!(proposal.output, r#"{"reset":false}"#);
+        assert!(proposal.changes.is_empty() && proposal.effects.is_empty());
+    };
+    nothing(reset(&delivery()));
+    let mut input = at_beacon();
+    let proposal = reset(&input);
+    assert_eq!(proposal.output, r#"{"reset":true}"#);
+    assert_eq!(proposal.effects, [Effect::Notify("trail.reset".into())]);
+    let finish = Quests::handle(input.clone()).unwrap();
+    apply(&mut input, &finish);
+    nothing(reset(&input));
+
+    let mut again = at_beacon();
+    apply(&mut again, &proposal);
+    assert!(again.state[0].value.is_none());
+    again.function = "accept".into();
+    again.trigger = delivery().trigger;
+    assert_eq!(Quests::handle(again).unwrap().changes.len(), 1);
 }
 
 #[test]

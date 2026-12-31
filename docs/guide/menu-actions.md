@@ -63,6 +63,25 @@ free in the last row for each neighbouring page.
 A later update to just the menu closes open menus and takes effect without a
 lobby restart.
 
+## Show every player a list of their own
+
+An installed part can bring a list for players, such as their quests with
+what is done and what is missing. Every player sees their own rows.
+
+1. Choose **New** → **Menu** in **Content**.
+2. Under **Start with**, choose the list. Its name ends with **for each player**.
+   If Studio needs the current built-in types first, choose **Install built-in
+   types** right there.
+3. Choose **Create menu**, then open it with floating text, a character or an
+   item as described here.
+
+A menu shows either pages or a list. You can change that later under **What
+players see**. The rows, their pictures and their texts come from the part.
+An older menu keeps its pages. Make a new one to show a list.
+
+Many lists also open with a command, such as `/quests`. Switch it off under
+**Settings** → **Parts** → the part → **For players**.
+
 ## Other ways to open the menu
 
 **Add NPC** works like **Add hologram**. If you choose an existing

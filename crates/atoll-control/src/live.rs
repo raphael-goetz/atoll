@@ -5,6 +5,9 @@
 //! file per click into its `clicks` directory. The owning node hands them over
 //! with `node.live` and writes the answer, which also carries the current
 //! network values, to [`LIVE_FILE`]. Both are bound to one process generation.
+//!
+//! The control plane is updated before the nodes. A node ignores what it does
+//! not know in an answer, while a request with an unknown field is refused.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -35,6 +38,74 @@ pub const CLICK_LIFETIME_MS: u64 = 10_000;
 /// furniture itself.
 pub const DIRECT_CLICK: u8 = u8::MAX;
 
+/// Rows that one server gets in one exchange, in bytes of their JSON. The
+/// others follow with the next exchange.
+pub const LISTS_PER_EXCHANGE: usize = 512 * 1024;
+/// Longest list for one player, in bytes of its JSON. Later rows are left out.
+pub const LIST_BYTES: usize = 48 * 1024;
+
+/// Rows that a player opened, or a click on one of them.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ListRequest {
+    /// List of an installed part, such as `trail.quest_list`.
+    pub list: String,
+    /// Language of the player, such as `de`.
+    pub locale: String,
+    /// The clicked row. Without one the server asks for all of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row: Option<RowClick>,
+}
+
+/// A click on a row, which the control plane checks like one on a slot.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RowClick {
+    /// Entry of the row.
+    pub entry: ContentId,
+    /// Word that the row sends.
+    pub word: String,
+}
+
+/// A list for one player, in the player's language and ready to draw.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ListView {
+    /// Above the rows.
+    pub title: String,
+    /// Takes the place of the rows when there are none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// One for each entry that the player sees.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rows: Vec<ListRow>,
+}
+
+/// One entry in a list.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ListRow {
+    /// Entry that a click belongs to.
+    pub entry: ContentId,
+    /// Item of Minecraft that stands for it.
+    pub picture: String,
+    /// First line.
+    pub name: String,
+    /// Lines below the name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lines: Vec<String>,
+    /// Word that a click sends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub click: Option<String>,
+}
+
+/// The rows for one request.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ListAnswer {
+    /// Sequence of the click that asked.
+    pub sequence: u64,
+    /// What to show.
+    pub view: ListView,
+}
+
 /// One click on a menu slot, an NPC, a hologram or a piece of furniture whose
 /// action needs the control plane. It names the place only: the control plane
 /// reads the action from the release.
@@ -56,8 +127,13 @@ pub struct MenuClick {
     /// Epoch of the reservation that admitted the player to this visit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arrival: Option<atoll_types::players::SessionEpoch>,
-    /// Menu, NPC, hologram or furniture in the server's release.
-    pub menu: ContentId,
+    /// Menu, NPC, hologram or furniture in the server's release. A list that
+    /// a player opened with a chat command has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub menu: Option<ContentId>,
+    /// The list this menu shows, or the one that the command opens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list: Option<ListRequest>,
     /// Zero-based page of a menu, or node of an NPC's dialogue.
     pub page: u8,
     /// Slot on that page, zero-based reply of that node, or 255 for the NPC,
@@ -95,7 +171,6 @@ pub enum ClickOutcome {
 
 /// The end of one click.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct ClickAnswer {
     /// The click's sequence.
     pub sequence: u64,
@@ -116,11 +191,14 @@ pub struct LiveExchange {
     /// New clicks, at most [`CLICKS_PER_EXCHANGE`].
     #[serde(default)]
     pub clicks: Vec<MenuClick>,
+    /// This agent reads the chat commands of parts. An earlier version refuses
+    /// every answer that names them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub commands: bool,
 }
 
 /// What one server may show and which clicks ended.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct LiveValues {
     /// Server.
     pub instance_id: InstanceId,
@@ -144,6 +222,14 @@ pub struct LiveValues {
     pub queue: BTreeMap<PlayerId, u32>,
     /// Clicks that ended within the last minute.
     pub answers: Vec<ClickAnswer>,
+    /// Rows that players of this server asked for. They are repeated a few
+    /// times, so one lost answer does no harm.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lists: Vec<ListAnswer>,
+    /// Chat commands of installed parts and the list that each one opens.
+    /// Only for an agent that asks for them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub commands: BTreeMap<String, String>,
     /// Clicks to resend with their original timestamps after the next report.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deferred: Vec<u64>,
@@ -273,12 +359,28 @@ pub fn server_delivery(
 
 /// The file a node writes for one server.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct LiveFile {
     /// When the node received the values, by its own clock.
     pub at: Timestamp,
     /// The values.
     pub values: LiveValues,
+}
+
+#[test]
+fn a_node_reads_what_it_knows_in_the_answer_of_a_later_version() {
+    let entry = ContentId::generate();
+    let values = serde_json::json!({
+        "instance_id":InstanceId::generate(), "generation":1, "server":"lobby-1", "group":"lobby",
+        "online":1, "group_online":1, "queue":{}, "later":1,
+        "answers":[{"sequence":7, "outcome":"done", "later":1}],
+        "lists":[{"sequence":7, "later":1, "view":{"title":"Quests", "later":1, "rows":[
+            {"entry":entry, "picture":"minecraft:compass", "name":"First steps", "later":1}
+        ]}}],
+    });
+    let file = serde_json::json!({"at":Timestamp::now(), "values":values, "later":1});
+    let file: LiveFile = serde_json::from_value(file).unwrap();
+    assert_eq!(file.values.answers[0].sequence, 7);
+    assert_eq!(file.values.lists[0].view.rows[0].entry, entry);
 }
 
 /// One running server of a node.

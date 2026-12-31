@@ -265,6 +265,12 @@ border. Set the integer map field `lobby_time` to a tick from 0 to 23999
 to override the group clock. For example, the
 [Ghost House forecourt](../guide/lobby.md#open-the-ghost-house-gate) uses 18000 for midnight.
 
+A place in the content, such as a stop of a quest, needs an entry for its map.
+Run `map.entry.save` with the map and its release, or choose **Add to Content**
+in Studio. Review and publish the draft, then place the click there with an
+NPC or a hologram. Run it again after every new release of the map, because the
+entry names the exact version that the server has to run.
+
 For scenery beyond the first few chunks, set the integer map field
 `lobby_view_distance` to a radius of 2 to 8 chunks. A wider view sends more
 terrain on arrival. The client can still choose a shorter distance. Omitting

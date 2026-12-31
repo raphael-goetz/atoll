@@ -2,7 +2,10 @@
 //! Only game evidence is supplied directly at this boundary. The source
 //! adapters have their own tests for the underlying roster and visit checks.
 
-use atoll_auth::{Authenticator, Scope};
+use atoll_auth::{
+    Authenticator, Scope,
+    players::{Subject, console::reference},
+};
 use atoll_control::settlement::{Caller, DeliveryRequest, Evidence, Pins, Trigger};
 use atoll_kraken::{
     DraftEdit, Kraken,
@@ -15,7 +18,8 @@ use atoll_ops::{
 };
 use atoll_store::{Storage, Store, WriteTx};
 use atoll_types::{
-    AccountId, ApiError, ContentId, InstanceId, NetworkId, OperationId, players::PlayerRef,
+    AccountId, ApiError, ContentId, InstanceId, NetworkId, OperationId, PlayerId, ReleaseId,
+    players::{Destination, PlayerRef, Profile},
 };
 use serde_json::{Value, json};
 use std::{
@@ -66,12 +70,44 @@ pub(super) fn folder() -> Files {
     atoll_part::read_folder(&path).unwrap()
 }
 
+/// Somebody who has been on this network.
+pub(super) fn visitor(store: &Store, network: NetworkId) -> anyhow::Result<PlayerRef> {
+    let subject = Subject {
+        network,
+        player: PlayerId(uuid::Uuid::new_v4()),
+    };
+    let profile = Profile {
+        name: "Visitor".into(),
+        skin: None,
+    };
+    let lobby = Destination {
+        proxy: InstanceId::generate(),
+        backend: InstanceId::generate(),
+        world: "lobby".into(),
+    };
+    Authenticator::new(store.clone()).player_login(subject, profile, lobby)?;
+    Ok(store.read(|tx| Ok(reference(tx, subject)?))?)
+}
+
+fn content(store: &Store, network: NetworkId) -> Kraken {
+    let cms = Kraken::new(store.clone(), network).with_binding_permissions(["cms.write"]);
+    with_part_check(cms, store.clone())
+}
+
+fn publish(cms: &Kraken, name: &str, edits: &[DraftEdit]) -> anyhow::Result<ReleaseId> {
+    let reviewer = AccountId::generate();
+    let draft = cms.create_draft("dev", name, reviewer)?;
+    let draft = cms.save_draft(draft.id, draft.edit_version, edits)?;
+    let candidate = cms.submit_draft(draft.id, draft.edit_version)?;
+    Ok(cms.publish(draft.id, candidate.digest, reviewer)?.release)
+}
+
 pub(super) struct Quest {
     pub(super) network: NetworkId,
     pub(super) player: PlayerRef,
     pub(super) pins: Pins,
+    pub(super) place: ContentId,
     map: ContentId,
-    place: ContentId,
     generation: u64,
 }
 
@@ -115,12 +151,10 @@ impl Quest {
         call.plan_id = Some(plan.plan_id);
         let approved = ctx.fresh().with_approval(&plan, &ctx.principal);
         let installed = registry.dispatch(&approved, "part.install", call).await?;
-        let cms = Kraken::new(store.clone(), network).with_binding_permissions(["cms.write"]);
-        let cms = with_part_check(cms, store.clone());
-        let reviewer = AccountId::generate();
+        let cms = content(store, network);
         let import = cms.draft(serde_json::from_value(installed["draft_id"].clone())?)?;
         let candidate = cms.submit_draft(import.id, import.edit_version)?;
-        cms.publish(import.id, candidate.digest, reviewer)?;
+        cms.publish(import.id, candidate.digest, AccountId::generate())?;
 
         cms.register_builtins(&BindingCatalog::default())?;
         let world = reviewed_world(store, network);
@@ -148,14 +182,7 @@ impl Quest {
         second["id"] = json!("second");
         payload["steps"].as_array_mut().unwrap().insert(1, second);
         let quest = cms.create("test:trip".parse()?, "trail.quest", 1, payload)?;
-        let draft = cms.create_draft("dev", "Two wins", reviewer)?;
-        let draft = cms.save_draft(
-            draft.id,
-            draft.edit_version,
-            &[DraftEdit::Pin(quest.reference())],
-        )?;
-        let candidate = cms.submit_draft(draft.id, draft.edit_version)?;
-        let live = cms.publish(draft.id, candidate.digest, reviewer)?;
+        let release = publish(&cms, "Two wins", &[DraftEdit::Pin(quest.reference())])?;
         Ok(Self {
             network,
             player,
@@ -163,11 +190,54 @@ impl Quest {
             place: place.id,
             generation: installed["generation"].as_u64().unwrap(),
             pins: Pins {
-                release: live.release,
+                release,
                 root: quest.reference(),
                 family: "trail.quest".into(),
             },
         })
+    }
+
+    /// Publish the quest under another title. Whoever starts it now plays
+    /// this version.
+    pub(super) fn revise(&self, store: &Store, title: &str) -> anyhow::Result<Pins> {
+        let cms = content(store, self.network);
+        let quest = cms.get(self.pins.root.id, None)?.unwrap();
+        let mut payload = quest.payload;
+        payload["title"] = json!(title);
+        let quest = cms.update(quest.id, quest.revision, 1, payload)?;
+        Ok(Pins {
+            release: publish(&cms, title, &[DraftEdit::Pin(quest.reference())])?,
+            root: quest.reference(),
+            family: quest.schema,
+        })
+    }
+
+    /// Take the quest out of the content.
+    pub(super) fn retire(&self, store: &Store) -> anyhow::Result<()> {
+        let edit = DraftEdit::Remove(self.pins.root.id);
+        publish(&content(store, self.network), "No quest", &[edit])?;
+        Ok(())
+    }
+
+    /// Publish so many copies of the quest beside it.
+    pub(super) fn copy(&self, store: &Store, count: usize) -> anyhow::Result<ReleaseId> {
+        let cms = content(store, self.network);
+        let quest = cms.get(self.pins.root.id, None)?.unwrap();
+        let mut edits = Vec::new();
+        for n in 0..count {
+            let key = format!("test:copy_{n}").parse()?;
+            let copy = cms.create(key, "trail.quest", 1, quest.payload.clone())?;
+            edits.push(DraftEdit::Pin(copy.reference()));
+        }
+        publish(&cms, "Copies", &edits)
+    }
+
+    /// A quest that somebody has written, but nobody has published.
+    pub(super) fn draft(&self, store: &Store) -> anyhow::Result<ContentId> {
+        let cms = content(store, self.network);
+        let quest = cms.get(self.pins.root.id, None)?.unwrap();
+        let key = "test:secret".parse()?;
+        Ok(cms.create(key, "trail.quest", 1, quest.payload)?.id)
     }
 
     pub(super) fn interaction(&self, action: &str) -> DeliveryRequest {

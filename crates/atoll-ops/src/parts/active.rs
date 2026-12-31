@@ -14,7 +14,7 @@ use atoll_types::{ApiError, ErrorCode, NetworkId};
 use serde::Serialize;
 use serde_json::Value;
 
-use super::invalid;
+use super::{invalid, latest::Age};
 use crate::{
     Context, PrincipalKind,
     auth::{self, PartAuthority},
@@ -349,10 +349,15 @@ pub struct Loaded {
 }
 
 impl Loaded {
-    /// Whether this still describes the given generation.
-    pub fn current(&self, generation: u64) -> bool {
-        self.active.generation() == generation
-            && (self.broken.is_empty() || self.at.elapsed() < RECHECK)
+    /// How well this describes the given generation.
+    pub fn age(&self, generation: u64) -> Age {
+        if self.active.generation() != generation {
+            Age::Old
+        } else if self.broken.is_empty() || self.at.elapsed() < RECHECK {
+            Age::Current
+        } else {
+            Age::Due
+        }
     }
 }
 

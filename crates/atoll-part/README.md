@@ -46,7 +46,9 @@ Without one, they can only use a function that decides or calculates. It
 has no `reads` and no effect other than `atoll.notify`. A part needs every
 right behind each step that it names in a recipe, a replacement or an
 operation, on top of the author of that step. This holds through the inner
-recipes of a dependency and for recipes that an operator saves.
+recipes of a dependency and for recipes that an operator saves. If a part
+puts a step into such an inner recipe, everyone who uses the recipe needs
+the rights of the new step too. Only the author of the recipe does not.
 
 | Kind | File and extra fields |
 | --- | --- |
@@ -56,8 +58,9 @@ recipes of a dependency and for recipes that an operator saves.
 | `event` | A versioned schema for reviewed public fields and a subscription `right`. Explicitly list and close each object. Omit private references and player fields. |
 | `service` | A [network component](../atoll-game-sdk/wit/service/service.wit), permitted `definitions` and declared `functions`. |
 | `game` | A [match component](../atoll-game-sdk/wit/game.wit) with typed `settings`, `functions`, separate `start` and `end` functions and named `capabilities`. |
-| `operation` | JSON with `version`, `summary`, the function it `uses`, `right`, `risk` and self-contained `input` and `output` schemas. A condition on the caller in `requires` is not available yet. |
+| `operation` | JSON with `version`, `summary`, the function it `uses`, `right`, `risk` and self-contained `input` and `output` schemas. It can be [`about`](#help-one-player) one player and one entry. A condition on the caller in `requires` is not available yet. |
 | `page` | [Page JSON Schema](schema/page.json). Bind named reads and actions to controls. Content and the standard loading, empty, stale and error messages are defaults. |
+| `list` | [List JSON Schema](schema/list.json) for rows that a player opens in the game, with an optional chat `command`. |
 | `recipe` | [Recipe JSON Schema](schema/recipe.json). Connect named ports of the same type. A recipe with `on` subscribes to an event of a part or of Atoll (`atoll.*`), from the installation or the update that adds it. Events that go to webhooks, such as `case.opened`, cannot start a recipe yet. Omit `on` on an inner recipe. |
 | `texts` | JSON map of message IDs to text for one locale. Name the file after the locale, such as `texts/en.json`. |
 | `pack` | An asset with a namespaced `target` relative to the pack's assets directory. |
@@ -94,6 +97,11 @@ or the enrolment being processed. A round can be delivered once to each
 matching enrolment. An optional `cutoff` names a bound entry key and a
 field of UTC milliseconds. An event at or after that time is too late.
 
+A record with an entry in its key keeps the version of the entry that it was
+first saved with. Clicks, lists and operations work with this version until
+the record is deleted, also if the key names no player, as for the stock of
+a shop.
+
 For an overview, bind only the beginning of a key and supply `limit`.
 The function must back a read operation. The host selects one page and
 supplies `next_cursor`. Use the optional string `cursor` on the next request.
@@ -115,12 +123,113 @@ Page arguments use paths such as `selection.id` and `context.environment`.
 Use a read name or form ID for another binding. Constants are strings.
 An entry form can load a `source` such as `draft.payload`. An
 `operation_form` edits fields from the operation's input schema. Bind the
-values to a separate action. The host always controls confirmation.
+values to a separate action. The host always controls confirmation. Before
+a person agrees, Studio lists in the host's own sentences which part pays or
+moves how much to whom, and what else the operation changes.
+
+A field with a `picker` offers the published entries of that type. In an
+`operation_form` the picker `atoll.player` finds a player by name. Give the
+input the same type with `x-atoll-type` in the operation's schema. Entries
+need the right `content.read` and players the right `players.read`.
 
 Studio names your part above its pages and in every window that a page
-opens. Do not ask for a password, a passphrase, a recovery code or a sign-in
-code in a title, a label or the summary of an operation. The checker refuses
-such words.
+opens. The form of an entry names the part that its fields come from. Do not
+ask for a password, a passphrase, a recovery code or a sign-in code in a
+title, a label, the description of a field or the summary of an operation.
+The checker refuses such words, also in the messages and the command of a
+list for players.
+
+## Talk with players
+
+A click carries a word and one entry. Declare each word that your part
+answers, with a label for the person who builds a menu, a character or a
+sign. The label appears there under **When a player clicks it**, followed
+by the entries of that type.
+
+```toml
+words = [{ name="accept", label="Accept a quest", entry="trail.quest" }]
+```
+
+A recipe names the word that starts it in `on`, such as
+`{"event":"atoll.interaction.accepted","version":1,"word":"accept"}`. Every
+word needs such a recipe in the part that declares it. Two parts cannot
+declare the same word for the same type, but they can use it for types of
+their own. A click only starts recipes of the part that declares the word
+for the type of the clicked entry, and of parts that directly depend on it.
+If your part knows the word for several types, give a recipe an input of the
+type that it is for.
+
+A `list` shows a player one row for each entry of a type. It has a format
+of its own instead of using a page, because a page is made of operations,
+rights and forms, and a player has none of them. A list only needs a title,
+rows and words, so both stay easy to read.
+
+```toml
+{ kind="list", id="trail.quest_list", file="lists/quests.json", command="quests" }
+```
+
+[The quest list](../../examples/parts/beacon-quests/lists/quests.json) names
+the type of its entries, one function of this part and messages from its
+`texts`. The host calls the function once for each entry in the current
+content of the player's server, and for each entry that the player has
+already started. The function has no inputs and can only read. Bind the
+entry of a record key to `list.entry` and its player to `caller`.
+
+```toml
+overview = {
+    outputs={look="atoll.text", name="atoll.text", done="atoll.number", of="atoll.number"},
+    reads={progress={state="trail.progress", key={quest="list.entry", player="caller"}}}
+}
+```
+
+Each call returns one row. `name` is its first line, and `look` picks one of
+the `looks` in the file. An empty `look` leaves the entry out. A look has a
+picture, messages below the name and the word that a click sends together
+with the entry. Write `{done}` in a message for the output of that name. An
+output `picture` of the type `atoll.item` can replace the picture. Rows
+follow the order of the looks and then of the names. Texts are shown as they
+are, without colours or other codes, in the player's language if your part
+has a file for it and in `en.json` otherwise.
+
+An item that Minecraft does not have becomes paper, and an entry whose row
+cannot be read is left out without the others. The page of your part in
+Studio says so, and the log of Atoll names the entry and the reason.
+
+A menu in Content can show a list instead of its own pages, so buttons,
+characters, floating texts and items open it like any other menu. The
+optional `command` opens it from the chat. A command that Atoll, Minecraft
+or another part already uses is refused at installation. The owner of the
+network can switch it off.
+
+## Help one player
+
+Staff sometimes have to put right what one player has saved. An operation
+that opens a record, sends a message or pays a reward says whom and what it
+is `about`, with the names of two of its inputs.
+
+```json
+"about": {"player": "player", "entry": "quest"}
+```
+
+The input for the player has the type `atoll.player` and the one for the
+entry a content type. Bind the key of a record to these inputs. For the
+player you can also write `subject`. Leave out the one that you do not need.
+An overview with `limit` needs neither. A record of a second player is
+refused, because the review and the audit log name only the first one. The
+record of the `caller` is allowed.
+
+The host looks for both before it calls the function, and again when it
+saves the change. Every player that an operation names has to belong to the
+network. The entry has to be in the current content, unless the player has
+started it. A started entry comes in the version from that time. The function
+receives the same definitions as after a click, and the player reads its
+messages while they are online. The audit log keeps who did this for whom.
+
+[An operation of the example](../../examples/parts/beacon-quests/types/reset.json)
+lets one player start a quest over. The
+[page for it](../../examples/parts/beacon-quests/studio/players-page.json)
+asks for the player with `"picker": "atoll.player"` and for the quest with
+its type.
 
 ## Replace and share
 
@@ -159,9 +268,12 @@ the publisher.
 | 96 bytes per ID, 240 bytes and 12 levels per path | Portable names and bounded traversal. Absolute paths, aliases, links and case collisions are rejected. |
 | 1,024 entries and 32 MiB per folder, including its lock | Limit directory work and bytes read in one check. The root Git metadata and the lock itself are excluded from the digest list. |
 | 64 KiB of TOML and 1 MiB for the lock | Bound parsing and allow a path and digest per file. |
-| 256 parts, 32 direct dependencies, 64 rights, 128 contributions and 64 replacements per part | Keep dependency resolution, permission review and the startup index bounded. |
+| 256 parts, 32 direct dependencies, 64 rights, 64 words, 128 contributions and 64 replacements per part | Keep dependency resolution, permission review and the startup index bounded. |
 | 8 MiB per component and 256 KiB per JSON description | Match the game compilation guard and ordinary management request size. |
+| 10 seconds to compile a component | Find out at the installation, not at the first click, that a component takes too long. |
 | 32 KiB per page, 16 reads, 128 controls, eight levels and 32 columns per table | Keep on-demand loading, layout and keyboard traversal manageable. |
+| 32 KiB per list description, 16 looks, eight lines per look, 48 characters per title, 80 per line and 120 per other message | Fit the window of a player in both editions. |
+| 128 entries and 128 rows per opened list | Each entry costs one call of the function. A window shows 45 rows and turns pages without asking again. |
 | 80 characters per title or label, 200 per page message or operation summary | Keep navigation, tables and buttons readable, also on a small screen. |
 | Eight key fields, 96 bytes per text key, one page of at most 256 records | Bound index width and the host's read set. |
 | 128 functions per component, 128 inputs and 128 outputs per signature | Keep function lookup and argument review manageable. |

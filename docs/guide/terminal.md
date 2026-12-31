@@ -147,15 +147,24 @@ before updating.
 `part list` and **Settings → Parts** say what is wrong.
 
 If a part could not finish a delivery, such as a finished round, Atoll
-tries again by itself, at least every five minutes. Inspect the rights of
-the part and check the version you installed. Each part can hold 64 failed
-events. When that list is full, the next one that fails holds up the rest.
-Update the part or switch it off. A saved receipt prevents a second payout.
+tries again by itself, at least every five minutes and only for the players
+who still miss it. Nobody is paid twice, and later events do not wait.
+Inspect the rights of the part and check the version you installed. Atoll
+gives up a delivery that fails for three days, or the oldest one when more
+than 64 wait, or one whose recipe is gone since an update. The part then
+shows how many were lost until you update it or press **I have seen this** on
+its page in **Settings → Parts**. Atoll keeps trying an alarm of a part until
+it works.
+
+If a list left out entries, or players saw paper because Minecraft has no
+such item, the log of Atoll names the list and the entry.
 
 If a part does not run, for example because one of its files is damaged,
 everything else keeps working except the parts that need it. Restore the
 file, update exactly this part or switch it off. You cannot add a part or
-update another one until then.
+update another one until then. If your own version of a recipe is in the way,
+**Settings → Parts** has a button on the page of the part that brings back
+the original recipes.
 
 ## See what runs
 

@@ -18,6 +18,10 @@ pub struct Documents {
     pub recipes: BTreeMap<String, crate::recipe::Recipe>,
     /// Pages and forms.
     pub pages: BTreeMap<String, crate::page::Page>,
+    /// Lists that players open in the game.
+    pub lists: BTreeMap<String, crate::list::List>,
+    /// Titles of these lists in English, or in the only language of the part.
+    pub titles: BTreeMap<String, String>,
     /// Rights that this part defines for its own operations, events, facts
     /// and functions. Those of Atoll and of a direct dependency are not
     /// among them.
@@ -67,6 +71,9 @@ pub struct Operation {
     pub version: u32,
     /// Short explanation for discovery.
     pub summary: String,
+    /// The player and the entry that this operation is about, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<About>,
     /// Named service function. Its declared reads select the operation's
     /// exact records and bounded pages from the named input arguments.
     pub uses: String,
@@ -80,6 +87,21 @@ pub struct Operation {
     pub input: Value,
     /// Self-contained response schema.
     pub output: Value,
+}
+
+/// Names of the inputs that select one player and one entry. The host looks
+/// for both in the network and chooses the version of the entry that counts
+/// for this player. Records, messages and rewards then belong to them, as
+/// they do after a click.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct About {
+    /// Input of the type `atoll.player`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub player: Option<String>,
+    /// Input whose type is a content type.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<String>,
 }
 
 pub(crate) fn pointer(s: &str) -> bool {

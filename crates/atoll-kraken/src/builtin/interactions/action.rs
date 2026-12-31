@@ -538,31 +538,66 @@ impl Action {
     }
 }
 
-/// Every operation that an action in this payload names, by its field.
+/// Every action of one kind in this payload, by its field.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn named_operations(payload: &serde_json::Value) -> Vec<(String, &str)> {
-    fn walk<'a>(value: &'a serde_json::Value, path: &str, found: &mut Vec<(String, &'a str)>) {
+fn actions<'a>(
+    payload: &'a serde_json::Value,
+    kind: &str,
+) -> Vec<(String, &'a serde_json::Map<String, serde_json::Value>)> {
+    fn walk<'a>(
+        value: &'a serde_json::Value,
+        kind: &str,
+        path: &str,
+        found: &mut Vec<(String, &'a serde_json::Map<String, serde_json::Value>)>,
+    ) {
         match value {
             serde_json::Value::Object(fields) => {
-                let field = |name: &str| fields.get(name).and_then(serde_json::Value::as_str);
-                if field("kind") == Some("run_operation") {
-                    found
-                        .extend(field("operation").map(|name| (format!("{path}/operation"), name)));
+                if fields.get("kind").and_then(serde_json::Value::as_str) == Some(kind) {
+                    found.push((path.to_owned(), fields));
                     return;
                 }
                 for (name, value) in fields {
-                    walk(value, &format!("{path}/{}", escape(name)), found);
+                    walk(value, kind, &format!("{path}/{}", escape(name)), found);
                 }
             }
             serde_json::Value::Array(items) => {
                 for (i, value) in items.iter().enumerate() {
-                    walk(value, &format!("{path}/{i}"), found);
+                    walk(value, kind, &format!("{path}/{i}"), found);
                 }
             }
             _ => {}
         }
     }
     let mut found = Vec::new();
-    walk(payload, "", &mut found);
+    walk(payload, kind, "", &mut found);
     found
+}
+
+/// Every operation that an action in this payload names, by its field.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn named_operations(payload: &serde_json::Value) -> Vec<(String, &str)> {
+    actions(payload, "run_operation")
+        .into_iter()
+        .filter_map(|(path, fields)| {
+            Some((
+                format!("{path}/operation"),
+                fields.get("operation")?.as_str()?,
+            ))
+        })
+        .collect()
+}
+
+/// Every word that a click on this payload sends to a part, after the type
+/// of the entry that it belongs to.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn sent_words(payload: &serde_json::Value) -> Vec<(&str, &str)> {
+    actions(payload, "interact")
+        .into_iter()
+        .filter_map(|(_, fields)| {
+            Some((
+                fields.get("family")?.as_str()?,
+                fields.get("action")?.as_str()?,
+            ))
+        })
+        .collect()
 }

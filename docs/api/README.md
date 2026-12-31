@@ -419,9 +419,26 @@ carries your changes over by the IDs of steps and connections. If the new
 version changes the same one, `blocked` names it. All recipes of your own
 share 1 MiB per network. A step that another part fills stays with that part.
 
+`part.recipe.reset` with `id` brings back all recipes as the folder supplies
+them. It deletes your versions and choices, and the plan says what each of
+them did. This also works while the part is off or does not run.
+
+`part.inspect` tells you in `problem` what keeps a part from its work. If
+some of it is over, such as a delivery that Atoll gave up, `dismissible` is
+true. `part.problem.dismiss` with `id` takes that away once you have read it.
+Whatever still waits for another try stays.
+
+A list of a part can have a chat command. `part.inspect` shows it under
+`lists`. Call `part.command.set` with `id`, `list` and `"on": false` to
+switch it off, and with `true` to bring it back. Menus still open the list. The choice
+survives updates of the part. Installation and update refuse a command that
+Atoll, Minecraft or another installed part already uses, and name its owner.
+
 An editor starts with `part.studio.list` and `network.read`. It returns the
 `generation`, the pages you can use at least one control of and, with
-`parts.read`, the recipes. Each page lists the operations behind it. Pass
+`parts.read`, the recipes. With `cms.write` it also returns the `words` that a
+click can send and the `lists` that a menu can show. Each page lists the
+operations behind it. Pass
 the same `generation` to `part.studio.get` with the `address` of a page or
 the ID of a `recipe`. A page comes without the controls that are closed to
 you, and with the `definitions` its forms need. A recipe comes as `saved`

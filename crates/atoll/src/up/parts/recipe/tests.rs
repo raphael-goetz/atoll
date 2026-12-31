@@ -13,9 +13,9 @@ fn installed() -> ActiveSet {
 #[test]
 fn one_decision_feeds_the_next_step_and_proposals_stay_with_the_host() {
     let active = installed();
-    assert!(listeners(&active, "atoll.round.confirmed", 2).is_empty());
+    assert!(listeners(&active, "atoll.round.confirmed", 2, None).is_empty());
     assert_eq!(
-        listeners(&active, "atoll.round.confirmed", 1),
+        listeners(&active, "atoll.round.confirmed", 1, None),
         ["trail.advance"]
     );
     let order = steps(&active, "trail.advance").unwrap();
@@ -38,6 +38,63 @@ fn one_decision_feeds_the_next_step_and_proposals_stay_with_the_host() {
     .unwrap();
     assert_eq!(called, order);
     assert_eq!(result, json!({"result":null}));
+}
+
+#[test]
+fn a_word_that_two_parts_use_starts_only_what_belongs_to_the_clicked_type() {
+    let claim = json!({
+        "version":1,"on":{"event":atoll_part::CLICK,"version":1,"word":"claim"},
+        "inputs":{},"outputs":{},"connections":[],
+        "steps":[{"id":"say","uses":"atoll.notify","constants":{"message":"hello"}}]
+    });
+    let part = |id: &str, own: &str, provide: &str| {
+        let manifest = format!(
+            r#"
+format=1
+id="demo.{id}"
+version="1.0.0"
+host="^1"
+rights=["content.read","interactions.read","messages.send"]
+{own}
+provide=[{{kind="recipe",id="demo.{id}_claim",file="claim.json"}}{provide}]
+"#
+        );
+        BTreeMap::from([
+            ("part.toml".to_owned(), manifest.into_bytes()),
+            ("claim.json".to_owned(), claim.to_string().into_bytes()),
+        ])
+    };
+    let with_type = |id: &str, ty: &str| {
+        let word = format!(r#"words=[{{name="claim",label="Claim it",entry="{ty}"}}]"#);
+        let provide = format!(r#",{{kind="type",id="{ty}",file="type.json"}}"#);
+        let mut files = part(id, &word, &provide);
+        let any = json!({"version":1,"json_schema":{"type":"object"}});
+        files.insert("type.json".to_owned(), any.to_string().into_bytes());
+        files
+    };
+    // The party depends on the quests. Nobody knows the gifts.
+    let follows = r#"require=[{id="demo.quests",version="^1"}]"#;
+    let mut checked = Vec::new();
+    for files in [
+        with_type("quests", "demo.quest"),
+        with_type("gifts", "demo.gift"),
+        part("party", follows, ""),
+    ] {
+        let part = check_files(files, &checked, &[], &BTreeMap::new()).unwrap();
+        checked.push(part);
+    }
+    let grants = checked
+        .iter()
+        .map(|part| (part.manifest.id.clone(), part.manifest.rights.clone()))
+        .collect();
+    let active = ActiveSet::from_checked(1, checked, &grants, |_| None).unwrap();
+
+    let started = |entry| listeners(&active, atoll_part::CLICK, 1, Some(("claim", entry)));
+    assert_eq!(
+        started("demo.quest"),
+        ["demo.quests_claim", "demo.party_claim"]
+    );
+    assert_eq!(started("demo.gift"), ["demo.gifts_claim"]);
 }
 
 #[test]

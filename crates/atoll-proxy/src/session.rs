@@ -1938,6 +1938,14 @@ impl Play<'_> {
         }
         if native {
             // Do not forward unhandled commands with a client-chosen origin.
+            // The server answers those of installed parts, by name alone.
+            if let ClientPacket::Command(command) = kind
+                && let Some(name) = command.split_whitespace().next()
+                && self.proxy.switches().commands().contains(name)
+                && let Some(server) = &mut self.target.server
+            {
+                server.send(world::run_command(name)?).await?;
+            }
             return Ok(());
         }
         if let Some(server) = &mut self.target.server {

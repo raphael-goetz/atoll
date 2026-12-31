@@ -3,25 +3,26 @@
 use atoll_auth::AuditLog;
 use atoll_control::settlement::ledger::Approval;
 use atoll_control::settlement::publication::History;
-use atoll_control::settlement::{Answer, DeliveryRequest, PreparedDelivery, receipts};
+use atoll_control::settlement::{Answer, DeliveryRequest, Pins, PreparedDelivery, receipts};
 use atoll_ops::{
     AuditSink, Context, PrincipalKind, Risk,
     audit::{AuditMetadata, AuditRow, Outcome},
 };
 use atoll_part::{ActiveSet, Kind};
-use atoll_store::{Result, Storage, WriteTx};
-use atoll_types::{OperationId, Timestamp};
+use atoll_store::{Result, Storage, Store, WriteTx};
+use atoll_types::{ApiError, ErrorCode, OperationId, Timestamp};
 use serde_json::{Value, json};
 
 use super::{
-    Access, Host, Reads, Turn, access, denied,
+    Access, Host, Reads, Turn, about, access, denied,
     effects::{self, Effects, Settling},
     guest_error, invalid,
-    reads::Inputs,
+    reads::{Inputs, Releases},
     recipe, unavailable,
 };
 
 struct Prepared {
+    store: Store,
     context: Context,
     active: ActiveSet,
     access: Access,
@@ -41,7 +42,20 @@ impl Prepared {
             tx,
             self.request.network,
             self.request.generation,
-        )
+        )?;
+        // The player can be erased, and a new version can be published or
+        // started by a click, while the component runs.
+        if self.operation {
+            let now = about::resolve(&self.store, tx, &self.active, &self.request)?;
+            if now.subject != self.request.subject || now.pins != self.request.pins {
+                return Err(ApiError::new(
+                    ErrorCode::Conflict,
+                    "This entry has another version for the player now. Look at it again",
+                )
+                .into());
+            }
+        }
+        Ok(())
     }
 
     fn evaluate(&mut self, inputs: &Inputs<'_>, host: &Host, turn: Turn) -> Result<Value> {
@@ -124,11 +138,38 @@ impl Host {
         {
             return Err(denied());
         }
-        let (owner, item) = active.contribution(&request.consumer).ok_or_else(invalid)?;
+        let (owner, _) = active.contribution(&request.consumer).ok_or_else(invalid)?;
         let _permit = self.gate.enter(&owner.manifest.id, turn)?;
+        let mut kept = None;
+        let prepared = self.prepare_version(active, request, history, turn, &mut kept);
+        let Some(pins) = kept else {
+            return prepared;
+        };
+        // A saved record comes before the version that the player started and
+        // the one of today, as it does for an operation. Otherwise a record
+        // of the entry alone, such as the stock of a shop, would be out of
+        // reach after the next publication. Start again, so that every step
+        // sees this version. Records of two versions still do not go together.
+        let request = DeliveryRequest {
+            pins: Some(pins),
+            ..request.clone()
+        };
+        self.prepare_version(active, &request, history, turn, &mut None)
+    }
+
+    fn prepare_version(
+        &self,
+        active: &ActiveSet,
+        request: &DeliveryRequest,
+        history: &History,
+        turn: Turn,
+        kept: &mut Option<Pins>,
+    ) -> Result<Box<dyn PreparedDelivery>> {
+        let (owner, item) = active.contribution(&request.consumer).ok_or_else(invalid)?;
         let operation = owner.documents.operations.get(&item.id);
         let read_only = operation.is_some_and(|op| op.risk == Risk::Read);
         let mut plan = Prepared {
+            store: self.store.clone(),
             context: self.context.clone(),
             active: active.clone(),
             access: Access::resolve(active, request)?,
@@ -146,12 +187,13 @@ impl Host {
         if let Some(op) = operation {
             effects::validate(&op.input, &request.arguments)?;
         }
-        self.store.read(|tx| {
+        let evaluated = self.store.read(|tx| {
             let inputs = Inputs {
                 store: &self.store,
                 tx,
                 request,
                 active,
+                releases: &Releases::default(),
             };
             if !read_only && let Some(answer) = receipts::replay(tx, request)? {
                 plan.output = answer.output;
@@ -160,7 +202,9 @@ impl Host {
                 plan.output = plan.evaluate(&inputs, self, turn)?;
             }
             Ok(())
-        })?;
+        });
+        *kept = plan.reads.kept.take();
+        evaluated?;
         if read_only && !plan.effects.empty() {
             return Err(denied());
         }
@@ -190,7 +234,7 @@ impl PreparedDelivery for Prepared {
     }
 
     fn observed(&self) -> Value {
-        self.reads.observed()
+        json!([self.request.pins, self.reads.observed()])
     }
 
     fn commit(self: Box<Self>, tx: &mut WriteTx) -> Result<Answer> {

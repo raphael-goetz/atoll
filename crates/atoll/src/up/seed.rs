@@ -471,7 +471,7 @@ async fn local_node(
                     environment: Some(ENVIRONMENT.into()),
                     capacity,
                     headroom: HEADROOM,
-                    ports: ports::local_ports(&[], target)?,
+                    ports: ports::local_ports(network_id, &[], target)?,
                     monthly_cost_cents: None,
                 },
             )

@@ -155,7 +155,8 @@ The registry exposes `POST /v1/operations/kraken.schema.register`,
 Delegated credentials can check a proposed definition. To register it, plan
 and apply with the same input and retain the apply idempotency key for retries.
 The receipt identifies the family and version and is valid input to
-`kraken.schema.get`. A separate attempt to reserve the same version conflicts.
+`kraken.schema.get`. For a type from a part, that answer names the part in
+`part`. A separate attempt to reserve the same version conflicts.
 
 The compatibility read is paginated. Registration checks the complete family
 again at commit. Each head is checked independently against the current

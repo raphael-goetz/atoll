@@ -153,6 +153,14 @@ fn event_paths_need_a_delivery_and_deadlines_need_a_bound_integer() {
 }
 
 #[test]
+fn a_service_that_receives_entries_may_read_content() {
+    let dir = folder();
+    let quiet = MANIFEST.replace("\"content.read\",", "");
+    fs::write(dir.path().join("part.toml"), quiet).unwrap();
+    rejects(&dir, &[], "Request content.read to hand published entries");
+}
+
+#[test]
 fn player_marks_refer_to_distinct_private_ids() {
     let dir = folder();
     let data = fs::read(dir.path().join("score.json")).unwrap();

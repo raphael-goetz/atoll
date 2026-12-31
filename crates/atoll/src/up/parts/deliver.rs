@@ -2,6 +2,7 @@
 //! engine. Revalidate live evidence in the same writer as the receipt.
 use std::{
     collections::BTreeMap,
+    panic::{AssertUnwindSafe, catch_unwind},
     sync::atomic::{AtomicUsize, Ordering},
     thread,
     time::{Duration, Instant},
@@ -9,18 +10,19 @@ use std::{
 
 use atoll_auth::players::{Subject, console::reference};
 use atoll_control::{
-    ConfirmedRound, ROUND_CONFIRMED, RoundNotice, round_deliveries,
+    ConfirmedRound, ListView, ROUND_CONFIRMED, RoundNotice, round_deliveries,
     settlement::{
-        Answer, Caller, DeliveryRequest, Pins, Trigger, clock, failures,
-        interaction::{Interaction, Interactions},
+        Answer, Caller, DeliveryRequest, Pins, Trigger, clock,
+        failures::{self, Missing},
+        interaction::{Interaction, Interactions, Reading},
         publication::History,
         receipts, records,
     },
     verify_round,
 };
 use atoll_part::{ActiveSet, KeyKind, Kind};
-use atoll_store::{Error, Event, Result, Storage, WriteTx};
-use atoll_types::{ApiError, PlayerId, players::PlayerRef};
+use atoll_store::{BlobId, Error, Event, Result, Storage, WriteTx};
+use atoll_types::{ApiError, ErrorCode, PlayerId, players::PlayerRef};
 use serde_json::json;
 
 use super::{
@@ -91,22 +93,67 @@ struct Occurrence<'a> {
     pins: Option<&'a Pins>,
 }
 
-/// Deliver to everybody and report the first error at the end. One player who
-/// cannot be served must not cost the others their event. The receipts make
-/// the next try reach only those who are missing. Without a free place none
-/// of the others gets one either, so do not let each of them wait for it.
-fn everyone<T>(
-    all: impl IntoIterator<Item = T>,
-    mut deliver: impl FnMut(T) -> Result<()>,
-) -> Result<()> {
-    let mut first = Ok(());
-    for one in all {
-        match deliver(one) {
-            Err(error) if gate::busy(&error) => return Err(error),
-            result => first = first.and(result),
+/// Let a panic be the failure of its own delivery and of nothing else.
+pub(super) fn guarded<T>(deliver: impl FnOnce() -> Result<T>) -> Result<T> {
+    catch_unwind(AssertUnwindSafe(deliver)).unwrap_or_else(|_| Err(unavailable()))
+}
+
+/// Everybody an event is for. One player who cannot be served must not cost
+/// the others their event, and waits alone for the next try.
+struct Everyone<'a> {
+    /// Who an earlier try left out. Nobody else has a claim to the event.
+    open: Option<&'a Missing>,
+    missing: Missing,
+    busy: bool,
+    /// Somebody could not even be named, so the event stays as a whole.
+    unknown: Option<Error>,
+}
+
+impl<'a> Everyone<'a> {
+    fn new(open: Option<&'a Missing>) -> Self {
+        Self {
+            open,
+            missing: Missing::default(),
+            busy: false,
+            unknown: None,
         }
     }
-    first
+
+    fn serve(&mut self, recipe: &str, id: BlobId, deliver: impl FnOnce() -> Result<()>) {
+        if self.open.is_some_and(|open| !open.names.contains(&id)) {
+            return;
+        }
+        // Without a free place none of the others gets one either, so do not
+        // let each of them wait for it.
+        if !self.busy {
+            match guarded(deliver) {
+                Ok(()) => return,
+                Err(error) => self.busy = gate::busy(&error),
+            }
+        }
+        self.missing.names.insert(id);
+        self.missing.recipes.insert(recipe.to_owned());
+    }
+
+    fn named<T>(&mut self, found: Result<T>) -> Option<T> {
+        match found {
+            Ok(found) => Some(found),
+            Err(error) => {
+                self.unknown.get_or_insert(error);
+                None
+            }
+        }
+    }
+
+    fn left(self) -> Result<Missing> {
+        self.unknown.map_or(Ok(self.missing), Err)
+    }
+}
+
+/// A recipe that hears an event, with the family of entries it is about.
+struct Listener {
+    recipe: String,
+    family: Option<String>,
 }
 
 // Keep the order within each provider. A blocked guest must not use up a
@@ -155,6 +202,19 @@ impl Occurrence<'_> {
 }
 
 impl Host {
+    /// Send the messages of a saved delivery. Best effort while connected.
+    /// Never replay a payment or roll back a receipt because the player moved.
+    pub(super) fn show(&self, active: &ActiveSet, player: PlayerId, messages: &[String]) {
+        for key in messages {
+            if let Some((id, name)) = key.split_once(':')
+                && let Some(owner) = active.part(id)
+                && let Ok(text) = effects::message(owner, name)
+            {
+                self.switches.tell(player.0, text);
+            }
+        }
+    }
+
     fn settle(
         &self,
         active: &ActiveSet,
@@ -177,16 +237,7 @@ impl Host {
                 Err(error) => return Err(error),
                 Ok((answer, first)) => {
                     if first && let Some(player) = recipient {
-                        for key in &answer.messages {
-                            if let Some((id, name)) = key.split_once(':')
-                                && let Some(owner) = active.part(id)
-                                && let Ok(text) = effects::message(owner, name)
-                            {
-                                // Best effort while connected. Never replay a payment
-                                // or roll back a receipt because the player moved.
-                                self.switches.tell(player.0, text);
-                            }
-                        }
+                        self.show(active, player, &answer.messages);
                     }
                     return Ok(answer);
                 }
@@ -215,7 +266,10 @@ impl Host {
             pins: Some(pins),
         };
         let mut groups = BTreeMap::<String, Vec<String>>::new();
-        for consumer in recipe::listeners(&active, &click.event.kind, click.event.version) {
+        let event = &click.event;
+        let word = event.body["action"].as_str();
+        let clicked = word.map(|word| (word, pins.family.as_str()));
+        for consumer in recipe::listeners(&active, &event.kind, event.version, clicked) {
             let (owner, _) = active.contribution(&consumer).ok_or_else(invalid)?;
             groups
                 .entry(owner.manifest.id.clone())
@@ -298,7 +352,7 @@ impl Host {
             pins: alarm.pins.as_ref(),
         };
         let mut plans = Vec::new();
-        for id in recipe::listeners(&active, &event.kind, event.version) {
+        for id in recipe::listeners(&active, &event.kind, event.version, None) {
             let (owner, _) = active.contribution(&id).ok_or_else(invalid)?;
             if owner.manifest.id == alarm.part {
                 plans.push(self.prepare_in(&active, &input.request(self, &active, &id))?);
@@ -316,70 +370,123 @@ impl Host {
         })
     }
 
+    // One recipe and one player of a round. Only entries that the player took
+    // up before the round count, however late it arrives here.
     fn participant(
         &self,
         active: &ActiveSet,
-        consumer: &str,
+        listener: &Listener,
         round: &ConfirmedRound,
+        position: u64,
+        all: &mut Everyone<'_>,
     ) -> Result<()> {
         let identity = Subject {
             network: self.network,
             player: round.player,
         };
-        let (subject, enrolled) = self.store.read(|tx| {
-            let player = reference(tx, identity)?;
-            Ok((player, records::enrolments(tx, self.network, player)?))
+        let found = self.store.read(|tx| match reference(tx, identity) {
+            Ok(player) => {
+                let entries = records::enrolled(tx, self.network, player, position)?;
+                Ok(Some((player, entries)))
+            }
+            // Everything of this player was erased since the round.
+            Err(error) if error.code == ErrorCode::Conflict => Ok(None),
+            Err(error) => Err(error.into()),
         })?;
-        let deliver = |pins: Option<&Pins>| {
+        let Some((subject, enrolled)) = found else {
+            return Ok(());
+        };
+        let entries: Vec<_> = match &listener.family {
+            Some(kind) => {
+                let entries = enrolled.iter().filter(|pins| pins.family == *kind);
+                entries.map(Some).collect()
+            }
+            None => vec![None],
+        };
+        for pins in entries {
             let occurrence = Occurrence {
                 event: &round.event,
                 caller: Caller::Part("atoll.round".into()),
                 subject: Some(subject),
                 pins,
             };
-            self.settle(
-                active,
-                &occurrence.request(self, active, consumer),
-                Some(round.player),
-                &History::default(),
-                Turn::of(&occurrence.caller),
-                |tx| {
-                    verify_round(tx, round)?;
-                    if reference(tx, identity)? != subject {
+            let request = occurrence.request(self, active, &listener.recipe);
+            let verify = |tx: &WriteTx| -> Result<()> {
+                verify_round(tx, round)?;
+                if reference(tx, identity)? != subject {
+                    return Err(denied());
+                }
+                if let Some(pins) = pins {
+                    let now = records::enrolled(tx, self.network, subject, position)?;
+                    if !now.contains(pins) {
                         return Err(denied());
                     }
-                    if let Some(pins) = pins
-                        && !records::enrolments(tx, self.network, subject)?.contains(pins)
-                    {
-                        return Err(denied());
-                    }
-                    Ok(())
-                },
-            )
-            .map(drop)
-        };
-        if let Some(kind) = family(active, consumer)? {
-            let enrolled = enrolled.iter().filter(|pins| pins.family == kind);
-            everyone(enrolled, |pins| deliver(Some(pins)))
-        } else {
-            deliver(None)
+                }
+                Ok(())
+            };
+            let history = History::default();
+            all.serve(&listener.recipe, receipts::id(&request)?, || {
+                self.settle_once(active, &request, Some(round.player), &history, verify)
+            });
         }
+        Ok(())
     }
 
-    pub(super) fn dispatch(&self, active: &ActiveSet, part: &str, event: &Event) -> Result<()> {
+    // An event is repeated as a whole after a restart. Whoever has its
+    // receipt needs no other answer, so this costs no commit.
+    fn settle_once(
+        &self,
+        active: &ActiveSet,
+        request: &DeliveryRequest,
+        recipient: Option<PlayerId>,
+        history: &History,
+        verify: impl Fn(&WriteTx) -> Result<()>,
+    ) -> Result<()> {
+        let id = receipts::id(request)?;
+        let network = self.network;
+        if self.store.read(|tx| receipts::served(tx, network, id))? {
+            return Ok(());
+        }
+        let turn = Turn::of(&request.caller);
+        self.settle(active, request, recipient, history, turn, verify)
+            .map(drop)
+    }
+
+    /// Deliver an event to everybody it is for, or to those whom an earlier
+    /// try left out. The answer names whoever still misses it. An error says
+    /// that not everybody could be found.
+    pub(super) fn dispatch(
+        &self,
+        active: &ActiveSet,
+        part: &str,
+        event: &Event,
+        open: Option<&Missing>,
+    ) -> Result<Missing> {
         let owner = active.part(part).ok_or_else(denied)?;
-        let listeners = |kind: &str, version: u32| {
-            recipe::listeners(active, kind, version)
+        let mut all = Everyone::new(open);
+        let listeners = |kind: &str, version: u32, all: &mut Everyone<'_>| -> Vec<Listener> {
+            recipe::listeners(active, kind, version, None)
                 .into_iter()
                 .filter(|id| owner.documents.recipes.contains_key(id))
-                .collect::<Vec<_>>()
+                .filter_map(|recipe| {
+                    let family = all.named(family(active, &recipe))?;
+                    Some(Listener { recipe, family })
+                })
+                .collect()
         };
-        let deliver = |trigger: &Trigger, pins: Option<&Pins>, history: &History| -> Result<()> {
-            everyone(listeners(&trigger.kind, trigger.version), |consumer| {
-                if let Some(kind) = family(active, &consumer)?
-                    && pins.is_none_or(|p| p.family != kind)
+        // Neither of these events names a player.
+        let deliver = |listeners: &[Listener],
+                       trigger: &Trigger,
+                       pins: Option<&Pins>,
+                       history: &History,
+                       all: &mut Everyone<'_>|
+         -> Result<()> {
+            for Listener { recipe, family } in listeners {
+                if family
+                    .as_ref()
+                    .is_some_and(|kind| pins.is_none_or(|p| p.family != *kind))
                 {
-                    return Ok(());
+                    continue;
                 }
                 let occurrence = Occurrence {
                     event: trigger,
@@ -387,51 +494,53 @@ impl Host {
                     subject: None,
                     pins,
                 };
-                self.settle(
-                    active,
-                    &occurrence.request(self, active, &consumer),
-                    None,
-                    history,
-                    Turn::of(&occurrence.caller),
-                    |_| Ok(()),
-                )
-                .map(drop)
-            })
+                let request = occurrence.request(self, active, recipe);
+                all.serve(recipe, receipts::id(&request)?, || {
+                    self.settle_once(active, &request, None, history, |_| Ok(()))
+                });
+            }
+            Ok(())
         };
         match event.topic.as_str() {
             ROUND_CONFIRMED => {
                 let notice: RoundNotice = serde_json::from_value(event.payload.clone())?;
                 if notice.network != self.network {
-                    return Ok(());
+                    return Ok(Missing::default());
                 }
-                let subscribers = listeners("atoll.round.confirmed", 1);
+                let subscribers = listeners("atoll.round.confirmed", 1, &mut all);
                 if subscribers.is_empty() {
-                    return Ok(());
+                    return all.left();
                 }
-                let rounds = round_deliveries(&self.store, notice)?;
-                return everyone(&rounds, |round| {
-                    everyone(&subscribers, |consumer| {
-                        self.participant(active, consumer, round)
-                    })
-                });
+                for round in &round_deliveries(&self.store, notice)? {
+                    for listener in &subscribers {
+                        let found = self.participant(active, listener, round, event.seq, &mut all);
+                        all.named(found);
+                    }
+                }
             }
             entries::TOPIC => {
-                if listeners("atoll.entry.released", 1).is_empty()
-                    && listeners("atoll.entry.retired", 1).is_empty()
-                {
-                    return Ok(());
+                let released = listeners("atoll.entry.released", 1, &mut all);
+                let retired = listeners("atoll.entry.retired", 1, &mut all);
+                if released.is_empty() && retired.is_empty() {
+                    return all.left();
                 }
-                let changes = entries::deliveries(&self.store, self.network, event)?;
-                return everyone(&changes, |(event, pins)| {
-                    deliver(event, Some(pins), &History::default())
-                });
+                let history = History::default();
+                for (change, pins) in &entries::deliveries(&self.store, self.network, event)? {
+                    let listeners = match change.kind.as_str() {
+                        "atoll.entry.released" => &released,
+                        _ => &retired,
+                    };
+                    deliver(listeners, change, Some(pins), &history, &mut all)?;
+                }
             }
             effects::PUBLISHED => {
                 let published: Published = serde_json::from_value(event.payload.clone())?;
-                if published.network != self.network
-                    || listeners(&published.kind, published.version).is_empty()
-                {
-                    return Ok(());
+                if published.network != self.network {
+                    return Ok(Missing::default());
+                }
+                let listeners = listeners(&published.kind, published.version, &mut all);
+                if listeners.is_empty() {
+                    return all.left();
                 }
                 let (provider, _) = active.contribution(&published.kind).ok_or_else(denied)?;
                 let definition = provider
@@ -454,15 +563,19 @@ impl Host {
                     body: published.body,
                     proof: None,
                 };
-                deliver(&trigger, None, &published.history)?;
+                deliver(&listeners, &trigger, None, &published.history, &mut all)?;
             }
             _ => {}
         }
-        Ok(())
+        all.left()
     }
 }
 
 impl Interactions for Host {
+    fn read(&self, reading: &Reading) -> std::result::Result<ListView, ApiError> {
+        self.list(reading).map_err(Into::into)
+    }
+
     fn handle(&self, interaction: &Interaction) -> std::result::Result<Vec<String>, ApiError> {
         self.interaction(interaction).map_err(Into::into)
     }
@@ -474,21 +587,50 @@ mod tests {
     use std::sync::{Mutex, mpsc};
 
     #[test]
-    fn a_player_who_cannot_be_served_costs_the_others_nothing() {
-        let mut served = Vec::new();
-        let result = everyone([1, 2, 3, 4], |player| match player {
-            1 => Err(denied()),
-            3 => Err(unavailable()),
-            _ => {
-                served.push(player);
-                Ok(())
-            }
-        });
-        assert_eq!(served, [2, 4]);
-        let Err(Error::Rejected(first)) = result else {
-            panic!("the event has to stay on the list");
+    fn a_player_who_cannot_be_served_waits_alone_for_the_next_try() {
+        let id = |player: u8| BlobId::digest(&[player]);
+        let left = |players: &[u8]| Missing {
+            names: players.iter().map(|player| id(*player)).collect(),
+            recipes: ["trail.after".to_owned()].into(),
         };
-        assert_eq!(first.code, atoll_types::ErrorCode::Forbidden);
+        let round = |players: &[u8], open: Option<&Missing>, fails: &dyn Fn(u8) -> Result<()>| {
+            let mut asked = Vec::new();
+            let mut all = Everyone::new(open);
+            for &player in players {
+                all.serve("trail.after", id(player), || {
+                    asked.push(player);
+                    fails(player)
+                });
+            }
+            (asked, all.left().unwrap())
+        };
+        let (asked, missing) = round(&[1, 2, 3, 4], None, &|player| match player {
+            1 => Err(denied()),
+            3 => panic!("this delivery does not end well"),
+            _ => Ok(()),
+        });
+        assert_eq!(asked, [1, 2, 3, 4]);
+        assert_eq!(missing, left(&[1, 3]));
+
+        // Number 5 came later, and 1 has left. Neither of them is asked.
+        let (asked, missing) = round(&[2, 3, 4, 5], Some(&missing), &|_| Ok(()));
+        assert_eq!(asked, [3]);
+        assert_eq!(missing, Missing::default());
+
+        // Without a free place the rest waits for the next try unasked.
+        let busy = |player| match player {
+            2 => Err(gate::crowded()),
+            _ => Ok(()),
+        };
+        let (asked, missing) = round(&[1, 2, 3, 4], None, &busy);
+        assert_eq!(asked, [1, 2]);
+        assert_eq!(missing, left(&[2, 3, 4]));
+
+        // Nobody knows who else was meant, so the event stays as a whole.
+        let mut all = Everyone::new(None);
+        assert!(all.named(Err::<(), _>(denied())).is_none());
+        all.serve("trail.after", id(1), || Ok(()));
+        assert!(all.left().is_err());
     }
 
     #[test]

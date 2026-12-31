@@ -27,6 +27,8 @@ mod map_picture;
 mod parts;
 #[path = "up/quest.rs"]
 mod quest;
+#[path = "up/quest_lobby.rs"]
+mod quest_lobby;
 #[path = "up/recovery.rs"]
 mod recovery;
 #[path = "up/redaction.rs"]
@@ -2707,11 +2709,8 @@ async fn publish_entries(
     let mut ids = Vec::new();
     for (key, schema, payload) in entries {
         let version = match *schema {
-            "atoll.menu"
-            | "atoll.furniture"
-            | "atoll.scene"
-            | "atoll.sound_emitter"
-            | "atoll.hologram" => 2,
+            "atoll.menu" => atoll_kraken::builtin::INTERACTION_VERSION,
+            "atoll.furniture" | "atoll.scene" | "atoll.sound_emitter" | "atoll.hologram" => 2,
             "atoll.npc" => 4,
             _ => 1,
         };

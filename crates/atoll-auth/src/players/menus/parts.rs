@@ -18,15 +18,17 @@ use atoll_kraken::{
 use atoll_ops::control::NODE_ASSIGNMENTS;
 use atoll_store::{ReadTransaction, View, WriteTx};
 use atoll_types::{ApiError, ErrorCode, NetworkId, ReleaseId, players::PlayerRef};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::{
-    Authenticator, LIVE, PROFILES, Presence, Subject, Task, Visit, forbidden, on_visit,
+    Authenticator, LIVE, Offers, PROFILES, Presence, Subject, Task, Visit, forbidden, on_visit,
     released_entry, rewards::Claim,
 };
 
 #[derive(Debug)]
 pub(super) struct Binding {
+    /// Whose place the click takes.
+    pub(super) part: String,
     visit: Visit,
     pins: Pins,
     event: Trigger,
@@ -35,6 +37,7 @@ pub(super) struct Binding {
 
 pub(super) fn binding(
     cms: &Kraken,
+    offers: &Offers,
     manifest: &ReleaseManifest,
     click: &MenuClick,
     visit: Visit,
@@ -76,10 +79,8 @@ pub(super) fn binding(
     if let Some(place) = place {
         // A window can be opened from anywhere. Only the figure or one of
         // its replies can attest to a place. Never use a free-form map name.
-        if !manifest
-            .content
-            .get(&click.menu)
-            .is_some_and(|row| matches!(row.schema.as_str(), NPC | HOLOGRAM))
+        let clicked = click.menu.and_then(|id| manifest.content.get(&id));
+        if !clicked.is_some_and(|row| matches!(row.schema.as_str(), NPC | HOLOGRAM))
             || !root.dependencies.iter().any(|edge| edge.id == place)
         {
             return Ok(None);
@@ -103,9 +104,25 @@ pub(super) fn binding(
         body["map"] = json!(map);
         body["place"] = json!(place);
     }
-    let Ok(occurred_at) = u64::try_from(click.at.into_jiff().as_millisecond()) else {
-        return Ok(None);
+    let pins = Pins {
+        release,
+        root: root.reference(),
+        family,
     };
+    Ok(accepted(click, visit, offers, pins, body, claim))
+}
+
+/// The event for the recipes, from checked values only.
+pub(super) fn accepted(
+    click: &MenuClick,
+    visit: Visit,
+    offers: &Offers,
+    pins: Pins,
+    body: Value,
+    claim: Option<Claim>,
+) -> Option<Task> {
+    let occurred_at = u64::try_from(click.at.into_jiff().as_millisecond()).ok()?;
+    let list = || click.list.as_ref().map(|request| request.list.clone());
     let event = Trigger {
         id: format!(
             "click/{}/{}/{}",
@@ -113,23 +130,24 @@ pub(super) fn binding(
         ),
         kind: "atoll.interaction.accepted".into(),
         version: 1,
-        source: click.menu.to_string(),
+        source: click.menu.map(|id| id.to_string()).or_else(list)?,
         occurred_at,
         body,
         // The catalogue defines no separate click proof. The verified visit
         // stays with the host and is checked in the settlement transaction.
         proof: None,
     };
-    Ok(Some(Task::Interact(Arc::new(Binding {
+    // The part of the clicked entry does the work, or most of it. A type
+    // without a part stands for itself.
+    let mut parts = offers.installed.parts.iter();
+    let owner = parts.find(|(_, part)| part.exports.contains_key(&pins.family));
+    Some(Task::Interact(Arc::new(Binding {
+        part: owner.map_or(&pins.family, |(id, _)| id).clone(),
         visit,
-        pins: Pins {
-            release,
-            root: root.reference(),
-            family,
-        },
+        pins,
         event,
         claim,
-    }))))
+    })))
 }
 
 impl Visit {

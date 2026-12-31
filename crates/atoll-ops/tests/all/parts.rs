@@ -13,6 +13,7 @@ use atoll_types::{ApiError, ErrorCode, NetworkId, OperationId};
 use serde_json::{Value, json};
 
 mod health;
+mod places;
 mod records;
 mod studio;
 
@@ -237,7 +238,7 @@ async fn a_failed_delivery_is_visible_until_retry_without_exposing_the_outbox()
         assert_eq!(inspect["contributions"][0]["id"], "test.first_text");
         let problem = part["problem"].as_str();
         match left {
-            64 => assert!(problem.unwrap().contains("This part is stuck.")),
+            64 => assert!(problem.unwrap().contains("could not finish 64 deliveries")),
             1 => assert!(problem.unwrap().contains("could not finish a delivery")),
             _ => assert_eq!(problem, None),
         }
@@ -248,6 +249,94 @@ async fn a_failed_delivery_is_visible_until_retry_without_exposing_the_outbox()
             Ok(())
         })?;
     }
+
+    // A full list makes room for newer events. The owner reads how many were
+    // lost until the part has another version.
+    n.store.write(|tx| {
+        for sequence in 1..=66 {
+            failures::record(tx, n.network, id, generation, Some(sequence))?;
+        }
+        for sequence in 3..=66 {
+            failures::clear(tx, n.network, id, generation, Some(sequence))?;
+        }
+        Ok(())
+    })?;
+    let problem = async || {
+        let call = Call {
+            input: json!({"id": id}),
+            ..Default::default()
+        };
+        let ctx = n.ctx.fresh();
+        let part = n.registry.dispatch(&ctx, "part.inspect", call).await?;
+        Ok::<_, ApiError>(part["problem"].clone())
+    };
+    let lost = problem().await?;
+    assert!(
+        lost.as_str().unwrap().contains("gave up 2 deliveries"),
+        "{lost}"
+    );
+    let mut files = words("first", "");
+    version(&mut files, "2.0.0");
+    let input = json!({"id":id,"upload":n.upload(&files)["upload"]});
+    n.change("part.update", input).await?;
+    assert_eq!(problem().await?, json!(null));
+    Ok(())
+}
+
+#[tokio::test]
+async fn whoever_has_read_a_problem_takes_it_away_and_what_waits_stays()
+-> Result<(), Box<dyn std::error::Error>> {
+    use atoll_control::settlement::failures;
+
+    const DISMISS: &str = "part.problem.dismiss";
+    const WAITS: &str = "This part could not finish a delivery, such as a finished round or an alarm. Atoll keeps trying.";
+    let n = Network::new();
+    n.change("part.install", n.upload(&words("first", "")))
+        .await?;
+    let generation = n.generation();
+    let id = "test.first";
+    let input = json!({"id": id});
+    let inspect = async || {
+        let call = Call {
+            input: json!({"id": id}),
+            ..Default::default()
+        };
+        let ctx = n.ctx.fresh();
+        n.registry.dispatch(&ctx, "part.inspect", call).await
+    };
+    assert_eq!(inspect().await?["dismissible"], false);
+    let nothing = n.refused_plan(DISMISS, input.clone()).await;
+    assert_eq!(nothing.code, ErrorCode::Conflict);
+
+    // A full list has given up two events, and only one still waits.
+    n.store.write(|tx| {
+        for sequence in 1..=66 {
+            failures::record(tx, n.network, id, generation, Some(sequence))?;
+        }
+        for sequence in 3..=65 {
+            failures::clear(tx, n.network, id, generation, Some(sequence))?;
+        }
+        Ok(())
+    })?;
+    let part = inspect().await?;
+    let problem = part["problem"].as_str().unwrap();
+    assert!(problem.starts_with(WAITS) && problem.contains("gave up 2 deliveries"));
+    assert_eq!(part["dismissible"], true);
+    let plan = n.plan(DISMISS, &input).await;
+    let read = plan.impact.changes["problem"].as_str().unwrap();
+    assert!(read.starts_with("Atoll gave up 2 deliveries"), "{read}");
+
+    // Nobody has read about the third one.
+    n.store
+        .write(|tx| failures::lose(tx, &(n.network, id.to_owned())))?;
+    let (ctx, call) = n.approve(&plan, input.clone());
+    let late = n.registry.dispatch(&ctx, DISMISS, call).await;
+    assert!(atoll_ops::is_stale_plan(&late.unwrap_err()));
+    n.change(DISMISS, input).await?;
+    let part = inspect().await?;
+    assert_eq!(part["problem"], WAITS);
+    assert_eq!(part["dismissible"], false);
+    assert_eq!(n.generation(), generation, "the parts themselves stay");
     Ok(())
 }
 
@@ -921,10 +1010,22 @@ fn version(files: &mut Files, version: &str) {
 async fn the_plan_says_when_this_server_does_not_run_the_code_of_a_part() {
     use atoll_control::settlement::{DeliveryRequest, PreparedDelivery, Service};
 
-    struct Host;
+    // Whether the code of a part compiles in time.
+    struct Host(bool);
     impl Service for Host {
         fn prepare(&self, _: &DeliveryRequest) -> Result<Box<dyn PreparedDelivery>, ApiError> {
             Err(ApiError::new(ErrorCode::Unavailable, "Nothing runs here"))
+        }
+
+        fn compile(&self, component: &[u8]) -> Result<(), ApiError> {
+            assert!(component.starts_with(b"\0asm"));
+            match self.0 {
+                true => Ok(()),
+                false => Err(ApiError::new(
+                    ErrorCode::Unavailable,
+                    "That takes too long.",
+                )),
+            }
         }
     }
 
@@ -938,9 +1039,22 @@ async fn the_plan_says_when_this_server_does_not_run_the_code_of_a_part() {
     };
     assert!(says(&n, &quests).await);
     assert!(!says(&n, &words("first", "")).await);
-    let host: std::sync::Arc<dyn Service> = std::sync::Arc::new(Host);
-    n.ctx = n.ctx.clone().with_service(host);
+    let host = |quick| std::sync::Arc::new(Host(quick)) as std::sync::Arc<dyn Service>;
+    n.ctx = n.ctx.clone().with_service(host(true));
     assert!(!says(&n, &quests).await);
+
+    // The owner hears about slow code before anybody clicks.
+    n.ctx = n.ctx.clone().with_service(host(false));
+    let plan = n.plan("part.install", &n.upload(&quests)).await;
+    assert_eq!(
+        plan.impact.changes["blocked"],
+        json!(["trail.quests cannot run here. That takes too long"])
+    );
+    let error = n.change("part.install", n.upload(&quests)).await;
+    assert!(error.is_err());
+    n.change("part.install", n.upload(&words("first", "")))
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -1844,7 +1958,7 @@ async fn beacon_quests_reaches_a_server_from_an_empty_network_and_retires_safely
         Ok(cms.draft(serde_json::from_value(draft["draft_id"].clone())?)?)
     };
     let imported = import(&cms)?;
-    assert_eq!(imported.changes.len(), 4);
+    assert_eq!(imported.changes.len(), 14);
     let reviewer = AccountId::generate();
     let refused = cms
         .submit_draft(imported.id, imported.edit_version)

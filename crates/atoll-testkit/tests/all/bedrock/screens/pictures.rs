@@ -26,10 +26,10 @@ async fn chat_shifted_title_and_menu_use_their_own_published_pictures() -> Resul
         })?;
         let (menus, _events) = engine.install_menus();
         let menu = MenuView {
-            title: json!({"text":"Prizes"}), rows:1,
+            title: json!({"text":"Prizes"}), rows:1, list:false,
             slots:vec![MenuStack {
                 index:0, item:"minecraft:paper".into(), model:Some(allocations.item_models[&id(0)].to_string()),
-                count:1, name:text, action:Some(1),
+                count:1, name:text, lines:Vec::new(), action:Some(1),
             }]
         };
         for viewer in [PlayerId(java.uuid()),PlayerId(player)] {

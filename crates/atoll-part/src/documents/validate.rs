@@ -1,5 +1,7 @@
+mod about;
 mod bindings;
 mod events;
+mod lists;
 mod pages;
 mod records;
 mod references;
@@ -17,6 +19,7 @@ use super::{Definition, Documents, Operation};
 use crate::{
     Contribution, Kind, Manifest, Problem,
     authority::Names,
+    list::List,
     page::{self, Page},
     qualified,
     recipe::Recipe,
@@ -51,6 +54,31 @@ pub(crate) fn json<T: DeserializeOwned>(
         Err(e) => {
             errors.push(Problem::new(file, e.line(), format!("Check the JSON. {e}")));
             None
+        }
+    }
+}
+
+/// Forms show these texts below a field. Look everywhere, because a reference
+/// can point to any place. The names of fields and their possible values stay
+/// free.
+fn descriptions(schema: &Value, report: &mut dyn FnMut(&str, &str)) {
+    let mut open = vec![schema];
+    while let Some(value) = open.pop() {
+        match value {
+            Value::Array(items) => open.extend(items),
+            Value::Object(fields) => {
+                for (key, value) in fields {
+                    match (key.as_str(), value) {
+                        ("title" | "description", Value::String(text))
+                            if page::credentials(text) =>
+                        {
+                            report(text, page::CREDENTIALS);
+                        }
+                        _ => open.push(value),
+                    }
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -145,7 +173,7 @@ pub(crate) fn documents(
         let limit = match item.kind {
             Kind::Pack { .. } => continue,
             Kind::Game { .. } | Kind::Service { .. } => 8 * 1024 * 1024,
-            Kind::Page {} => 32 * 1024,
+            Kind::Page {} | Kind::List { .. } => 32 * 1024,
             _ => 256 * 1024,
         };
         if data.is_empty() || data.len() > limit {
@@ -169,6 +197,7 @@ pub(crate) fn documents(
                 if !schema(&t.json_schema) {
                     report("json_schema", "Provide a valid, self-contained JSON Schema");
                 }
+                descriptions(&t.json_schema, &mut report);
                 if matches!(item.kind, Kind::Event { .. }) && !t.closed_event() {
                     report(
                         "json_schema",
@@ -223,6 +252,7 @@ pub(crate) fn documents(
                 if !schema(&op.input) {
                     report("input", "Supply a self-contained request schema");
                 }
+                descriptions(&op.input, &mut report);
                 if !schema(&op.output) {
                     report("output", "Supply a self-contained response schema");
                 }
@@ -244,6 +274,13 @@ pub(crate) fn documents(
                     );
                 }
                 local.pages.insert(id.to_owned(), page);
+            }
+            Kind::List { .. } => {
+                let Some(list) = json::<List>(&item.file, data, errors) else {
+                    continue;
+                };
+                list.validate(&mut issue(item, data, errors));
+                local.lists.insert(id.to_owned(), list);
             }
             Kind::Recipe {} => {
                 let Some(recipe) = json::<Recipe>(&item.file, data, errors) else {
@@ -288,9 +325,11 @@ pub(crate) fn documents(
     records::check(&scope, errors);
     bindings::check(&scope, dependencies, files, errors);
     pages::check(&scope, files, errors);
+    let titles = lists::check(&scope, files, errors);
     let rights = rights::check(&scope, dependencies, errors);
     cycles(part, &local, dependencies, errors);
     local.rights = rights;
+    local.titles = titles;
     local
 }
 
@@ -314,6 +353,16 @@ impl Scope<'_> {
             h.right
                 .as_ref()
                 .is_none_or(|right| self.part.rights.contains(right))
+        })
+    }
+
+    /// Whether this part or a direct dependency declares the word, for this
+    /// type of entry if one is given.
+    fn word(&self, name: &str, entry: Option<&str>) -> bool {
+        self.owners().any(|(part, _)| {
+            part.words
+                .iter()
+                .any(|(_, w)| w.name == name && entry.is_none_or(|entry| w.entry == entry))
         })
     }
 

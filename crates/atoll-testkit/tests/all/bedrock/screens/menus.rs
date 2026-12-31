@@ -10,11 +10,13 @@ fn shop(page: u32) -> MenuView {
         model: None,
         count: 1,
         name: json!({"text":format!("Ticket {page}")}),
+        lines: Vec::new(),
         action: Some(page),
     };
     MenuView {
         title: json!({"text":"Tickets"}),
         rows: 1,
+        list: false,
         slots: vec![
             choice.clone(),
             MenuStack {
@@ -225,6 +227,41 @@ async fn forms(server: &RunningEngine, address: SocketAddr) -> Result<()> {
     .await?;
     let latest = bed.state().form.as_ref().context("updated list")?.id;
     bed.answer_form(stale, Some(&json!(0))).await?;
+
+    // Rows of a part come with lines, a sentence and arrows.
+    let mut rows = shop(3);
+    rows.list = true;
+    rows.slots[0].lines = vec![
+        json!({"text":"2 of 3 done"}),
+        json!({"text":"Click to go on"}),
+    ];
+    let paged = menus.update(b, &rows)?;
+    bed.wait_until(
+        |s| s.form.as_ref().is_some_and(|next| next.id != latest),
+        WAIT,
+    )
+    .await?;
+    let form = bed.state().form.clone().context("list with rows")?;
+    assert_eq!(form.content["content"], "Info");
+    let texts: Vec<_> = form.content["buttons"]
+        .as_array()
+        .context("buttons")?
+        .iter()
+        .map(|button| button["text"].clone())
+        .collect();
+    assert_eq!(texts, ["Ticket 3\n2 of 3 done\nClick to go on", "Next"]);
+    bed.answer_form(form.id, Some(&json!(1))).await?;
+    let action = timeout(WAIT, events.recv()).await?.context("the arrow")?;
+    assert_eq!(
+        (action.player, action.kind, action.revision),
+        (b, MenuEventKind::Action(42), paged)
+    );
+    bed.wait_until(
+        |s| s.form.as_ref().is_some_and(|next| next.id != form.id),
+        WAIT,
+    )
+    .await?;
+    let latest = bed.state().form.as_ref().context("repeated list")?.id;
     bed.answer_form(latest, None).await?;
     let closed = timeout(WAIT, events.recv()).await?.context("closed")?;
     assert_eq!((closed.player, closed.kind), (b, MenuEventKind::Closed));

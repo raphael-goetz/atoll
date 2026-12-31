@@ -158,7 +158,8 @@ A rollout rolls back automatically when:
 - a heartbeat reports a ready replacement above its tick or memory budget or
   below its tick rate; the breach is handled in the same transaction as the
   observation, so later healthy samples cannot clear it;
-- a replacement fails or exits;
+- a replacement fails or exits; if another program took its port before the
+  server started, it first gets up to three more tries with other ports;
 - `group.rollout.advance` finds a missed startup deadline, missing health
   evidence past that deadline, excess disconnects or a writer stopped
   without a checkpoint.

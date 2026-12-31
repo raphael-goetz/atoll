@@ -4,7 +4,7 @@ mod source;
 
 use atoll_types::NetworkId;
 use atoll_ui::{
-    Alert, AlertTone, Button, ButtonVariant, Checkbox,
+    Alert, AlertTone, Button, ButtonVariant, Checkbox, Switch,
     page::{Details, Mood, PageLink, Row, StateText, Waiting},
 };
 use dioxus::prelude::*;
@@ -17,7 +17,7 @@ use super::{
     kept::{RefreshNotice, use_kept},
     offers,
 };
-use crate::{Route, RouteName, instances::read, workspace::Session};
+use crate::{Route, RouteName, instances::read, parts::Rows, workspace::Session};
 
 #[derive(Clone, Deserialize)]
 struct List {
@@ -37,6 +37,8 @@ struct Part {
 struct Description {
     #[serde(flatten)]
     part: Part,
+    #[serde(default)]
+    dismissible: bool,
     rights: Vec<String>,
     #[serde(default)]
     defines: Vec<String>,
@@ -45,6 +47,8 @@ struct Description {
     replacements: Vec<Replacement>,
     #[serde(default)]
     own_recipes: Vec<String>,
+    #[serde(default)]
+    lists: Vec<Rows>,
 }
 
 #[derive(Clone, PartialEq, Deserialize)]
@@ -59,6 +63,10 @@ struct Replacement {
     step: String,
     with: String,
 }
+
+const COMMAND: &str = "part.command.set";
+pub(super) const RESET: &str = "part.recipe.reset";
+pub(super) const DISMISS: &str = "part.problem.dismiss";
 
 fn route(network: Option<NetworkId>, part: Option<String>) -> Route {
     Route::PartsSettings {
@@ -203,6 +211,8 @@ fn PartPage(description: Description, stale: bool, on_changed: EventHandler<()>)
         ("part.enable", "Turn on")
     };
     let toggle = json!({"id":part.id});
+    let reset = toggle.clone();
+    let seen = toggle.clone();
     let removal = json!({"id":part.id, "data":"keep"});
     let disabled = stale || !session.connected() || sending() || request.read().is_some();
     rsx! {
@@ -218,6 +228,12 @@ fn PartPage(description: Description, stale: bool, on_changed: EventHandler<()>)
         }
         if let Some(problem) = &part.problem {
             Alert { title:"This part has a problem", tone:AlertTone::Warning, body:problem.clone() }
+            if description.dismissible && allowed(DISMISS) {
+                Button { id:"part-seen", label:"I have seen this", disabled, on_press:move |_| {
+                    request.set(Some(Change { op:DISMISS, action:"I have seen this".into(), input:seen.clone(),
+                        summary:String::new(), destructive:false }));
+                } }
+            }
         }
         section { class:"ui-stack", h2 { "What it brings" }
             if !description.requires.is_empty() {
@@ -226,6 +242,26 @@ fn PartPage(description: Description, stale: bool, on_changed: EventHandler<()>)
             if description.contributions.is_empty() { p { "No contributions." } }
             for item in &description.contributions {
                 Row { key:"{item.id}", title:title(&item.id), detail:format!("{} · {}", item.kind, item.id) }
+            }
+        }
+        if part.enabled && !description.lists.is_empty() {
+            section { class:"settings-block ui-stack", h2 { "For players" }
+                p { "Menus, characters, floating text and items can open these lists. Choose the list when you make a menu in Content." }
+                for row in &description.lists {
+                    div { key:"{row.list}", class:"ui-stack",
+                        strong { "{row.title}" }
+                        if let Some(command) = &row.command {
+                            Switch { id:"part-command-{command}", label:"Players can type /{command}", checked:row.on,
+                                disabled:disabled || !allowed(COMMAND),
+                                on_toggle:{
+                                    let input = json!({"id":part.id, "list":row.list, "on":!row.on});
+                                    let action = if row.on { "Turn off the command" } else { "Turn on the command" };
+                                    move |_| request.set(Some(Change { op:COMMAND, action:action.into(), input:input.clone(),
+                                        summary:String::new(), destructive:false }))
+                                } }
+                        }
+                    }
+                }
             }
         }
         if !description.replacements.is_empty() || !description.own_recipes.is_empty() {
@@ -238,6 +274,12 @@ fn PartPage(description: Description, stale: bool, on_changed: EventHandler<()>)
                 }
                 for change in &description.replacements {
                     p { "{change.recipe} uses {change.with} for the step {change.step}." }
+                }
+                if allowed(RESET) {
+                    Button { id:"part-recipes", label:"Bring back the original recipes", disabled, on_press:move |_| {
+                        request.set(Some(Change { op:RESET, action:"Bring back".into(), input:reset.clone(),
+                            summary:String::new(), destructive:true }));
+                    } }
                 }
             }
         }
@@ -300,11 +342,17 @@ pub(super) fn review(op: &str, changes: &Value) -> Vec<String> {
     let part = &changes["part"];
     let id = part["id"].as_str().unwrap_or("this part");
     let version = part["version"].as_str().unwrap_or_default();
+    if op == DISMISS {
+        let problem = changes["problem"].as_str().unwrap_or_default();
+        return vec![format!("Take this away from {id}."), problem.to_owned()];
+    }
     let verb = match op {
         "part.install" => "Install",
         "part.update" => "Update",
         "part.enable" => "Turn on",
         "part.disable" => "Turn off",
+        COMMAND => "Change the commands of",
+        RESET => "Bring back the original recipes of",
         _ => "Remove",
     };
     let mut lines = vec![match changes["previous_version"].as_str() {
@@ -394,5 +442,21 @@ mod tests {
             assert!(text.contains(phrase), "{text}");
         }
         assert!(!text.contains("not part of the summary"));
+    }
+
+    #[test]
+    fn a_command_is_named_in_its_own_review() {
+        let changes = json!({"part":{"id":"trail.beacon_quests","version":"1.0.0"},
+            "changed":["the command /quests to off"]});
+        let text = review(COMMAND, &changes).join(" ");
+        assert!(
+            text.contains("Change the commands of trail.beacon_quests"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Changes the command /quests to off."),
+            "{text}"
+        );
+        assert!(!text.contains("Remove"), "{text}");
     }
 }

@@ -43,11 +43,21 @@ interfaces. Add a missing capability publicly or do without it.
   carry only reviewed fields and a replay cursor.
 - Give each operation its own name, schemas, risk and right in the shared
   registry. Check the intersection of caller, installation policy and part
-  grants at execution. Dependencies confer no authority. A part that names a
-  step of another part needs every right behind it, and a function that
-  changes its own part's records stays closed until its author puts a right
-  on it. Render descriptions with trusted Studio controls, with no supplied
-  HTML or scripts. Keep the seven areas. Manage parts under **Settings → Parts**. Pages default to **Content**.
+  grants at execution. Dependencies confer no authority. An operation about
+  one player or one entry only names them. The host finds both and chooses
+  the version of the entry, so no caller can bring terms of their own. A part
+  that names a step of another part needs every right behind it, also when a
+  third part has filled that step. Only the author of the recipe does not
+  answer for what others put into it. A function that changes its own part's
+  records stays closed until its author puts a right on it. Render
+  descriptions with trusted Studio controls, with no supplied HTML or scripts.
+  Keep the seven areas. Manage parts under **Settings → Parts**. Pages default
+  to **Content**.
+- Let a part talk to players in three ways: words for a click, lists and chat
+  commands. A list is one function called for each entry and a few messages.
+  It has its own format, because a page is made of operations, rights and
+  forms, and a player has none of them. One format for both would make each
+  harder to read.
 
 The host owns sign-in, rights, human confirmation, audit, privacy, moderation
 guarantees, seats, payments, transactions, the sandbox and the engine. A part
@@ -86,6 +96,11 @@ folder. Three tests take the same folder without a change:
 - `beacon_quests_survives_transfer_restart_and_a_lost_receipt` plays the quest
   in a running network, from the lobby to an arena and back. The arena crashes,
   the answer to the last click gets lost and the power fails.
+
+`a_player_finds_a_quest_with_a_command_and_finishes_it_in_the_lobby` lets a
+player type `/quests`, accept a row, win a round and light the beacon on the
+lobby's own map. The rows show every step. Before the round, staff let that
+player start the quest over.
 
 Next, move Ghost House, Parkour, Ring and Capture out together. Reuse the same
 key block in an escape room without changing Atoll.

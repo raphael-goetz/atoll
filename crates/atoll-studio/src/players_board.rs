@@ -132,7 +132,7 @@ struct Retained {
 
 // The HTTP adapter binds the continuation to the caller, scope and input.
 // Keep the input stable and pass its signed cursor in the call envelope.
-async fn visit_page(
+pub(crate) async fn visit_page(
     client: &Client,
     prefix: &str,
     limit: u16,

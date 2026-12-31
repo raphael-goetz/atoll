@@ -185,6 +185,54 @@ fn unbound_pack(cms: &Kraken, manifest: &crate::ReleaseManifest) -> Option<Strin
     })
 }
 
+/// Words and lists in this draft that no installed part answers. They stay
+/// allowed, as the part may come later, but a player who clicks now gets
+/// nothing. Nobody else would tell the author about a typing mistake.
+fn unanswered(
+    tx: &impl ReadTransaction,
+    cms: &Kraken,
+    item: &Draft,
+    manifest: &crate::ReleaseManifest,
+) -> Result<Vec<String>> {
+    use crate::builtin::{FURNITURE, HOLOGRAM, MENU, NPC, sent_words};
+    let clicked: Vec<_> = item
+        .changes
+        .keys()
+        .filter_map(|id| manifest.content.get(id))
+        .filter(|row| !row.tombstone)
+        .filter(|row| matches!(row.schema.as_str(), MENU | NPC | HOLOGRAM | FURNITURE))
+        .collect();
+    if clicked.is_empty() {
+        return Ok(Vec::new());
+    }
+    let parts = tx
+        .get(atoll_store::parts::SETS, &cms.network)?
+        .map(|row| row.value)
+        .unwrap_or_default();
+    let mut found = BTreeSet::new();
+    for row in clicked {
+        let payload = cms.payload(row.digest)?;
+        for (family, word) in sent_words(&payload) {
+            if !parts.hears(family, word) {
+                found.insert(format!(
+                    "{} sends the word {word} for {family}. No installed part knows it, so a click does nothing.",
+                    row.key
+                ));
+            }
+        }
+        if row.schema == MENU
+            && let Some(list) = payload["list"].as_str()
+            && parts.list(list).is_none()
+        {
+            found.insert(format!(
+                "{} shows the list {list}. No installed part has it, so players only read that it is not there.",
+                row.key
+            ));
+        }
+    }
+    Ok(found.into_iter().take(16).collect())
+}
+
 /// What changes in this release without being in the draft.
 fn side_effects(
     tx: &impl ReadTransaction,
@@ -193,6 +241,7 @@ fn side_effects(
     manifest: &crate::ReleaseManifest,
 ) -> Result<Vec<String>> {
     let mut warnings = selected_references(tx, cms, item, manifest)?;
+    warnings.extend(unanswered(tx, cms, item, manifest)?);
     // A restore or a promotion brings its own files on purpose.
     if item.kind == ReleaseKind::Changes {
         warnings.extend(replaced_files(tx, cms.network, manifest)?);

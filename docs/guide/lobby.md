@@ -166,6 +166,20 @@ It adds the instructions and puts buttons on the original Ghost House
 answers if the dialogue still matches the previous template. If you edited
 the dialogue, add the buttons you want in the draft before publishing.
 
+### Use the lobby's map in quests
+
+Some blocks ask where something happens, such as the place that a quest
+sends a player to. Your lobby counts as well.
+
+1. Open **Maps** and choose the lobby's map.
+2. Choose **Add to Content**. This takes the newest published version.
+3. Choose the map in the place that asks for it, then
+   [publish the changes together](publish-content.md#publish-it).
+
+A place counts only while the lobby runs that version. Repeat step 2 and
+publish whenever the lobby gets a new version of its map. The map of a game
+is there already, because opening the game adds it.
+
 ### Restore a lobby or archive a map
 
 After publication, [roll each affected group back](content-versions.md)

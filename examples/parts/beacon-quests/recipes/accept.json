@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "on": {"event": "atoll.interaction.accepted", "version": 1},
+  "on": {"event": "atoll.interaction.accepted", "version": 1, "word": "accept"},
   "inputs": {"event": "atoll.delivery"},
   "outputs": {"result": "atoll.proposal"},
   "steps": [{"id": "enrol", "uses": "trail.quests.accept"}],

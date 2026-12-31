@@ -952,6 +952,7 @@ mod tests {
             item: "paper".into(),
             count: 1,
             name: Some("Info".into()),
+            lines: Vec::new(),
         };
         let content = |state| {
             BotEvent::Window(WindowPacket::Content {

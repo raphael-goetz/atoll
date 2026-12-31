@@ -36,6 +36,10 @@ pub(super) struct Index {
 pub(super) struct Enrolment {
     pins: Pins,
     records: u64,
+    // The end of the outbox when the player took this entry up. Rows of an
+    // earlier version count from the beginning.
+    #[serde(default)]
+    since: u64,
 }
 
 /// All entries to consider for a player's round. There is one pin per
@@ -50,6 +54,23 @@ pub fn enrolments(
         .map_or_else(Vec::new, |row| {
             row.value.into_values().map(|e| e.pins).collect()
         }))
+}
+
+/// The entries that the player had taken up before an event. It can arrive
+/// late, and a round of yesterday must not count for an entry of today.
+pub fn enrolled(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    player: PlayerRef,
+    event: u64,
+) -> Result<Vec<Pins>> {
+    let entries = tx.get(ENROLMENTS, &(network, player))?;
+    let entries = entries.map(|row| row.value).unwrap_or_default();
+    Ok(entries
+        .into_values()
+        .filter(|entry| entry.since < event)
+        .map(|entry| entry.pins)
+        .collect())
 }
 
 /// Include all pinned graphs, including those of disabled parts and records
@@ -105,9 +126,11 @@ fn enrol(tx: &mut WriteTx, network: NetworkId, row: &Saved, adding: bool) -> Res
         .map(|e| e.value)
         .unwrap_or_default();
     if adding {
+        let since = tx.outbox_tail()?;
         let enrolment = entries.entry(pins.root.id).or_insert_with(|| Enrolment {
             pins: pins.clone(),
             records: 0,
+            since,
         });
         if &enrolment.pins != pins {
             return Err(crate::conflict("Keep the original release for this enrolment").into());

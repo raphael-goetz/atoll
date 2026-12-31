@@ -2,8 +2,8 @@
 
 Accept **Light the beacon** in the lobby, win on the Lighthouse arena, then
 return to the beacon for ten tokens. The folder contains the quest and place
-types, a player progress record, a Rust service, two Studio views and the
-recipes that connect them.
+types, a player progress record, a Rust service, three Studio views, the
+quest list that players open and the recipes that connect them.
 
 Run `atoll part check beacon-quests` from the directory above this one.
 It lists what your host supports. A successful check alone cannot start a quest.
@@ -27,7 +27,17 @@ It lists what your host supports. A successful check alone cannot start a quest.
    slot on the supplied enrolment. The host pins the quest and reward,
    checks the evidence and issues a single receipt for that slot. Stop new
    enrolments before retirement and let players finish their pinned version.
-5. A wardrobe can request the [finished fact](types/finished.json) for one
+5. To help one player, staff open [their page](studio/players-page.json),
+   choose the player and the quest and let the quest start over. The
+   [operation](types/reset.json) behind it names both in `about` and needs
+   the right `trail.progress.write`. The player reads a message. A finished
+   quest stays as it is, because the host pays its reward only once.
+6. Players open the [quest list](lists/quests.json) with `/quests`, or from
+   a menu that shows it. Each row comes from the `overview` function for that
+   player. A click on a quest accepts it or gives it up. The words of these
+   clicks are declared at the top of `part.toml`, so a character or a sign
+   can offer them too.
+7. A wardrobe can request the [finished fact](types/finished.json) for one
    player and quest with `trail.completed.read`. The host answers yes or no.
    The public completion event contains no player or progress data.
 

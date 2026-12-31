@@ -353,7 +353,9 @@ async fn relay(
                 let data = inbound?;
                 if !initialized && spawned && world::initialized(&data, entity) {
                     initialized = true;
-                } else if !(world::radius(&data).is_some() || initialized && world::play_input(&data)) {
+                } else if !(world::radius(&data).is_some()
+                    || initialized && (world::play_input(&data) || world::edge_command(&data)))
+                {
                     client.try_kick(pumpkin_core::net::DisconnectReason::BadPacket, String::new());
                     continue;
                 }

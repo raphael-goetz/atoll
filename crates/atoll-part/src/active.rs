@@ -155,13 +155,27 @@ impl ActiveSet {
         self.0.parts.get(id)
     }
 
+    /// A part and its direct dependencies, which it takes names from.
+    fn known<'a>(&'a self, part: &'a ActivePart) -> impl Iterator<Item = &'a ActivePart> {
+        let direct = part.manifest.require.iter();
+        std::iter::once(part).chain(direct.filter_map(|(_, dep)| self.part(&dep.id)))
+    }
+
+    /// Whether a click with this word on an entry of this type can start the
+    /// recipes of the part. The part itself or a direct dependency has to
+    /// declare the word for that type. Without the type, a part would also
+    /// hear a click for another part that only uses the same word.
+    pub fn hears(&self, part: &ActivePart, word: &str, entry: &str) -> bool {
+        let mut words = self.known(part).flat_map(|part| &part.manifest.words);
+        words.any(|(_, own)| own.name == word && own.entry == entry)
+    }
+
     /// Every step that a recipe of this part can use, with its ports. These
     /// are the functions, facts and inner recipes of the part and its direct
     /// dependencies, and the host's actions, all within its granted rights.
     pub fn steps(&self, part: &ActivePart) -> BTreeMap<String, Signature> {
-        let direct = part.manifest.require.iter();
-        let owners = std::iter::once(part)
-            .chain(direct.filter_map(|(_, dep)| self.part(&dep.id)))
+        let owners = self
+            .known(part)
             .map(|part| (&part.manifest, &part.documents));
         let mut steps = validate::steps(owners, &part.grants);
         let names = Names::new(self.parts().map(|p| (&p.manifest, &p.documents)));

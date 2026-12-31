@@ -25,6 +25,7 @@ fn page(title: &str, ware: &str, price: i64) -> MenuView {
     MenuView {
         title: json!({"text": title}),
         rows: 1,
+        list: false,
         slots: vec![
             MenuStack {
                 index: 0,
@@ -32,6 +33,7 @@ fn page(title: &str, ware: &str, price: i64) -> MenuView {
                 model: None,
                 count: 1,
                 name: json!({"text": format!("{ware} {price}")}),
+                lines: Vec::new(),
                 action: Some(BUY),
             },
             MenuStack {
@@ -40,6 +42,7 @@ fn page(title: &str, ware: &str, price: i64) -> MenuView {
                 model: None,
                 count: 1,
                 name: json!({"text": "Info"}),
+                lines: Vec::new(),
                 action: None,
             },
             MenuStack {
@@ -48,6 +51,7 @@ fn page(title: &str, ware: &str, price: i64) -> MenuView {
                 model: None,
                 count: 1,
                 name: json!({"text": "Next"}),
+                lines: Vec::new(),
                 action: Some(NEXT),
             },
         ],

@@ -2,7 +2,7 @@
 //! Test bots use this to read menu contents and to replay clicks.
 
 use pumpkin_data::{
-    data_component_impl::CustomNameImpl,
+    data_component_impl::{CustomNameImpl, LoreImpl},
     packet::{CURRENT_MC_VERSION, PacketId, clientbound::play as id, serverbound},
 };
 use pumpkin_protocol::{
@@ -23,6 +23,8 @@ pub struct WindowStack {
     pub count: u8,
     /// Custom name as plain text, if any.
     pub name: Option<String>,
+    /// The lines below the name as plain text.
+    pub lines: Vec<String>,
 }
 
 /// One decoded window packet.
@@ -76,6 +78,12 @@ fn stack(input: &mut &[u8]) -> Result<Option<WindowStack>, WireError> {
         name: stack
             .get_data_component::<CustomNameImpl>()
             .map(|name| name.name.clone().get_text()),
+        lines: stack
+            .get_data_component::<LoreImpl>()
+            .map_or_else(Vec::new, |lore| {
+                let lines = lore.lines.iter().cloned();
+                lines.map(|line| line.get_text()).collect()
+            }),
     }))
 }
 

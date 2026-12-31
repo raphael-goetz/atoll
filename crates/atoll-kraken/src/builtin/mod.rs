@@ -61,15 +61,18 @@ pub use status::*;
 
 /// First version of the built-in schemas.
 pub const VERSION: u32 = 1;
-/// Version of the menu and NPC schemas. Version 1 could not name an operation
-/// and needed grants that no built-in role holds. Its entries stay valid.
-pub const INTERACTION_VERSION: u32 = 2;
+/// Version of the menu schema. Version 1 could not name an operation and
+/// needed grants that no built-in role holds. Version 3 can show the list of
+/// an installed part. Earlier entries stay valid.
+pub const INTERACTION_VERSION: u32 = 3;
 /// Version 3 adds places, a view range and slim arms, and makes the skin optional.
 pub const NPC_PACK_VERSION: u32 = 3;
 /// Version 4 lets a character turn its head towards nearby viewers.
 pub const NPC_VERSION: u32 = 4;
 /// Version 2 adds an optional count of players at a route's destination.
 pub const HOLOGRAM_VERSION: u32 = 2;
+/// Version 2 also describes a map without a game, such as the one of a lobby.
+pub const MAP_VERSION: u32 = 2;
 /// Permanent custom item identity.
 pub const ITEM: &str = "atoll.item";
 /// Custom block definition.
@@ -272,7 +275,7 @@ impl BindingCatalog {
             scene_schema(),
             furniture_schema(&self.actions),
             game_schema(),
-            definition::<Map>(MAP, "Released map"),
+            map_schema(),
             definition::<Kit>(KIT, "Kit"),
             definition::<Reward>(REWARD, "Reward"),
         ]);
@@ -390,6 +393,13 @@ fn game_schema() -> Schema {
     schema
         .migrations
         .insert(VERSION, "qualify-game-references".into());
+    schema
+}
+
+fn map_schema() -> Schema {
+    let mut schema = definition::<Map>(MAP, "Released map");
+    schema.version = MAP_VERSION;
+    schema.migrations.insert(VERSION, "unchanged".into());
     schema
 }
 

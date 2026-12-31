@@ -64,6 +64,10 @@ async fn each_person_gets_the_pages_and_controls_that_are_open_to_them() {
     // The names in a picker come from reads that the page does not declare.
     let form = page(&all, "quest_form").unwrap()["operations"].to_string();
     assert!(form.contains("kraken.entry.search") && form.contains("kraken.draft.diff"));
+    let help = page(&all, "quest_help").unwrap()["operations"].to_string();
+    for name in ["trail.reset", "player.list", "player.lookup"] {
+        assert!(help.contains(name) && !form.contains(name), "{name}");
+    }
     let recipes = |list: &Value| {
         let items = list["items"].as_array().unwrap().iter();
         items
@@ -72,6 +76,17 @@ async fn each_person_gets_the_pages_and_controls_that_are_open_to_them() {
             .collect::<Vec<_>>()
     };
     assert_eq!(recipes(&all).len(), 5);
+    // What a click can send and what a menu can show, for whoever builds them.
+    let offered = |list: &Value| [list["words"].clone(), list["lists"].clone()];
+    let offers = offered(&all);
+    assert_eq!(offers[0].as_array().unwrap().len(), 3);
+    assert!(offers[0].as_array().unwrap().contains(&json!({
+        "word":"accept", "label":"Accept a quest", "entry":"trail.quest"
+    })));
+    assert_eq!(
+        offers[1],
+        json!([{"list":"trail.quest_list","title":"Quests","command":"quests","on":true}])
+    );
     assert!(recipes(&all).contains(&(json!("trail.turn_in"), json!("Turn in"))));
 
     let viewer = n.colleague(&password, "viewer", "viewer").await.unwrap();
@@ -90,6 +105,8 @@ async fn each_person_gets_the_pages_and_controls_that_are_open_to_them() {
     let writer = n.colleague(&password, "writer", "developer").await.unwrap();
     let own = list(&n, &writer).await;
     assert!(recipes(&own).is_empty());
+    assert_eq!(offered(&own), offers);
+    assert!(page(&own, "quest_help").is_none());
     let operations = page(&own, "quests").unwrap()["operations"].to_string();
     assert!(operations.contains("kraken.entry.search"));
     assert!(operations.contains("kraken.review.request"));
@@ -124,6 +141,51 @@ async fn each_person_gets_the_pages_and_controls_that_are_open_to_them() {
     assert_eq!(list(&n, &n.ctx).await, json!({"generation":2,"items":[]}));
     let error = read(&n, &n.ctx, "part.studio.get", target).await;
     assert_eq!(error.unwrap_err().code, ErrorCode::Conflict);
+}
+
+#[tokio::test]
+async fn a_command_that_is_off_stays_off_after_an_update() {
+    let n = Network::new();
+    let mut files = quests();
+    let set = || {
+        let read = n.store.read(|tx| tx.get(parts::SETS, &n.network));
+        read.unwrap().unwrap().value
+    };
+    let plan = n.plan("part.install", &n.upload(&files)).await;
+    let added = plan.impact.changes["added"].to_string();
+    assert!(added.contains("command /quests"), "{added}");
+    n.change("part.install", n.upload(&files)).await.unwrap();
+    assert_eq!(set().commands()["quests"], "trail.quest_list");
+    assert!(set().hears("trail.quest", "accept") && !set().hears("trail.quest", "accpet"));
+
+    let op = "part.command.set";
+    let switch = |list: &str, on: bool| json!({"id":PART,"list":list,"on":on});
+    let plan = n.plan(op, &switch("trail.quest_list", false)).await;
+    let changed = plan.impact.changes["changed"].to_string();
+    assert!(changed.contains("/quests to off"), "{changed}");
+    n.change(op, switch("trail.quest_list", false))
+        .await
+        .unwrap();
+    assert!(set().commands().is_empty());
+    // A menu still shows the list.
+    assert_eq!(set().list("trail.quest_list").unwrap().title, "Quests");
+    for refused in [
+        switch("trail.quest_list", false),
+        switch("trail.other", true),
+    ] {
+        n.refused_plan(op, refused).await;
+    }
+
+    version(&mut files, "1.1.0");
+    let update = json!({"id":PART,"upload":n.upload(&files)["upload"]});
+    n.change("part.update", update).await.unwrap();
+    assert!(set().commands().is_empty());
+    n.change(op, switch("trail.quest_list", true))
+        .await
+        .unwrap();
+    assert_eq!(set().commands().len(), 1);
+    n.change("part.disable", json!({"id":PART})).await.unwrap();
+    assert!(set().commands().is_empty() && !set().hears("trail.quest", "accept"));
 }
 
 #[tokio::test]
@@ -247,6 +309,83 @@ async fn a_recipe_of_your_own_survives_an_update_and_can_be_undone() {
     n.change("part.update", update(&files)).await.unwrap();
     let set = active(&n.store, n.network).unwrap();
     assert_eq!(uses(&set, 1), "trail.other");
+}
+
+/// A change of Atoll can take away a step that an own version uses. Nobody
+/// reviews that, so write it like this.
+fn outdate(n: &Network) {
+    use atoll_store::parts;
+    let change = |tx: &mut WriteTx| {
+        let row = tx.get(parts::SETS, &n.network)?.unwrap();
+        let mut set = row.value;
+        set.generation += 1;
+        let part = set.parts.get_mut(PART).unwrap();
+        part.recipes.get_mut(ADVANCE).unwrap()["steps"][1]["uses"] = json!("trail.gone");
+        parts::save(tx, n.network, &set, row.version)
+    };
+    n.store.write(change).unwrap();
+}
+
+#[tokio::test]
+async fn the_recipes_of_the_folder_come_back_while_the_part_does_not_run() {
+    let n = Network::new();
+    let files = quests();
+    n.change("part.install", n.upload(&files)).await.unwrap();
+    let mut own = document(&files);
+    own["steps"][0]["uses"] = json!("trail.quests.qualify");
+    let save = |generation: u64| json!({"id":PART,"recipe":ADVANCE,"generation":generation,"document":own});
+    n.change("part.recipe.save", save(1)).await.unwrap();
+    let choice = json!({"id":PART,"recipe":ADVANCE,"step":"win","with":"trail.qualify"});
+    n.change("part.replace", choice).await.unwrap();
+    outdate(&n);
+    assert!(active(&n.store, n.network).unwrap().part(PART).is_none());
+
+    // The review says what is lost and what runs from now on.
+    let (op, input) = ("part.recipe.reset", json!({"id":PART}));
+    let plan = n.plan(op, &input).await;
+    let changes = &plan.impact.changes;
+    assert_eq!(changes["blocked"], json!([]));
+    assert_eq!(
+        changes["notices"],
+        json!(["Your version of trail.advance is deleted, and Atoll keeps no copy."])
+    );
+    assert_eq!(
+        changes["changed"],
+        json!([
+            "trail.advance step win uses trail.qualify",
+            "trail.advance step advance uses trail.quests.advance",
+            "Reset trail.advance step win"
+        ])
+    );
+    assert!(plan.impact.recovery.is_empty());
+    n.change(op, input.clone()).await.unwrap();
+    let set = active(&n.store, n.network).unwrap();
+    assert_eq!(uses(&set, 0), "trail.qualify");
+    let detail = read(&n, &n.ctx, "part.inspect", input.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        [&detail["own_recipes"], &detail["replacements"]],
+        [&json!([]), &json!([])]
+    );
+    let error = n.refused_plan(op, input.clone()).await;
+    assert!(error.message.contains("that it came with"), "{error}");
+
+    // A lost file is another problem. It stays, and does not keep the own
+    // version in the way of the update that brings the file back.
+    n.change("part.recipe.save", save(5)).await.unwrap();
+    outdate(&n);
+    super::health::damage(&n, &files["texts/en.json"]);
+    let plan = n.plan(op, &input).await;
+    let changes = &plan.impact.changes;
+    assert_eq!(changes["blocked"], json!([]));
+    let notices = changes["notices"].to_string();
+    assert!(notices.contains("does not run"), "{notices}");
+    n.change(op, input).await.unwrap();
+    let update = json!({"id":PART,"upload":n.upload(&files)["upload"]});
+    n.change("part.update", update).await.unwrap();
+    let set = active(&n.store, n.network).unwrap();
+    assert_eq!(uses(&set, 0), "trail.qualify");
 }
 
 /// Two parts. The second one puts its own recipe into a step of the first.

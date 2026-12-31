@@ -10,9 +10,12 @@ use serde::{Deserialize, Serialize};
 use crate::{name, qualified};
 
 /// Characters of a title or label. Navigation, tables and buttons are narrow.
-const LABEL: usize = 80;
+pub(crate) const LABEL: usize = 80;
 /// Characters of a message, which can also say what to do next.
 pub(crate) const SENTENCE: usize = 200;
+/// A picker of this type finds a player by name. Others offer the entries of
+/// their type.
+pub const PLAYER: &str = "atoll.player";
 
 /// Existing Studio destinations. A part cannot create a new top-level area.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, JsonSchema)]
@@ -206,7 +209,8 @@ pub struct Field {
     /// Accessible field label.
     #[schemars(length(max = LABEL))]
     pub label: String,
-    /// Reference family of a picker. Must agree with the type.
+    /// Reference family of a picker, or `atoll.player` for an input of an
+    /// operation that names a player. Must agree with the type.
     pub picker: Option<String>,
     /// Stable member key of a reorderable list.
     pub reorder_by: Option<String>,
@@ -337,12 +341,21 @@ impl Page {
         texts
     }
 
-    /// Whether a form lists other entries to choose from.
-    pub fn picks_entries(&self) -> bool {
+    fn picks(&self, wanted: impl Fn(&str) -> bool) -> bool {
         all(&self.blocks).into_iter().any(|block| {
             matches!(&block.widget, Widget::Form { fields, .. } | Widget::OperationForm { fields, .. }
-                if fields.iter().any(|field| field.picker.is_some()))
+                if fields.iter().any(|field| field.picker.as_deref().is_some_and(&wanted)))
         })
+    }
+
+    /// Whether a form lists other entries to choose from.
+    pub fn picks_entries(&self) -> bool {
+        self.picks(|family| family != PLAYER)
+    }
+
+    /// Whether a form finds a player by name.
+    pub fn picks_players(&self) -> bool {
+        self.picks(|family| family == PLAYER)
     }
 
     /// The page as somebody sees it who can use only some operations. Each

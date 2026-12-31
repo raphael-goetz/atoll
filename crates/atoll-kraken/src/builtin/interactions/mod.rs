@@ -40,9 +40,15 @@ pub const NPC: &str = "atoll.npc";
 pub struct Menu {
     /// Fallback policy shared by all pages.
     pub locales: LocalePolicy,
-    /// The first page opens by default.
-    #[schemars(length(min = 1, max = 16))]
+    /// The first page opens by default. A menu that shows a list has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 16))]
     pub pages: Vec<MenuPage>,
+    /// List of an installed part that this menu shows in place of pages,
+    /// such as trail.quest_list. Its rows are those of the viewer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 3, max = 96))]
+    pub list: Option<String>,
     /// Custom items that open this menu when a player uses them. An item's
     /// own permission node still decides who may use it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -275,8 +281,23 @@ impl Menu {
         allows: &dyn Fn(&str) -> bool,
     ) -> Result<Vec<Dependency>, Problem> {
         self.locales.validate()?;
-        if !(1..=16).contains(&self.pages.len()) {
-            return Err(Problem::new("/pages", "provide 1 to 16 pages"));
+        match &self.list {
+            Some(list) if list.len() > 96 || !list.contains('.') || !list.split('.').all(name) => {
+                return Err(Problem::new(
+                    "/list",
+                    "name a list of an installed part, such as trail.quest_list",
+                ));
+            }
+            Some(_) if !self.pages.is_empty() => {
+                return Err(Problem::new(
+                    "/pages",
+                    "remove the pages or the list, as a menu shows only one of them",
+                ));
+            }
+            None if !(1..=16).contains(&self.pages.len()) => {
+                return Err(Problem::new("/pages", "provide 1 to 16 pages"));
+            }
+            _ => {}
         }
         let mut check = Check {
             locales: &self.locales,

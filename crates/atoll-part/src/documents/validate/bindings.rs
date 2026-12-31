@@ -190,6 +190,22 @@ impl Scope<'_> {
                 ));
             } else if let Some(message) = self.refusal(&change.with) {
                 errors.push(Problem::manifest(*line, message));
+            } else {
+                // Whoever uses the recipe runs the new step too. Its owner
+                // agreed to the old one only and does not answer for this.
+                let owner = self.names.owner(&change.recipe);
+                let mut users = dependencies.iter().filter(|user| {
+                    let user = user.manifest.id.as_str();
+                    owner != Some(user) && self.names.leads(user, &change.recipe)
+                });
+                let refused = users.find_map(|user| {
+                    let part = &user.manifest;
+                    let message = self.names.refusal(&part.id, &part.rights, &change.with)?;
+                    Some(format!("{} uses {}. {message}", part.id, change.recipe))
+                });
+                if let Some(message) = refused {
+                    errors.push(Problem::manifest(*line, message));
+                }
             }
         }
     }
@@ -285,6 +301,14 @@ pub(super) fn check(
                     }
                 }
             }
+            if let Kind::Service { definitions, .. } = &item.kind
+                && !definitions.is_empty()
+                && !ctx.part.rights.contains("content.read")
+            {
+                problem(format!(
+                    "Request content.read to hand published entries to {id}"
+                ));
+            }
             for (method, f) in functions {
                 if !ctx.valid_ports(&f.inputs) || !ctx.valid_ports(&f.outputs) {
                     problem(format!(
@@ -332,6 +356,8 @@ pub(super) fn check(
                         "uses",
                         "Match the named inputs and outputs of the operation to its function",
                     );
+                } else {
+                    ctx.about(op, f, &mut report);
                 }
                 if let Some(message) = ctx.refusal(&op.uses) {
                     report(&op.uses, &message);
@@ -377,6 +403,23 @@ pub(super) fn check(
                     );
                 }
             }
+            if let Some(on) = &recipe.on {
+                match &on.word {
+                    None if on.event == crate::CLICK => report(
+                        &on.event,
+                        "Name the declared word of the clicks that start this recipe",
+                    ),
+                    Some(_) if on.event != crate::CLICK => report(
+                        "word",
+                        "Only clicks carry a word. Remove it from this event",
+                    ),
+                    Some(word) if !ctx.word(word, None) => report(
+                        "word",
+                        &format!("Declare the word {word} here or in a direct dependency"),
+                    ),
+                    _ => {}
+                }
+            }
             recipe.validate(|name| ctx.step(name), &mut report);
             let steps: BTreeSet<_> = recipe.steps.iter().map(|step| &step.uses).collect();
             for step in steps.into_iter().filter(|step| ctx.step(step).is_some()) {
@@ -384,6 +427,22 @@ pub(super) fn check(
                     report(step, &message);
                 }
             }
+        }
+    }
+    for (line, word) in &ctx.part.words {
+        if !ctx.local.recipes.values().any(|recipe| {
+            recipe
+                .on
+                .as_ref()
+                .is_some_and(|on| on.word.as_ref() == Some(&word.name))
+        }) {
+            errors.push(Problem::manifest(
+                *line,
+                format!(
+                    "Nothing happens on {} yet. Add a recipe that starts with this word",
+                    word.name
+                ),
+            ));
         }
     }
     ctx.replacements(dependencies, errors);

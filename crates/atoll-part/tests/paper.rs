@@ -49,6 +49,9 @@ fn on(event: &str, uses: &str, ports: &[(&str, &str)]) -> Value {
         "inputs":{"event":"atoll.delivery"},"outputs":{},"steps":[{"id":"run","uses":uses}],
         "connections":[{"id":"event","from":"input.event","to":"run.event"}]
     });
+    if event == atoll_part::CLICK {
+        recipe["on"]["word"] = json!(uses.rsplit('.').next());
+    }
     for &(name, ty) in ports {
         recipe["inputs"][name] = json!(ty);
         recipe["connections"].as_array_mut().unwrap().push(json!({
@@ -70,6 +73,7 @@ fn a_sale_uses_the_accepted_price_and_a_refund_names_the_original_order() {
         "team.shop",
         r#"
 rights=["content.read","interactions.read","money.move","shop.refund"]
+words=[{name="buy",label="Buy an offer",entry="shop.offer"}]
 provide=[
   {kind="type",id="shop.offer",file="offer.json"},
   {kind="state",id="shop.order",key=[{name="order",kind="text"}],retention_days=365,file="order.json"},
@@ -401,10 +405,12 @@ fn a_guild_chest_reads_the_callers_leadership_even_when_the_page_selects_a_guild
         schema(&[("guild", "string"), ("amount", "integer")]),
         schema(&[]),
     );
+    transfer["about"] = json!({"entry":"guild"});
     let guild = folder(
         "team.guild",
         r#"
 rights=["content.read","interactions.read","guild.lead","guild.write","guild.read","money.move"]
+words=[{name="join",label="Join a guild",entry="guild.policy"}]
 provide=[
   {kind="type",id="guild.policy",file="policy.json"},
   {kind="state",id="guild.members",file="members.json",retention_days=365,key=[

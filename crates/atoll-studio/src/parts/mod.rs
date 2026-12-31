@@ -9,8 +9,8 @@ use atoll_ui::{
     page::{PageHead, Trouble, Waiting},
 };
 use dioxus::prelude::*;
-pub(crate) use index::{Index, Target, use_directory};
-pub(crate) use review::{lists, notices};
+pub(crate) use index::{Index, Rows, Target, Word, rows, use_directory, words};
+pub(crate) use review::{effects, lists, notices};
 use serde_json::Value;
 use std::collections::BTreeSet;
 

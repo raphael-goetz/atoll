@@ -86,6 +86,7 @@ pub(super) fn save(
     if after == before {
         return Err(invalid("This recipe is saved like this already"));
     }
+    changes.saves_recipe = true;
     changes.recipe(name, &before, &after);
     // The document names the implementation of every step.
     part.choices.remove(name);
@@ -95,6 +96,35 @@ pub(super) fn save(
         let mut document = input.document.clone();
         fill(&mut document, &below);
         part.recipes.insert(name.clone(), document);
+    }
+    Ok(())
+}
+
+/// Back to the recipes of the folder, also while the part does not run. The
+/// own ones are gone after this, so the review says what they did.
+pub(super) fn reset(
+    store: &Store,
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    part: &mut InstalledPart,
+    changes: &mut Changes,
+) -> Result<(), ApiError> {
+    let recipes = std::mem::take(&mut part.recipes);
+    let choices = std::mem::take(&mut part.choices);
+    if recipes.is_empty() && choices.is_empty() {
+        return Err(invalid("This part runs the recipes that it came with"));
+    }
+    for (name, own) in &recipes {
+        changes.notices.push(format!(
+            "Your version of {name} is deleted, and Atoll keeps no copy."
+        ));
+        // Without its files there is nothing to compare with.
+        let supplied = active::supplied(store, tx, network, part, name);
+        if let Ok(before) = typed(own)
+            && let Ok(after) = supplied.and_then(|document| typed(&document))
+        {
+            changes.recipe(name, &before, &after);
+        }
     }
     Ok(())
 }
@@ -169,7 +199,6 @@ fn short(value: &Value) -> String {
 
 impl Changes {
     fn recipe(&mut self, name: &str, before: &Recipe, after: &Recipe) {
-        self.saves_recipe = true;
         let mut lines = Vec::new();
         for step in &after.steps {
             let id = &step.id;

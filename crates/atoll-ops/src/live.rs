@@ -1,15 +1,10 @@
 //! One immutable set of service bindings per active network generation.
 //! No component is opened for discovery. A request retains its own snapshot.
 
-use std::{
-    borrow::Cow,
-    collections::BTreeMap,
-    path::PathBuf,
-    sync::{Arc, Mutex},
-};
+use std::{borrow::Cow, collections::BTreeMap, path::PathBuf, sync::Arc};
 
 use atoll_part::{ActivePart, ActiveSet, Operation};
-use atoll_store::{ReadTransaction, Storage, View, WriteTx};
+use atoll_store::{ReadTransaction, Storage, Store, View, WriteTx};
 use atoll_types::{ApiError, ErrorCode, NetworkId};
 use serde_json::{Value, json};
 
@@ -17,7 +12,7 @@ use crate::{
     Call, Context, Contract, Descriptor, Entry, HandlerResult, Preview, ReadAccess, Registry,
     Response, ReviewRules, Risk, WriteServices, kraken, mutation,
     mutation::action::{Action, Identity},
-    parts::{self, Loaded},
+    parts::{self, Age, Latest, Loaded},
 };
 
 mod network;
@@ -83,6 +78,10 @@ pub trait PartRuntime: Send + Sync + 'static {
     ) -> Result<Value, ApiError> {
         Err(unavailable())
     }
+
+    /// The effects are saved. Runs once, with the context of [Self::prepare],
+    /// and not again for a repeated request.
+    fn committed(&self, _: &Context) {}
 }
 
 fn unavailable() -> ApiError {
@@ -118,6 +117,8 @@ struct Binding {
     active: ActiveSet,
     owner: String,
     name: String,
+    // The author writes the summary, so Atoll puts the origin before it.
+    description: String,
     operation: Operation,
     // These are immutable for the generation. Compile outside the effect's
     // transaction, not while another caller is waiting to write.
@@ -146,7 +147,7 @@ impl Binding {
         Contract {
             name: &self.name,
             summary: &op.summary,
-            description: &op.summary,
+            description: &self.description,
             capability: &op.right,
             version: op.version,
             risk: op.risk,
@@ -287,6 +288,12 @@ impl Action for Binding {
         self.output(self.runtime()?.apply(ctx, self.call(), &input, tx)?)
     }
 
+    fn committed(&self, ctx: &Context) {
+        if let Some(runtime) = &self.runtime {
+            runtime.committed(ctx);
+        }
+    }
+
     fn target(&self, _: &Value, impact: &crate::Impact) -> String {
         if impact.resources.is_empty() {
             self.name.clone()
@@ -298,8 +305,7 @@ impl Action for Binding {
 
 // Bound residency independently of how many networks a host serves. A cache
 // miss costs one checked assembly. Old generations drop with in-flight calls.
-#[derive(Default)]
-pub(super) struct Cache(Mutex<Option<Arc<Index>>>);
+pub(super) type Cache = Latest<Index>;
 
 pub(super) struct Index {
     directory: PathBuf,
@@ -335,14 +341,18 @@ impl Registry {
         let Some(generation) = generation else {
             return Ok(None);
         };
-        let mut cache = self.part_cache.0.lock().map_err(|_| unavailable())?;
-        if let Some(index) = &*cache
-            && index.network == network
-            && index.directory == store.data_dir()
-            && index.loaded.current(generation)
-        {
-            return Ok(Some(index.clone()));
-        }
+        let age = |index: &Index| {
+            if index.network == network && index.directory == store.data_dir() {
+                index.loaded.age(generation)
+            } else {
+                Age::Old
+            }
+        };
+        let read = || self.read_index(store, network);
+        self.part_cache.get(age, read).map(Some)
+    }
+
+    fn read_index(&self, store: &Store, network: NetworkId) -> Result<Index, ApiError> {
         let loaded = parts::loaded(store, network)?;
         let mut unbound = BTreeMap::new();
         let mut operations = BTreeMap::new();
@@ -355,15 +365,13 @@ impl Registry {
                 }
             }
         }
-        let index = Arc::new(Index {
+        Ok(Index {
             directory: store.data_dir().to_owned(),
             network,
             loaded,
             unbound,
             operations,
-        });
-        *cache = Some(index.clone());
-        Ok(Some(index))
+        })
     }
 
     /// All operations of one part, or the reason why it can offer none.
@@ -387,6 +395,10 @@ impl Registry {
                 active: active.clone(),
                 owner: part.manifest.id.clone(),
                 name: name.clone(),
+                description: format!(
+                    "An operation of the part {}. {}",
+                    part.manifest.id, operation.summary
+                ),
                 operation: operation.clone(),
                 input: validator(&operation.input)?,
                 output: validator(&operation.output)?,
@@ -487,6 +499,18 @@ impl Catalog<'_> {
 
 pub(super) fn entry<'a>(index: &'a Option<Arc<Index>>, name: &str) -> Option<Entry<'a>> {
     index.as_ref()?.operations.get(name).map(Binding::entry)
+}
+
+/// The player that the arguments of a part's operation name, for the record
+/// of a call that only reads or that was refused.
+pub(super) fn player_target(
+    index: &Option<Arc<Index>>,
+    name: &str,
+    input: &Value,
+) -> Option<String> {
+    let binding = index.as_ref()?.operations.get(name)?;
+    let player = network::affected(&binding.operation, input)?;
+    Some(crate::audit::resource_target(&[player.to_string()]))
 }
 
 #[cfg(test)]

@@ -10,10 +10,12 @@
 //!
 //! A click names a slot of a menu, an NPC, a reply in its dialogue, a
 //! hologram, or a request for a first-visit scene. The action comes from the immutable release that the
-//! server's assignment pins, so a server cannot invent one. Clicks live in
+//! server's assignment pins, so a server cannot invent one. A request for the
+//! list of an installed part takes the same way. Clicks live in
 //! memory only: they are worthless after ten seconds, and a click from before
 //! this process started is refused, so a restart cannot run one twice.
 
+mod lists;
 mod parts;
 mod rewards;
 mod signs;
@@ -41,7 +43,10 @@ use atoll_ops::{
     audit::AuditRequest,
     control::{MENU_ACTIONS_APPROVE, NODE_ASSIGNMENTS, NODE_LIVE},
 };
-use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
+use atoll_store::{
+    ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx,
+    parts::{InstalledSet, SETS},
+};
 use atoll_types::{
     ApiError, ErrorCode, GroupId, InstanceId, NetworkId, PlayerId, ReleaseId, Timestamp,
     players::{PlayerRef, SessionEpoch},
@@ -88,9 +93,14 @@ type Key = (InstanceId, u64, u64);
 #[derive(Clone, Debug)]
 enum Task {
     Move(GroupId),
-    Run { operation: String, values: Values },
+    Run {
+        operation: String,
+        values: Values,
+    },
     FirstVisit(Box<Visit>),
     Interact(Arc<parts::Binding>),
+    /// Rows of the list that the click names, from this part.
+    Read(String),
 }
 
 /// A request on the same spool as a direct click. The authority reads
@@ -163,7 +173,10 @@ fn first_visit(
     let Some(mut profile) = tx.get(PROFILES, &subject)? else {
         return Ok(ClickOutcome::Expired);
     };
-    if !profile.value.arrival_scenes.insert(click.menu) {
+    let Some(scene) = click.menu else {
+        return Ok(ClickOutcome::Expired);
+    };
+    if !profile.value.arrival_scenes.insert(scene) {
         return Ok(ClickOutcome::AlreadyThere);
     }
     // Keep an oversized catalog from filling a player profile. Never evict
@@ -192,6 +205,7 @@ struct Row {
     task: Option<Task>,
     state: State,
     since: Instant,
+    ready: Option<lists::Ready>,
 }
 
 /// When one approved operation ran.
@@ -219,7 +233,15 @@ pub struct Clicks {
     started: Timestamp,
     runs: Mutex<BTreeMap<(NetworkId, String), Runs>>,
     rows: Mutex<BTreeMap<Key, Row>>,
+    commands: Mutex<BTreeMap<NetworkId, BTreeMap<String, String>>>,
     changed: watch::Sender<()>,
+}
+
+/// What the parts of a network offer to its players.
+struct Offers {
+    installed: InstalledSet,
+    /// Commands that open a list now, from [Authenticator::part_commands].
+    commands: BTreeMap<String, String>,
 }
 
 impl Default for Clicks {
@@ -230,6 +252,7 @@ impl Default for Clicks {
             started: Timestamp::now(),
             runs: Mutex::default(),
             rows: Mutex::default(),
+            commands: Mutex::default(),
             changed: watch::Sender::new(()),
         }
     }
@@ -432,13 +455,21 @@ pub(super) fn released_entry(
 /// The action of the clicked place, from the release and nothing else.
 fn action(
     cms: &Kraken,
+    source: (&Store, NetworkId),
+    offers: &Offers,
     release: ReleaseId,
     click: &MenuClick,
     visit: Visit,
 ) -> Result<Option<Task>, ApiError> {
     let manifest = cms.release(release)?;
+    if click.list.is_some() {
+        return lists::task(cms, source, offers, &manifest, click, visit);
+    }
     let entry = |id, schema: &str| released_entry(cms, &manifest, id, schema);
-    let Some(row) = manifest.content.get(&click.menu) else {
+    let Some((place, row)) = click
+        .menu
+        .and_then(|id| Some((id, manifest.content.get(&id)?)))
+    else {
         return Ok(None);
     };
     if row.schema == atoll_kraken::builtin::SCENE
@@ -447,7 +478,7 @@ fn action(
         && click.slot == DIRECT_CLICK
         && click.page == 0
     {
-        let Some(scene) = entry(click.menu, &row.schema)? else {
+        let Some(scene) = entry(place, &row.schema)? else {
             return Ok(None);
         };
         let starts = &scene["starts"];
@@ -459,8 +490,7 @@ fn action(
             (matches && starts["arrival"] == "once").then(|| Task::FirstVisit(Box::new(visit)))
         );
     }
-    let action =
-        entry(click.menu, &row.schema)?.and_then(|payload| bound(&row.schema, payload, click));
+    let action = entry(place, &row.schema)?.and_then(|payload| bound(&row.schema, payload, click));
     Ok(match action {
         Some(Action::Transfer { network, route }) => entry(network, NETWORK_SETTINGS)?
             .and_then(|payload| serde_json::from_value::<NetworkSettings>(payload).ok())
@@ -474,7 +504,7 @@ fn action(
             values: parameters,
         }),
         Some(action @ (Action::Interact { .. } | Action::GiveReward { .. })) => {
-            parts::binding(cms, &manifest, click, visit, action)?
+            parts::binding(cms, offers, &manifest, click, visit, action)?
         }
         _ => None,
     })
@@ -563,6 +593,15 @@ impl Authenticator {
         })?;
         let players = self.network_players(network, now)?;
         let live = &players.online;
+        let installed = self
+            .store
+            .read(|tx| tx.get(SETS, &network))?
+            .map(|row| row.value)
+            .unwrap_or_default();
+        let offers = Offers {
+            installed,
+            commands: self.part_commands(network),
+        };
         let cms = Kraken::new(self.store.clone(), network);
         let mut deferred = BTreeMap::<_, Vec<u64>>::new();
         for click in &input.clicks {
@@ -609,8 +648,9 @@ impl Authenticator {
                     node: input.node_id,
                     map: server.map,
                 };
-                action(&cms, release, click, visit).unwrap_or_else(|error| {
-                    tracing::warn!(code = ?error.code, menu = %click.menu, "menu action not read");
+                let source = (&self.store, network);
+                action(&cms, source, &offers, release, click, visit).unwrap_or_else(|error| {
+                    tracing::warn!(code = ?error.code, menu = ?click.menu, "menu action not read");
                     None
                 })
             };
@@ -618,6 +658,12 @@ impl Authenticator {
                 State::Ended(ClickOutcome::Expired)
             } else {
                 match self.presence(network, click)? {
+                    Presence::Here(..)
+                        if matches!(task, Some(Task::Read(_)))
+                            && self.clicks.eager(network, click.player) =>
+                    {
+                        State::Ended(ClickOutcome::TooSoon)
+                    }
                     Presence::Here(..) if task.is_some() => State::Waiting,
                     Presence::Here(..) => State::Ended(ClickOutcome::Failed),
                     // Loading can beat the proxy's confirmation. Only the
@@ -640,6 +686,7 @@ impl Authenticator {
                 task,
                 state,
                 since: Instant::now(),
+                ready: None,
             };
             self.clicks.add(key, row);
         }
@@ -647,6 +694,11 @@ impl Authenticator {
             self.clicks.changed.send_replace(());
         }
         self.clicks.sweep();
+        let commands = if input.commands {
+            offers.commands
+        } else {
+            BTreeMap::new()
+        };
         let mut online = BTreeMap::<GroupId, u32>::new();
         for (_, at) in live {
             if let Some(group) = groups.get(at) {
@@ -668,6 +720,8 @@ impl Authenticator {
                     .filter_map(|(player, _)| players.queue.get(player).map(|n| (*player, *n)))
                     .collect(),
                 answers: self.clicks.answers(server.id, server.generation),
+                lists: self.clicks.lists(server.id, server.generation),
+                commands: commands.clone(),
                 deferred: deferred
                     .remove(&(server.id, server.generation))
                     .unwrap_or_default(),
@@ -748,6 +802,28 @@ impl Authenticator {
         Ok(u32::try_from(players.concealed.len()).unwrap_or(u32::MAX))
     }
 
+    /// Offer the chat commands of parts to the players of a network, each
+    /// with the list that it opens. Only the host of the parts knows which
+    /// of them run, so a process without one offers none.
+    pub fn offer_commands(&self, network: NetworkId, commands: BTreeMap<String, String>) {
+        let mut offered = self
+            .clicks
+            .commands
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        offered.insert(network, commands);
+    }
+
+    /// Chat commands of parts that open a list now, without the slash.
+    pub fn part_commands(&self, network: NetworkId) -> BTreeMap<String, String> {
+        let offered = self
+            .clicks
+            .commands
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        offered.get(&network).cloned().unwrap_or_default()
+    }
+
     /// Wait up to two seconds for a click that may need work.
     pub async fn wait_for_clicks(&self) {
         let mut changed = self.clicks.changed.subscribe();
@@ -788,7 +864,7 @@ impl Authenticator {
                 .store
                 .read(|tx| Ok(atoll_control::menu_transfer(tx, network, group, target)?))?;
             let Some(transfer) = transfer else {
-                tracing::info!(menu = %click.menu, group = %target, "menu transfer refused");
+                tracing::info!(menu = ?click.menu, group = %target, "menu transfer refused");
                 self.clicks
                     .end(key, network, State::Waiting, ClickOutcome::Unavailable);
                 continue;
@@ -873,30 +949,22 @@ pub async fn run_clicks_with_parts(
 }
 
 async fn run(registry: &Registry, auth: Authenticator, parts: Option<Arc<dyn Interactions>>) {
-    let mut busy = BTreeSet::new();
-    let mut interactions = 0;
+    let mut places = Places::default();
     let mut running = FuturesUnordered::new();
     loop {
         for (key, network, release, group, click, task) in auth.clicks.next() {
-            if matches!(task, Task::Move(_)) {
-                continue;
-            }
-            let interaction = matches!(task, Task::Interact(_));
+            let lane = match &task {
+                Task::Move(_) => continue,
+                Task::Interact(binding) => Lane::Click(network, binding.part.clone()),
+                Task::Read(part) => Lane::Read(network, part.clone()),
+                Task::Run { .. } | Task::FirstVisit(_) => Lane::Own(network),
+            };
             // Part work has its own bound. The per-player order is already
             // enforced by Clicks::next, even across different kinds of click.
-            let occupied = if interaction {
-                interactions >= 8
-            } else {
-                busy.contains(&network)
-            };
-            if occupied || !auth.clicks.take(key, network, None) {
+            if !places.free(&lane) || !auth.clicks.take(key, network, None) {
                 continue;
             }
-            if interaction {
-                interactions += 1;
-            } else {
-                busy.insert(network);
-            }
+            places.take(lane.clone());
             let auth = &auth;
             let parts = parts.clone();
             running.push(async move {
@@ -909,11 +977,25 @@ async fn run(registry: &Registry, auth: Authenticator, parts: Option<Arc<dyn Int
                             Ok(Ok(outcome)) => outcome,
                             Ok(Err(error)) => {
                                 tracing::warn!(code = ?error.code, "The interaction did not finish");
-                                if error.code == ErrorCode::RateLimited {
-                                    ClickOutcome::Busy
-                                } else {
-                                    ClickOutcome::Failed
-                                }
+                                unanswered(&error)
+                            }
+                            Err(_) => ClickOutcome::Failed,
+                        }
+                    }
+                    Task::Read(_) => {
+                        let host = auth.clone();
+                        let read = tokio::task::spawn_blocking(move || {
+                            lists::read(&host, network, release, &click, parts.as_deref())
+                        });
+                        match read.await {
+                            Ok(Ok(Ok(view))) => {
+                                auth.clicks.ready(key, view);
+                                ClickOutcome::Done
+                            }
+                            Ok(Ok(Err(outcome))) => outcome,
+                            Ok(Err(error)) => {
+                                tracing::warn!(code = ?error.code, "The list was not read");
+                                unanswered(&error)
                             }
                             Err(_) => ClickOutcome::Failed,
                         }
@@ -946,7 +1028,7 @@ async fn run(registry: &Registry, auth: Authenticator, parts: Option<Arc<dyn Int
                     Task::Move(_) => unreachable!(),
                 };
                 auth.clicks.end(key, network, State::Running, outcome);
-                (!interaction).then_some(network)
+                lane
             });
         }
         let more = async {
@@ -955,14 +1037,61 @@ async fn run(registry: &Registry, auth: Authenticator, parts: Option<Arc<dyn Int
             auth.wait_for_clicks().await;
         };
         tokio::select! {
-            Some(finished) = running.next() => {
-                if let Some(network) = finished {
-                    busy.remove(&network);
-                } else {
-                    interactions -= 1;
-                }
-            }
+            Some(lane) = running.next() => places.leave(&lane),
             () = more => {}
+        }
+    }
+}
+
+/// What the player reads when a part gave no answer.
+fn unanswered(error: &ApiError) -> ClickOutcome {
+    if error.code == ErrorCode::RateLimited {
+        ClickOutcome::Busy
+    } else {
+        ClickOutcome::Failed
+    }
+}
+
+/// Work that waits for the same places.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum Lane {
+    /// Clicks for a part.
+    Click(NetworkId, String),
+    /// Lists of a part.
+    Read(NetworkId, String),
+    /// Everything else, one after the other for each network.
+    Own(NetworkId),
+}
+
+/// What runs now. Reading a list must not take a place from a click, and a
+/// slow part must leave some to the others.
+#[derive(Default)]
+struct Places(BTreeMap<Lane, usize>);
+
+impl Places {
+    fn free(&self, lane: &Lane) -> bool {
+        let own = self.0.get(lane).copied().unwrap_or_default();
+        let all = |same: fn(&Lane) -> bool| {
+            let lanes = self.0.iter().filter(|(lane, _)| same(lane));
+            lanes.map(|(_, taken)| taken).sum::<usize>()
+        };
+        match lane {
+            Lane::Click(..) => own < 3 && all(|lane| matches!(lane, Lane::Click(..))) < 8,
+            Lane::Read(..) => own < 2 && all(|lane| matches!(lane, Lane::Read(..))) < 4,
+            Lane::Own(_) => own == 0,
+        }
+    }
+
+    fn take(&mut self, lane: Lane) {
+        *self.0.entry(lane).or_default() += 1;
+    }
+
+    fn leave(&mut self, lane: &Lane) {
+        if let Some(taken) = self.0.get_mut(lane) {
+            *taken -= 1;
+            if *taken == 0 {
+                self.0.remove(lane);
+            }
         }
     }
 }
@@ -987,11 +1116,11 @@ impl Job {
         let outcome = match run.await {
             Ok(Ok(outcome)) => outcome,
             Ok(Err(error)) => {
-                tracing::warn!(code = ?error.code, operation = %self.operation, menu = %self.click.menu, "operation of a menu click failed");
+                tracing::warn!(code = ?error.code, operation = %self.operation, menu = ?self.click.menu, "operation of a menu click failed");
                 ClickOutcome::Failed
             }
             Err(_) => {
-                tracing::warn!(operation = %self.operation, menu = %self.click.menu, "operation of a menu click took too long");
+                tracing::warn!(operation = %self.operation, menu = ?self.click.menu, "operation of a menu click took too long");
                 ClickOutcome::Failed
             }
         };
@@ -1495,6 +1624,7 @@ mod tests {
     use crate::{Scope, players::PlayerSession};
 
     mod interactions;
+    mod lists;
     mod open_games;
 
     struct Host {
@@ -1717,7 +1847,8 @@ mod tests {
                 generation: 1,
                 sequence,
                 player,
-                menu: ContentId::generate(),
+                menu: Some(ContentId::generate()),
+                list: None,
                 page: 0,
                 slot: 4,
                 at: Timestamp::now(),
@@ -1732,6 +1863,7 @@ mod tests {
                     task: Some(task),
                     state: State::Waiting,
                     since: Instant::now(),
+                    ready: None,
                 },
             );
             key
@@ -1798,7 +1930,8 @@ mod tests {
             generation: 1,
             sequence: 1,
             player,
-            menu: ContentId::generate(),
+            menu: Some(ContentId::generate()),
+            list: None,
             page: 0,
             slot: DIRECT_CLICK,
             at: Timestamp::now(),
@@ -1819,7 +1952,7 @@ mod tests {
         assert_eq!(claim(&next, &click), Expired);
         click.arrival = next.transferred_from();
         assert_eq!(claim(&next, &click), AlreadyThere);
-        click.menu = ContentId::generate();
+        click.menu = Some(ContentId::generate());
         // A transfer receipt remembers the previous epoch for retries. It
         // cannot authorize a first visit at the new destination.
         let mut destination = next.session().destination.clone();
@@ -1914,7 +2047,8 @@ mod tests {
             generation: 1,
             sequence: 1,
             player: PlayerId(Default::default()),
-            menu: ContentId::generate(),
+            menu: Some(ContentId::generate()),
+            list: None,
             page: 0,
             slot: 0,
             at,
@@ -2068,7 +2202,8 @@ mod tests {
                     generation: 1,
                     sequence: 1,
                     player,
-                    menu: ContentId::generate(),
+                    menu: Some(ContentId::generate()),
+                    list: None,
                     page: 0,
                     slot: 4,
                     at: Timestamp::now(),
@@ -2606,6 +2741,7 @@ mod tests {
             node_id: host.node,
             sent_at: Timestamp::now(),
             clicks: Vec::new(),
+            commands: false,
         };
         // The destination is allowed but has not started a replica yet.
         let values = host.auth.live(&principal, &request).unwrap();
@@ -2720,7 +2856,8 @@ mod tests {
             generation,
             sequence,
             player,
-            menu: menu.id,
+            menu: Some(menu.id),
+            list: None,
             page: 0,
             slot,
             at: Timestamp::now(),
@@ -2731,6 +2868,7 @@ mod tests {
                 node_id,
                 sent_at: Timestamp::now(),
                 clicks,
+                commands: false,
             };
             let call = Call {
                 input: json!(request),
@@ -2850,7 +2988,7 @@ mod tests {
         let request = |sequence, scene| MenuClick {
             arrival: host.arrival(second),
             player: second,
-            menu: scene,
+            menu: Some(scene),
             ..click(server, generation, sequence, DIRECT_CLICK)
         };
         // A delayed request belongs to a dead socket. The same player has
@@ -2911,7 +3049,8 @@ mod tests {
                 sequence: 1,
                 player: serde_json::from_value(json!("00000000-0000-4000-8000-000000000001"))
                     .unwrap(),
-                menu: ContentId::generate(),
+                menu: Some(ContentId::generate()),
+                list: None,
                 page,
                 slot,
                 at: Timestamp::now(),
@@ -2936,7 +3075,8 @@ mod tests {
             generation: 1,
             sequence: 1,
             player: serde_json::from_value(json!("00000000-0000-4000-8000-000000000001")).unwrap(),
-            menu: ContentId::generate(),
+            menu: Some(ContentId::generate()),
+            list: None,
             page,
             slot,
             at: Timestamp::now(),

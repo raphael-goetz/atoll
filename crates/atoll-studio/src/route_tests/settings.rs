@@ -4,6 +4,7 @@ mod backups;
 mod invite;
 mod parts;
 mod passwords;
+mod recipes;
 
 #[tokio::test]
 async fn console_index_does_not_run_or_select_an_operation() {

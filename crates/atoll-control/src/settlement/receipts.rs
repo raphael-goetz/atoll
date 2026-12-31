@@ -39,6 +39,17 @@ fn key(request: &DeliveryRequest) -> Result<Key> {
     Ok((request.network, BlobId::digest(&bytes)))
 }
 
+/// The name of one delivery. It is opaque, so it can stay on a list when the
+/// player's data is erased.
+pub fn id(request: &DeliveryRequest) -> Result<BlobId> {
+    Ok(key(request)?.1)
+}
+
+/// Whether this delivery is done. It stays done without its answer.
+pub fn served(tx: &impl ReadTransaction, network: NetworkId, id: BlobId) -> Result<bool> {
+    Ok(tx.get(RECEIPTS, &(network, id))?.is_some())
+}
+
 fn fingerprint(request: &DeliveryRequest) -> Result<BlobId> {
     let mut value = serde_json::to_value((
         &request.caller,
@@ -401,6 +412,7 @@ mod tests {
         })?;
         for request in [&call, &other] {
             assert!(store.read(|tx| replay(tx, request)).is_err());
+            assert!(store.read(|tx| served(tx, request.network, id(request)?))?);
             assert!(
                 store
                     .write(|tx| save(tx, request, &answer(6), now))
