@@ -318,7 +318,7 @@ impl Plan<'_> {
     }
 }
 
-fn check_ports(ports: &Ports, values: &Value) -> Result<()> {
+pub(super) fn check_ports(ports: &Ports, values: &Value) -> Result<()> {
     let fields = values.as_object().ok_or_else(invalid)?;
     if fields.len() != ports.len() {
         return Err(invalid());

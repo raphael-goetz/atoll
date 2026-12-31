@@ -119,7 +119,9 @@ fn binding(request: &DeliveryRequest, args: &Value, source: &str) -> Result<Valu
             Caller::Player(player) => json!(player),
             _ => return Err(denied()),
         },
-        "event.entry" => json!(request.pins.as_ref().ok_or_else(invalid)?.root.id),
+        "event.entry" | "list.entry" => {
+            json!(request.pins.as_ref().ok_or_else(invalid)?.root.id)
+        }
         _ => match source.strip_prefix("event.body.") {
             Some(field) => request.trigger.body.get(field),
             None => args.get(source),

@@ -12,7 +12,10 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use atoll_content::ContentId;
-use atoll_control::{CLICKS_DIR, ClickOutcome, LIVE_FILE, LiveFile, LiveValues, MenuClick};
+use atoll_control::{
+    CLICKS_DIR, ClickOutcome, DIRECT_CLICK, LIVE_FILE, ListRequest, ListView, LiveFile, LiveValues,
+    MenuClick,
+};
 use atoll_pumpkin::{SceneVisit, SceneVisitDecision};
 use atoll_types::{InstanceId, PlayerId, Timestamp, players::SessionEpoch};
 use tracing::warn;
@@ -22,6 +25,8 @@ const FRESH: Duration = Duration::from_secs(15);
 /// Longest time a player waits for the end of a click. Longer than the
 /// control plane works on one.
 const ANSWER: Duration = Duration::from_secs(45);
+/// Longest time a player looks at a list without rows.
+const ROWS: Duration = Duration::from_secs(10);
 /// Clicks one player may have under way.
 const PER_PLAYER: usize = 4;
 /// Clicks a server may have under way.
@@ -41,6 +46,55 @@ struct Pending {
     player: PlayerId,
     arrival: Option<SessionEpoch>,
     since: Instant,
+    kind: Kind,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Click,
+    /// The rows of a list. They arrive beside the end of the request.
+    Rows,
+    /// A click on a row.
+    Row,
+}
+
+/// How a request of a player ended.
+pub(crate) enum Reply {
+    /// Rows of a list.
+    Rows(ListView),
+    /// The click on a row counts, so the rows can look different now.
+    Taken,
+    /// The sentence for a click.
+    Told(&'static str),
+    /// There are no rows, and why.
+    NoRows(&'static str),
+}
+
+pub(crate) struct Ended {
+    pub(crate) sequence: u64,
+    pub(crate) player: PlayerId,
+    pub(crate) arrival: Option<SessionEpoch>,
+    pub(crate) reply: Reply,
+}
+
+impl Ended {
+    fn new(sequence: u64, pending: &Pending, outcome: ClickOutcome) -> Self {
+        let reply = match (pending.kind, outcome) {
+            (Kind::Row, ClickOutcome::Done) => Reply::Taken,
+            (Kind::Rows, outcome) => Reply::NoRows(text(outcome)),
+            (_, outcome) => Reply::Told(text(outcome)),
+        };
+        Self::with(sequence, pending, reply)
+    }
+
+    fn with(sequence: u64, pending: &Pending, reply: Reply) -> Self {
+        Self {
+            sequence,
+            player: pending.player,
+            arrival: pending.arrival,
+            reply,
+        }
+    }
 }
 
 struct Link {
@@ -121,13 +175,47 @@ impl Network {
         player: PlayerId,
         arrival: Option<SessionEpoch>,
         release: Option<atoll_types::ReleaseId>,
-        place: (ContentId, u8, u8),
+        (entry, page, slot): (ContentId, u8, u8),
     ) -> Result<()> {
+        self.answered()?;
+        let place = (Some(entry), page, slot);
+        self.enqueue(player, arrival, release, place, None)
+            .map(|_| ())
+    }
+
+    /// Ask for the rows of a list, or hand over a click on one of them.
+    /// Returns the number of the request.
+    pub(crate) fn list(
+        &mut self,
+        player: PlayerId,
+        arrival: Option<SessionEpoch>,
+        release: Option<atoll_types::ReleaseId>,
+        menu: Option<ContentId>,
+        request: ListRequest,
+    ) -> Result<u64> {
+        self.answered()?;
+        let place = (menu, 0, DIRECT_CLICK);
+        self.enqueue(player, arrival, release, place, Some(request))
+    }
+
+    fn answered(&self) -> Result<()> {
         ensure!(
             self.current(Timestamp::now()).is_some(),
             "the control plane does not answer"
         );
-        self.enqueue(player, arrival, release, place).map(|_| ())
+        Ok(())
+    }
+
+    /// Nobody waits for these rows any more. A click on a row goes on and
+    /// still ends with a sentence if it fails.
+    pub(crate) fn forget(&mut self, sequence: u64) {
+        if self
+            .pending
+            .get(&sequence)
+            .is_some_and(|p| p.kind == Kind::Rows)
+        {
+            self.pending.remove(&sequence);
+        }
     }
 
     /// A first arrival can precede the node's first live report. Hand it
@@ -137,7 +225,8 @@ impl Network {
             visit.player,
             visit.arrival,
             Some(visit.release),
-            (visit.scene, 0, atoll_control::DIRECT_CLICK),
+            (Some(visit.scene), 0, DIRECT_CLICK),
+            None,
         )?;
         self.visits.insert(sequence, visit.answer);
         Ok(())
@@ -148,7 +237,8 @@ impl Network {
         player: PlayerId,
         arrival: Option<SessionEpoch>,
         release: Option<atoll_types::ReleaseId>,
-        (menu, page, slot): (ContentId, u8, u8),
+        (menu, page, slot): (Option<ContentId>, u8, u8),
+        list: Option<ListRequest>,
     ) -> Result<u64> {
         let Some(link) = &mut self.link else {
             bail!("no node runs this server");
@@ -158,6 +248,11 @@ impl Network {
             own < PER_PLAYER && self.pending.len() < PER_SERVER,
             "too many clicks under way"
         );
+        let kind = match &list {
+            None => Kind::Click,
+            Some(list) if list.row.is_some() => Kind::Row,
+            Some(_) => Kind::Rows,
+        };
         let sequence = link.next;
         link.next += 1;
         let click = MenuClick {
@@ -168,6 +263,7 @@ impl Network {
             sequence,
             player,
             menu,
+            list,
             page,
             slot,
             at: Timestamp::now(),
@@ -183,6 +279,7 @@ impl Network {
                 player,
                 arrival,
                 since: Instant::now(),
+                kind,
             },
         );
         Ok(sequence)
@@ -193,33 +290,52 @@ impl Network {
         !self.pending.is_empty()
     }
 
-    /// The clicks that ended since the last call, with the text to show.
-    pub(crate) fn answers(&mut self) -> Vec<(PlayerId, Option<SessionEpoch>, &'static str)> {
-        let mut texts = Vec::new();
-        let ended = self.file.iter().flat_map(|file| &file.values.answers);
-        for answer in ended {
-            if let Some(pending) = self.pending.remove(&answer.sequence) {
-                if let Some(done) = self.visits.remove(&answer.sequence) {
-                    if let Some(decision) = visit_decision(answer.outcome) {
-                        let _ = done.send(decision);
-                    }
-                } else {
-                    texts.push((pending.player, pending.arrival, text(answer.outcome)));
-                }
+    /// The requests that ended since the last call, with what came of them.
+    pub(crate) fn answers(&mut self) -> Vec<Ended> {
+        let mut ended = Vec::new();
+        let (lists, answers) = match &mut self.file {
+            Some(LiveFile { values, .. }) => {
+                (std::mem::take(&mut values.lists), values.answers.as_slice())
+            }
+            None => (Vec::new(), [].as_slice()),
+        };
+        for list in lists {
+            let sequence = list.sequence;
+            if let Some(pending) = self.pending.remove(&sequence) {
+                ended.push(Ended::with(sequence, &pending, Reply::Rows(list.view)));
             }
         }
-        self.pending.retain(|sequence, pending| {
-            let waits = pending.since.elapsed() < ANSWER;
-            if !waits && self.visits.remove(sequence).is_none() {
-                texts.push((
-                    pending.player,
-                    pending.arrival,
-                    "That did not work. Please try again later.",
-                ));
+        for answer in answers {
+            let sequence = answer.sequence;
+            let Some(pending) = self.pending.get(&sequence) else {
+                continue;
+            };
+            if pending.kind == Kind::Rows && answer.outcome == ClickOutcome::Done {
+                // Many players can ask at once. The rows come a little later.
+                continue;
+            }
+            if let Some(done) = self.visits.remove(&sequence) {
+                if let Some(decision) = visit_decision(answer.outcome) {
+                    let _ = done.send(decision);
+                }
+            } else {
+                ended.push(Ended::new(sequence, pending, answer.outcome));
+            }
+            self.pending.remove(&sequence);
+        }
+        self.pending.retain(|&sequence, pending| {
+            let patience = if pending.kind == Kind::Rows {
+                ROWS
+            } else {
+                ANSWER
+            };
+            let waits = pending.since.elapsed() < patience;
+            if !waits && self.visits.remove(&sequence).is_none() {
+                ended.push(Ended::new(sequence, pending, ClickOutcome::Expired));
             }
             waits
         });
-        texts
+        ended
     }
 }
 

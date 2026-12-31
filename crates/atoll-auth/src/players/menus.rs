@@ -10,10 +10,12 @@
 //!
 //! A click names a slot of a menu, an NPC, a reply in its dialogue, a
 //! hologram, or a request for a first-visit scene. The action comes from the immutable release that the
-//! server's assignment pins, so a server cannot invent one. Clicks live in
+//! server's assignment pins, so a server cannot invent one. A request for the
+//! list of an installed part takes the same way. Clicks live in
 //! memory only: they are worthless after ten seconds, and a click from before
 //! this process started is refused, so a restart cannot run one twice.
 
+mod lists;
 mod parts;
 mod rewards;
 mod signs;
@@ -41,7 +43,10 @@ use atoll_ops::{
     audit::AuditRequest,
     control::{MENU_ACTIONS_APPROVE, NODE_ASSIGNMENTS, NODE_LIVE},
 };
-use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
+use atoll_store::{
+    ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx,
+    parts::{InstalledSet, SETS},
+};
 use atoll_types::{
     ApiError, ErrorCode, GroupId, InstanceId, NetworkId, PlayerId, ReleaseId, Timestamp,
     players::{PlayerRef, SessionEpoch},
@@ -88,9 +93,14 @@ type Key = (InstanceId, u64, u64);
 #[derive(Clone, Debug)]
 enum Task {
     Move(GroupId),
-    Run { operation: String, values: Values },
+    Run {
+        operation: String,
+        values: Values,
+    },
     FirstVisit(Box<Visit>),
     Interact(Arc<parts::Binding>),
+    /// Rows of the list that the click names.
+    Read,
 }
 
 /// A request on the same spool as a direct click. The authority reads
@@ -163,7 +173,10 @@ fn first_visit(
     let Some(mut profile) = tx.get(PROFILES, &subject)? else {
         return Ok(ClickOutcome::Expired);
     };
-    if !profile.value.arrival_scenes.insert(click.menu) {
+    let Some(scene) = click.menu else {
+        return Ok(ClickOutcome::Expired);
+    };
+    if !profile.value.arrival_scenes.insert(scene) {
         return Ok(ClickOutcome::AlreadyThere);
     }
     // Keep an oversized catalog from filling a player profile. Never evict
@@ -192,6 +205,7 @@ struct Row {
     task: Option<Task>,
     state: State,
     since: Instant,
+    ready: Option<lists::Ready>,
 }
 
 /// When one approved operation ran.
@@ -432,13 +446,21 @@ pub(super) fn released_entry(
 /// The action of the clicked place, from the release and nothing else.
 fn action(
     cms: &Kraken,
+    source: (&Store, NetworkId),
+    installed: &InstalledSet,
     release: ReleaseId,
     click: &MenuClick,
     visit: Visit,
 ) -> Result<Option<Task>, ApiError> {
     let manifest = cms.release(release)?;
+    if click.list.is_some() {
+        return lists::task(cms, source, installed, &manifest, click, visit);
+    }
     let entry = |id, schema: &str| released_entry(cms, &manifest, id, schema);
-    let Some(row) = manifest.content.get(&click.menu) else {
+    let Some((place, row)) = click
+        .menu
+        .and_then(|id| Some((id, manifest.content.get(&id)?)))
+    else {
         return Ok(None);
     };
     if row.schema == atoll_kraken::builtin::SCENE
@@ -447,7 +469,7 @@ fn action(
         && click.slot == DIRECT_CLICK
         && click.page == 0
     {
-        let Some(scene) = entry(click.menu, &row.schema)? else {
+        let Some(scene) = entry(place, &row.schema)? else {
             return Ok(None);
         };
         let starts = &scene["starts"];
@@ -459,8 +481,7 @@ fn action(
             (matches && starts["arrival"] == "once").then(|| Task::FirstVisit(Box::new(visit)))
         );
     }
-    let action =
-        entry(click.menu, &row.schema)?.and_then(|payload| bound(&row.schema, payload, click));
+    let action = entry(place, &row.schema)?.and_then(|payload| bound(&row.schema, payload, click));
     Ok(match action {
         Some(Action::Transfer { network, route }) => entry(network, NETWORK_SETTINGS)?
             .and_then(|payload| serde_json::from_value::<NetworkSettings>(payload).ok())
@@ -563,6 +584,16 @@ impl Authenticator {
         })?;
         let players = self.network_players(network, now)?;
         let live = &players.online;
+        let installed = self
+            .store
+            .read(|tx| tx.get(SETS, &network))?
+            .map(|row| row.value)
+            .unwrap_or_default();
+        let commands: BTreeMap<_, _> = installed
+            .commands()
+            .into_iter()
+            .map(|(name, list)| (name.to_owned(), list.to_owned()))
+            .collect();
         let cms = Kraken::new(self.store.clone(), network);
         let mut deferred = BTreeMap::<_, Vec<u64>>::new();
         for click in &input.clicks {
@@ -609,8 +640,9 @@ impl Authenticator {
                     node: input.node_id,
                     map: server.map,
                 };
-                action(&cms, release, click, visit).unwrap_or_else(|error| {
-                    tracing::warn!(code = ?error.code, menu = %click.menu, "menu action not read");
+                let source = (&self.store, network);
+                action(&cms, source, &installed, release, click, visit).unwrap_or_else(|error| {
+                    tracing::warn!(code = ?error.code, menu = ?click.menu, "menu action not read");
                     None
                 })
             };
@@ -618,6 +650,12 @@ impl Authenticator {
                 State::Ended(ClickOutcome::Expired)
             } else {
                 match self.presence(network, click)? {
+                    Presence::Here(..)
+                        if matches!(task, Some(Task::Read))
+                            && self.clicks.eager(network, click.player) =>
+                    {
+                        State::Ended(ClickOutcome::TooSoon)
+                    }
                     Presence::Here(..) if task.is_some() => State::Waiting,
                     Presence::Here(..) => State::Ended(ClickOutcome::Failed),
                     // Loading can beat the proxy's confirmation. Only the
@@ -640,6 +678,7 @@ impl Authenticator {
                 task,
                 state,
                 since: Instant::now(),
+                ready: None,
             };
             self.clicks.add(key, row);
         }
@@ -668,6 +707,8 @@ impl Authenticator {
                     .filter_map(|(player, _)| players.queue.get(player).map(|n| (*player, *n)))
                     .collect(),
                 answers: self.clicks.answers(server.id, server.generation),
+                lists: self.clicks.lists(server.id, server.generation),
+                commands: commands.clone(),
                 deferred: deferred
                     .remove(&(server.id, server.generation))
                     .unwrap_or_default(),
@@ -788,7 +829,7 @@ impl Authenticator {
                 .store
                 .read(|tx| Ok(atoll_control::menu_transfer(tx, network, group, target)?))?;
             let Some(transfer) = transfer else {
-                tracing::info!(menu = %click.menu, group = %target, "menu transfer refused");
+                tracing::info!(menu = ?click.menu, group = %target, "menu transfer refused");
                 self.clicks
                     .end(key, network, State::Waiting, ClickOutcome::Unavailable);
                 continue;
@@ -874,28 +915,35 @@ pub async fn run_clicks_with_parts(
 
 async fn run(registry: &Registry, auth: Authenticator, parts: Option<Arc<dyn Interactions>>) {
     let mut busy = BTreeSet::new();
-    let mut interactions = 0;
+    // Reading a list must not take a place from a click.
+    let (mut interactions, mut reads) = (0, 0);
     let mut running = FuturesUnordered::new();
     loop {
         for (key, network, release, group, click, task) in auth.clicks.next() {
             if matches!(task, Task::Move(_)) {
                 continue;
             }
-            let interaction = matches!(task, Task::Interact(_));
+            let lane = match task {
+                Task::Interact(_) => Lane::Click,
+                Task::Read => Lane::Read,
+                _ => Lane::Own(network),
+            };
             // Part work has its own bound. The per-player order is already
             // enforced by Clicks::next, even across different kinds of click.
-            let occupied = if interaction {
-                interactions >= 8
-            } else {
-                busy.contains(&network)
+            let occupied = match lane {
+                Lane::Click => interactions >= 8,
+                Lane::Read => reads >= 4,
+                Lane::Own(network) => busy.contains(&network),
             };
             if occupied || !auth.clicks.take(key, network, None) {
                 continue;
             }
-            if interaction {
-                interactions += 1;
-            } else {
-                busy.insert(network);
+            match lane {
+                Lane::Click => interactions += 1,
+                Lane::Read => reads += 1,
+                Lane::Own(network) => {
+                    busy.insert(network);
+                }
             }
             let auth = &auth;
             let parts = parts.clone();
@@ -909,6 +957,24 @@ async fn run(registry: &Registry, auth: Authenticator, parts: Option<Arc<dyn Int
                             Ok(Ok(outcome)) => outcome,
                             Ok(Err(error)) => {
                                 tracing::warn!(code = ?error.code, "The interaction did not finish");
+                                ClickOutcome::Failed
+                            }
+                            Err(_) => ClickOutcome::Failed,
+                        }
+                    }
+                    Task::Read => {
+                        let host = auth.clone();
+                        let read = tokio::task::spawn_blocking(move || {
+                            lists::read(&host, network, release, &click, parts.as_deref())
+                        });
+                        match read.await {
+                            Ok(Ok(Ok(view))) => {
+                                auth.clicks.ready(key, view);
+                                ClickOutcome::Done
+                            }
+                            Ok(Ok(Err(outcome))) => outcome,
+                            Ok(Err(error)) => {
+                                tracing::warn!(code = ?error.code, "The list was not read");
                                 ClickOutcome::Failed
                             }
                             Err(_) => ClickOutcome::Failed,
@@ -942,7 +1008,7 @@ async fn run(registry: &Registry, auth: Authenticator, parts: Option<Arc<dyn Int
                     Task::Move(_) => unreachable!(),
                 };
                 auth.clicks.end(key, network, State::Running, outcome);
-                (!interaction).then_some(network)
+                lane
             });
         }
         let more = async {
@@ -951,16 +1017,27 @@ async fn run(registry: &Registry, auth: Authenticator, parts: Option<Arc<dyn Int
             auth.wait_for_clicks().await;
         };
         tokio::select! {
-            Some(finished) = running.next() => {
-                if let Some(network) = finished {
+            Some(finished) = running.next() => match finished {
+                Lane::Click => interactions -= 1,
+                Lane::Read => reads -= 1,
+                Lane::Own(network) => {
                     busy.remove(&network);
-                } else {
-                    interactions -= 1;
                 }
-            }
+            },
             () = more => {}
         }
     }
+}
+
+/// Work that waits for the same places.
+#[derive(Clone, Copy)]
+enum Lane {
+    /// Clicks for a part.
+    Click,
+    /// Lists of a part.
+    Read,
+    /// Everything else, one after the other for each network.
+    Own(NetworkId),
 }
 
 struct Job {
@@ -983,11 +1060,11 @@ impl Job {
         let outcome = match run.await {
             Ok(Ok(outcome)) => outcome,
             Ok(Err(error)) => {
-                tracing::warn!(code = ?error.code, operation = %self.operation, menu = %self.click.menu, "operation of a menu click failed");
+                tracing::warn!(code = ?error.code, operation = %self.operation, menu = ?self.click.menu, "operation of a menu click failed");
                 ClickOutcome::Failed
             }
             Err(_) => {
-                tracing::warn!(operation = %self.operation, menu = %self.click.menu, "operation of a menu click took too long");
+                tracing::warn!(operation = %self.operation, menu = ?self.click.menu, "operation of a menu click took too long");
                 ClickOutcome::Failed
             }
         };
@@ -1491,6 +1568,7 @@ mod tests {
     use crate::{Scope, players::PlayerSession};
 
     mod interactions;
+    mod lists;
     mod open_games;
 
     struct Host {
@@ -1713,7 +1791,8 @@ mod tests {
                 generation: 1,
                 sequence,
                 player,
-                menu: ContentId::generate(),
+                menu: Some(ContentId::generate()),
+                list: None,
                 page: 0,
                 slot: 4,
                 at: Timestamp::now(),
@@ -1728,6 +1807,7 @@ mod tests {
                     task: Some(task),
                     state: State::Waiting,
                     since: Instant::now(),
+                    ready: None,
                 },
             );
             key
@@ -1794,7 +1874,8 @@ mod tests {
             generation: 1,
             sequence: 1,
             player,
-            menu: ContentId::generate(),
+            menu: Some(ContentId::generate()),
+            list: None,
             page: 0,
             slot: DIRECT_CLICK,
             at: Timestamp::now(),
@@ -1815,7 +1896,7 @@ mod tests {
         assert_eq!(claim(&next, &click), Expired);
         click.arrival = next.transferred_from();
         assert_eq!(claim(&next, &click), AlreadyThere);
-        click.menu = ContentId::generate();
+        click.menu = Some(ContentId::generate());
         // A transfer receipt remembers the previous epoch for retries. It
         // cannot authorize a first visit at the new destination.
         let mut destination = next.session().destination.clone();
@@ -1910,7 +1991,8 @@ mod tests {
             generation: 1,
             sequence: 1,
             player: PlayerId(Default::default()),
-            menu: ContentId::generate(),
+            menu: Some(ContentId::generate()),
+            list: None,
             page: 0,
             slot: 0,
             at,
@@ -2064,7 +2146,8 @@ mod tests {
                     generation: 1,
                     sequence: 1,
                     player,
-                    menu: ContentId::generate(),
+                    menu: Some(ContentId::generate()),
+                    list: None,
                     page: 0,
                     slot: 4,
                     at: Timestamp::now(),
@@ -2716,7 +2799,8 @@ mod tests {
             generation,
             sequence,
             player,
-            menu: menu.id,
+            menu: Some(menu.id),
+            list: None,
             page: 0,
             slot,
             at: Timestamp::now(),
@@ -2846,7 +2930,7 @@ mod tests {
         let request = |sequence, scene| MenuClick {
             arrival: host.arrival(second),
             player: second,
-            menu: scene,
+            menu: Some(scene),
             ..click(server, generation, sequence, DIRECT_CLICK)
         };
         // A delayed request belongs to a dead socket. The same player has
@@ -2907,7 +2991,8 @@ mod tests {
                 sequence: 1,
                 player: serde_json::from_value(json!("00000000-0000-4000-8000-000000000001"))
                     .unwrap(),
-                menu: ContentId::generate(),
+                menu: Some(ContentId::generate()),
+                list: None,
                 page,
                 slot,
                 at: Timestamp::now(),
@@ -2932,7 +3017,8 @@ mod tests {
             generation: 1,
             sequence: 1,
             player: serde_json::from_value(json!("00000000-0000-4000-8000-000000000001")).unwrap(),
-            menu: ContentId::generate(),
+            menu: Some(ContentId::generate()),
+            list: None,
             page,
             slot,
             at: Timestamp::now(),

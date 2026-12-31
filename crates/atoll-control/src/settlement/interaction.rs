@@ -4,9 +4,10 @@
 use std::sync::Arc;
 
 use atoll_store::WriteTx;
-use atoll_types::{ApiError, NetworkId, PlayerId, players::PlayerRef};
+use atoll_types::{ApiError, NetworkId, PlayerId, ReleaseId, players::PlayerRef};
 
 use super::{Pins, Trigger};
+use crate::ListView;
 
 /// Revalidate the source and visit in the writer that commits the proposal.
 pub type VisitCheck = dyn Fn(&WriteTx) -> Result<(), ApiError> + Send + Sync;
@@ -35,8 +36,29 @@ impl Interaction {
     }
 }
 
+/// A player on a server of the network who opens a list.
+#[derive(Clone, Debug)]
+pub struct Reading {
+    /// Network authenticated by the node credential.
+    pub network: NetworkId,
+    /// The only player whose records may be read.
+    pub player: PlayerRef,
+    /// Content of that player's server. Its entries get a row.
+    pub release: ReleaseId,
+    /// List of an installed part.
+    pub list: String,
+    /// Language of the player.
+    pub locale: String,
+    /// Time of the request in milliseconds.
+    pub at: u64,
+}
+
 /// Called on a blocking worker, outside the menu lock and the store writer.
 pub trait Interactions: Send + Sync {
+    /// Read the rows for one player. Nothing is written. Rows that cannot be
+    /// read come back as the part's own sentence about it.
+    fn read(&self, reading: &Reading) -> Result<ListView, ApiError>;
+
     /// Run the listeners, checking [Interaction::recheck] in every commit.
     /// Return approved message keys only after the effects are durable.
     fn handle(&self, interaction: &Interaction) -> Result<Vec<String>, ApiError>;

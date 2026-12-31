@@ -17,7 +17,7 @@ use atoll_auth::{
 };
 use atoll_control::settlement::{
     Answer, Caller, DeliveryRequest, PreparedDelivery, Service, failures,
-    interaction::{Interaction, Interactions},
+    interaction::{Interaction, Interactions, Reading},
     ledger::{self, Account, Owner},
     receipts, records,
 };
@@ -402,6 +402,92 @@ async fn beacon_quests_retries_conflicting_rounds_and_replays_one_payment_after_
     let expired = store.write(|tx| replay.commit(tx)).unwrap_err();
     assert_eq!(ApiError::from(expired).code, ErrorCode::Conflict);
     assert_eq!(tokens(&store, &quest)?, 10);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_list_shows_every_player_their_own_rows_in_their_language() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let network = NetworkId::generate();
+    let mut files = fixture::folder();
+    files.remove("part.lock");
+    let header = std::str::from_utf8(&files["part.toml"])?.replacen(
+        "provide = [",
+        "provide = [\n    { kind=\"texts\", id=\"trail.german\", file=\"texts/de.json\" },",
+        1,
+    );
+    files.insert("part.toml".into(), header.into_bytes());
+    let german = json!({"trail.list.title":"Aufgaben","trail.list.steps":"{of} Schritte"});
+    files.insert("texts/de.json".into(), serde_json::to_vec(&german)?);
+    let quest = Quest::install(&store, network, PlayerRef::generate(), files).await?;
+    let (host, _) = worker(&store, network);
+    let reading = |player: PlayerRef, locale: &str| Reading {
+        network,
+        player,
+        release: quest.pins.release,
+        list: "trail.quest_list".into(),
+        locale: locale.into(),
+        at: 1,
+    };
+    let show = |reading: &Reading| -> anyhow::Result<_> {
+        let mut view = host.read(reading)?;
+        assert_eq!(view.rows.len(), 1, "{view:?}");
+        let row = view.rows.remove(0);
+        assert_eq!(row.entry, quest.pins.root.id);
+        assert!(!row.name.is_empty() && row.picture.starts_with("minecraft:"));
+        Ok((view.title, row.lines, row.click))
+    };
+    let open = |title: &str, steps: &str| {
+        let lines = vec![steps.to_owned(), "Click to accept".to_owned()];
+        (title.to_owned(), lines, Some("accept".to_owned()))
+    };
+    let own = reading(quest.player, "en-GB");
+    let tail = || store.read(ReadTransaction::outbox_tail);
+    let before = tail()?;
+    assert_eq!(show(&own)?, open("Quests", "3 steps"));
+    // A message without a translation stays English.
+    let german = reading(quest.player, "de-AT");
+    assert_eq!(show(&german)?, open("Aufgaben", "3 Schritte"));
+    assert_eq!(tail()?, before);
+
+    deliver(&host, &quest.interaction("accept"))?;
+    deliver(&host, &quest.win(InstanceId::generate(), 1))?;
+    let (_, lines, click) = show(&own)?;
+    assert_eq!(lines, ["1 of 3 steps done", "Click to give up"]);
+    assert_eq!(click.as_deref(), Some("abandon"));
+    let other = reading(PlayerRef::generate(), "fr");
+    assert_eq!(show(&other)?, open("Quests", "3 steps"));
+
+    // Before the quest was published nobody had one. Whoever has started it
+    // keeps the row.
+    let cms = atoll_kraken::Kraken::new(store.clone(), network);
+    let earlier = cms.release(quest.pins.release)?.parent.unwrap();
+    let mut empty = other.clone();
+    empty.release = earlier;
+    let view = host.read(&empty)?;
+    assert!(view.rows.is_empty());
+    assert_eq!(
+        view.note.as_deref(),
+        Some("There are no quests right now. Look in again later.")
+    );
+    let mut kept = own.clone();
+    kept.release = earlier;
+    assert_eq!(show(&kept)?.1, lines);
+
+    // The player reads a sentence and the owner of the network sees it too.
+    let failed = || store.read(|tx| failures::failed(tx, network, "trail.beacon_quests"));
+    let mut broken = own.clone();
+    broken.release = atoll_types::ReleaseId::generate();
+    let view = host.read(&broken)?;
+    assert_eq!((view.title.as_str(), view.rows.len()), ("Quests", 0));
+    assert!(view.note.unwrap().contains("cannot be shown right now"));
+    assert!(failed()?);
+    show(&own)?;
+    assert!(!failed()?);
+    let mut unknown = own.clone();
+    unknown.list = "trail.places".into();
+    assert!(host.read(&unknown).is_err());
     Ok(())
 }
 

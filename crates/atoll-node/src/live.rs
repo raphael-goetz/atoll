@@ -302,6 +302,8 @@ mod tests {
                 reload: None,
                 queue: Default::default(),
                 answers: Vec::new(),
+                lists: Vec::new(),
+                commands: Default::default(),
                 deferred: Vec::new(),
             },
         };
@@ -359,7 +361,8 @@ mod tests {
             generation,
             sequence,
             player: atoll_types::PlayerId(Default::default()),
-            menu: atoll_types::ContentId::generate(),
+            menu: Some(atoll_types::ContentId::generate()),
+            list: None,
             page: 0,
             slot: 4,
             at: Timestamp::now(),

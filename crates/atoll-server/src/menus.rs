@@ -1,9 +1,11 @@
 //! Kraken `atoll.menu` entries of the pinned release as engine windows, the
 //! reserved `menu.open` and `menu.close` console lines (`atoll:menu `), the
-//! viewer's values in bound text, paging controls and the click actions.
+//! viewer's values in bound text, paging controls and the click actions. A
+//! menu can show the list of a part instead of pages of its own.
 //! Actions outside the game go to the control plane, see [`crate::network`].
 
 mod cast;
+mod list;
 mod player_list;
 
 use std::{
@@ -199,6 +201,8 @@ struct State {
     /// When each player got a kit with a waiting time.
     given: HashMap<(PlayerId, ContentId), Instant>,
     open: BTreeMap<PlayerId, Open>,
+    /// Lists of parts. A player has either one of these or a menu above.
+    lists: BTreeMap<PlayerId, list::Shown>,
     cast: Cast,
     captions: player_list::Captions,
 }
@@ -435,6 +439,7 @@ impl State {
             network,
             given: HashMap::new(),
             open: BTreeMap::new(),
+            lists: BTreeMap::new(),
             cast: Cast::default(),
             captions: player_list::Captions::default(),
         }
@@ -494,6 +499,8 @@ impl State {
 
     /// Update every open page whose values changed since it was rendered.
     fn refresh(&mut self, menus: &Menus) {
+        // Whoever left without closing the window needs no rows any more.
+        self.lists.retain(|player, _| menus.viewer(*player).is_ok());
         let players: Vec<_> = self.open.keys().copied().collect();
         for player in players {
             if let Err(error) = self.refresh_one(menus, player) {
@@ -547,6 +554,10 @@ impl State {
         page: usize,
     ) -> Result<()> {
         let locale = &self.open.get(&player).context("no menu open")?.locale;
+        if let Some(list) = self.menu(menu)?.list.clone() {
+            let locale = locale.clone();
+            return self.open_list(menus, player, Some(menu), list, locale, true);
+        }
         let page_view = self.render(menus, player, menu, page, locale)?;
         let revision = match menus.update(player, &page_view.view) {
             Err(MenuError::NotOpen) => return Ok(()),
@@ -570,6 +581,9 @@ impl State {
         page: usize,
         locale: String,
     ) -> Result<()> {
+        if let Some(list) = self.menu(menu)?.list.clone() {
+            return self.open_list(menus, player, Some(menu), list, locale, false);
+        }
         let page_view = self.render(menus, player, menu, page, &locale)?;
         let view = &page_view.view;
         let revision = match self.open.get(&player) {
@@ -578,6 +592,7 @@ impl State {
                 .or_else(|_| menus.open(player, view))?,
             None => menus.open(player, view)?,
         };
+        self.leave_list(player);
         self.open.insert(
             player,
             Open {
@@ -596,6 +611,7 @@ impl State {
     // another page is ignored; the engine already refused stale clicks.
     fn event(&mut self, menus: &Menus, event: MenuEvent) -> Result<Option<Signal>> {
         let Some(open) = self.open.get(&event.player) else {
+            self.list_event(menus, event)?;
             return Ok(None);
         };
         if !(open.since..=open.revision).contains(&event.revision) {
@@ -744,10 +760,12 @@ impl State {
         asked
     }
 
-    /// Tell players how their clicks ended.
+    /// Tell players how their clicks ended, and show the lists they opened.
     fn answers(&mut self, menus: &Menus) {
-        for (player, arrival, text) in self.network.answers() {
-            menus.tell_visit(player, arrival, text);
+        for ended in self.network.answers() {
+            if let Err(error) = self.answered(menus, ended) {
+                warn!(error = format!("{error:#}"), "answer to a click not shown");
+            }
         }
     }
 
@@ -968,6 +986,21 @@ impl Commands {
         }
         state.open = kept;
         next.open = closed;
+        let (kept, closed): (_, BTreeMap<_, _>) = std::mem::take(&mut state.lists)
+            .into_iter()
+            .partition(|(_, shown)| {
+                shown.menu.is_none_or(|menu| {
+                    same(
+                        state.content.menus.get(&menu),
+                        next.content.menus.get(&menu),
+                    )
+                })
+            });
+        for &player in closed.keys() {
+            let _ = menus.close(player);
+        }
+        state.lists = kept;
+        next.lists = closed;
         // Keep the click spool, cooldowns, cast and listener. Return retired
         // maps to the supervisor for destruction outside the tick.
         std::mem::swap(&mut state.content, &mut next.content);
@@ -1157,6 +1190,7 @@ impl Commands {
             }
             Command::Close { player } => {
                 state.open.remove(&player);
+                state.leave_list(player);
                 menus.close(player)?;
             }
         }
@@ -2408,6 +2442,8 @@ mod tests {
                 destination_online: BTreeMap::new(),
                 queue: BTreeMap::new(),
                 answers: answers.to_vec(),
+                lists: Vec::new(),
+                commands: Default::default(),
                 deferred: Vec::new(),
             },
         };
@@ -2506,7 +2542,7 @@ mod tests {
         assert!(
             files
                 .iter()
-                .all(|click| click.menu == scene && click.release == Some(release))
+                .all(|click| click.menu == Some(scene) && click.release == Some(release))
         );
         answer(
             data.path(),
@@ -2569,10 +2605,16 @@ mod tests {
             .collect();
         answer(data.path(), Timestamp::now(), link, 1, &answers)?;
         network.read();
-        assert_eq!(
-            network.answers(),
-            vec![(player, visits[1], "Done."), (player, visits[0], "Done.")]
-        );
+        let ended = network.answers();
+        let told: Vec<_> = ended
+            .iter()
+            .map(|ended| {
+                assert_eq!(ended.player, player);
+                assert!(matches!(ended.reply, crate::network::Reply::Told("Done.")));
+                ended.arrival
+            })
+            .collect();
+        assert_eq!(told, [visits[1], visits[0]]);
         Ok(())
     }
 
@@ -2630,7 +2672,8 @@ mod tests {
             assert_eq!((click.player, click.arrival), (player, source.arrival));
             assert_eq!((click.instance_id, click.generation), link);
             assert_eq!(click.release, Some(release));
-            assert_eq!((click.menu, click.page, click.slot), (menu, 1, source.slot));
+            let place = (click.menu, click.page, click.slot);
+            assert_eq!(place, (Some(menu), 1, source.slot));
         }
         bot.disconnect().await?;
         engine.shutdown().await?;
@@ -2716,7 +2759,7 @@ mod tests {
             panic!("{clicks:?}");
         };
         assert_eq!((click.instance_id, click.generation), link);
-        assert_eq!((click.player, click.menu), (player, shop));
+        assert_eq!((click.player, click.menu), (player, Some(shop)));
         assert_eq!((click.page, click.slot), (0, 3));
 
         // The control plane repeats an answer for a while. It is told once.

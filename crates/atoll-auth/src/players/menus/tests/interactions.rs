@@ -1,4 +1,7 @@
-use atoll_control::settlement::interaction::Interaction;
+use atoll_control::{
+    ListView,
+    settlement::interaction::{Interaction, Reading},
+};
 use atoll_kraken::{
     DraftEdit, Schema,
     builtin::{BindingCatalog, HOLOGRAM_VERSION, INTERACTION_VERSION, ITEM},
@@ -12,6 +15,10 @@ struct Receiver {
 }
 
 impl Interactions for Receiver {
+    fn read(&self, _: &Reading) -> Result<ListView, ApiError> {
+        panic!("nobody opened a list")
+    }
+
     fn handle(&self, interaction: &Interaction) -> Result<Vec<String>, ApiError> {
         self.store.write(|tx| Ok(interaction.recheck(tx)?))?;
         self.calls.lock().unwrap().push(interaction.clone());
@@ -20,7 +27,7 @@ impl Interactions for Receiver {
 }
 
 impl Host {
-    async fn publish_clicks(
+    pub(super) async fn publish_clicks(
         &mut self,
         cms: &Kraken,
         entries: &[&atoll_kraken::ContentRevision],
@@ -68,7 +75,7 @@ impl Host {
         (servers[0].id, servers[0].generation, principal)
     }
 
-    fn send_clicks(&self, node: &Principal, clicks: Vec<MenuClick>) -> Vec<LiveValues> {
+    pub(super) fn send_clicks(&self, node: &Principal, clicks: Vec<MenuClick>) -> Vec<LiveValues> {
         self.auth
             .live(
                 node,
@@ -147,7 +154,8 @@ async fn a_slot_and_a_figure_use_their_release_and_recheck_the_original_visit() 
         generation,
         sequence,
         player,
-        menu: source,
+        menu: Some(source),
+        list: None,
         page: 0,
         slot,
         at: Timestamp::now(),
@@ -277,7 +285,8 @@ async fn a_menu_reward_uses_the_released_amount_once_and_needs_live_approval() {
         generation,
         sequence,
         player: session.subject().player,
-        menu: menu.id,
+        menu: Some(menu.id),
+        list: None,
         page: 0,
         slot,
         at: Timestamp::now(),

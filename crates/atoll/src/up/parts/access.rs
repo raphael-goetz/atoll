@@ -1,6 +1,6 @@
 //! Resolve rights from the checked installation before opening a guest.
 use super::{denied, invalid, recipe};
-use atoll_control::settlement::DeliveryRequest;
+use atoll_control::settlement::{Caller, DeliveryRequest};
 use atoll_ops::Context;
 use atoll_part::{ActivePart, ActiveSet, Contribution, Function, Kind, catalogue};
 use atoll_store::{ReadTransaction, Result, WriteTx, parts::SETS};
@@ -103,6 +103,16 @@ impl Access {
                 }
                 access.require(owner, &op.right)?;
                 vec![op.uses.clone()]
+            }
+            Kind::List { .. } => {
+                let list = owner.documents.lists.get(&item.id).ok_or_else(invalid)?;
+                if request.trigger.kind != item.id
+                    || request.trigger.proof.is_some()
+                    || !matches!(request.caller, Caller::Player(_))
+                {
+                    return Err(denied());
+                }
+                vec![list.uses.clone()]
             }
             _ => return Err(invalid()),
         };

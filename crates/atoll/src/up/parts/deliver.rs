@@ -9,10 +9,10 @@ use std::{
 
 use atoll_auth::players::{Subject, console::reference};
 use atoll_control::{
-    ConfirmedRound, ROUND_CONFIRMED, RoundNotice, round_deliveries,
+    ConfirmedRound, ListView, ROUND_CONFIRMED, RoundNotice, round_deliveries,
     settlement::{
         Answer, Caller, DeliveryRequest, Pins, Trigger, clock, failures,
-        interaction::{Interaction, Interactions},
+        interaction::{Interaction, Interactions, Reading},
         publication::History,
         receipts, records,
     },
@@ -443,6 +443,10 @@ impl Host {
 }
 
 impl Interactions for Host {
+    fn read(&self, reading: &Reading) -> std::result::Result<ListView, ApiError> {
+        self.list(reading).map_err(Into::into)
+    }
+
     fn handle(&self, interaction: &Interaction) -> std::result::Result<Vec<String>, ApiError> {
         self.interaction(interaction).map_err(Into::into)
     }
