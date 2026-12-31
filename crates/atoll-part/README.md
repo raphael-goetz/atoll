@@ -52,7 +52,7 @@ the rights of the new step too. Only the author of the recipe does not.
 
 | Kind | File and extra fields |
 | --- | --- |
-| `type` | JSON with positive `version`, `json_schema`, optional `references`, `players` and `migrations` from earlier versions. A reference such as `/steps/*/map` crosses each array member. |
+| `type` | JSON with positive `version`, `json_schema`, optional `references`, `players`, [`rhythm`](#every-day-or-every-week) and `migrations` from earlier versions. A reference such as `/steps/*/map` crosses each array member. |
 | `state` | The same schema shape, with an ordered `key` and positive `retention_days` on the declaration. Mark fields holding player IDs in `players` so the host can export and erase them. A record with the ID of a person in another field or in a text key is not saved. `migrations` are not available here yet. An update with another version or key is refused while a network still has records of the old one. |
 | `fact` | JSON with `version`, `state`, a scalar `field`, a read `right` and optional `equals`. The host evaluates the projection privately. |
 | `event` | A versioned schema for reviewed public fields and a subscription `right`. Explicitly list and close each object. Omit private references and player fields. |
@@ -188,6 +188,40 @@ characters, floating texts and items open it like any other menu. The
 optional `command` opens it from the chat. A command that Atoll, Minecraft
 or another part already uses is refused at installation. The owner of the
 network can switch it off.
+
+## Every day or every week
+
+A reward is paid once for each player, entry and slot, for good. An entry
+that a player can do again needs a rhythm. The type names a text field that
+offers `once`, `day` and `week`, or some of them, so whoever writes an entry
+chooses for each one.
+
+```json
+"rhythm": {"field": "/often", "keep_while": "garden.gift_waits"}
+```
+
+The host reads the field from the version of the entry that the player takes
+up. It derives the day or the week from its own clock and the time zone of
+the network, saves it with the first record about this player and this entry
+and pays each slot once per day or week. A function sees neither of them and
+cannot change them. Weeks begin on Monday.
+
+Everything that the player has about the entry is over at the end. Its
+records read as absent, a round no longer counts for it, and the list shows
+the entry like a new one. The next change starts it again with the current
+version. `keep_while` names a [fact](#author-a-folder) of this part about
+one player and one entry of the type. While it is true, for example because
+a reward is still to be collected, the entry stays and pays the reward of
+its own day.
+
+An operation that lets a player start over never opens a second payment
+within one day or week. What was paid stays paid. The player goes through
+the entry again, and the paid slot is left out without an error. Records
+that name only an entry or more than one player have no rhythm.
+
+The owner of the network chooses the time zone in Settings. To see the next
+day without waiting for it, start a local network with
+`atoll up --offline-dev --days-ahead 1`.
 
 ## Help one player
 

@@ -60,6 +60,48 @@ pub struct Definition {
     /// Earlier data version to named converter.
     #[serde(default)]
     pub migrations: BTreeMap<u32, String>,
+    /// Entries of a type can start over for every player.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rhythm: Option<Rhythm>,
+}
+
+/// Which field of an entry says how often a player can take it up. The host
+/// derives the day or the week from its own clock and the time zone of the
+/// network. A service can neither choose nor change it.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rhythm {
+    /// JSON Pointer to a text field that offers `once`, `day` and `week` or
+    /// some of them.
+    pub field: String,
+    /// Fact of this part about one player and one entry of this type. While
+    /// it holds, the entry stays with the player after its day or week, for
+    /// example because a reward is still to be collected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_while: Option<String>,
+}
+
+/// How often a player can take an entry up from the beginning.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Pace {
+    /// One time, for good.
+    #[default]
+    Once,
+    /// Again with every new day of the network.
+    Day,
+    /// Again with every Monday of the network.
+    Week,
+}
+
+impl Rhythm {
+    /// What one version of an entry has chosen. Without the field it is once.
+    pub fn pace(&self, entry: &Value) -> Option<Pace> {
+        match entry.pointer(&self.field) {
+            Some(value) => Pace::deserialize(value).ok(),
+            None => Some(Pace::Once),
+        }
+    }
 }
 
 /// Contract of a named operation. The host owns discovery, planning, access,

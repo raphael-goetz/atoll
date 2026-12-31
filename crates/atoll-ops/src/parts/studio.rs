@@ -361,6 +361,7 @@ fn definition(active: &ActiveSet, id: &str) -> Option<Definition> {
         references: BTreeMap::new(),
         players: vec![],
         migrations: BTreeMap::new(),
+        rhythm: None,
     })
 }
 

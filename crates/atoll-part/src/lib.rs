@@ -30,7 +30,7 @@ pub mod recipe;
 
 pub use catalogue::{Catalogue, HostItem, HostKind, catalogue, reserved};
 pub use commands::command_owner;
-pub use documents::{About, Definition, Documents, Operation, PublicEvent, Risk};
+pub use documents::{About, Definition, Documents, Operation, Pace, PublicEvent, Rhythm, Risk};
 #[cfg(unix)]
 pub use folder::{
     Checked, Draft, Lock, Pin, check, check_draft, check_files, check_set, check_with, read_folder,

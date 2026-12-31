@@ -124,6 +124,7 @@ fn definition(schema: &Value) -> Definition {
         references: Default::default(),
         players: vec![],
         migrations: Default::default(),
+        rhythm: None,
     }
 }
 
