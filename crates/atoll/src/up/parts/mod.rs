@@ -1,5 +1,6 @@
 //! Network runtime. No game tick, guest store or component is kept alive
 //! between deliveries. The host resolves capabilities and the current set.
+mod about;
 mod access;
 mod deliver;
 mod effects;
@@ -136,6 +137,9 @@ impl Service for Host {
         {
             return Err(denied().into());
         }
-        self.prepare_in(&active, request).map_err(Into::into)
+        let request = self
+            .store
+            .read(|tx| about::resolve(&self.store, tx, &active, request))?;
+        self.prepare_in(&active, &request).map_err(Into::into)
     }
 }

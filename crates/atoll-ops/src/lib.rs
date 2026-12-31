@@ -585,7 +585,8 @@ impl Registry {
             .or_else(|| appeals::audit_target(name, &call.input))
             .or_else(|| support::audit_target(name, &call.input))
             .or_else(|| instances::audit_target(name, &call.input))
-            .or_else(|| mutation::player_target(name, &call.input));
+            .or_else(|| mutation::player_target(name, &call.input))
+            .or_else(|| live::player_target(&index, name, &call.input));
         let idle_exchange = instances::idle_exchange(name, &call.input);
         let mode = call.mode;
         let mut repeat = None;

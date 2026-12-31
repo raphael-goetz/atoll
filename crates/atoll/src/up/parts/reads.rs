@@ -81,7 +81,7 @@ impl Reads {
     }
 }
 
-fn declaration<'a>(
+pub(super) fn declaration<'a>(
     owner: &'a ActivePart,
     network: NetworkId,
     id: &str,
@@ -100,7 +100,7 @@ fn declaration<'a>(
     ))
 }
 
-fn key(
+pub(super) fn key(
     request: &DeliveryRequest,
     args: &Value,
     bindings: &BTreeMap<String, String>,

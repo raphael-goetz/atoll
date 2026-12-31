@@ -5,6 +5,7 @@
 use std::sync::{Arc, Mutex};
 
 use atoll_control::settlement::{Caller, DeliveryRequest, PreparedDelivery, Service, Trigger};
+use atoll_part::Operation;
 use atoll_store::{BlobId, View, WriteTx};
 use atoll_types::{ApiError, OperationId, Timestamp, players::PlayerRef};
 use serde_json::{Value, json};
@@ -36,6 +37,12 @@ fn player(principal: &Principal) -> Option<PlayerRef> {
     principal.id.parse().ok()
 }
 
+/// The player that an operation is about, as its description says.
+pub(super) fn affected(operation: &Operation, input: &Value) -> Option<PlayerRef> {
+    let name = operation.about.as_ref()?.player.as_ref()?;
+    input.get(name)?.as_str()?.parse().ok()
+}
+
 fn prepare(
     ctx: &Context,
     call: PartCall<'_>,
@@ -58,18 +65,21 @@ fn prepare(
         },
         caller: player(&ctx.principal)
             .map_or_else(|| Caller::Staff(ctx.principal.id.clone()), Caller::Player),
-        // An operation has no affected player and no selected entry of its
-        // own. The host refuses effects and records that depend on one.
+        // The host finds the player and the entry that the arguments name,
+        // in the same snapshot as the records.
         subject: None,
         pins: None,
         arguments: input.clone(),
     })
 }
 
-fn review(job: &dyn PreparedDelivery) -> Preview {
+fn review(job: &dyn PreparedDelivery, call: PartCall<'_>, input: &Value) -> Preview {
+    let player = affected(call.operation, input);
     Preview {
         observed: job.observed(),
         impact: Impact {
+            // The audit log finds everything about one person by this name.
+            resources: player.iter().map(PlayerRef::to_string).collect(),
             changes: json!({"effects": job.effects(), "result": job.output()}),
             ..Impact::default()
         },
@@ -111,10 +121,11 @@ impl PartRuntime for NetworkParts {
     ) -> Result<Preview, ApiError> {
         if tx.writer().is_none() {
             let job = prepare(ctx, call, input, OperationId::generate().to_string())?;
-            return Ok(review(job.as_ref()));
+            return Ok(review(job.as_ref(), call, input));
         }
         let staged = ctx.service::<Staged>()?.lock().map_err(|_| unavailable())?;
-        Ok(review(staged.as_deref().ok_or_else(unavailable)?))
+        let job = staged.as_deref().ok_or_else(unavailable)?;
+        Ok(review(job, call, input))
     }
 
     fn apply(

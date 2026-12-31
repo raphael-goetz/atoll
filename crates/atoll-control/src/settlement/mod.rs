@@ -99,7 +99,9 @@ pub struct Answer {
 
 /// Preparation runs in a blocking worker, never under a writer or on a tick.
 pub trait Service: Send + Sync {
-    /// Resolve and execute against one snapshot. No effects escape here.
+    /// Resolve and execute against one snapshot. No effects escape here. For
+    /// an operation the host itself finds the affected player and the entry
+    /// that the arguments name, whatever the request says about them.
     fn prepare(&self, request: &DeliveryRequest) -> Result<Box<dyn PreparedDelivery>, ApiError>;
 
     /// Whether this host runs the code of parts at all.

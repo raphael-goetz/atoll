@@ -2,6 +2,7 @@
 //! Game events enter at the private adapter boundary, with no socket required.
 
 mod fixture;
+mod reset;
 
 use std::{
     sync::{
@@ -679,17 +680,16 @@ async fn read(
 async fn plan(
     registry: &Registry,
     ctx: &Context,
+    name: &str,
     input: &Value,
-) -> anyhow::Result<(Plan, Context, Call)> {
+) -> std::result::Result<(Plan, Context, Call), ApiError> {
     let mut call = Call {
         mode: Mode::Plan,
         input: input.clone(),
         plan_id: None,
     };
-    let output = registry
-        .dispatch(&ctx.fresh(), "trail.survey", call.clone())
-        .await?;
-    let plan: Plan = serde_json::from_value(output)?;
+    let output = registry.dispatch(&ctx.fresh(), name, call.clone()).await?;
+    let plan: Plan = serde_json::from_value(output).unwrap();
     call.mode = Mode::Apply;
     call.plan_id = Some(plan.plan_id);
     let approved = ctx.fresh().with_approval(&plan, &ctx.principal);
@@ -702,7 +702,8 @@ async fn the_registry_reaches_the_component_and_settles_an_operation_once() -> a
     let store = Store::open(dir.path())?;
     let network = NetworkId::generate();
     let files = with_survey(fixture::folder())?;
-    let quest = Quest::install(&store, network, PlayerRef::generate(), files).await?;
+    let player = fixture::visitor(&store, network)?;
+    let quest = Quest::install(&store, network, player, files).await?;
     let host = Arc::new(worker(&store, network).0);
     let auth = Authenticator::new(store.clone()).with_part_service(host.clone());
     let registry = atoll_auth::registry()?;
@@ -719,7 +720,7 @@ async fn the_registry_reaches_the_component_and_settles_an_operation_once() -> a
     assert_eq!(denied.unwrap_err().code, ErrorCode::Forbidden);
 
     let survey = json!({"quest":quest.pins.root.id,"player":quest.player});
-    let (review, approved, call) = plan(&registry, &ctx, &survey).await?;
+    let (review, approved, call) = plan(&registry, &ctx, "trail.survey", &survey).await?;
     assert_eq!(review.impact.changes, json!({"effects":[],"result":empty}));
     let first = registry
         .dispatch(&approved, "trail.survey", call.clone())
@@ -727,7 +728,7 @@ async fn the_registry_reaches_the_component_and_settles_an_operation_once() -> a
     assert_eq!(first, empty);
 
     // The next plan is bound to a record that its result does not show.
-    let (_, late, stale) = plan(&registry, &ctx, &survey).await?;
+    let (_, late, stale) = plan(&registry, &ctx, "trail.survey", &survey).await?;
     deliver(&host, &quest.interaction("accept"))?;
     let error = registry.dispatch(&late, "trail.survey", stale).await;
     assert!(atoll_ops::is_stale_plan(&error.unwrap_err()));

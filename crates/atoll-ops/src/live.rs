@@ -489,5 +489,17 @@ pub(super) fn entry<'a>(index: &'a Option<Arc<Index>>, name: &str) -> Option<Ent
     index.as_ref()?.operations.get(name).map(Binding::entry)
 }
 
+/// The player that the arguments of a part's operation name, for the record
+/// of a call that only reads or that was refused.
+pub(super) fn player_target(
+    index: &Option<Arc<Index>>,
+    name: &str,
+    input: &Value,
+) -> Option<String> {
+    let binding = index.as_ref()?.operations.get(name)?;
+    let player = network::affected(&binding.operation, input)?;
+    Some(crate::audit::resource_target(&[player.to_string()]))
+}
+
 #[cfg(test)]
 mod tests;
