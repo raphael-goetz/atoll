@@ -177,6 +177,59 @@ fn records_of_a_part_stay_closed_until_its_author_puts_a_right_on_the_function()
     );
 }
 
+// Both parts can come first. The one that comes second is refused.
+#[test]
+fn whoever_uses_a_recipe_needs_the_rights_of_a_step_that_another_part_fills() {
+    let owner = || check(quests(true), &[]).unwrap();
+    let held = r#""content.read","trail.progress.write""#;
+    let user = |rights: &str| consumer(rights, RECIPE, &event("trail.qualify", &json!({})));
+    let rules = || {
+        let recipe = json!({
+            "version":1, "inputs":{"event":"atoll.delivery"}, "outputs":{"eligible":"atoll.boolean"},
+            "steps":[
+                {"id":"ask","uses":"trail.quests.qualify"},
+                {"id":"tell","uses":"atoll.notify","constants":{"message":"hello"}}
+            ],
+            "connections":[
+                {"id":"in","from":"input.event","to":"ask.event"},
+                {"id":"out","from":"ask.eligible","to":"output.eligible"}
+            ]
+        });
+        let provide = r#"{kind="recipe",id="demo.rules",file="file.json"}"#;
+        let mut files = consumer(&format!(r#"{held},"messages.send""#), provide, &recipe);
+        let header = std::str::from_utf8(&files["part.toml"]).unwrap();
+        let header = header.replacen("demo.consumer", "demo.rulebook", 1);
+        let replace = r#"replace=[{recipe="trail.qualify",step="map_win",with="demo.rules"}]"#;
+        files.insert(
+            "part.toml".into(),
+            format!("{header}{replace}").into_bytes(),
+        );
+        files
+    };
+    let after = |files: Files| {
+        let owner = owner();
+        let part = check(files, std::slice::from_ref(&owner)).unwrap();
+        [owner, part]
+    };
+    let missing = "Request messages.send in part.toml to use";
+
+    let first = after(user(held));
+    let message = format!(
+        "demo.consumer uses trail.qualify. A part needs every right that its steps use. {missing} demo.rules"
+    );
+    refused(check(rules(), &first), "part.toml", &message);
+    let first = after(rules());
+    refused(
+        check(user(held), &first),
+        "file.json",
+        &format!("{missing} trail.qualify"),
+    );
+
+    let all = format!(r#"{held},"messages.send""#);
+    check(user(&all), &first).unwrap();
+    check(rules(), &after(user(&all))).unwrap();
+}
+
 #[test]
 fn a_saved_or_replaced_step_needs_the_same_rights_and_the_editor_offers_no_other() {
     let owner = check(quests(false), &[]).unwrap();

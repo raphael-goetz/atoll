@@ -190,6 +190,22 @@ impl Scope<'_> {
                 ));
             } else if let Some(message) = self.refusal(&change.with) {
                 errors.push(Problem::manifest(*line, message));
+            } else {
+                // Whoever uses the recipe runs the new step too. Its owner
+                // agreed to the old one only and does not answer for this.
+                let owner = self.names.owner(&change.recipe);
+                let mut users = dependencies.iter().filter(|user| {
+                    let user = user.manifest.id.as_str();
+                    owner != Some(user) && self.names.leads(user, &change.recipe)
+                });
+                let refused = users.find_map(|user| {
+                    let part = &user.manifest;
+                    let message = self.names.refusal(&part.id, &part.rights, &change.with)?;
+                    Some(format!("{} uses {}. {message}", part.id, change.recipe))
+                });
+                if let Some(message) = refused {
+                    errors.push(Problem::manifest(*line, message));
+                }
             }
         }
     }

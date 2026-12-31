@@ -308,7 +308,7 @@ provide=[{{kind="recipe",id="demo.{id}_steps",file="steps.json"}}]
     }
 
     #[test]
-    fn whoever_fills_a_step_answers_for_it_alone() {
+    fn whoever_fills_a_step_answers_for_it_in_place_of_its_author() {
         let win = json!({
             "version":1,"inputs":{"event":"atoll.delivery"},"outputs":{"eligible":"atoll.boolean"},
             "steps":[{"id":"ask","uses":"trail.qualify"}],
@@ -331,5 +331,50 @@ provide=[{{kind="recipe",id="demo.{id}_steps",file="steps.json"}}]
         let (owner, rules) = ("trail.beacon_quests", "demo.rules");
         assert_eq!(by["trail.quests.qualify"], [rules, owner]);
         assert_eq!(by["trail.quests.advance"], [owner]);
+    }
+
+    // The shop runs a recipe of the quests. The rules put a message into it.
+    #[test]
+    fn whoever_uses_a_recipe_answers_for_a_step_that_somebody_else_fills() {
+        let ask = json!({
+            "version":1,"on":{"event":"atoll.interaction.accepted","version":1,"word":"turn_in"},
+            "inputs":{"event":"atoll.delivery"},"outputs":{},
+            "steps":[{"id":"win","uses":"trail.qualify"}],
+            "connections":[{"id":"in","from":"input.event","to":"win.event"}]
+        });
+        let tell = json!({
+            "version":1,"inputs":{"event":"atoll.delivery"},"outputs":{"eligible":"atoll.boolean"},
+            "steps":[
+                {"id":"ask","uses":"trail.quests.qualify"},
+                {"id":"tell","uses":"atoll.notify","constants":{"message":"hello"}}
+            ],
+            "connections":[
+                {"id":"in","from":"input.event","to":"ask.event"},
+                {"id":"out","from":"ask.eligible","to":"output.eligible"}
+            ]
+        });
+        let replace =
+            r#"replace=[{recipe="trail.qualify",step="map_win",with="demo.rules_steps"}]"#;
+        let folders = || {
+            vec![
+                quests(),
+                user("rules", replace, &tell),
+                user("shop", "", &ask),
+            ]
+        };
+        let active = set(folders(), "demo.shop", "none");
+        let uses = recipe::uses(&active, "demo.shop_steps").unwrap();
+        for step in &uses {
+            let by: Vec<_> = step.by.iter().map(String::as_str).collect();
+            assert_eq!(by, ["demo.rules", "demo.shop"], "{}", step.name);
+        }
+        assert_eq!(uses.len(), 2);
+        let access = |without| {
+            let active = set(folders(), "demo.shop", without);
+            let step = uses.iter().find(|step| step.name == "atoll.notify");
+            Access::default().step(&active, step.unwrap(), false)
+        };
+        access("none").unwrap();
+        assert!(access("messages.send").is_err());
     }
 }

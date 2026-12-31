@@ -46,7 +46,9 @@ Without one, they can only use a function that decides or calculates. It
 has no `reads` and no effect other than `atoll.notify`. A part needs every
 right behind each step that it names in a recipe, a replacement or an
 operation, on top of the author of that step. This holds through the inner
-recipes of a dependency and for recipes that an operator saves.
+recipes of a dependency and for recipes that an operator saves. If a part
+puts a step into such an inner recipe, everyone who uses the recipe needs
+the rights of the new step too. Only the author of the recipe does not.
 
 | Kind | File and extra fields |
 | --- | --- |

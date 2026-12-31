@@ -264,15 +264,17 @@ fn filler<'a>(active: &'a ActiveSet, recipe: &str, step: &str) -> Option<&'a str
 
 impl Plan<'_> {
     /// Everyone on the way to a call answers for it. A part that fills a
-    /// step of another one does so in place of those above that step.
+    /// step of another one does so in place of the author of that step, who
+    /// never agreed to it. Whoever uses the recipe still answers.
     fn visit(&self, above: &BTreeSet<String>, uses: &mut Vec<Use>) {
         let mut own = above.clone();
         own.insert(self.owner.to_owned());
         for call in &self.order {
-            let by = match call.filled {
-                Some(part) => BTreeSet::from([part.to_owned()]),
-                None => own.clone(),
-            };
+            let mut by = own.clone();
+            if let Some(part) = call.filled {
+                by.remove(self.owner);
+                by.insert(part.to_owned());
+            }
             if let Some(inner) = &call.nested {
                 inner.visit(&by, uses);
             } else {
