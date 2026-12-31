@@ -910,6 +910,9 @@ impl TrackedEntity {
         };
         match player.client.as_ref() {
             ClientPlatform::Java(client) => {
+                // Queue a player's spawn and its position together with respect
+                // to teleports and relative moves, even during concurrent joins.
+                let _sender = self.entity.get_player().map(Player::lock_chunk_sender);
                 self.entity.send_java_spawn_packets(client, &mut enqueue);
             }
             ClientPlatform::Bedrock(client) => {
@@ -1892,6 +1895,34 @@ impl TrackedEntity {
                 (extra != original && !self.is_bedrock_pairing_actor(&extra)).then_some(extra)
             })
         })
+    }
+
+    pub(crate) fn send_bedrock_player_move(
+        &self,
+        player: &Player,
+        teleport: bool,
+        on_ground: bool,
+    ) {
+        use pumpkin_protocol::bedrock::client::CMovePlayer;
+
+        // Bedrock observers run inline and may teleport the player. Check the
+        // absolute position again after callbacks, under the same lock as Java.
+        let normal = player.bedrock_move_packet(CMovePlayer::MODE_NORMAL, on_ground, 0);
+        let jump = teleport.then(|| CMovePlayer {
+            mode: CMovePlayer::MODE_TELEPORT,
+            ..normal
+        });
+        let current = || {
+            let sender = player.lock_chunk_sender();
+            (player.bedrock_pos().to_f32_lossy() == normal.position).then_some(sender)
+        };
+        for viewer in self.bedrock_viewers() {
+            if let Some(packet) = &jump {
+                self.send_bedrock_viewer(&viewer, packet, current);
+            }
+            // Bedrock ignores head yaw on a teleport.
+            self.send_bedrock_viewer(&viewer, &normal, current);
+        }
     }
 
     pub(crate) fn send_warden_vibration(
