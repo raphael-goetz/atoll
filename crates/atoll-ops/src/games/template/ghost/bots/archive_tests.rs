@@ -88,6 +88,9 @@ fn imported_house_walks() {
     maps.prepare_game_arena(&blocks.snapshot, runtime).unwrap();
     let read = |at| blocks.get(&at);
     let mut grid = Grid::new(read).within(map.dimensions["minecraft:overworld"].bounds);
+    for &at in locks.keys() {
+        grid.possible_vault(at);
+    }
     let start = tile(map.spawns["haunted_1"].position.xyz);
     let reachable = locks
         .values()
@@ -101,7 +104,7 @@ fn imported_house_walks() {
         sites(&map, "lamp").len()
     );
     drop(grid);
-    assert!(reachable >= 3);
+    assert_eq!(reachable, locks.len());
     let map = BotMap {
         metadata: map,
         blocks: Some(blocks),

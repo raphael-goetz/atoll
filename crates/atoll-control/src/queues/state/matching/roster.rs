@@ -140,6 +140,7 @@ impl Round<'_> {
                     },
                     party: t.party,
                     team,
+                    menu: t.menu,
                 })
             })
             .collect()

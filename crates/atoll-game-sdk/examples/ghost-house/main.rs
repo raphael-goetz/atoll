@@ -34,8 +34,7 @@ struct House {
     haunting: Option<Haunting>,
     body: body::Body,
     present: Vec<Presence>,
-    waiting: bool,
-    alone: Option<(PlayerId, u64)>,
+    waiting_until: Option<u64>,
     signals: Vec<house::Person>,
     pending_watchers: Vec<PlayerId>,
 }
@@ -84,10 +83,9 @@ fn present(
         if now % cadence == i as u64 % cadence {
             screen::line(ctx, s, r);
         }
-        if r.phase == Phase::Night && now % 5 == i as u64 % 5 && spare >= 2 {
-            objectives::hint(ctx, r, i);
-            spare -= 2;
-        }
+    }
+    if r.phase == Phase::Night {
+        objectives::hints(ctx, r, &mut spare);
     }
     if let Some(at) = r.hunter.as_ref().and_then(|h| h.at) {
         players.push(Presence {
@@ -118,42 +116,50 @@ impl Game for House {
             present: Vec::with_capacity(17),
             signals: Vec::with_capacity(16),
             pending_watchers: Vec::new(),
-            alone: None,
-            waiting: false,
+            waiting_until: None,
         })
     }
 
     fn round_started(&mut self, ctx: &Ctx) {
-        self.waiting = true;
-        if ctx.player_count() == 0 {
-            self.alone = None;
-            return;
-        }
-        if ctx.player_count() == 1
-            && let Some(id) = ctx.players().next()
-        {
-            if self.alone.is_none_or(|(waiting, _)| waiting != id) {
-                // The default room collects arrivals for two seconds first.
-                self.alone = Some((id, ctx.tick() + 3 * SECOND));
-                let line = if self.settings.house == 0 {
-                    "Waiting for a second player to be the ghost."
+        if ctx.player_count() < 2 {
+            // Changing handles during admission must not restart the wait.
+            let needs_ghost = self.settings.house == 0;
+            if self.waiting_until.is_none() {
+                let (seconds, line) = if needs_ghost {
+                    (
+                        30,
+                        "Waiting up to 30 seconds for a second player. Then you return to the queue.",
+                    )
                 } else {
-                    "Waiting up to 3 seconds for others."
+                    (
+                        3,
+                        "The house will hunt if you are still alone in 3 seconds.",
+                    )
                 };
-                check(ctx, ctx.send(id, line));
+                self.waiting_until = Some(ctx.tick() + seconds * SECOND);
+                if ctx.player_count() == 1 {
+                    check(ctx, ctx.broadcast(line));
+                }
             }
-            if self.settings.house == 0 || self.alone.is_some_and(|(_, due)| ctx.tick() < due) {
+            if self.waiting_until.is_some_and(|due| ctx.tick() < due) {
+                return;
+            }
+            if needs_ghost || ctx.player_count() == 0 {
+                // No result or statistics. A managed room can offer the
+                // remaining player a fresh ticket for this failed start.
+                match ctx.finish_round() {
+                    Ok(()) => self.waiting_until = None,
+                    Err(error) => check(ctx, Err(error)),
+                }
                 return;
             }
         }
-        self.alone = None;
+        self.waiting_until = None;
         if ctx.player_count() > 16 {
-            self.waiting = false;
             check(ctx, ctx.broadcast("Ghost House allows up to 16 players."));
             check(ctx, ctx.finish_round());
             return;
         }
-        self.waiting = false;
         if !self.settings.fits(ctx.player_count(), &self.manor) {
             check(
                 ctx,
@@ -162,7 +168,15 @@ impl Game for House {
             check(ctx, ctx.finish_round());
             return;
         }
-        let r = Round::start(ctx, self.settings, &self.manor);
+        let r = Round::start(ctx, self.settings, &self.manor, |id| {
+            match ctx.rounds_since_stat(id, "ghost_rounds") {
+                Ok(age) => age,
+                Err(error) => {
+                    ctx.log(error_name(error));
+                    None
+                }
+            }
+        });
         self.gear.prepared = false;
         self.haunting = Some(Haunting::new(ctx, &self.manor));
         combat::begin(ctx);
@@ -227,7 +241,7 @@ impl Game for House {
 
     fn tick(&mut self, ctx: &Ctx) {
         // Wait for the complete boundary sample before drawing roles.
-        if self.waiting {
+        if self.waiting_until.is_some() {
             self.round_started(ctx);
             return;
         }
@@ -404,8 +418,7 @@ impl Game for House {
         self.body.clear(ctx);
         self.body = body::Body::default();
         self.pending_watchers.clear();
-        self.waiting = false;
-        self.alone = None;
+        self.waiting_until = None;
         if let Some(mut r) = self.round.take() {
             objectives::reset(&mut r);
             objectives::reset(&mut r);

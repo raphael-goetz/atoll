@@ -2,6 +2,12 @@
   "name": "The caretaker",
   "welcome": "Back so soon? No? Then you are new. They are always new.",
   "enter": "Open the gate",
+  "back": "Back",
+  "instructions": [
+    "Right-click the caretaker by the gate to play.",
+    "Haunted, right-click a vault with a key (slot 9) and stay.",
+    "When the lights come on, hunt ghosts with slot 2."
+  ],
   "questions": [
     {
       "id": "house",

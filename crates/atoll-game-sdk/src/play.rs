@@ -579,6 +579,8 @@ mod native {
     /// changes those answers. Supply timer callbacks with `on_event`.
     #[derive(Debug, Default)]
     pub struct Mock {
+        /// Previous round counts returned by [`Ctx::rounds_since_stat`].
+        pub stat_ages: BTreeMap<(PlayerId, String), u32>,
         /// Permanent item IDs by release key.
         pub items: BTreeMap<String, String>,
         /// Snapshot returned by [`Ctx::position`].

@@ -127,6 +127,41 @@ fn unreachable(ids: &[&str]) -> Issue {
     )
 }
 
+// A live draw may include any of the sites, even those the preview skips.
+// Check every approach from the solo start with all vaults in the way.
+// The bot script still walks the actual draw on the pinned terrain.
+pub(in crate::games) fn check_vaults<S: AsRef<str>>(
+    map: &MapMetadata,
+    block: impl FnMut(Tile) -> Option<S>,
+) -> Result<(), Issue> {
+    let start = map
+        .spawns
+        .get("haunted_1")
+        .ok_or_else(|| unreachable(&["haunted_1"]))?;
+    let from = tile(start.position.xyz);
+    let bounds = map
+        .dimensions
+        .get("minecraft:overworld")
+        .and_then(|d| d.bounds);
+    let mut grid = Grid::new(block).within(bounds);
+    let locks = sites(map, "lock");
+    for &id in &locks {
+        grid.possible_vault(tile(map.objectives[id].position.xyz));
+    }
+    let mut blocked = Vec::new();
+    for id in locks {
+        let approach = map.markers.get(id).map(|p| tile(p.position.xyz));
+        if approach.and_then(|to| grid.reach(from, to)).is_none() {
+            blocked.push(id);
+        }
+    }
+    if blocked.is_empty() {
+        Ok(())
+    } else {
+        Err(unreachable(&blocked))
+    }
+}
+
 pub(in crate::games::template) fn on_map<S: AsRef<str>>(
     settings: &Settings,
     seed: u64,
@@ -276,7 +311,7 @@ mod tests {
     use atoll_world::{MapStore, manor};
 
     #[test]
-    fn only_reachable_drawn_vaults_count_towards_the_quota() {
+    fn a_winnable_walk_does_not_certify_an_unreachable_fourth_vault() {
         let mut map = manor::generate(1).metadata;
         map.dimensions
             .get_mut("minecraft:overworld")
@@ -292,12 +327,16 @@ mod tests {
             map.objectives.get_mut(&id).unwrap().position.xyz = [x, 65., 1.5];
         }
         let settings = Settings::from([("origin".into(), "0 0 0".into())]);
-        let plan = |end| {
-            on_map(&settings, 1, &map, |[x, y, z]| {
+        let floor = |end| {
+            move |[x, y, z]: Tile| {
                 (y == 63 && z == 0 && (300..=end).contains(&x)).then_some("minecraft:stone")
-            })
+            }
         };
+        let plan = |end| on_map(&settings, 1, &map, floor(end));
         let script = plan(303).unwrap();
+        let issue = check_vaults(&map, floor(303)).unwrap_err();
+        assert_eq!(issue.message, "The bots cannot reach lock_4.");
+        check_vaults(&map, floor(304)).unwrap();
         let actual: BTreeSet<_> = script
             .steps
             .iter()
@@ -324,6 +363,8 @@ mod tests {
             let platform = manor::generate(seed);
             let world = maps.stage_platform(&platform).unwrap();
             let blocks = pinned_blocks(&store, world.id()).unwrap();
+            check_vaults(&platform.metadata, |at| blocks.get(&at))
+                .unwrap_or_else(|issue| panic!("seed {seed}: {}", issue.message));
             for (house, keys, quota, required) in [
                 ("0", "1", "75", 1),
                 ("1", "0", "75", 3),

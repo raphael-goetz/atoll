@@ -118,6 +118,20 @@ pub struct GameRecord {
 }
 
 impl GameRecord {
+    // Both preview and commit apply privacy fences. Decide whether this
+    // start was empty before either can discard evidence of play.
+    fn for_storage(&self, network: NetworkId, fences: &privacy::Fences) -> (Self, bool) {
+        let empty_start = self.outcome == RoundEnd::Finished
+            && self.result_at.is_none()
+            && self.winner.is_none()
+            && self.summary.is_empty()
+            && self.placements.is_empty()
+            && self.stats.is_empty();
+        let mut record = self.clone();
+        fences.scrub(network, &mut record);
+        (record, empty_start)
+    }
+
     /// The key of a round. Match numbers start again in every server process,
     /// so the instance and its generation are part of it; without them a
     /// second replica or a restarted arena would repeat earlier keys. The
@@ -317,7 +331,7 @@ pub struct ResultsReceipt {
 
 pub(crate) struct PendingResults {
     network: NetworkId,
-    rows: Vec<StoredResult>,
+    rows: Vec<(StoredResult, bool)>,
 }
 
 impl PendingResults {
@@ -326,10 +340,11 @@ impl PendingResults {
         let original = crate::queues::load(tx, self.network)?;
         let mut book = original.clone();
         let mut changed = false;
-        for row in &self.rows {
+        for (row, empty_start) in &self.rows {
             if retired(tx, self.network, &row.record.key)? || erasures.expired(&row.record) {
                 continue;
             }
+            changed |= book.finish_game(tx, self.network, row, *empty_start)?;
             let mut row = row.clone();
             erasures.scrub(self.network, &mut row.record);
             // Some(0) requires absence: a concurrent duplicate cannot overwrite.
@@ -339,7 +354,6 @@ impl PendingResults {
                 &row,
                 Some(0),
             )?;
-            changed |= book.finish_game(&row);
             starts::retire_queue(
                 tx,
                 (
@@ -446,8 +460,7 @@ impl Change for ReportResults {
                 continue;
             }
             let contributions = record.placements.len() + record.stats.len();
-            let mut record = record.clone();
-            erasures.scrub(self.network_id, &mut record);
+            let (mut record, empty_start) = record.for_storage(self.network_id, &erasures);
             if let Some(stored) = tx.get(RESULTS, &(self.network_id, record.key.clone()))? {
                 // Compare under today's privacy fences. Explicit erasure of
                 // any contributor also removed the stored winner text.
@@ -481,16 +494,19 @@ impl Change for ReportResults {
                     "Report the name and version of the assigned game",
                 ));
             }
-            rows.push(StoredResult {
-                development: state.desired.group(assignment.group_id)?.kind
-                    == crate::GroupKind::Dev,
-                group_id: assignment.group_id,
-                instance_id: self.instance_id,
-                generation,
-                recorded_at: now,
-                record,
-                concealed: 0,
-            });
+            rows.push((
+                StoredResult {
+                    development: state.desired.group(assignment.group_id)?.kind
+                        == crate::GroupKind::Dev,
+                    group_id: assignment.group_id,
+                    instance_id: self.instance_id,
+                    generation,
+                    recorded_at: now,
+                    record,
+                    concealed: 0,
+                },
+                empty_start,
+            ));
         }
         let receipt = ResultsReceipt {
             stored: u32::try_from(rows.len()).unwrap_or(u32::MAX),
@@ -1038,6 +1054,39 @@ mod tests {
     }
 
     #[test]
+    fn erasing_the_last_score_does_not_send_other_players_back_to_the_queue()
+    -> atoll_store::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let network = NetworkId::generate();
+        let now = Timestamp::now();
+        let mut played = example(now).record;
+        played.sealed_at = Some(now);
+        played.winner = None;
+        played.summary.clear();
+        let who = privacy::Subject {
+            network,
+            player: played.stats[0].player.parse().unwrap(),
+            names: &[],
+        };
+        store.write(|tx| {
+            privacy::erase(tx, &who, now)?;
+            let fences = privacy::Fences::load(tx, network)?;
+            let (mut blank, empty_start) = played.for_storage(network, &fences);
+            assert!(blank.stats.is_empty());
+            assert!(!empty_start);
+            // The very same fields on an originally empty finish allow a retry.
+            assert!(blank.for_storage(network, &fences).1);
+            blank.result_at = Some(now);
+            assert!(!blank.for_storage(network, &fences).1);
+            blank.result_at = None;
+            blank.outcome = RoundEnd::Aborted;
+            assert!(!blank.for_storage(network, &fences).1);
+            Ok(())
+        })
+    }
+
+    #[test]
     fn listing_keeps_only_the_newest_page() -> atoll_store::Result<()> {
         let dir = tempfile::tempdir()?;
         let store = Store::open(dir.path())?;
@@ -1088,7 +1137,7 @@ mod tests {
         let network = NetworkId::generate();
         let pending = PendingResults {
             network,
-            rows: vec![row.clone()],
+            rows: vec![(row.clone(), false)],
         };
         let who = privacy::Subject {
             network,
@@ -1148,7 +1197,7 @@ mod tests {
         store.write(|tx| {
             PendingResults {
                 network,
-                rows: vec![stored.clone()],
+                rows: vec![(stored.clone(), false)],
             }
             .commit(tx)?;
             privacy::restore_selectors(tx, network, &approved.selectors(), now)?;
@@ -1158,7 +1207,7 @@ mod tests {
                 pending.record.winner = Some(label.into());
                 PendingResults {
                     network,
-                    rows: vec![pending],
+                    rows: vec![(pending, false)],
                 }
                 .commit(tx)?;
             }
@@ -1219,7 +1268,7 @@ mod tests {
             privacy::erase(tx, &who, erased)?;
             PendingResults {
                 network,
-                rows: vec![old.clone(), new.clone()],
+                rows: vec![(old.clone(), false), (new.clone(), false)],
             }
             .commit(tx)?;
             let scrubbed = tx
@@ -1251,7 +1300,7 @@ mod tests {
             for scope in [network, other] {
                 PendingResults {
                     network: scope,
-                    rows: vec![late.clone()],
+                    rows: vec![(late.clone(), false)],
                 }
                 .commit(tx)?;
             }

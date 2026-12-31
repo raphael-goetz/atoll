@@ -11,6 +11,7 @@ pub(super) struct Vault {
     pub(super) at: Vec3,
     face: [f64; 2],
     original: Option<u32>,
+    confirmed: bool,
     // Closed, turning, open. Keep the IDs after resolving the map's facing.
     states: [u32; 3],
     shown: usize,
@@ -38,7 +39,7 @@ fn eye(pos: Vec3) -> Vec3 {
 
 impl Vault {
     pub(super) fn placed(&self) -> bool {
-        self.original.is_some()
+        self.confirmed
     }
 
     pub(super) fn new(at: Vec3, face: [f64; 2]) -> Self {
@@ -46,6 +47,7 @@ impl Vault {
             at,
             face,
             original: None,
+            confirmed: false,
             states: [0; 3],
             shown: 0,
             open: false,
@@ -60,7 +62,18 @@ impl Vault {
     }
     fn place(&mut self, ctx: &Ctx) {
         let pos = self.block();
-        let Ok(old) = ctx.block(pos) else { return };
+        let Ok(current) = ctx.block(pos) else { return };
+        if self.original.is_none() && !self.resolve(ctx) {
+            return;
+        }
+        // Queuing the write does not mean the chunk stayed loaded for delivery.
+        // Keep the first sample for cleanup, including during an unconfirmed write.
+        self.confirmed = current == self.states[0];
+        if self.confirmed || write(pos, self.states[0]) {
+            self.original.get_or_insert(current);
+        }
+    }
+    fn resolve(&mut self, ctx: &Ctx) -> bool {
         let facing = match self.face {
             [1., _] => "east",
             [-1., _] => "west",
@@ -76,13 +89,11 @@ impl Vault {
                 i != 2
             );
             let Ok(id) = ctx.block_state(&name) else {
-                return;
+                return false;
             };
             self.states[i] = id;
         }
-        if write(pos, self.states[0]) {
-            self.original = Some(old);
-        }
+        true
     }
     fn show(&mut self, state: usize) {
         if self.shown != state && write(self.block(), self.states[state]) {
@@ -100,12 +111,23 @@ impl Vault {
         let side = (from.x - self.at.x) * self.face[0] + (from.z - self.at.z) * self.face[1];
         side >= 0.5 && ctx.line_clear(from, self.surface()).unwrap_or(false)
     }
-    fn aimed(&self, ctx: &Ctx, s: &Seat) -> bool {
+    fn aim(&self, ctx: &Ctx, s: &Seat) -> Result<(), &'static str> {
         let p = eye(s.pos);
-        let Ok(v) = ctx.look(s.id) else { return false };
         let d2 = distance2(self.at, p);
+        if d2 > 12.25 {
+            return Err("Too far. Move closer and right-click again.");
+        }
+        if !self.visible(ctx, p) {
+            return Err("Get a clear view of the keyhole and right-click again.");
+        }
+        let aim = "Keep looking at the keyhole. Right-click again.";
+        let v = ctx.look(s.id).map_err(|_| aim)?;
         let dot = (self.at.x - p.x) * v.x + (self.at.y - p.y) * v.y + (self.at.z - p.z) * v.z;
-        d2 <= 12.25 && dot > 0. && d2 - dot * dot <= 0.55 * 0.55 && self.visible(ctx, p)
+        if dot > 0. && d2 - dot * dot <= 0.55 * 0.55 {
+            Ok(())
+        } else {
+            Err(aim)
+        }
     }
 }
 
@@ -117,7 +139,7 @@ pub(super) fn place(ctx: &Ctx, r: &mut Round) {
     r.cursor = (first + 4) % count;
     for offset in 0..4.min(count) {
         let v = &mut r.vaults[(first + offset) % count];
-        if v.original.is_none() {
+        if !v.placed() {
             v.place(ctx);
         }
     }
@@ -134,10 +156,25 @@ pub(super) fn reset(r: &mut Round) -> bool {
             && write(v.block(), old)
         {
             v.original = None;
+            v.confirmed = false;
         }
     }
     r.vaults.iter().all(|v| v.original.is_none())
 }
+
+fn retry(ctx: &Ctx, s: &mut Seat, message: &str) {
+    s.alert_until = ctx.tick() + 2 * SECOND;
+    check(ctx, ctx.action_bar(Some(s.id), message));
+}
+
+pub(super) fn interrupt(ctx: &Ctx, s: &mut Seat, message: &str) {
+    if s.opening.take().is_some() && s.active() {
+        retry(ctx, s, message);
+    }
+}
+
+pub(super) const HIT: &str = "A hit stopped the turn. Right-click again.";
+pub(super) const MOVED: &str = "You moved. Stand still and right-click again.";
 
 pub(super) fn click(ctx: &Ctx, r: &mut Round, used: &ItemUse, gear: &Gear) {
     let Some(i) = r.seat(used.player) else { return };
@@ -145,30 +182,34 @@ pub(super) fn click(ctx: &Ctx, r: &mut Round, used: &ItemUse, gear: &Gear) {
     let Some((index, tick)) = r.seats[i].clicked.take() else {
         return;
     };
-    if r.phase != Phase::Night
-        || now >= r.deadline
-        || now > tick + 1
-        || used.slot != KEY_SLOT
-        || used.item != gear.item(assets::KEY)
-        || r.seats
-            .iter()
-            .any(|s| s.opening.is_some_and(|o| o.index == index))
-    {
+    if r.phase != Phase::Night || now >= r.deadline || now > tick + 1 {
         return;
     }
+    let busy = r
+        .seats
+        .iter()
+        .any(|s| s.opening.is_some_and(|o| o.index == index));
     let v = &mut r.vaults[index];
     let s = &mut r.seats[i];
-    if v.open
-        || v.original.is_none()
-        || !s.active()
-        || s.keys == 0
-        || !s.equipped
-        || s.opening.is_some()
-        || !s.sample_position(ctx)
-        || !v.aimed(ctx, s)
-    {
+    if !s.active() || s.keys == 0 || s.opening.is_some() {
         return;
     }
+    if used.slot != KEY_SLOT || used.item != gear.item(assets::KEY) {
+        return retry(ctx, s, "Hold the key in slot 9 and right-click again.");
+    }
+    if v.open {
+        return retry(ctx, s, "This vault is open. Try another vault.");
+    }
+    if busy {
+        return retry(ctx, s, "Someone is turning a key here. Try another vault.");
+    }
+    if !v.placed() || !s.equipped || !s.sample_position(ctx) {
+        return retry(ctx, s, "Not ready yet. Right-click again in a moment.");
+    }
+    if let Err(message) = v.aim(ctx, s) {
+        return retry(ctx, s, message);
+    }
+    s.alert_until = 0;
     abilities::reveal(ctx, s);
     s.opening = Some(Opening {
         index,
@@ -213,8 +254,12 @@ pub(super) fn progress(ctx: &Ctx, r: &mut Round) -> bool {
     for s in &mut r.seats {
         let Some(o) = s.opening else { continue };
         let v = &mut r.vaults[o.index];
-        if now >= r.deadline || !s.active() || distance2(s.pos, o.from) > 0.25 || !v.aimed(ctx, s) {
+        if now >= r.deadline || !s.active() {
             s.opening = None;
+        } else if distance2(s.pos, o.from) > 0.25 {
+            interrupt(ctx, s, MOVED);
+        } else if let Err(message) = v.aim(ctx, s) {
+            interrupt(ctx, s, message);
         } else if now < o.due {
             turning |= 1 << o.index;
         } else {
@@ -255,32 +300,47 @@ pub(super) fn show_open(r: &mut Round) {
     }
 }
 
-// The nearest closed vault ticks through a wall. Only an exposed keyhole
-// sparkles. Rotate the samples across seats to leave room for active turns.
-pub(super) fn hint(ctx: &Ctx, r: &Round, i: usize) {
-    let s = &r.seats[i];
-    if s.keys == 0 || s.opening.is_some() {
-        return;
-    }
-    let p = eye(s.pos);
-    let Some(v) = r
-        .vaults
-        .iter()
-        .filter(|v| !v.open && v.original.is_some())
-        .min_by(|a, b| distance2(a.at, p).total_cmp(&distance2(b.at, p)))
-    else {
-        return;
-    };
-    let d = distance2(v.at, p);
-    if d <= 64. && ctx.tick() % SECOND == i as u64 % SECOND {
-        let mut tick = Sound::new("minecraft:block.note_block.hat").at(v.at);
-        tick.volume = 0.3;
-        check(ctx, ctx.sound(Some(s.id), tick));
-    }
-    if d <= 16. && v.visible(ctx, p) {
-        let mut dust = Dust::point(v.surface(), 3, 0xffdb77);
-        dust.spread = 0.11;
-        check(ctx, ctx.particles(Some(s.id), dust));
+// Sample each seat every five ticks. Give the listener whose tick is due
+// first use of the remaining rays, so a crowded room cannot starve a seat.
+pub(super) fn hints(ctx: &Ctx, r: &Round, spare: &mut u8) {
+    let first = ctx.tick() % SECOND;
+    let mut nearby = Vec::new();
+    for offset in (0..SECOND).step_by(5) {
+        let i = ((first + offset) % SECOND) as usize;
+        let Some(s) = r.seats.get(i) else { continue };
+        if !s.active() || s.keys == 0 || s.opening.is_some() {
+            continue;
+        }
+        let p = eye(s.pos);
+        nearby.clear();
+        for v in r.vaults.iter().filter(|v| !v.open && v.placed()) {
+            let d = distance2(v.at, p);
+            if d <= 64. {
+                nearby.push((d, v));
+            }
+        }
+        nearby.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        if offset == 0
+            && let Some((_, v)) = nearby.first()
+        {
+            let mut tick = Sound::new("minecraft:block.note_block.hat").at(v.at);
+            tick.volume = 0.3;
+            check(ctx, ctx.sound(Some(s.id), tick));
+        }
+        // The nearest vault ticks through a wall. Keep looking for the
+        // nearest exposed keyhole even when the ticking one is hidden.
+        for &(d, v) in &nearby {
+            if d > 16. || *spare < 2 {
+                break;
+            }
+            *spare -= 2;
+            if v.visible(ctx, p) {
+                let mut dust = Dust::point(v.surface(), 3, 0xffdb77);
+                dust.spread = 0.11;
+                check(ctx, ctx.particles(Some(s.id), dust));
+                break;
+            }
+        }
     }
 }
 
@@ -376,5 +436,96 @@ pub(super) fn drops(ctx: &Ctx, r: &mut Round, gear: &Gear) {
         if request.is_ok() {
             *old = next;
         }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::{HIT, KEY_SLOT, MOVED, assets};
+    use crate::tests::{Game, begin_hunt, move_to, state, turn, use_item, with_options};
+    use atoll_game_sdk::{BlockUse, HitInfo, InputEvent, Vec3, play::Action};
+
+    fn line(g: &mut Game, seat: usize) -> String {
+        let player = state(g).seats[seat].id;
+        g.mock()
+            .take()
+            .into_iter()
+            .rev()
+            .find_map(|action| match action {
+                Action::ActionBar(Some(id), text) if id == player => Some(text),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn failed_clicks_explain_how_to_retry_without_taking_a_key() {
+        let mut g = with_options(3, &[]);
+        begin_hunt(&mut g);
+        let player = state(&g).seats[1].id;
+        let at = state(&g).vaults[0].at;
+        let pos = state(&g).vaults[0].block();
+        for (dz, hint) in [(-4., "Move closer"), (1., "clear view of the keyhole")] {
+            move_to(
+                &mut g,
+                1,
+                Vec3 {
+                    x: at.x,
+                    y: at.y - 1.5,
+                    z: at.z + dz,
+                },
+            );
+            g.on_input(InputEvent::BlockUsed(BlockUse { player, pos }));
+            use_item(&mut g, 1, assets::KEY, KEY_SLOT);
+            let text = line(&mut g, 1);
+            assert!(text.contains(hint) && text.contains("right-click again"));
+        }
+        turn(&mut g, 2, 0);
+        turn(&mut g, 1, 0);
+        assert!(line(&mut g, 1).contains("Try another vault"));
+        let s = &state(&g).seats[1];
+        assert!(s.opening.is_none());
+        assert_eq!(s.keys, 3);
+        assert!(state(&g).seats[2].opening.is_some());
+    }
+
+    #[test]
+    fn an_interruption_replaces_progress_until_the_player_tries_again() {
+        let mut g = with_options(2, &[]);
+        begin_hunt(&mut g);
+        let start = state(&g).since.next_multiple_of(super::SECOND);
+        let player = state(&g).seats[1].id;
+        let attacker = Some(state(&g).seats[0].id);
+        turn(&mut g, 1, 0);
+        let mut pos = state(&g).seats[1].pos;
+        pos.z -= 1.;
+        move_to(&mut g, 1, pos);
+        // The kit status is also due on this tick.
+        g.tick(start + 1);
+        assert_eq!(line(&mut g, 1), MOVED);
+        turn(&mut g, 1, 0);
+        g.tick(start + 5);
+        assert!(line(&mut g, 1).starts_with("Turning"));
+        g.mock().look.insert(
+            player,
+            Vec3 {
+                x: 1.,
+                y: 0.,
+                z: 0.,
+            },
+        );
+        g.tick(start + 6);
+        assert!(line(&mut g, 1).contains("Keep looking"));
+        turn(&mut g, 1, 0);
+        g.on_input(InputEvent::Hit(HitInfo {
+            player,
+            attacker,
+            damage: 1.,
+        }));
+        assert_eq!(line(&mut g, 1), HIT);
+        assert_eq!(state(&g).seats[1].keys, 4);
+        turn(&mut g, 1, 0);
+        g.tick(start + 6 + state(&g).settings.turn);
+        assert_eq!(state(&g).seats[1].keys, 3);
     }
 }

@@ -102,6 +102,38 @@ fn a_trail_ends_at_the_last_sound_and_walls_slow_the_house() {
 }
 
 #[test]
+fn the_strike_warning_keeps_the_action_bar_until_the_figure_leaves_reach() {
+    use crate::tests::{lights, move_to, state};
+    use atoll_game_sdk::play::Action;
+
+    let mut g = lights(1);
+    let player = state(&g).seats[0].id;
+    let now = state(&g).since.next_multiple_of(SECOND) + 10 * SECOND;
+    g.tick(now);
+    let at = state(&g).hunter.as_ref().unwrap().at.unwrap();
+    g.mock().take();
+    move_to(&mut g, 0, at);
+    for step in 1..=3 {
+        if step == 3 {
+            move_to(&mut g, 0, Vec3 { z: at.z + 6., ..at });
+        }
+        // The solo kit line is due on every one of these samples.
+        g.tick(now + step * SECOND);
+        let last = g
+            .mock()
+            .take()
+            .into_iter()
+            .rev()
+            .find_map(|action| match action {
+                Action::ActionBar(Some(id), text) if id == player => Some(text),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(last == "Strike now", step < 3);
+    }
+}
+
+#[test]
 fn the_figure_needs_three_clear_hits_and_returns_after_eight_seconds() {
     use crate::{House, Phase, assets, tests};
     use atoll_game_sdk::{

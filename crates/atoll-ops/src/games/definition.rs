@@ -165,6 +165,12 @@ pub(super) struct BotMap {
 }
 
 impl BotMap {
+    pub(super) fn terrain(&self) -> Result<&PinnedBlocks, Issue> {
+        self.blocks
+            .as_ref()
+            .ok_or_else(|| Issue::new("/map", "The saved terrain is missing."))
+    }
+
     pub(super) fn load(
         store: &Store,
         template: Template,
@@ -184,6 +190,12 @@ impl BotMap {
         seed: u64,
         pushed: Option<&Pushed>,
     ) -> Result<Scenario, Issue> {
+        // An author's script can replace the walk, but the live draw still
+        // needs a route to every key block on this revision.
+        if template == Template::GhostHouse {
+            let blocks = self.terrain()?;
+            super::template::check_vaults(&self.metadata, |at| blocks.get(&at))?;
+        }
         match pushed.and_then(|p| p.scenario.as_ref()) {
             Some(script) => Ok(script.clone()),
             None => template.scenario_for(&guest.settings, seed, self),

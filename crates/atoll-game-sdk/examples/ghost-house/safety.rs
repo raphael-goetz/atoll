@@ -25,7 +25,7 @@ pub(super) fn track(ctx: &Ctx, r: &mut Round, spare: &mut u8) {
                 let _ = ctx.teleport(s.id, s.pos);
             }
         } else if !r.bounds.contains(s.pos) {
-            s.opening = None;
+            super::objectives::interrupt(ctx, s, super::objectives::MOVED);
             s.pos = s.last_safe;
             s.previous = s.pos;
             s.resume_at = now + 1;

@@ -16,6 +16,7 @@ use atoll_world::{GameField, MapMetadata};
 
 use super::{Issue, KitItem, Number, NumberGroup, Values, number, stack};
 
+pub(in crate::games) use bots::check_vaults;
 pub(super) use bots::on_map;
 
 pub(super) const EARLIER: &str =

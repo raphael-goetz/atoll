@@ -2,7 +2,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Arc,
+    sync::{Arc, RwLock},
 };
 
 use atoll_game_host::{
@@ -44,10 +44,17 @@ fn frame(game: &mut GameMatch) -> Vec<Effect> {
 }
 
 fn through(game: &mut GameMatch, tick: u64) -> Vec<Effect> {
+    advance(game, tick, |_| {})
+}
+
+fn advance(game: &mut GameMatch, tick: u64, apply: impl Fn(&[Effect])) -> Vec<Effect> {
     let mut effects = frame(game);
+    apply(&effects);
     while game.round_active() && game.tick_count() < tick {
         game.tick();
-        effects.extend(frame(game));
+        let batch = frame(game);
+        apply(&batch);
+        effects.extend(batch);
     }
     effects
 }
@@ -92,6 +99,95 @@ fn writes(effects: &[Effect], state: u16) -> BTreeSet<[i32; 3]> {
 }
 
 #[test]
+fn a_dropped_vault_write_is_retried_until_the_world_confirms_it() {
+    let mut guest = manor();
+    guest.settings.insert(
+        "lock".into(),
+        (0..12)
+            .map(|x| format!("{x} 65 2 N"))
+            .collect::<Vec<_>>()
+            .join(";"),
+    );
+    let name = guest.game.clone();
+    let host = host();
+    host.activate(guest, &ghost_guest::bytes().unwrap())
+        .unwrap();
+    let mut game = host.create_match(1, 1, &name).unwrap();
+    roster(&mut game, 2);
+    let catalog = Arc::new(Catalog::default());
+    game.set_world(catalog.clone());
+    let closed =
+        game_block_state("minecraft:vault[facing=north,ominous=true,vault_state=inactive]")
+            .unwrap();
+    let mut first = through(&mut game, 1);
+    let sites = writes(&first, closed);
+    assert_eq!(sites.len(), 4);
+    let missing = *sites.first().unwrap();
+    first.retain(|e| !matches!(e, Effect::SetBlock { pos, .. } if *pos == missing));
+    catalog.apply(&first);
+    let retry = through(&mut game, 2);
+    assert_eq!(writes(&retry, closed), BTreeSet::from([missing]));
+    catalog.apply(&retry);
+    assert!(writes(&through(&mut game, 400), closed).is_empty());
+}
+
+#[test]
+fn a_vault_behind_a_wall_ticks_but_the_nearest_visible_keyhole_sparkles() {
+    let mut guest = manor();
+    // Five players draw all twelve vaults. Two keyholes are close, but
+    // the wall to the south hides the nearer one from every listener.
+    let mut locks = String::from("0 65 2 N;3 65 0 W");
+    for x in 0..10 {
+        locks.push_str(&format!(";{x} 65 12 N"));
+    }
+    guest.settings.insert("lock".into(), locks);
+    let name = guest.game.clone();
+    let host = host();
+    host.activate(guest, &ghost_guest::bytes().unwrap())
+        .unwrap();
+    let mut game = host.create_match(1, 1, &name).unwrap();
+    let players = roster(&mut game, 5);
+    let catalog = Arc::new(Catalog::default());
+    catalog.apply(&[Effect::SetBlock {
+        pos: [0, 65, 1],
+        state: game_block_state("minecraft:stone").unwrap(),
+    }]);
+    game.set_world(catalog.clone());
+    advance(&mut game, 400, |batch| catalog.apply(batch));
+    for &id in &players {
+        game.set_position(id, [0.5, 64., 0.5]);
+    }
+    let effects = through(&mut game, 420);
+    let mut listeners = BTreeSet::new();
+    let mut viewers = BTreeSet::new();
+    for effect in effects {
+        match effect {
+            Effect::Present(Presentation::Play {
+                viewer: Some(id),
+                name,
+                at,
+                ..
+            }) if name == "minecraft:block.note_block.hat" => {
+                assert_eq!(at, Some([0.5, 65.5, 2.5]));
+                listeners.insert(id);
+            }
+            Effect::Present(Presentation::Dust {
+                viewer: Some(id),
+                color: 0xffdb77,
+                start,
+                ..
+            }) => {
+                assert_eq!(start, [3.5 - 0.55, 65.5, 0.5]);
+                viewers.insert(id);
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(listeners.len(), 4);
+    assert_eq!(viewers, listeners);
+}
+
+#[test]
 fn the_last_departure_seals_one_result_before_the_queue_closes() {
     let guest = manor();
     let host = host();
@@ -100,8 +196,9 @@ fn the_last_departure_seals_one_result_before_the_queue_closes() {
         .unwrap();
     let mut game = host.create_match(1, 1, &name).unwrap();
     let players = roster(&mut game, 3);
-    game.set_world(Arc::new(Catalog::default()));
-    through(&mut game, 401);
+    let catalog = Arc::new(Catalog::default());
+    game.set_world(catalog.clone());
+    advance(&mut game, 401, |batch| catalog.apply(batch));
     assert!(game.players_left(&players));
     assert!(!game.round_active());
     game.close();
@@ -149,7 +246,7 @@ fn eight_last_second_hides_and_the_light_fit_a_single_delivery_batch() {
     // On tick 419 every fourth seat gets a progress bar if turning.
     // Choose alternating seats in the drawn order so that sample is
     // quiet and the eight global hides really spend all 1,024 units.
-    let players: Vec<_> = through(&mut game, 20)
+    let players: Vec<_> = advance(&mut game, 20, |batch| catalog.apply(batch))
         .into_iter()
         .filter_map(|effect| match effect {
             Effect::Teleport { player, .. } => Some(player),
@@ -252,8 +349,9 @@ fn crowded_round(cooperative: bool) {
         .unwrap();
     let mut game = host.create_match(1, 1, &name).unwrap();
     let roster = roster(&mut game, 16);
-    game.set_world(Arc::new(Catalog::default()));
-    let opening = through(&mut game, 400);
+    let catalog = Arc::new(Catalog::default());
+    game.set_world(catalog.clone());
+    let opening = advance(&mut game, 400, |batch| catalog.apply(batch));
     let vault = |state: &str, ominous| {
         game_block_state(&format!(
             "minecraft:vault[facing=north,ominous={ominous},vault_state={state}]"
@@ -366,7 +464,18 @@ fn original() -> u16 {
 }
 
 #[derive(Default)]
-struct Catalog(BTreeMap<String, String>);
+struct Catalog(BTreeMap<String, String>, RwLock<BTreeMap<[i32; 3], u16>>);
+
+impl Catalog {
+    fn apply(&self, effects: &[Effect]) {
+        let mut blocks = self.1.write().unwrap();
+        for effect in effects {
+            if let Effect::SetBlock { pos, state } = effect {
+                blocks.insert(*pos, *state);
+            }
+        }
+    }
+}
 
 impl atoll_game_host::WorldView for Catalog {
     fn kit_item(&self, name: &str) -> bool {
@@ -386,8 +495,15 @@ impl atoll_game_host::WorldView for Catalog {
         game_block_state(name)
     }
 
-    fn block(&self, _: [i32; 3]) -> Option<(u16, bool)> {
-        Some((original(), true))
+    fn block(&self, pos: [i32; 3]) -> Option<(u16, bool)> {
+        let state = self
+            .1
+            .read()
+            .unwrap()
+            .get(&pos)
+            .copied()
+            .unwrap_or_else(original);
+        Some((state, atoll_pumpkin::game_passable(state)))
     }
 }
 
@@ -414,6 +530,7 @@ fn release() -> Arc<Catalog> {
             .enumerate()
             .map(|(i, key)| (format!("ghost_house:{key}"), format!("cnt_{i:026}")))
             .collect(),
+        RwLock::default(),
     ))
 }
 
@@ -428,7 +545,7 @@ fn the_component_resolves_the_gear_and_scares_only_the_caught_player() {
     let mut game = host.create_match(1, 1, &name).unwrap();
     let players = roster(&mut game, 2);
     game.set_world(catalog.clone());
-    let opening = through(&mut game, 20);
+    let opening = advance(&mut game, 20, |batch| catalog.apply(batch));
     let haunted = *players
         .iter()
         .find(|&&player| {
@@ -510,7 +627,11 @@ fn a_live_replacement_retires_both_props_and_restarts_the_solo_clock() {
     roster(&mut game, 1);
     let is_prop = |e: &Effect| matches!(e, Effect::Present(Presentation::Prop { .. }));
     // Three seconds of waiting, twenty of hiding, ten of protection.
-    assert!(!through(&mut game, 659).iter().any(is_prop));
+    assert!(
+        !advance(&mut game, 659, |batch| catalog.apply(batch))
+            .iter()
+            .any(is_prop)
+    );
     game.tick();
     let effects = frame(&mut game);
     let mut shown = Vec::new();

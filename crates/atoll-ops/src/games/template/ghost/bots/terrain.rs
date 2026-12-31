@@ -136,6 +136,15 @@ where
         self.origin = None;
     }
 
+    // An undrawn vault might be air. It can block a walk when drawn,
+    // but only an existing full block can be relied on as a floor.
+    pub(super) fn possible_vault(&mut self, pos: Tile) {
+        if self.at(pos) != Block::Full {
+            self.blocks.insert(pos, Block::Obstacle);
+            self.origin = None;
+        }
+    }
+
     fn at(&mut self, p: Tile) -> Block {
         *self
             .blocks
@@ -254,7 +263,7 @@ where
 
     // Keep the search frontier between calls so comparing all possible
     // vaults from the same landing costs just one breadth-first search.
-    pub(super) fn path(&mut self, start: Tile, end: Tile) -> Option<Vec<Move>> {
+    pub(super) fn reach(&mut self, start: Tile, end: Tile) -> Option<()> {
         if self.origin != Some(start) {
             let floor = self.surface(start)?;
             self.origin = Some(start);
@@ -269,6 +278,11 @@ where
             let at = self.queue.pop_front()?;
             self.expand(at);
         }
+        Some(())
+    }
+
+    pub(super) fn path(&mut self, start: Tile, end: Tile) -> Option<Vec<Move>> {
+        self.reach(start, end)?;
         // The driver interpolates in three dimensions. Preserve every
         // bend, change of slope and stop before a door that needs opening.
         let mut moves = Vec::new();
@@ -360,6 +374,17 @@ mod tests {
         );
         grid.solid([2, 2, 0]);
         assert_eq!(grid.path(start, end), None);
+    }
+
+    #[test]
+    fn a_possible_vault_cannot_bridge_a_gap_in_the_saved_floor() {
+        let mut grid =
+            Grid::new(|[x, y, z]| (y == 0 && z == 0 && matches!(x, 0 | 2)).then_some("stone"));
+        let (start, end) = ([0, 1, 0], [2, 1, 0]);
+        grid.possible_vault([1, 0, 0]);
+        assert!(grid.reach(start, end).is_none());
+        grid.solid([1, 0, 0]);
+        assert!(grid.reach(start, end).is_some());
     }
 
     #[test]
