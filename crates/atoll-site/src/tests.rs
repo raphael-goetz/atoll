@@ -220,7 +220,7 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
         .0;
     assert!(load.contains(&format!("{PLAYERS} bots")));
     assert!(press.contains(&format!("With {PLAYERS} bots")));
-    assert!(home.contains(&format!("A separate test with {COMPARISON_BOTS} bots")));
+    assert!(home.contains(&format!("How many bots {SMALL_THREADS} CPU threads carry")));
     {
         let shots = attributes(&press, "src=\"")
             .filter(|file| file.ends_with(".webp"))
@@ -292,9 +292,7 @@ fn the_portable_page_embeds_every_asset_and_keeps_its_font_notices() -> Result<(
     }
     assert!(html.contains("through MCP"));
     assert!(!html.contains("href=\"docs/"));
-    assert!(html.contains(&format!(
-        "With {FEWER_BOTS} bots, Atoll used {FEWER_ATOLL_MS} ms"
-    )));
+    assert!(html.contains(&format!("Atoll used {SMALL_ATOLL_GIB} GiB of memory")));
     assert!(
         attributes(&html, "href=\"").all(|href| href.starts_with('#')
             || href.starts_with("data:")
@@ -368,20 +366,20 @@ fn press_kit_offers_the_current_network() -> Result<()> {
 #[test]
 fn chart_uses_the_same_scale_and_load_figures_include_their_units() {
     let html = page::render(Page::Home, None, None).unwrap();
-    assert!(html.contains("CPU time per bot per second, including each proxy. Lower is better."));
+    let [few, more, most] = SMALL_STEPS;
+    assert!(html.contains("ran at full speed. Higher is better."));
     assert!(html.contains(&format!(
-        "One round with bots in flat worlds on a desktop computer, {COMPARISON_DATE}. With {FEWER_BOTS} bots, Atoll used {FEWER_ATOLL_MS} ms and Paper with Velocity used {FEWER_PAPER_MS} ms."
+        "We tried {few}, {more} and {most} bots in flat worlds on a desktop computer, {SMALL_DATE}. Paper with Velocity was too slow with {more}."
     )));
-    for value in [ATOLL_MS, PAPER_MS] {
-        assert!(html.contains(&format!("{value} ms")));
+    for value in [ATOLL_BOTS, PAPER_BOTS] {
+        assert!(html.contains(&format!("{value} bots</dd>")));
         assert!(page::positions().contains(&format!(
             "width:{:.3}%",
-            100.0 * value / PAPER_MS.max(ATOLL_MS)
+            100.0 * f64::from(value) / f64::from(PAPER_BOTS.max(ATOLL_BOTS))
         )));
     }
     for text in [
         format!("{PLAYERS} bots"),
-        format!("{COMPARISON_BOTS} bots"),
         CPU_THREADS.to_string(),
         memory_gib(),
         "GiB of memory".to_owned(),
