@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub use atoll_types::Risk;
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,9 @@ pub struct Documents {
     pub recipes: BTreeMap<String, crate::recipe::Recipe>,
     /// Pages and forms.
     pub pages: BTreeMap<String, crate::page::Page>,
+    /// Rights that this part defines for its own operations, events and
+    /// facts. Those of Atoll and of a direct dependency are not among them.
+    pub rights: BTreeSet<String>,
 }
 
 /// Redacted replay envelope for authorized subscribers, including external

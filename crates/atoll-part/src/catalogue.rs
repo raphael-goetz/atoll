@@ -1,4 +1,7 @@
-use std::{collections::BTreeMap, sync::OnceLock};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::OnceLock,
+};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -80,4 +83,25 @@ pub fn catalogue() -> Result<&'static Catalogue, &'static str> {
     })
     .as_ref()
     .map_err(|e| *e)
+}
+
+fn space(right: &str) -> &str {
+    right.split_once('.').map_or(right, |(first, _)| first)
+}
+
+/// Whether names like this one are kept for the rights of Atoll, including
+/// those that a later version adds. A part names its own rights differently,
+/// so this also tells a right of Atoll from one that a part defines.
+pub fn reserved(right: &str) -> bool {
+    static SPACES: OnceLock<BTreeSet<&'static str>> = OnceLock::new();
+    SPACES
+        .get_or_init(|| {
+            // The contract's own names, and the approval of production
+            // changes, which no operation asks for by itself.
+            let mut spaces = BTreeSet::from(["atoll", "ops"]);
+            let host = catalogue().ok().into_iter().flat_map(BTreeMap::values);
+            spaces.extend(host.filter_map(|item| item.right.as_deref()).map(space));
+            spaces
+        })
+        .contains(space(right))
 }

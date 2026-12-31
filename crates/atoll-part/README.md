@@ -34,6 +34,13 @@ Each `provide` item has its own dotted `id`, a relative `file` and one
 `kind`. Reserve `atoll.*` for the public catalogue. Request exact `rights`
 at the top level. Dependencies supply no authority.
 
+An operation, event or fact can introduce a right, such as
+`trail.progress.read`. That right belongs to your part. Owners and
+administrators of the network hold it and can give it to others until the
+part is removed or an update drops it. Choose a name outside `atoll` and the
+first words that Atoll uses for its own rights, such as `players`. It must
+not belong to another part or lie under that part's names.
+
 | Kind | File and extra fields |
 | --- | --- |
 | `type` | JSON with positive `version`, `json_schema`, optional `references`, `players` and `migrations` from earlier versions. A reference such as `/steps/*/map` crosses each array member. |

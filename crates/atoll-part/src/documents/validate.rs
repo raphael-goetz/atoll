@@ -3,6 +3,7 @@ mod events;
 mod pages;
 mod records;
 mod references;
+mod rights;
 
 use std::collections::BTreeMap;
 
@@ -266,7 +267,9 @@ pub(crate) fn documents(
     records::check(&scope, errors);
     bindings::check(&scope, dependencies, files, errors);
     pages::check(&scope, files, errors);
+    let rights = rights::check(&scope, dependencies, errors);
     cycles(part, &local, dependencies, errors);
+    local.rights = rights;
     local
 }
 

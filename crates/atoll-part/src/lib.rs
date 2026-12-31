@@ -24,7 +24,7 @@ use problems::Problems;
 pub mod page;
 pub mod recipe;
 
-pub use catalogue::{Catalogue, HostItem, HostKind, catalogue};
+pub use catalogue::{Catalogue, HostItem, HostKind, catalogue, reserved};
 pub use documents::{Definition, Documents, Operation, PublicEvent, Risk};
 #[cfg(unix)]
 pub use folder::{
