@@ -5,6 +5,7 @@ mod deliver;
 mod effects;
 mod engine;
 mod entries;
+mod gate;
 mod reads;
 mod recipe;
 mod worker;
@@ -12,10 +13,7 @@ mod worker;
 #[cfg(test)]
 mod tests;
 
-use std::{
-    collections::BTreeMap,
-    sync::{Mutex, OnceLock, RwLock},
-};
+use std::sync::{OnceLock, RwLock};
 
 use atoll_control::settlement::{DeliveryRequest, PreparedDelivery, Service};
 use atoll_game_host::service::{Sandbox, ServiceError};
@@ -26,6 +24,7 @@ use atoll_store::{Error, ReadTransaction, Result, Storage, Store, parts::SETS};
 use atoll_types::{ApiError, ErrorCode, NetworkId};
 
 use access::Access;
+use gate::{Gate, Turn};
 use reads::Reads;
 
 fn denied() -> Error {
@@ -63,7 +62,7 @@ pub(super) struct Host {
     switches: SwitchHandle,
     index: RwLock<Option<ActiveSet>>,
     sandbox: OnceLock<std::result::Result<Sandbox, ServiceError>>,
-    running: Mutex<BTreeMap<String, usize>>,
+    gate: Gate,
 }
 
 impl Host {
@@ -80,7 +79,7 @@ impl Host {
             switches,
             index: RwLock::default(),
             sandbox: OnceLock::new(),
-            running: Mutex::default(),
+            gate: Gate::default(),
         }
     }
 
@@ -106,44 +105,11 @@ impl Host {
         Ok(set)
     }
 
-    // Never queue an unbounded number of compiling guests in a blocking
-    // worker. The durable source retains the delivery when admission fails.
-    fn admit<'a>(&'a self, part: &'a str) -> Result<Permit<'a>> {
-        let mut running = self.running.lock().map_err(|_| unavailable())?;
-        if running.values().sum::<usize>() >= 8
-            || running.get(part).copied().unwrap_or_default() >= 2
-        {
-            return Err(
-                ApiError::new(ErrorCode::RateLimited, "This part is busy. Try again").into(),
-            );
-        }
-        *running.entry(part.to_owned()).or_default() += 1;
-        Ok(Permit { host: self, part })
-    }
-
     fn sandbox(&self) -> Result<&Sandbox> {
         self.sandbox
             .get_or_init(Sandbox::new)
             .as_ref()
             .map_err(|error| guest_error(*error))
-    }
-}
-
-struct Permit<'a> {
-    host: &'a Host,
-    part: &'a str,
-}
-
-impl Drop for Permit<'_> {
-    fn drop(&mut self) {
-        if let Ok(mut running) = self.host.running.lock()
-            && let Some(n) = running.get_mut(self.part)
-        {
-            *n -= 1;
-            if *n == 0 {
-                running.remove(self.part);
-            }
-        }
     }
 }
 

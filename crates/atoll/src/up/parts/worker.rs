@@ -1,6 +1,7 @@
 //! One outbox follower per network. Only subscribed providers have a
 //! receiver, and each receiver holds just the latest requested position.
 //! A slow guest cannot grow the queue or delay another provider's cursor.
+//! An event that a part could not take is tried again after growing pauses.
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -16,12 +17,18 @@ use atoll_store::{
     Error, Event, EventStream, ReadTransaction, Result, Storage, WriteTransaction,
     parts::{CHANGED, CURSORS, SETS},
 };
+use atoll_types::ErrorCode;
 use tokio::{
     sync::{Semaphore, watch},
     task::{JoinSet, spawn_blocking},
+    time::{Instant, sleep, sleep_until},
 };
 
 use super::{Host, denied, effects, entries, unavailable};
+
+/// The first pause before another try. Every further one doubles it.
+const PAUSE: Duration = Duration::from_secs(5);
+const LONGEST_PAUSE: Duration = Duration::from_secs(300);
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum Source {
@@ -53,12 +60,55 @@ impl Source {
     }
 }
 
+/// Failed events of one part and the time of their next try. The store keeps
+/// the positions. After a restart or an update each is due at once.
+struct Retries {
+    pause: Duration,
+    waiting: BTreeMap<u64, (Instant, u32)>,
+}
+
+impl Retries {
+    fn failed(&mut self, position: u64) {
+        let tries = self.waiting.get(&position).map_or(0, |(_, tries)| *tries);
+        let pause = self.pause.saturating_mul(1 << tries.min(16));
+        self.waiting.insert(
+            position,
+            (Instant::now() + pause.min(LONGEST_PAUSE), tries + 1),
+        );
+    }
+
+    fn due(&self) -> Option<u64> {
+        let now = Instant::now();
+        self.waiting
+            .iter()
+            .find_map(|(position, (at, _))| (*at <= now).then_some(*position))
+    }
+
+    fn next(&self) -> Instant {
+        let first = self.waiting.values().map(|(at, _)| *at).min();
+        first.unwrap_or_else(|| Instant::now() + LONGEST_PAUSE)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Outcome {
+    Accepted,
+    /// The store has this position for another try.
+    Failed,
+    /// The list of failed events has no room. The cursor stays before it.
+    Full,
+}
+
+type Deliver = dyn Fn(&Event) -> Result<()> + Send + Sync;
+
 struct Consumer {
     host: Arc<Host>,
-    active: ActiveSet,
+    generation: u64,
     part: String,
     sources: BTreeSet<Source>,
     slots: Arc<Semaphore>,
+    pause: Duration,
+    deliver: Box<Deliver>,
 }
 
 /// Build routes once per generation. Inactive providers and direct callers
@@ -78,12 +128,32 @@ fn subscriptions(active: &ActiveSet) -> impl Iterator<Item = (&str, BTreeSet<Sou
 }
 
 impl Consumer {
+    fn new(
+        host: Arc<Host>,
+        active: ActiveSet,
+        part: &str,
+        sources: BTreeSet<Source>,
+        slots: Arc<Semaphore>,
+    ) -> Self {
+        let generation = active.generation();
+        let (receiver, id) = (host.clone(), part.to_owned());
+        Self {
+            host,
+            generation,
+            part: part.to_owned(),
+            sources,
+            slots,
+            pause: PAUSE,
+            deliver: Box::new(move |event| receiver.dispatch(&active, &id, event)),
+        }
+    }
+
     // Checking the generation in this writer is essential even on a failed
     // delivery. An outgoing worker must never advance a new owner's cursor.
     fn finish(&self, position: u64, success: Option<bool>) -> Result<()> {
         let network = self.host.network;
         let key = (network, self.part.clone());
-        let generation = self.active.generation();
+        let generation = self.generation;
         self.host.store.write(|tx| {
             if tx
                 .get(SETS, &network)?
@@ -111,7 +181,7 @@ impl Consumer {
         })
     }
 
-    async fn process(self: &Arc<Self>, event: Event) -> Result<()> {
+    async fn process(self: &Arc<Self>, event: Event) -> Result<Outcome> {
         let slot = self
             .slots
             .clone()
@@ -121,18 +191,51 @@ impl Consumer {
         let this = self.clone();
         spawn_blocking(move || {
             let _slot = slot;
-            let success = this.host.dispatch(&this.active, &this.part, &event).is_ok();
+            let success = (this.deliver)(&event).is_ok();
             // The guest receipt is durable before acknowledging the source.
             // A crash between writes replays the receipt, never its effects.
-            this.finish(event.seq, Some(success))
+            match this.finish(event.seq, Some(success)) {
+                Ok(()) if success => Ok(Outcome::Accepted),
+                Ok(()) => Ok(Outcome::Failed),
+                Err(Error::Rejected(e)) if e.code == ErrorCode::RateLimited => Ok(Outcome::Full),
+                Err(error) => Err(error),
+            }
         })
         .await?
+    }
+
+    async fn retry(self: &Arc<Self>, retries: &mut Retries) -> Result<()> {
+        while let Some(position) = retries.due() {
+            let mut stream = self.host.store.subscribe_from(position.saturating_sub(1));
+            let event = stream
+                .recv()
+                .await?
+                .filter(|e| e.seq == position)
+                .ok_or(Error::Corrupt("missing part delivery"))?;
+            if self.process(event).await? == Outcome::Accepted {
+                retries.waiting.remove(&position);
+            } else {
+                retries.failed(position);
+            }
+        }
+        Ok(())
+    }
+
+    /// A consumer that cannot read the store comes back by itself. It ends
+    /// with the notices only.
+    async fn keep(self: Arc<Self>, notices: watch::Receiver<u64>) {
+        let mut pause = self.pause;
+        while self.clone().follow(notices.clone()).await.is_err() {
+            tracing::warn!(part = %self.part, "A part stopped accepting deliveries. Atoll starts it again.");
+            sleep(pause).await;
+            pause = pause.saturating_mul(2).min(LONGEST_PAUSE);
+        }
     }
 
     async fn follow(self: Arc<Self>, mut notices: watch::Receiver<u64>) -> Result<()> {
         let this = self.clone();
         let initial = *notices.borrow();
-        let (mut after, retries) = spawn_blocking(move || {
+        let (mut after, failed) = spawn_blocking(move || {
             let n = this.host.network;
             this.host.store.read(|tx| {
                 let start = tx
@@ -142,39 +245,53 @@ impl Consumer {
             })
         })
         .await??;
-        for seq in retries {
-            let mut stream = self.host.store.subscribe_from(seq.saturating_sub(1));
-            let event = stream
-                .recv()
-                .await?
-                .filter(|e| e.seq == seq)
-                .ok_or(Error::Corrupt("missing part delivery"))?;
-            self.process(event).await?;
-        }
+        let now = Instant::now();
+        let mut retries = Retries {
+            pause: self.pause,
+            waiting: failed.into_iter().map(|seq| (seq, (now, 0))).collect(),
+        };
         let network = serde_json::to_value(self.host.network)?;
         loop {
+            self.retry(&mut retries).await?;
             let through = *notices.borrow_and_update();
             let mut advanced = after;
+            let mut full = false;
             // A subscription prefetches up to 64 events. Release any unread
             // payloads before sleeping, especially on quiet subscriptions.
             let mut stream = self.host.store.subscribe_from(after);
             while after < through {
                 let event = stream.recv().await?.ok_or_else(unavailable)?;
-                after = event.seq;
+                let position = event.seq;
                 if event.payload["network"] == network
                     && Source::event(&event).is_some_and(|s| self.sources.contains(&s))
                 {
-                    self.process(event).await?;
-                    advanced = after;
+                    match self.process(event).await? {
+                        Outcome::Accepted => {}
+                        Outcome::Failed => retries.failed(position),
+                        Outcome::Full => {
+                            full = true;
+                            break;
+                        }
+                    }
+                    advanced = position;
+                    // A long backlog must not hold up what failed before it.
+                    self.retry(&mut retries).await?;
                 }
+                after = position;
             }
             drop(stream);
             if advanced < after {
                 let this = self.clone();
                 spawn_blocking(move || this.finish(after, None)).await??;
             }
-            if notices.changed().await.is_err() {
-                return Ok(());
+            tokio::select! {
+                changed = notices.changed(), if !full => {
+                    if changed.is_err() {
+                        return Ok(());
+                    }
+                }
+                // Also the way out for an event that found the list full.
+                () = sleep_until(retries.next()) => {}
             }
         }
     }
@@ -198,14 +315,9 @@ impl Host {
             for source in &sources {
                 routes.entry(source.clone()).or_default().push(send.clone());
             }
-            let consumer = Arc::new(Consumer {
-                host: self.clone(),
-                active: active.clone(),
-                part: part.to_owned(),
-                sources,
-                slots: slots.clone(),
-            });
-            jobs.spawn(consumer.follow(recv));
+            let consumer =
+                Consumer::new(self.clone(), active.clone(), part, sources, slots.clone());
+            jobs.spawn(Arc::new(consumer).keep(recv));
         }
         let mut stream = self.store.subscribe_from(tail);
         let network = serde_json::to_value(self.network)?;
@@ -219,13 +331,9 @@ impl Host {
                         for target in targets {target.send_replace(event.seq);}
                     }
                 }
-                Some(done)=jobs.join_next(),if !jobs.is_empty()=>{
-                    // A saturated retry list stops only this consumer. Its
-                    // cursor is intact for the next switch or restart.
-                    if !matches!(done,Ok(Ok(()))){
-                        tracing::warn!("A part stopped accepting deliveries. Check Settings → Parts.");
-                    }
-                }
+                // The routes keep every consumer going. Only a panic ends one,
+                // and the cursors in the store are all that a new one needs.
+                Some(_)=jobs.join_next(),if !jobs.is_empty()=>return Err(unavailable()),
             }
         }
     }
@@ -263,7 +371,117 @@ mod tests {
     use atoll_store::{Store, parts::InstalledSet};
     use atoll_types::NetworkId;
     use serde_json::json;
-    use std::path::Path;
+    use std::{
+        path::Path,
+        sync::{
+            Mutex,
+            atomic::{AtomicBool, Ordering},
+        },
+    };
+
+    const PART: &str = "trail.beacon_quests";
+
+    fn quests(store: &Store, network: NetworkId) -> (Arc<Host>, ActiveSet) {
+        let folder =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/parts/beacon-quests");
+        let active = ActiveSet::from_folders(1, &[folder.canonicalize().unwrap()]).unwrap();
+        let context = Context::new(Principal::anonymous());
+        let host = Host::new(store.clone(), network, context, Default::default());
+        (Arc::new(host), active)
+    }
+
+    fn install(tx: &mut atoll_store::WriteTx, network: NetworkId) -> Result<()> {
+        let set = InstalledSet {
+            generation: 1,
+            ..Default::default()
+        };
+        tx.put(SETS, &network, &set, Some(0))?;
+        Ok(())
+    }
+
+    async fn until(what: &str, mut done: impl FnMut() -> bool) {
+        for _ in 0..1000 {
+            if done() {
+                return;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+        panic!("{what}");
+    }
+
+    #[tokio::test]
+    async fn failed_events_come_back_without_a_restart_and_hold_up_nobody() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let network = NetworkId::generate();
+        let round =
+            |tx: &mut atoll_store::WriteTx| tx.append(ROUND_CONFIRMED, json!({"network":network}));
+        let (start, busy, quiet) = store.write(|tx| {
+            install(tx, network)?;
+            Ok((tx.outbox_tail()?, round(tx)?, round(tx)?))
+        })?;
+        let (host, active) = quests(&store, network);
+        let delivered = Arc::new(Mutex::new(Vec::new()));
+        let broken = Arc::new(AtomicBool::new(false));
+        let mut consumer = Consumer::new(
+            host,
+            active,
+            PART,
+            BTreeSet::from([Source::Round]),
+            Arc::new(Semaphore::new(1)),
+        );
+        consumer.pause = Duration::from_millis(20);
+        let (seen, fails) = (delivered.clone(), broken.clone());
+        consumer.deliver = Box::new(move |event| {
+            let mut seen = seen.lock().unwrap();
+            seen.push(event.seq);
+            // The first round meets two busy moments.
+            let crowd = seen.iter().filter(|seq| **seq == busy).count() < 3;
+            if fails.load(Ordering::SeqCst) || (event.seq == busy && crowd) {
+                return Err(unavailable());
+            }
+            Ok(())
+        });
+        store.write(|tx| {
+            let key = (network, PART.to_owned());
+            tx.put(CURSORS, &key, &start, Some(0)).map(drop)
+        })?;
+        let (send, recv) = watch::channel(quiet);
+        let worker = tokio::spawn(Arc::new(consumer).keep(recv));
+        let waiting = || {
+            store
+                .read(|tx| failures::positions(tx, network, PART))
+                .unwrap()
+        };
+        until("the busy round has to arrive", || {
+            delivered.lock().unwrap().len() == 4 && waiting().is_empty()
+        })
+        .await;
+        assert_eq!(*delivered.lock().unwrap(), [busy, quiet, busy, busy]);
+
+        // The list has 64 places. The next failure waits in front of the
+        // cursor and nothing is lost when the part works again.
+        broken.store(true, Ordering::SeqCst);
+        let last = store.write(|tx| {
+            for _ in 0..65 {
+                round(tx)?;
+            }
+            round(tx)
+        })?;
+        send.send_replace(last);
+        until("the list of failures has to fill", || waiting().len() == 64).await;
+        broken.store(false, Ordering::SeqCst);
+        until("every round has to arrive", || {
+            let cursor = store
+                .read(|tx| tx.get(CURSORS, &(network, PART.to_owned())))
+                .unwrap();
+            waiting().is_empty() && cursor.unwrap().value == last
+        })
+        .await;
+        drop(send);
+        worker.await.unwrap();
+        Ok(())
+    }
 
     #[test]
     fn a_hundred_idle_parts_create_no_background_consumers() {
@@ -324,34 +542,24 @@ provide = [{{id="idle.words_{i}", kind="texts", file="en.json"}}]
         let store = Store::open(dir.path())?;
         let network = NetworkId::generate();
         let other = NetworkId::generate();
-        let part = "trail.beacon_quests".to_owned();
+        let part = PART.to_owned();
         let key = (network, part.clone());
         let (bad, through) = store.write(|tx| {
-            let set = InstalledSet {
-                generation: 1,
-                ..Default::default()
-            };
-            tx.put(SETS, &network, &set, Some(0))?;
+            install(tx, network)?;
             let start = tx.append("unrelated", ())?;
             tx.put(CURSORS, &key, &start, Some(0))?;
             let bad = tx.append(ROUND_CONFIRMED, json!({"network":network}))?;
             tx.append(ROUND_CONFIRMED, json!({"network":other}))?;
             Ok((bad, tx.append("unrelated", ())?))
         })?;
-        let folder =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/parts/beacon-quests");
-        let consumer = Arc::new(Consumer {
-            host: Arc::new(Host::new(
-                store.clone(),
-                network,
-                Context::new(Principal::anonymous()),
-                Default::default(),
-            )),
-            active: ActiveSet::from_folders(1, &[folder.canonicalize()?]).unwrap(),
-            part: part.clone(),
-            sources: BTreeSet::from([Source::Round]),
-            slots: Arc::new(Semaphore::new(1)),
-        });
+        let (host, active) = quests(&store, network);
+        let consumer = Arc::new(Consumer::new(
+            host,
+            active,
+            PART,
+            BTreeSet::from([Source::Round]),
+            Arc::new(Semaphore::new(1)),
+        ));
         let (send, recv) = watch::channel(bad);
         send.send_replace(through);
         drop(send);

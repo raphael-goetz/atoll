@@ -14,7 +14,11 @@ struct Receiver {
 impl Interactions for Receiver {
     fn handle(&self, interaction: &Interaction) -> Result<Vec<String>, ApiError> {
         self.store.write(|tx| Ok(interaction.recheck(tx)?))?;
-        self.calls.lock().unwrap().push(interaction.clone());
+        let mut calls = self.calls.lock().unwrap();
+        if calls.len() == 2 {
+            return Err(ApiError::new(ErrorCode::RateLimited, "Too many players"));
+        }
+        calls.push(interaction.clone());
         Ok(Vec::new())
     }
 }
@@ -156,14 +160,18 @@ async fn a_slot_and_a_figure_use_their_release_and_recheck_the_original_visit() 
     let leave = click(2, figure.id, DIRECT_CLICK);
     let mut unpinned = click(3, menu.id, 2);
     unpinned.release = None;
-    host.send_clicks(&node, vec![join.clone(), join.clone(), leave, unpinned]);
+    let crowded = click(4, menu.id, 2);
+    host.send_clicks(
+        &node,
+        vec![join.clone(), join.clone(), leave, unpinned, crowded],
+    );
     let receiver = Arc::new(Receiver {
         store: host.store.clone(),
         calls: Mutex::default(),
     });
     let mut changed = host.auth.clicks.changed.subscribe();
     let finished = async {
-        while !matches!(host.state((server, generation, 2)), State::Ended(_)) {
+        while !matches!(host.state((server, generation, 4)), State::Ended(_)) {
             changed.changed().await.unwrap();
         }
     };
@@ -186,7 +194,7 @@ async fn a_slot_and_a_figure_use_their_release_and_recheck_the_original_visit() 
             .iter()
             .map(|a| a.outcome)
             .collect::<Vec<_>>(),
-        [Done, Done, ClickOutcome::Failed]
+        [Done, Done, ClickOutcome::Failed, ClickOutcome::Busy]
     );
     let calls = receiver.calls.lock().unwrap();
     assert_eq!(calls.len(), 2);

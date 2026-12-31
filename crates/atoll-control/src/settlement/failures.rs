@@ -20,6 +20,19 @@ struct Failures {
     direct: Option<u64>,
 }
 
+/// What an operator has to know about the deliveries of a part. It names no
+/// event, no player and nothing that the part itself said.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Health {
+    /// Events and alarms that wait for another try.
+    pub waiting: usize,
+    /// The list of failed events has no room. The next one that fails holds
+    /// up everything after it.
+    pub stuck: bool,
+    /// The last click failed. Only the player can try it again.
+    pub click: bool,
+}
+
 impl Failures {
     fn generation(&self, sequence: Option<u64>) -> Option<u64> {
         match sequence {
@@ -99,9 +112,21 @@ pub fn clear(
 }
 
 /// Read a part's status without exposing the event or the retry cursor.
+pub fn health(tx: &impl ReadTransaction, network: NetworkId, part: &str) -> Result<Health> {
+    let failures = tx
+        .get(FAILURES, &(network, part.to_owned()))?
+        .map(|row| row.value)
+        .unwrap_or_default();
+    Ok(Health {
+        waiting: failures.queued.len() + super::clock::failed(tx, network, part)?,
+        stuck: failures.queued.len() >= MAX_PENDING,
+        click: failures.direct.is_some(),
+    })
+}
+
+/// Whether anything of this part did not work.
 pub fn failed(tx: &impl ReadTransaction, network: NetworkId, part: &str) -> Result<bool> {
-    Ok(tx.get(FAILURES, &(network, part.to_owned()))?.is_some()
-        || super::clock::failed(tx, network, part)?)
+    Ok(health(tx, network, part)? != Health::default())
 }
 
 /// On replay only retry the parts that failed to consume this event.
@@ -116,7 +141,8 @@ pub fn contains(
         .is_some_and(|row| row.value.generation(sequence).is_some()))
 }
 
-/// Read each failed event once, in outbox order, on startup or a parts change.
+/// Read each failed event once, in outbox order. The worker keeps the times
+/// of the next tries itself.
 pub fn positions(tx: &impl ReadTransaction, network: NetworkId, part: &str) -> Result<Vec<u64>> {
     Ok(tx
         .get(FAILURES, &(network, part.to_owned()))?
@@ -168,7 +194,11 @@ mod tests {
             clear(tx, network, "demo.second", 4, Some(9))?;
             clear(tx, network, "demo.first", 4, Some(12))?;
             assert!(pending(tx, network)?.is_empty());
-            assert!(failed(tx, network, "demo.first")?);
+            let click = Health {
+                click: true,
+                ..Default::default()
+            };
+            assert_eq!(health(tx, network, "demo.first")?, click);
             clear(tx, network, "demo.first", 4, None)?;
             assert!(!failed(tx, network, "demo.first")?);
             assert_eq!(pending(tx, other)?, [7]);
@@ -192,6 +222,12 @@ mod tests {
             store.write(|tx| record(tx, network, "demo.full", 2, Some(next))),
             Err(Error::Rejected(e)) if e.code == ErrorCode::RateLimited
         ));
+        let full = Health {
+            waiting: MAX_PENDING,
+            stuck: true,
+            click: false,
+        };
+        assert_eq!(store.read(|tx| health(tx, network, "demo.full"))?, full);
         store.write(|tx| record(tx, network, "demo.other", 2, Some(next)))?;
         let rollback: Result<()> = store.write(|tx| {
             clear(tx, network, "demo.full", 2, Some(1))?;

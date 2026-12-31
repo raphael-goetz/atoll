@@ -24,9 +24,9 @@ use atoll_types::{ApiError, PlayerId, players::PlayerRef};
 use serde_json::json;
 
 use super::{
-    Host, access, denied,
+    Host, Turn, access, denied,
     effects::{self, Published},
-    entries, invalid, recipe, unavailable,
+    entries, gate, invalid, recipe, unavailable,
 };
 
 /// Only recipes addressing an enrolment fan out across entries. Others see
@@ -143,11 +143,12 @@ impl Host {
         request: &DeliveryRequest,
         recipient: Option<PlayerId>,
         history: &History,
+        turn: Turn,
         verify: impl Fn(&WriteTx) -> Result<()>,
     ) -> Result<Answer> {
         let until = Instant::now() + Duration::from_secs(5);
         loop {
-            let prepared = self.prepare_after(active, request, history)?;
+            let prepared = self.prepare_after(active, request, history, turn)?;
             let result = self.store.write(|tx| {
                 verify(tx)?;
                 let first = receipts::replay(tx, request)?.is_none();
@@ -204,6 +205,8 @@ impl Host {
                 .push(consumer);
         }
         let groups: Vec<_> = groups.into_iter().collect();
+        // The player waits once, however many recipes hear this click.
+        let turn = Turn::of(&input.caller);
         let answers = fan_out(&groups, |(_, consumers)| {
             let mut messages = Vec::new();
             let mut matched = false;
@@ -224,6 +227,7 @@ impl Host {
                     &request,
                     Some(click.recipient),
                     &History::default(),
+                    turn,
                     |tx| click.recheck(tx).map_err(Into::into),
                 ) {
                     Ok(answer) => messages.extend(answer.messages),
@@ -240,12 +244,19 @@ impl Host {
             match result {
                 Ok(None) => continue,
                 Ok(Some(keys)) => messages.extend(keys),
-                Err(error) => failure = Some(error),
+                Err(error) => {
+                    // A crowd is no fault of the part. The player reads it.
+                    let busy = gate::busy(&error);
+                    failure = Some(error);
+                    if busy {
+                        continue;
+                    }
+                }
             }
             outcomes.push((id, success));
         }
         if outcomes.is_empty() {
-            return Err(unavailable());
+            return Err(failure.unwrap_or_else(unavailable));
         }
         self.store.write(|tx| {
             for (id, success) in outcomes {
@@ -322,6 +333,7 @@ impl Host {
                 &occurrence.request(self, active, consumer),
                 Some(round.player),
                 &History::default(),
+                Turn::of(&occurrence.caller),
                 |tx| {
                     verify_round(tx, round)?;
                     if reference(tx, identity)? != subject {
@@ -373,6 +385,7 @@ impl Host {
                     &occurrence.request(self, active, &consumer),
                     None,
                     history,
+                    Turn::of(&occurrence.caller),
                     |_| Ok(()),
                 )?;
             }

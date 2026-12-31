@@ -909,7 +909,11 @@ async fn run(registry: &Registry, auth: Authenticator, parts: Option<Arc<dyn Int
                             Ok(Ok(outcome)) => outcome,
                             Ok(Err(error)) => {
                                 tracing::warn!(code = ?error.code, "The interaction did not finish");
-                                ClickOutcome::Failed
+                                if error.code == ErrorCode::RateLimited {
+                                    ClickOutcome::Busy
+                                } else {
+                                    ClickOutcome::Failed
+                                }
                             }
                             Err(_) => ClickOutcome::Failed,
                         }

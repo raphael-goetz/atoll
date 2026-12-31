@@ -205,13 +205,15 @@ async fn a_failed_delivery_is_visible_until_retry_without_exposing_the_outbox()
         .await?;
     let generation = n.generation();
     let id = "test.first";
-    let sequence = Some(12345);
-    n.store
-        .write(|tx| failures::record(tx, n.network, id, generation, sequence))?;
-    for expected in [
-        "This part could not finish a delivery. 1 text file",
-        "1 text file",
-    ] {
+    // One failure stays behind when the part recovers.
+    let positions = |left| if left == 64 { 2..=64 } else { 1..=1 };
+    n.store.write(|tx| {
+        for sequence in 1..=64 {
+            failures::record(tx, n.network, id, generation, Some(sequence))?;
+        }
+        Ok(())
+    })?;
+    for left in [64, 1, 0] {
         let list = n
             .registry
             .dispatch(&n.ctx.fresh(), "part.list", Call::default())
@@ -227,11 +229,22 @@ async fn a_failed_delivery_is_visible_until_retry_without_exposing_the_outbox()
                 },
             )
             .await?;
-        assert_eq!(list["items"][0]["summary"], expected);
-        assert_eq!(inspect["summary"], expected);
+        let part = &list["items"][0];
+        assert_eq!(part["summary"], "1 text file");
+        assert_eq!(part["problem"], inspect["problem"]);
         assert_eq!(inspect["contributions"][0]["id"], "test.first_text");
-        n.store
-            .write(|tx| failures::clear(tx, n.network, id, generation, sequence))?;
+        let problem = part["problem"].as_str();
+        match left {
+            64 => assert!(problem.unwrap().contains("This part is stuck.")),
+            1 => assert!(problem.unwrap().contains("could not finish a delivery")),
+            _ => assert_eq!(problem, None),
+        }
+        n.store.write(|tx| {
+            for sequence in positions(left) {
+                failures::clear(tx, n.network, id, generation, Some(sequence))?;
+            }
+            Ok(())
+        })?;
     }
     Ok(())
 }

@@ -31,7 +31,7 @@ fn invalid() -> Error {
 }
 
 fn too_large() -> Error {
-    ApiError::new(ErrorCode::RateLimited, "The recipe exceeds its work limit").into()
+    ApiError::new(ErrorCode::Unavailable, "The recipe exceeds its work limit").into()
 }
 
 /// Only subscriptions start deliveries. Dependency order and then the

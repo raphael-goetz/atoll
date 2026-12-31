@@ -216,21 +216,17 @@ pub fn ack(tx: &mut WriteTx, alarm: &Alarm) -> Result<()> {
 
 // Alarm failures belong to the occurrence, not the most recent direct
 // click. Cancellation, replacement and acknowledgement remove the flag.
-pub(super) fn failed(tx: &impl ReadTransaction, network: NetworkId, part: &str) -> Result<bool> {
+pub(super) fn failed(tx: &impl ReadTransaction, network: NetworkId, part: &str) -> Result<usize> {
     // Keys sort by encoded JSON. Space and '!' sort before the closing
     // quote of an empty string. Start below every permitted alarm name.
     let start = (part.to_owned(), " ".repeat(MAX_NAME_BYTES));
-    let mut found = false;
+    let mut found = 0;
     tx.visit_group_from(ALARMS, &network, Some(&start), |(owner, _), row| {
         if owner != part {
             return Ok(ControlFlow::Break(()));
         }
-        found = row.value.failures > 0;
-        Ok(if found {
-            ControlFlow::Break(())
-        } else {
-            ControlFlow::Continue(())
-        })
+        found += usize::from(row.value.failures > 0);
+        Ok(ControlFlow::Continue(()))
     })?;
     Ok(found)
 }

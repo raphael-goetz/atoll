@@ -33,6 +33,9 @@ struct Summary {
     version: String,
     enabled: bool,
     summary: String,
+    /// What keeps the part from doing its work, in one or two sentences.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    problem: Option<String>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -118,20 +121,41 @@ fn summary(id: &str, part: &InstalledPart) -> Summary {
         version: part.version.clone(),
         enabled: part.enabled,
         summary: describes(part.exports.values().map(|(kind, _)| kind.as_str())),
+        problem: None,
     }
+}
+
+fn problem(health: failures::Health) -> Option<String> {
+    let text = match health {
+        failures::Health { stuck: true, .. } => {
+            "This part is stuck. Too many finished rounds or other events wait for it, and the next one that fails holds up the rest. Atoll keeps trying. Update the part or turn it off.".into()
+        }
+        failures::Health { waiting: 1, .. } => {
+            "This part could not finish a delivery, such as a finished round or an alarm. Atoll keeps trying.".into()
+        }
+        failures::Health { waiting: 2.., .. } => format!(
+            "This part could not finish {} deliveries, such as a finished round or an alarm. Atoll keeps trying.",
+            health.waiting
+        ),
+        failures::Health { click: true, .. } => {
+            "The last click on something of this part failed. The player can click again.".into()
+        }
+        _ => return None,
+    };
+    Some(text)
 }
 
 impl Summary {
     // Keep changing service health out of the installation plan and its
-    // digest. Only the live list and inspection read this status.
-    fn show_failure(
+    // digest. Only the live list and inspection read this status. Nothing is
+    // delivered to a part that is off.
+    fn show_problem(
         &mut self,
         tx: &impl ReadTransaction,
         network: NetworkId,
     ) -> atoll_store::Result<()> {
-        if failures::failed(tx, network, &self.id)? {
-            self.summary
-                .insert_str(0, "This part could not finish a delivery. ");
+        if self.enabled {
+            self.problem = problem(failures::health(tx, network, &self.id)?);
         }
         Ok(())
     }
@@ -190,8 +214,7 @@ impl Operation for List {
     type Output = ListOutput;
     const NAME: &'static str = "part.list";
     const SUMMARY: &'static str = "List installed parts";
-    const DESCRIPTION: &'static str =
-        "See each part's version, contributions and on or off state in the selected network.";
+    const DESCRIPTION: &'static str = "See each part's version, contributions, on or off state and problems in the selected network.";
     const CAPABILITY: &'static str = "parts.read";
     const RISK: Risk = Risk::Read;
     const IDEMPOTENT: bool = true;
@@ -209,7 +232,7 @@ impl ReadOperation for List {
                     items: set.parts.iter().map(|(id, p)| summary(id, p)).collect(),
                 };
                 for part in &mut output.items {
-                    part.show_failure(tx, n)?;
+                    part.show_problem(tx, n)?;
                 }
                 Ok(output)
             })
@@ -224,7 +247,7 @@ impl Operation for Inspect {
     type Output = Detail;
     const NAME: &'static str = "part.inspect";
     const SUMMARY: &'static str = "Inspect an installed part";
-    const DESCRIPTION: &'static str = "See the part's contributions, the rights it asks for and defines, dependencies and local recipe choices in the selected network.";
+    const DESCRIPTION: &'static str = "See the part's contributions, problems, the rights it asks for and defines, dependencies and local recipe choices in the selected network.";
     const CAPABILITY: &'static str = "parts.read";
     const RISK: Risk = Risk::Read;
     const IDEMPOTENT: bool = true;
@@ -239,7 +262,7 @@ impl ReadOperation for Inspect {
                 let (_, set) = load(tx, n)?;
                 let part = set.parts.get(&input.id).ok_or_else(missing)?;
                 let mut output = detail(&input.id, part);
-                output.part.show_failure(tx, n)?;
+                output.part.show_problem(tx, n)?;
                 Ok(output)
             })
         })

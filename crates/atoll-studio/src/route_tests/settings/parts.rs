@@ -105,11 +105,19 @@ async fn beacon_quests_folder_needs_review_for_install_update_switch_and_removal
     .await;
     drop(dom);
 
+    store
+        .write(|tx| {
+            use atoll_control::settlement::failures;
+            failures::record(tx, network, "trail.beacon_quests", 1, Some(1))
+        })
+        .unwrap();
     let mut dom = mount(&owner, &format!("{list}&part=trail.beacon_quests"));
     settle(&mut dom, "the part after reload", |html| {
         html.contains("trail.quest")
             && html.contains("rewards.settle")
             && html.contains("part-folder")
+            && html.contains("This part has a problem")
+            && html.contains("could not finish a delivery")
     })
     .await;
     files.remove("part.lock");
