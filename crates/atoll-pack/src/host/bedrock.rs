@@ -107,7 +107,7 @@ impl PackHost {
             fonts: BTreeMap<String, BTreeMap<char, char>>,
             sounds: BTreeMap<String, String>,
         }
-        let index = self.bedrock_index(scope, release)?;
+        let mut index = self.bedrock_index(scope, release)?;
         let info = self.get(scope, release, Target::Java26_4_1)?;
         let blobs = self.store.blobs().clone().with_verify_on_read(true);
         let manifest: super::PackManifest = serde_json::from_slice(&blobs.get(info.manifest)?)?;
@@ -140,6 +140,13 @@ impl PackHost {
             .filter(|entry| entry.kind == atoll_content::Kind::Sound)
             .map(|entry| (entry.key.to_string(), entry.name.clone()))
             .collect();
+        // The wire registry looks up names and numbers only for items and
+        // blocks. Other bindings above and the actor definitions stand alone.
+        // Keep server-only entries (such as a lobby scene) out of the table
+        // fingerprint so the same pack can cross the gate without a reload.
+        index
+            .entries
+            .retain(|id, _| index.items.contains_key(id) || index.blocks.contains_key(id));
         Ok(serde_json::to_vec(&Document {
             index,
             models,

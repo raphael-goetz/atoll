@@ -144,6 +144,13 @@ fn nested_recordings_share_bytes_and_keep_relative_chances_and_effects() {
     let pack = build(&content);
     content.entries.reverse();
     assert_eq!(pack.zip, build(&content).zip);
+    content.entries.retain(|entry| entry.id != id(3));
+    let without_emitter = build(&content);
+    assert_eq!(
+        pack.index.sound_channels,
+        without_emitter.index.sound_channels
+    );
+    assert_eq!(pack.zip, without_emitter.zip);
     let archive = ZipArchive::new(Cursor::new(&pack.zip)).unwrap();
     assert_eq!(
         archive
@@ -156,7 +163,7 @@ fn nested_recordings_share_bytes_and_keep_relative_chances_and_effects() {
     let catalog: Value =
         serde_json::from_slice(&member(&pack.zip, "sounds/sound_definitions.json")).unwrap();
     let events = &catalog["sound_definitions"];
-    let theme = &events[&pack.index.entries[&id(1)].name];
+    let theme = &events[pack.index.sound_channels["atoll:theme"]["music"].as_str()];
     assert_eq!(theme["category"], "music");
     assert_eq!(theme["max_distance"], 48.0);
     let variants = theme["sounds"].as_array().unwrap();

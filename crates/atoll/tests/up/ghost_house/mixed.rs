@@ -88,6 +88,9 @@ async fn phone_at_gate(address: SocketAddr) -> Result<Phone> {
                 .is_some_and(|s| s.contains("Open the gate"))
         })
         .context("gate button")?;
+    // Watch the switch from the reply onwards, even if Java is still walking.
+    let events = phone.events();
+    *events = events.resubscribe();
     phone.answer_form(form.id, Some(&json!(button))).await?;
     Ok(phone)
 }
@@ -219,14 +222,29 @@ pub(super) async fn visit(
         async { phone_at_gate(address).await.context("Bedrock gate") }
     )?;
     let roles = ["You are haunted", "You are a ghost"];
-    let role = java_message(java.events(), &roles).await?;
+    let bedrock_role = async {
+        let event = bed
+            .wait_for(
+                |event| match event {
+                    PhoneEvent::Transfer { .. } => true,
+                    PhoneEvent::Chat { text } => roles.iter().any(|role| text.contains(*role)),
+                    _ => false,
+                },
+                WAIT * 3,
+            )
+            .await
+            .context("Bedrock role")?;
+        let PhoneEvent::Chat { text } = event else {
+            anyhow::bail!("The gate asked Bedrock to reload the same pack");
+        };
+        anyhow::Ok(text)
+    };
+    let (role, other) = tokio::try_join!(java_message(java.events(), &roles), bedrock_role)?;
+    ensure!(
+        other.contains(roles[1 - role]),
+        "expected opposite roles, got {other}"
+    );
     let phone_is_ghost = role == 0;
-    bed.wait_until(
-        |s| s.chat.iter().any(|t| t.contains(roles[1 - role])),
-        WAIT * 3,
-    )
-    .await
-    .context("opposite roles")?;
     java_message(java.events(), &["The night begins"]).await?;
     bed.wait_until(
         |s| s.chat.iter().any(|t| t.contains("The night begins")),
