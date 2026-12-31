@@ -293,7 +293,7 @@
           ]
         },
         {
-          "description": "Rows from a single batched read.",
+          "description": "Rows from a single batched read. A column whose field holds an entry,\nmarked with `x-atoll-type` in the output of the operation, shows its\nname and leads to it.",
           "type": "object",
           "properties": {
             "columns": {
@@ -302,6 +302,13 @@
               "items": {
                 "$ref": "#/$defs/Column"
               }
+            },
+            "entries": {
+              "description": "Show every entry of this type, with its state and a button for a\nnew one, instead of only the rows of the read. The field of the\nfirst column says which entry a row of the read is about. An entry\nwithout a row has zero in every column of numbers.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "kind": {
               "type": "string",
