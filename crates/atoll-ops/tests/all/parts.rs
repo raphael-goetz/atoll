@@ -1646,8 +1646,8 @@ async fn beacon_quests_reaches_a_server_from_an_empty_network_and_retires_safely
     assert!(cms.schema("trail.quest", 1)?.is_some());
     assert_eq!(assets()?.len(), 1);
     let list: ListDrafts = serde_json::from_value(json!({"environment":"dev"}))?;
-    let import = || -> Result<_, Box<dyn std::error::Error>> {
-        let drafts = n.store.read(|tx| Ok(list.query(tx, &cms, None)?))?;
+    let import = |cms: &Kraken| -> Result<_, Box<dyn std::error::Error>> {
+        let drafts = n.store.read(|tx| Ok(list.query(tx, cms, None)?))?;
         let drafts = serde_json::to_value(drafts.items)?;
         let draft = drafts
             .as_array()
@@ -1657,7 +1657,7 @@ async fn beacon_quests_reaches_a_server_from_an_empty_network_and_retires_safely
             .unwrap();
         Ok(cms.draft(serde_json::from_value(draft["draft_id"].clone())?)?)
     };
-    let imported = import()?;
+    let imported = import(&cms)?;
     assert_eq!(imported.changes.len(), 4);
     let reviewer = AccountId::generate();
     let refused = cms
@@ -1768,7 +1768,7 @@ async fn beacon_quests_reaches_a_server_from_an_empty_network_and_retires_safely
     assert_eq!(cms.active_release("dev")?, Some(live));
     let target = json!({"id":id});
     n.change("part.disable", target.clone()).await?;
-    let retirement = import()?;
+    let retirement = import(&cms)?;
     assert!(assets()?.is_empty());
     assert_eq!(cms.get(quest.id, None)?.as_ref(), Some(&quest));
     let remove = json!({"id":id,"data":"keep"});
@@ -1786,7 +1786,7 @@ async fn beacon_quests_reaches_a_server_from_an_empty_network_and_retires_safely
     n.change("part.remove", remove).await?;
     assert!(active(&n.store, n.network)?.part(id).is_none());
     assert!(assets()?.is_empty());
-    let retirement = import()?;
+    let retirement = import(&cms)?;
     let proposal = cms.submit_draft(retirement.id, retirement.edit_version)?;
     cms.publish(retirement.id, proposal.digest, reviewer)?;
     assert!(cms.get_by_key(&key, None)?.is_none());
