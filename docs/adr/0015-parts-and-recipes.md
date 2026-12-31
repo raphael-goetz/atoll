@@ -32,7 +32,8 @@ interfaces. Add a missing capability publicly or do without it.
   for a network event or operation, receives pinned definitions and permitted
   state, and returns proposals. Inactive services keep only an index entry and
   do no tick work. Bound the work of the entire assembly. Keep 20 ticks per
-  second and idle management memory below 256 MiB.
+  second and idle management memory below 256 MiB, with at most 64 MiB of it
+  for a hundred idle parts.
 - Keep keyed records outside Kraken. The host supplies only declared reads
   and authorized facts. Freeze the entire recipe's reads. Check every version
   and commit changes, receipts, audit and pending notifications together.

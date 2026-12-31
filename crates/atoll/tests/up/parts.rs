@@ -7,7 +7,7 @@ use super::*;
 
 /// Exercise the regular folder upload, review and activation path. Wait for
 /// the committed list before starting the same idle interval as the baseline.
-pub(super) async fn install_idle(owner: &Client, count: usize) -> Result<()> {
+async fn install_idle(owner: &Client, count: usize) -> Result<()> {
     for i in 0..count {
         let manifest = format!(
             r#"
@@ -36,10 +36,34 @@ provide = [{{id="idle.words_{i}", kind="texts", file="en.json"}}]
     Ok(())
 }
 
+// The same running network, before and after. An unoptimized build holds more
+// than the target of a release by itself, so only the difference is a claim.
 #[tokio::test]
-#[ignore = "Installs a hundred parts and measures five idle minutes"]
-async fn hundred_idle_parts_stay_under_management_memory_limit() -> Result<()> {
-    measure_idle_management(100).await
+#[ignore = "Measures five idle minutes, installs a hundred parts and measures again"]
+async fn a_hundred_idle_parts_add_less_than_64_mib() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    let password = bootstrap(data.path(), true).await?;
+    let (network, ready) = Network::start(data.path(), false).await?;
+    stop_worlds(&ready, &password).await?;
+    let before = idle_memory(&network, &ready).await?;
+    let owner = ready
+        .studio(&password)
+        .await?
+        .with_scope(Scope::Network(ready.network_id));
+    install_idle(&owner, 100).await?;
+    drop(owner);
+    let after = idle_memory(&network, &ready).await?;
+    let added = after.saturating_sub(before);
+    println!(
+        "A hundred idle parts added {:.2} MiB",
+        added as f64 / 1048576.0
+    );
+    ensure!(
+        added < 64 << 20,
+        "A hundred idle parts added {} MiB",
+        added >> 20
+    );
+    network.shutdown().await
 }
 
 struct Agent {
