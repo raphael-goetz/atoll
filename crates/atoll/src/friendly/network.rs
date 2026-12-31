@@ -14,6 +14,7 @@ use atoll_types::{ApiError, NetworkId, OperationId, Scope, Timestamp};
 use serde_json::{Value, json};
 
 const NAME: &str = "trail.participation";
+const READ: &str = "trail.progress.read";
 
 struct Service;
 
@@ -61,14 +62,7 @@ async fn approved(registry: &Registry, staff: &Context, name: &str, input: Value
 
 async fn install(registry: &Registry, staff: &Context, store: &Store) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/parts/beacon-quests");
-    let mut files = atoll_part::read_folder(&path).unwrap();
-    files.remove("part.lock");
-    // Use a right the bootstrap account can delegate to both credential kinds.
-    // The operation registry tests also cover the original, part-owned right.
-    let schema = files.get_mut("types/participation.json").unwrap();
-    let mut declaration: Value = serde_json::from_slice(schema).unwrap();
-    declaration["right"] = json!("content.read");
-    *schema = serde_json::to_vec(&declaration).unwrap();
+    let files = atoll_part::read_folder(&path).unwrap();
     let bytes = atoll_part::encode_folder(&files).unwrap();
     let receipt = Uploads::default()
         .receive(
@@ -106,20 +100,14 @@ async fn one_part_operation_answers_the_terminal_http_and_mcp_and_leaves_all_thr
     let local = staff(None);
     let scope = Scope::Network(NetworkId::generate());
     let network = staff(Some(scope.clone()));
-    let issue = |kind: &str| {
-        approved(
-            &registry,
-            &local,
-            "token.create",
-            json!({
-                "kind":kind, "label":"test", "scope":scope, "capabilities":["content.read"],
-                "expires_at":Timestamp::now().checked_add(Duration::from_secs(300)).unwrap()
-            }),
-        )
+    let issue = async |kind: &str, right: &str| {
+        let input = json!({
+            "kind":kind, "label":"test", "scope":scope, "capabilities":[right],
+            "expires_at":Timestamp::now().checked_add(Duration::from_secs(300)).unwrap()
+        });
+        let issued = approved(&registry, &local, "token.create", input).await;
+        issued["token"].as_str().unwrap().to_owned()
     };
-    let api = issue("api").await;
-    let agent = issue("agent").await;
-    let token = api["token"].as_str().unwrap();
     let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
         .await
         .unwrap();
@@ -138,22 +126,28 @@ async fn one_part_operation_answers_the_terminal_http_and_mcp_and_leaves_all_thr
         .await
         .unwrap();
     });
-    let client = atoll_client::Client::new(&origin)
-        .unwrap()
-        .bearer(token)
-        .with_scope(scope.clone());
-    assert!(
-        !client
-            .discover()
-            .await
+    let connect = |token: &str| {
+        atoll_client::Client::new(&origin)
             .unwrap()
-            .iter()
-            .any(|op| op.name == NAME)
-    );
+            .bearer(token)
+            .with_scope(scope.clone())
+    };
+    let offered = async |client: &atoll_client::Client| {
+        let descriptors = client.discover().await.unwrap();
+        descriptors.iter().any(|op| op.name == NAME)
+    };
+    let early = connect(&issue("api", "content.read").await);
+    assert!(!offered(&early).await);
     install(&registry, &network, &store).await;
+    // The part comes with a right of its own. A token that does not name it
+    // never sees the operation.
+    assert!(!offered(&early).await);
+    let token = issue("api", READ).await;
+    let agent = issue("agent", READ).await;
+    let client = connect(&token);
     let descriptors = client.discover().await.unwrap();
     let op = descriptors.iter().find(|op| op.name == NAME).unwrap();
-    assert_eq!(op.capability, "content.read");
+    assert_eq!(op.capability, READ);
     let input = json!({"quest":"beacon"});
     let rest = client.read::<Value>(NAME, &input).await.unwrap().output;
     assert_eq!(rest["steps"][0]["waiting"], 1);
@@ -168,7 +162,7 @@ async fn one_part_operation_answers_the_terminal_http_and_mcp_and_leaves_all_thr
         "--server",
         &origin,
         "--token",
-        token,
+        &token,
         "--scope",
         &scope_json,
     ]
@@ -191,7 +185,7 @@ async fn one_part_operation_answers_the_terminal_http_and_mcp_and_leaves_all_thr
             .header("accept", "application/json, text/event-stream")
             .header("x-atoll-scope", &scope_json)
             .header("mcp-protocol-version", "2025-11-25")
-            .bearer_auth(agent["token"].as_str().unwrap())
+            .bearer_auth(&agent)
             .json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
                 "params":{"name":op.tool_name(),"arguments":{"input":input}}
             }))
