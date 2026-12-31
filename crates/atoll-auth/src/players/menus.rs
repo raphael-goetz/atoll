@@ -99,8 +99,8 @@ enum Task {
     },
     FirstVisit(Box<Visit>),
     Interact(Arc<parts::Binding>),
-    /// Rows of the list that the click names.
-    Read,
+    /// Rows of the list that the click names, from this part.
+    Read(String),
 }
 
 /// A request on the same spool as a direct click. The authority reads
@@ -504,7 +504,7 @@ fn action(
             values: parameters,
         }),
         Some(action @ (Action::Interact { .. } | Action::GiveReward { .. })) => {
-            parts::binding(cms, &manifest, click, visit, action)?
+            parts::binding(cms, offers, &manifest, click, visit, action)?
         }
         _ => None,
     })
@@ -659,7 +659,7 @@ impl Authenticator {
             } else {
                 match self.presence(network, click)? {
                     Presence::Here(..)
-                        if matches!(task, Some(Task::Read))
+                        if matches!(task, Some(Task::Read(_)))
                             && self.clicks.eager(network, click.player) =>
                     {
                         State::Ended(ClickOutcome::TooSoon)
@@ -944,37 +944,22 @@ pub async fn run_clicks_with_parts(
 }
 
 async fn run(registry: &Registry, auth: Authenticator, parts: Option<Arc<dyn Interactions>>) {
-    let mut busy = BTreeSet::new();
-    // Reading a list must not take a place from a click.
-    let (mut interactions, mut reads) = (0, 0);
+    let mut places = Places::default();
     let mut running = FuturesUnordered::new();
     loop {
         for (key, network, release, group, click, task) in auth.clicks.next() {
-            if matches!(task, Task::Move(_)) {
-                continue;
-            }
-            let lane = match task {
-                Task::Interact(_) => Lane::Click,
-                Task::Read => Lane::Read,
-                _ => Lane::Own(network),
+            let lane = match &task {
+                Task::Move(_) => continue,
+                Task::Interact(binding) => Lane::Click(network, binding.part.clone()),
+                Task::Read(part) => Lane::Read(network, part.clone()),
+                Task::Run { .. } | Task::FirstVisit(_) => Lane::Own(network),
             };
             // Part work has its own bound. The per-player order is already
             // enforced by Clicks::next, even across different kinds of click.
-            let occupied = match lane {
-                Lane::Click => interactions >= 8,
-                Lane::Read => reads >= 4,
-                Lane::Own(network) => busy.contains(&network),
-            };
-            if occupied || !auth.clicks.take(key, network, None) {
+            if !places.free(&lane) || !auth.clicks.take(key, network, None) {
                 continue;
             }
-            match lane {
-                Lane::Click => interactions += 1,
-                Lane::Read => reads += 1,
-                Lane::Own(network) => {
-                    busy.insert(network);
-                }
-            }
+            places.take(lane.clone());
             let auth = &auth;
             let parts = parts.clone();
             running.push(async move {
@@ -992,7 +977,7 @@ async fn run(registry: &Registry, auth: Authenticator, parts: Option<Arc<dyn Int
                             Err(_) => ClickOutcome::Failed,
                         }
                     }
-                    Task::Read => {
+                    Task::Read(_) => {
                         let host = auth.clone();
                         let read = tokio::task::spawn_blocking(move || {
                             lists::read(&host, network, release, &click, parts.as_deref())
@@ -1047,13 +1032,7 @@ async fn run(registry: &Registry, auth: Authenticator, parts: Option<Arc<dyn Int
             auth.wait_for_clicks().await;
         };
         tokio::select! {
-            Some(finished) = running.next() => match finished {
-                Lane::Click => interactions -= 1,
-                Lane::Read => reads -= 1,
-                Lane::Own(network) => {
-                    busy.remove(&network);
-                }
-            },
+            Some(lane) = running.next() => places.leave(&lane),
             () = more => {}
         }
     }
@@ -1069,14 +1048,47 @@ fn unanswered(error: &ApiError) -> ClickOutcome {
 }
 
 /// Work that waits for the same places.
-#[derive(Clone, Copy)]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum Lane {
     /// Clicks for a part.
-    Click,
+    Click(NetworkId, String),
     /// Lists of a part.
-    Read,
+    Read(NetworkId, String),
     /// Everything else, one after the other for each network.
     Own(NetworkId),
+}
+
+/// What runs now. Reading a list must not take a place from a click, and a
+/// slow part must leave some to the others.
+#[derive(Default)]
+struct Places(BTreeMap<Lane, usize>);
+
+impl Places {
+    fn free(&self, lane: &Lane) -> bool {
+        let own = self.0.get(lane).copied().unwrap_or_default();
+        let all = |same: fn(&Lane) -> bool| {
+            let lanes = self.0.iter().filter(|(lane, _)| same(lane));
+            lanes.map(|(_, taken)| taken).sum::<usize>()
+        };
+        match lane {
+            Lane::Click(..) => own < 3 && all(|lane| matches!(lane, Lane::Click(..))) < 8,
+            Lane::Read(..) => own < 2 && all(|lane| matches!(lane, Lane::Read(..))) < 4,
+            Lane::Own(_) => own == 0,
+        }
+    }
+
+    fn take(&mut self, lane: Lane) {
+        *self.0.entry(lane).or_default() += 1;
+    }
+
+    fn leave(&mut self, lane: &Lane) {
+        if let Some(taken) = self.0.get_mut(lane) {
+            *taken -= 1;
+            if *taken == 0 {
+                self.0.remove(lane);
+            }
+        }
+    }
 }
 
 struct Job {

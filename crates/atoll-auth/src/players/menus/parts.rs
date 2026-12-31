@@ -21,12 +21,14 @@ use atoll_types::{ApiError, ErrorCode, NetworkId, ReleaseId, players::PlayerRef}
 use serde_json::{Value, json};
 
 use super::{
-    Authenticator, LIVE, PROFILES, Presence, Subject, Task, Visit, forbidden, on_visit,
+    Authenticator, LIVE, Offers, PROFILES, Presence, Subject, Task, Visit, forbidden, on_visit,
     released_entry, rewards::Claim,
 };
 
 #[derive(Debug)]
 pub(super) struct Binding {
+    /// Whose place the click takes.
+    pub(super) part: String,
     visit: Visit,
     pins: Pins,
     event: Trigger,
@@ -35,6 +37,7 @@ pub(super) struct Binding {
 
 pub(super) fn binding(
     cms: &Kraken,
+    offers: &Offers,
     manifest: &ReleaseManifest,
     click: &MenuClick,
     visit: Visit,
@@ -106,13 +109,14 @@ pub(super) fn binding(
         root: root.reference(),
         family,
     };
-    Ok(accepted(click, visit, pins, body, claim))
+    Ok(accepted(click, visit, offers, pins, body, claim))
 }
 
 /// The event for the recipes, from checked values only.
 pub(super) fn accepted(
     click: &MenuClick,
     visit: Visit,
+    offers: &Offers,
     pins: Pins,
     body: Value,
     claim: Option<Claim>,
@@ -133,7 +137,12 @@ pub(super) fn accepted(
         // stays with the host and is checked in the settlement transaction.
         proof: None,
     };
+    // The part of the clicked entry does the work, or most of it. A type
+    // without a part stands for itself.
+    let mut parts = offers.installed.parts.iter();
+    let owner = parts.find(|(_, part)| part.exports.contains_key(&pins.family));
     Some(Task::Interact(Arc::new(Binding {
+        part: owner.map_or(&pins.family, |(id, _)| id).clone(),
         visit,
         pins,
         event,

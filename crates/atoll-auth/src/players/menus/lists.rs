@@ -151,7 +151,9 @@ pub(super) fn task(
         return Ok(None);
     }
     let Some(row) = &request.row else {
-        return Ok(Some(Task::Read));
+        let mut parts = offers.installed.parts.iter();
+        let owner = parts.find(|(_, part)| part.offers.lists.contains_key(&request.list));
+        return Ok(owner.map(|(id, _)| Task::Read(id.clone())));
     };
     if !list.words.contains(&row.word) {
         return Ok(None);
@@ -161,7 +163,7 @@ pub(super) fn task(
         return Ok(None);
     };
     let body = json!({"action":row.word,"entry":row.entry});
-    Ok(parts::accepted(click, visit, pins, body, None))
+    Ok(parts::accepted(click, visit, offers, pins, body, None))
 }
 
 /// Ask the part for the rows. Without an answer the server shows a sentence.

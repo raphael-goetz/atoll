@@ -223,6 +223,141 @@ async fn a_slot_and_a_figure_use_their_release_and_recheck_the_original_visit() 
     assert!(host.store.write(|tx| Ok(calls[0].recheck(tx)?)).is_err());
 }
 
+/// A part that answers only when the click on another one was answered.
+#[derive(Default)]
+struct Slow {
+    other: Mutex<bool>,
+    changed: std::sync::Condvar,
+}
+
+impl Interactions for Slow {
+    fn read(&self, _: &Reading) -> Result<ListView, ApiError> {
+        panic!("nobody opened a list")
+    }
+
+    fn handle(&self, interaction: &Interaction) -> Result<Vec<String>, ApiError> {
+        let mut other = self.other.lock().unwrap();
+        if interaction.pins.family == "garden.plot" {
+            *other = true;
+            self.changed.notify_all();
+            return Ok(Vec::new());
+        }
+        let patience = Duration::from_secs(10);
+        let wait = self
+            .changed
+            .wait_timeout_while(other, patience, |other| !*other);
+        if wait.unwrap().1.timed_out() {
+            return Err(ApiError::new(ErrorCode::Unavailable, "No place was left"));
+        }
+        Ok(Vec::new())
+    }
+}
+
+#[tokio::test]
+async fn a_crowd_at_a_slow_part_leaves_places_to_the_clicks_on_another_one() {
+    let mut host = Host::new().await;
+    let cms = Kraken::new(host.store.clone(), host.network).with_binding_permissions(["cms.write"]);
+    cms.register_builtins(&BindingCatalog::default()).unwrap();
+    let mut entries = Vec::new();
+    for family in ["events.session", "garden.plot"] {
+        cms.register_schema(Schema::new(family, 1, json!({"type":"object"})))
+            .unwrap();
+        let key = format!("hub:{}", family.replace('.', "_"));
+        entries.push(
+            cms.create(key.parse().unwrap(), family, 1, json!({}))
+                .unwrap(),
+        );
+    }
+    let icon = json!({"display_name":[{"text":"Ticket"}],"material":"minecraft:paper"});
+    let icon = cms
+        .create("hub:ticket".parse().unwrap(), ITEM, 1, icon)
+        .unwrap();
+    let text = json!({"translations":{},"packaged":"Join"});
+    let slots: Vec<_> = entries
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| {
+            json!({"index":index,"item":icon.id,"label":text,"action":{
+                "kind":"interact","family":entry.schema,"entry":entry.id,"action":"join"
+            }})
+        })
+        .collect();
+    let menu = json!({
+        "locales":{"network_default":"en","required":[]},
+        "pages":[{"title":text,"rows":1,"slots":slots}]
+    });
+    let menu = cms
+        .create("hub:menu".parse().unwrap(), MENU, INTERACTION_VERSION, menu)
+        .unwrap();
+    let (server, generation, node) = host
+        .publish_clicks(&cms, &[&menu, &entries[0], &entries[1], &icon])
+        .await;
+    // Ten players want something from the slow part before anybody else.
+    let clicks: Vec<_> = (1..=11_u64)
+        .map(|sequence| {
+            let (player, session) = host.login(sequence.into(), server);
+            MenuClick {
+                arrival: session.transferred_from(),
+                release: host.release,
+                instance_id: server,
+                generation,
+                sequence,
+                player,
+                menu: Some(menu.id),
+                list: None,
+                page: 0,
+                slot: u8::from(sequence == 11),
+                at: Timestamp::now(),
+            }
+        })
+        .collect();
+    host.send_clicks(&node, clicks);
+    let state = |sequence| host.state((server, generation, sequence));
+    let mut changed = host.auth.clicks.changed.subscribe();
+    let finished = async {
+        while !(1..=11).all(|sequence| matches!(state(sequence), State::Ended(_))) {
+            changed.changed().await.unwrap();
+        }
+    };
+    let part = Arc::new(Slow::default());
+    tokio::select! {
+        () = run_clicks_with_parts(&host.registry, host.auth.clone(), part) => unreachable!(),
+        () = finished => {}
+        () = tokio::time::sleep(Duration::from_secs(40)) => panic!("No interaction answer"),
+    }
+    for sequence in 1..=11 {
+        assert_eq!(state(sequence), State::Ended(Done), "{sequence}");
+    }
+}
+
+#[test]
+fn every_part_and_every_kind_of_work_has_its_own_share_of_the_places() {
+    let network = NetworkId::generate();
+    let mut places = Places::default();
+    let mut fill = |lane: fn(NetworkId, String) -> Lane, parts: &[&str]| -> Vec<usize> {
+        let taken = parts.iter().map(|part| {
+            let lane = lane(network, (*part).to_owned());
+            let mut taken = 0;
+            while places.free(&lane) {
+                places.take(lane.clone());
+                taken += 1;
+            }
+            taken
+        });
+        taken.collect()
+    };
+    let parts = ["demo.slow", "demo.other", "demo.last", "demo.late"];
+    assert_eq!(fill(Lane::Click, &parts), [3, 3, 2, 0]);
+    assert_eq!(fill(Lane::Read, &parts), [2, 2, 0, 0]);
+    let own = Lane::Own(network);
+    assert!(places.free(&own));
+    places.take(own.clone());
+    assert!(!places.free(&own));
+    assert!(places.free(&Lane::Own(NetworkId::generate())));
+    places.leave(&Lane::Click(network, "demo.slow".into()));
+    assert!(places.free(&Lane::Click(network, "demo.late".into())));
+}
+
 #[tokio::test]
 async fn a_menu_reward_uses_the_released_amount_once_and_needs_live_approval() {
     use crate::accounts::ACCOUNTS;
