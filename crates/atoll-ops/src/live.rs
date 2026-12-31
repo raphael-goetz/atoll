@@ -20,6 +20,10 @@ use crate::{
     parts,
 };
 
+mod network;
+
+pub use network::NetworkParts;
+
 /// A checked binding selected by the host. The service uses the declared
 /// function and the caller in the context, never a function supplied in JSON.
 #[derive(Clone, Copy)]
@@ -283,6 +287,9 @@ impl Action for Binding {
     const DOMAIN_EVENT_ONLY: bool = true;
     // Neither a lost response nor an old plan may run the component again.
     const CHECK_BEFORE_PREPARE: bool = true;
+    // The component sees the time of its delivery, so a result can differ
+    // between the plan and its application. The plan pins what it read.
+    const REPORTED: &'static [&'static str] = &["result"];
 
     fn identity(&self) -> Identity<'_> {
         Identity {

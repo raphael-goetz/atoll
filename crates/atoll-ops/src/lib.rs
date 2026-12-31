@@ -70,7 +70,7 @@ pub use context::{Authority, Context, Principal, PrincipalKind};
 pub use hooks::events::{EventDescriptor, publish_event};
 #[cfg(unix)]
 pub use kraken::PartContent;
-pub use live::{Catalog, PartCall, PartRuntime};
+pub use live::{Catalog, NetworkParts, PartCall, PartRuntime};
 pub use mutation::{
     Applied, AuditEvent, AuditSink, Mutation, Preview, RecentReads, ReviewRules, WriteServices,
     is_stale_plan,

@@ -15,8 +15,8 @@ use crate::{
 };
 
 const READ: &str = "trail.participation";
-const CHANGE: &str = "trail.archive";
-const EFFECT: Table<(), bool> = Table::new("testing.part_effect", 1);
+pub(super) const CHANGE: &str = "trail.archive";
+pub(super) const EFFECT: Table<(), bool> = Table::new("testing.part_effect", 1);
 
 struct Audit;
 impl AuditSink for Audit {
@@ -101,15 +101,15 @@ impl PartRuntime for Service {
     }
 }
 
-struct Host {
-    registry: Registry,
-    ctx: Context,
+pub(super) struct Host {
+    pub(super) registry: Registry,
+    pub(super) ctx: Context,
     service: Service,
     right: Arc<AtomicBool>,
 }
 
 impl Host {
-    fn new(store: &Store) -> Self {
+    pub(super) fn new(store: &Store) -> Self {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/parts/beacon-quests");
         let mut rights = atoll_part::check(&path).unwrap().manifest.rights.clone();
         rights.extend([
@@ -141,7 +141,7 @@ impl Host {
         }
     }
 
-    async fn plan(&self, name: &str, input: Value) -> (Context, Call) {
+    pub(super) async fn plan(&self, name: &str, input: Value) -> (Context, Call) {
         let mut call = Call {
             input,
             mode: Mode::Plan,
@@ -167,6 +167,11 @@ impl Host {
     }
 
     async fn install(&self, store: &Store) {
+        let finished = json!({"fact":"trail.finished","key":{"player":"caller","quest":"quest"}});
+        self.install_archive(store, Some(finished)).await;
+    }
+
+    pub(super) async fn install_archive(&self, store: &Store, requires: Option<Value>) {
         let mut files = atoll_part::read_folder(
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/parts/beacon-quests"),
         )
@@ -178,7 +183,7 @@ impl Host {
         files.insert("part.toml".into(), header.into_bytes());
         files.insert("archive.json".into(), serde_json::to_vec(&json!({
             "version":1,"summary":"Archive a quest","uses":"trail.quests.archive","risk":"destructive",
-            "right":"trail.progress.read","requires":{"fact":"trail.finished","key":{"player":"caller","quest":"quest"}},
+            "right":"trail.progress.read","requires":requires,
             "input":{"type":"object","properties":{"quest":{"type":"string","x-atoll-type":"trail.quest"}},"required":["quest"],"additionalProperties":false},
             "output":{"type":"object","properties":{"archived":{"type":"boolean"}},"required":["archived"],"additionalProperties":false}
         })).unwrap());

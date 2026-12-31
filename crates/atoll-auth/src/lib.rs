@@ -54,7 +54,7 @@ pub const STORE_MIGRATIONS: &[StoreMigration] = &[
 
 /// The installation catalog with control-plane and identity operations.
 pub fn registry() -> Result<Registry, RegistrationError> {
-    let mut registry = Registry::standard()?;
+    let mut registry = Registry::standard()?.with_part_runtime(atoll_ops::NetworkParts);
     atoll_ops::control::register(&mut registry)?;
     register(&mut registry)?;
     Ok(registry)
