@@ -918,6 +918,32 @@ fn version(files: &mut Files, version: &str) {
 }
 
 #[tokio::test]
+async fn the_plan_says_when_this_server_does_not_run_the_code_of_a_part() {
+    use atoll_control::settlement::{DeliveryRequest, PreparedDelivery, Service};
+
+    struct Host;
+    impl Service for Host {
+        fn prepare(&self, _: &DeliveryRequest) -> Result<Box<dyn PreparedDelivery>, ApiError> {
+            Err(ApiError::new(ErrorCode::Unavailable, "Nothing runs here"))
+        }
+    }
+
+    let mut n = Network::new();
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/parts/beacon-quests");
+    let quests = atoll_part::read_folder(&path).unwrap();
+    let says = async |n: &Network, files: &Files| {
+        let plan = n.plan("part.install", &n.upload(files)).await;
+        let affected = plan.impact.changes["affected"].to_string();
+        affected.contains("trail.beacon_quests does not run on this server")
+    };
+    assert!(says(&n, &quests).await);
+    assert!(!says(&n, &words("first", "")).await);
+    let host: std::sync::Arc<dyn Service> = std::sync::Arc::new(Host);
+    n.ctx = n.ctx.clone().with_service(host);
+    assert!(!says(&n, &quests).await);
+}
+
+#[tokio::test]
 async fn beacon_quests_rebases_local_choices_by_id_and_refuses_a_lost_step() {
     let n = Network::new();
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/parts/beacon-quests");

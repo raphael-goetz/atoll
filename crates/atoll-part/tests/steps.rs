@@ -94,6 +94,30 @@ fn refused(result: Result<Checked, Vec<Problem>>, file: &str, message: &str) {
 }
 
 #[test]
+fn a_recipe_cannot_start_with_an_event_that_only_webhooks_get() {
+    let start = |event: &str| {
+        let mut files = quests(false);
+        let header = std::str::from_utf8(&files["part.toml"]).unwrap();
+        let header = header.replacen("rights = [", "rights = [\n    \"webhooks.manage\",", 1);
+        files.insert("part.toml".into(), header.into_bytes());
+        let file = "recipes/advance.json";
+        let mut recipe: Value = serde_json::from_slice(&files[file]).unwrap();
+        recipe["on"]["event"] = json!(event);
+        files.insert(file.into(), serde_json::to_vec(&recipe).unwrap());
+        check(files, &[])
+    };
+    start("atoll.round.confirmed").unwrap();
+    for event in [
+        "sanction.decided",
+        "case.opened",
+        "kraken.release.published",
+    ] {
+        let message = format!("{event} goes to webhooks only");
+        refused(start(event), "recipes/advance.json", &message);
+    }
+}
+
+#[test]
 fn records_of_a_part_stay_closed_until_its_author_puts_a_right_on_the_function() {
     let set = [check(quests(false), &[]).unwrap()];
     let closed = "works with records, events or payments of trail.beacon_quests";

@@ -197,6 +197,13 @@ impl Scope<'_> {
 
 // Operation schemas can further restrict a port (for example to a positive
 // integer). They cannot silently add inputs or change a port's wire type.
+/// Atoll hands these events to webhooks only. A recipe on one would never run.
+fn outbound(event: &str) -> bool {
+    !event.starts_with("atoll.")
+        && crate::catalogue()
+            .is_ok_and(|host| host.get(event).is_some_and(|h| h.kind == HostKind::Event))
+}
+
 fn fits(schema: &Value, ports: &Ports, paged: bool) -> bool {
     let Some(fields) = schema["properties"].as_object() else {
         return false;
@@ -351,16 +358,24 @@ pub(super) fn check(
             {
                 report(settings, "Choose a declared settings type");
             }
-            if let Some(on) = &recipe.on
-                && (!ctx.event(on) || recipe.scope == Execution::Match)
-            {
-                report(
-                    &on.event,
-                    &format!(
-                        "Declare the network event {} at version {} and request its read right",
-                        on.event, on.version
-                    ),
-                );
+            if let Some(on) = &recipe.on {
+                if outbound(&on.event) {
+                    report(
+                        &on.event,
+                        &format!(
+                            "Choose another event. {} goes to webhooks only and cannot start a recipe yet",
+                            on.event
+                        ),
+                    );
+                } else if !ctx.event(on) || recipe.scope == Execution::Match {
+                    report(
+                        &on.event,
+                        &format!(
+                            "Declare the network event {} at version {} and request its read right",
+                            on.event, on.version
+                        ),
+                    );
+                }
             }
             recipe.validate(|name| ctx.step(name), &mut report);
             let steps: BTreeSet<_> = recipe.steps.iter().map(|step| &step.uses).collect();

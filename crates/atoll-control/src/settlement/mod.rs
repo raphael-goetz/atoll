@@ -101,6 +101,11 @@ pub struct Answer {
 pub trait Service: Send + Sync {
     /// Resolve and execute against one snapshot. No effects escape here.
     fn prepare(&self, request: &DeliveryRequest) -> Result<Box<dyn PreparedDelivery>, ApiError>;
+
+    /// Whether this host runs the code of parts at all.
+    fn runs(&self) -> bool {
+        true
+    }
 }
 
 /// Use the same writer as the enclosing operation's audit and retry receipt.
@@ -133,6 +138,10 @@ pub struct Unavailable;
 impl Service for Unavailable {
     fn prepare(&self, _: &DeliveryRequest) -> Result<Box<dyn PreparedDelivery>, ApiError> {
         Err(unavailable())
+    }
+
+    fn runs(&self) -> bool {
+        false
     }
 }
 

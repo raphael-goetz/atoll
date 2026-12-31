@@ -632,6 +632,27 @@ provide = [{{id="idle.words_{i}", kind="texts", file="en.json"}}]
         );
     }
 
+    // The checker accepts the events of Atoll by this prefix. One without an
+    // adapter would start no recipe, and nobody would notice.
+    #[test]
+    fn every_event_that_the_checker_accepts_has_an_adapter() {
+        let host = atoll_part::catalogue().unwrap();
+        let events = host
+            .iter()
+            .filter(|(_, item)| item.kind == atoll_part::HostKind::Event);
+        let mut names = Vec::new();
+        for (name, item) in events.filter(|(name, _)| name.starts_with("atoll.")) {
+            // Clicks and alarms arrive through calls of their own.
+            assert!(
+                ["atoll.interaction.accepted", clock::EVENT].contains(&name.as_str())
+                    || Source::subscription(name, item.version).is_some(),
+                "{name}"
+            );
+            names.push(name);
+        }
+        assert_eq!(names.len(), 5, "{names:?}");
+    }
+
     #[tokio::test]
     async fn a_failed_notice_survives_coalescing_and_an_old_worker_cannot_ack_a_new_set()
     -> Result<()> {

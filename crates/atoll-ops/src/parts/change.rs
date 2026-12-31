@@ -8,7 +8,7 @@ use std::{
     sync::Arc,
 };
 
-use atoll_control::settlement::records::State;
+use atoll_control::settlement::{Service, records::State};
 use atoll_kraken::{
     Kraken,
     history::{Attribution, Reason},
@@ -302,6 +302,18 @@ fn refusal(name: &str, right: &str, previous: &InstalledSet, next: &InstalledSet
     }
 }
 
+/// An API server on its own manages parts, but no recipe runs in it.
+fn idle(ctx: &Context, id: &str, part: &InstalledPart) -> Option<String> {
+    let code =
+        |(kind, _): &(String, _)| matches!(kind.as_str(), "service" | "recipe" | "operation");
+    let runs = ctx
+        .service::<Arc<dyn Service>>()
+        .is_ok_and(|service| service.runs());
+    (!runs && part.exports.values().any(code)).then(|| {
+        format!("The code of {id} does not run on this server. Start the network with atoll up")
+    })
+}
+
 fn dependencies(display: &InstalledPart, next: &InstalledSet) -> Vec<String> {
     display
         .requires
@@ -556,6 +568,10 @@ impl Proposal {
                     folders.handles.contains_key(name),
                 ));
             }
+        }
+        if grant && action.checks_entries() {
+            let part = next.parts.get(&id).ok_or_else(missing)?;
+            changes.affected.extend(idle(ctx, &id, part));
         }
         let can_read = action.checks_entries() && ctx.principal.allows("content.read");
         let mut releases = None;
