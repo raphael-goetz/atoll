@@ -355,11 +355,14 @@ impl fmt::Debug for GameBuild {
 
 /// Active builds by game, shared with every match for safe-point reloads.
 #[derive(Default)]
-pub(crate) struct Builds(Mutex<BTreeMap<String, Arc<GameBuild>>>);
+pub(crate) struct Builds {
+    active: Mutex<BTreeMap<String, Arc<GameBuild>>>,
+    recent: progress::RecentStats,
+}
 
 impl Builds {
     pub(crate) fn active(&self, game: &str) -> Option<Arc<GameBuild>> {
-        self.0
+        self.active
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(game)
@@ -608,7 +611,7 @@ impl GameHost {
     fn publish(&self, build: Arc<GameBuild>) -> (Arc<GameBuild>, Option<Arc<GameBuild>>) {
         let previous = self
             .builds
-            .0
+            .active
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(build.manifest.game.clone(), Arc::clone(&build));
@@ -666,7 +669,7 @@ impl GameHost {
     /// An activated build by component digest, current or replaced.
     pub fn find(&self, digest: &str) -> Option<Arc<GameBuild>> {
         self.builds
-            .0
+            .active
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .values()

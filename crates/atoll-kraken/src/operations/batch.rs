@@ -203,10 +203,14 @@ impl DraftBatch {
         }
         let head = storage::lookup(tx, self.network, id, None)?;
         let parent = head.as_ref().map(|row| row.revision);
-        if parent.is_none() {
+        let pending = self.pending.get(&id);
+        if parent.is_none()
+            || pending
+                .or(head.as_ref())
+                .is_some_and(|old| old.schema_version != schema.version)
+        {
             crate::parts::check_active(tx, self.network, &schema.id, schema.version)?;
         }
-        let pending = self.pending.get(&id);
         if pending.is_some_and(|row| row.parent != parent) {
             return Err(conflict("entry changed since the proposal was opened"));
         }
@@ -266,7 +270,7 @@ impl DraftBatch {
         who: Attribution,
         changes: BTreeMap<ContentId, (RevisionMetadata, Value)>,
     ) -> Result<Draft> {
-        self.save_changes(tx, cms, who, changes, false, Vec::new())
+        self.save_changes(tx, cms, who, changes, false, Default::default())
     }
 
     /// Like [Self::save], but leave the author an editable draft even if
@@ -278,7 +282,7 @@ impl DraftBatch {
         who: Attribution,
         changes: BTreeMap<ContentId, (RevisionMetadata, Value)>,
     ) -> Result<Draft> {
-        self.save_changes(tx, cms, who, changes, true, Vec::new())
+        self.save_changes(tx, cms, who, changes, true, Default::default())
     }
 
     pub(crate) fn save_changes(
@@ -288,7 +292,7 @@ impl DraftBatch {
         who: Attribution,
         changes: BTreeMap<ContentId, (RevisionMetadata, Value)>,
         open_empty: bool,
-        retire: Vec<RevisionMetadata>,
+        import: crate::parts::Import,
     ) -> Result<Draft> {
         let Subject::Account(author) = who.actor else {
             return Err(denied());
@@ -306,20 +310,14 @@ impl DraftBatch {
         }
         let n = self.network;
         let mut rows = self.pending.clone();
+        let crate::parts::Import {
+            withdraw,
+            retire,
+            files,
+            content_author,
+        } = import;
         let retiring = !retire.is_empty();
-        for mut row in retire {
-            // A reinstalled part can use the original key again. Historical
-            // releases keep their exact IDs and keys, including after export.
-            row.key = format!(
-                "{}:retired/{}",
-                row.key.namespace(),
-                row.id.to_string().to_ascii_lowercase()
-            )
-            .parse()
-            .map_err(|_| invalid("Invalid retired message key"))?;
-            row.parent = Some(row.revision);
-            row.revision = next_revision(row.revision)?;
-            row.tombstone = true;
+        for row in retire {
             rows.insert(row.id, row);
         }
         let mut blobs = Vec::new();
@@ -355,7 +353,7 @@ impl DraftBatch {
         let before = match &self.draft {
             Some(item) => item.clone(),
             None => {
-                let item = draft::open(
+                let mut item = draft::open(
                     tx,
                     n,
                     "dev",
@@ -364,6 +362,15 @@ impl DraftBatch {
                     who.delegation,
                     ReleaseKind::Changes,
                 )?;
+                if let Some(change) = &files {
+                    for &digest in change.files.values() {
+                        storage::retain(tx, n, digest)?;
+                    }
+                }
+                if let Some(requester) = content_author {
+                    item.content_author = requester;
+                }
+                item.part_files = files;
                 draft::insert(tx, n, &item)?;
                 if rows.is_empty() {
                     crate::history::record(
@@ -382,6 +389,11 @@ impl DraftBatch {
         };
         let mut after = before.clone();
         draft::advance(&mut after, before.edit_version)?;
+        // Rollback can put a retired message back in the release. Its
+        // authored identity stays retired. Remove only the deployment pin.
+        for id in withdraw {
+            after.changes.insert(id, None);
+        }
         for row in rows.values() {
             after
                 .changes

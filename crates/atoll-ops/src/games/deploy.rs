@@ -377,7 +377,7 @@ fn first_room(
     let room = json!({
         "group": format!("game-{key}"), "host": host,
         "minimum": minimum, "shorten_at": now.players.max, "capacity": now.players.max,
-        "countdown_seconds": 2, "short_seconds": 0,
+        "countdown_seconds": super::launch::countdown(known.template), "short_seconds": 0,
         "matchmaking": {
             "revision": 1, "teams": 1, "team_size": now.players.max, "seed": known.seed,
             "friendly_fire": true, "prepare_seconds": 90, "round_seconds": 1800,

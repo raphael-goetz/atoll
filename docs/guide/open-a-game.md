@@ -63,7 +63,8 @@ with `cargo run --locked -p atoll --`. For example, `atoll up` becomes
 `<id>` with the network ID from `atoll ops call network.directory`.
 
 A new room uses the game's minimum and maximum player counts. The countdown
-lasts two seconds and a full room starts immediately. Choose a smaller
+lasts five seconds for Ghost House and two seconds for other games.
+A full room starts immediately. Choose a smaller
 group of players within the published limits or a countdown of 0 to 3,600
 seconds. This example starts two servers and gives each round 2 to 4 players.
 

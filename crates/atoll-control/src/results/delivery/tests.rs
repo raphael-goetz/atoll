@@ -30,7 +30,7 @@ async fn the_notice_is_atomic_redacted_and_expires_with_the_result() -> atoll_st
     let notice = RoundNotice::new(network, &row.record.key);
     let pending = PendingResults {
         network,
-        rows: vec![(row, Some(arena()))],
+        rows: vec![(row, false, Some(arena()))],
     };
     {
         let store = Store::open(dir.path())?;
@@ -116,7 +116,7 @@ fn each_participant_gets_one_stable_outcome_that_erasure_invalidates() -> atoll_
     ];
     let pending = PendingResults {
         network,
-        rows: vec![(row.clone(), Some(pin))],
+        rows: vec![(row.clone(), false, Some(pin))],
     };
     store.write(|tx| Ok(pending.commit(tx)?))?;
     let round = store.read(|tx| load(tx, notice))?.unwrap();

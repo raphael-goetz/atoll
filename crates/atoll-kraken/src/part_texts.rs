@@ -22,6 +22,7 @@ struct PreparedTexts {
     batch: DraftBatch,
     changes: BTreeMap<ContentId, (RevisionMetadata, Value)>,
     retire: Vec<RevisionMetadata>,
+    withdraw: Vec<ContentId>,
     missing_schema: Option<crate::Schema>,
 }
 
@@ -47,11 +48,7 @@ pub(crate) fn published(
             continue;
         };
         let original = imports.proposed.get(&row.key) == Some(&row.id);
-        // Older imports stored only the edit number. Trust those rows only
-        // if the entire proposal is still the untouched automatic import.
-        let legacy =
-            imports.proposed.is_empty() && imports.draft == Some((item.id, item.edit_version));
-        if !row.tombstone && (original || legacy) {
+        if !row.tombstone && original {
             imports.provided.insert(row.key.clone(), (row.id, digest));
             if row.digest == digest {
                 imports.owned.insert(row.key.clone(), row.reference());
@@ -235,6 +232,9 @@ impl PartTexts {
                 DraftStatus::Published(_) | DraftStatus::Discarded
             )
         });
+        if let Some(row) = &open {
+            crate::parts::ownership::check_import_change(tx, self.network, &row.value)?;
+        }
         if open
             .as_ref()
             .is_some_and(|row| row.value.edit_version != edit)
@@ -283,12 +283,31 @@ impl PartTexts {
         let batch = DraftBatch::load(tx, cms, None)?;
         let mut changes = BTreeMap::new();
         let mut retire = Vec::new();
+        let mut withdraw = Vec::new();
         for (key, pin) in &imports.owned {
             if !self.messages.contains_key(key)
-                && let Some(row) = batch.lookup(tx, key)?
+                && let Some(mut row) = batch.lookup(tx, key)?
                 && row.reference() == *pin
                 && !row.tombstone
             {
+                // Free the original key for reinstallation. Reserve the tombstone
+                // key in the same pass for both the plan and the writer.
+                row.key = format!(
+                    "{}:retired/{}",
+                    row.key.namespace(),
+                    row.id.to_string().to_ascii_lowercase()
+                )
+                .parse()
+                .map_err(|_| invalid("Invalid retired message key"))?;
+                if self.messages.contains_key(&row.key) || batch.lookup(tx, &row.key)?.is_some() {
+                    return Err(ApiError::new(
+                        ErrorCode::Conflict,
+                        format!("Rename {} before retiring {key}.", row.key),
+                    ));
+                }
+                row.parent = Some(row.revision);
+                row.revision = crate::next_revision(row.revision)?;
+                row.tombstone = true;
                 retire.push(row);
             }
         }
@@ -309,9 +328,35 @@ impl PartTexts {
                     schema
                 }
             };
+            let released = crate::release::environment(tx, self.network, "dev")?
+                .active
+                .map(|id| crate::release::release(tx, self.network, id))
+                .transpose()?;
+            let deployed: BTreeMap<_, _> = released
+                .iter()
+                .flat_map(|m| m.content.values())
+                .filter(|row| row.key.namespace() == self.origin)
+                .map(|row| (&row.key, row))
+                .collect();
             for (key, (digest, payload)) in &self.messages {
                 let id = match batch.lookup(tx, key)? {
-                    None => ContentId::generate(),
+                    None => {
+                        if let Some(old) = deployed.get(key) {
+                            // Only replace the exact prior source of this part.
+                            // A restored local edit must go through its author.
+                            if imports.provided.get(key) != Some(&(old.id, old.digest))
+                                || !crate::storage::lookup(tx, self.network, old.id, None)?
+                                    .is_some_and(|head| head.tombstone)
+                            {
+                                return Err(ApiError::new(
+                                    ErrorCode::Conflict,
+                                    format!("Review the restored text {key} before replacing it"),
+                                ));
+                            }
+                            withdraw.push(old.id);
+                        }
+                        ContentId::generate()
+                    }
                     Some(row)
                         if row.schema == MESSAGE
                             && !row.tombstone
@@ -349,6 +394,7 @@ impl PartTexts {
             batch,
             changes,
             retire,
+            withdraw,
             missing_schema,
         })
     }
@@ -357,7 +403,7 @@ impl PartTexts {
     /// A person must still review and publish the resulting development draft.
     /// Never discard an edited draft or retire an entry edited by the network.
     pub fn stage(&self, tx: &mut WriteTx, cms: &Kraken, who: Attribution) -> Result<Option<Draft>> {
-        self.stage_with_files(tx, cms, who, None)
+        self.stage_with_files(tx, cms, who, None, None)
     }
 
     /// Include a change to this part's pack files in the same review. An
@@ -368,6 +414,7 @@ impl PartTexts {
         cms: &Kraken,
         who: Attribution,
         files: Option<&BTreeMap<String, BlobId>>,
+        content_author: Option<atoll_types::AccountId>,
     ) -> Result<Option<Draft>> {
         let n = self.network;
         if cms.network != n {
@@ -388,8 +435,11 @@ impl PartTexts {
 
         // A superseded proposal must not publish after disable or update.
         // Leave any edits made by the network in the author's own draft.
+        let mut file_change = None;
         if let Some(row) = self.superseded(tx, files.is_some())? {
             let item = row.value;
+            // A text-only update can replace a not-yet-published pack import.
+            file_change.clone_from(&item.part_files);
             let id = item.id;
             let closed = draft::discard(&item, item.edit_version)?;
             tx.put(draft::DRAFTS, &(n, id), &closed, None)?;
@@ -408,6 +458,7 @@ impl PartTexts {
             batch,
             changes,
             retire,
+            withdraw,
             missing_schema,
         } = self.proposals(tx, cms, imports)?;
         if let Some(schema) = missing_schema {
@@ -417,29 +468,40 @@ impl PartTexts {
             .values()
             .map(|(row, _)| (row.key.clone(), row.id))
             .collect();
-        let pack_change = if let Some(files) = files {
+        if let Some(files) = files {
             let prefix = format!("part/{}/", self.origin);
-            let active = crate::release::environment(tx, n, "dev")?
-                .active
-                .map(|id| crate::release::release(tx, n, id))
-                .transpose()?;
+            let active = crate::parts::published_files(tx, n)?;
             let old = active
                 .iter()
-                .flat_map(|m| &m.artifacts)
-                .filter_map(|(name, digest)| Some((crate::release::library_file(name)?, digest)))
-                .filter(|(path, _)| path.starts_with(&prefix));
+                .filter(|(path, _)| path.starts_with(&prefix))
+                .map(|(name, digest)| (name.as_str(), digest));
             let new = files
                 .iter()
                 .filter(|(path, _)| path.starts_with(&prefix))
                 .map(|(name, digest)| (name.as_str(), digest));
-            !old.eq(new)
-        } else {
-            false
-        };
-        let draft = if changes.is_empty() && retire.is_empty() && !pack_change {
+            file_change = (!old.eq(new.clone())).then(|| crate::parts::FileChange {
+                origin: self.origin.clone(),
+                files: new
+                    .map(|(name, digest)| (name.to_owned(), *digest))
+                    .collect(),
+            });
+        }
+        let draft = if changes.is_empty() && retire.is_empty() && file_change.is_none() {
             None
         } else {
-            Some(batch.save_changes(tx, cms, who, changes, pack_change, retire)?)
+            Some(batch.save_changes(
+                tx,
+                cms,
+                who,
+                changes,
+                file_change.is_some(),
+                crate::parts::Import {
+                    content_author,
+                    withdraw,
+                    retire,
+                    files: file_change,
+                },
+            )?)
         };
         imports.requested = wanted;
         imports.draft = draft.as_ref().map(|d| (d.id, d.edit_version));

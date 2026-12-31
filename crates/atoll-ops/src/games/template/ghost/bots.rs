@@ -127,6 +127,127 @@ fn unreachable(ids: &[&str]) -> Issue {
     )
 }
 
+// The picker knows the terrain but not the hand size. At publication try
+// a single proof for every draw first. If vaults compete for a passage,
+// keep only real, floor-balanced deals whose approaches remain connected.
+pub(in crate::games) fn check_vaults<S: AsRef<str>>(
+    map: &MapMetadata,
+    mut block: impl FnMut(Tile) -> Option<S>,
+    rules: Option<(&Settings, usize)>,
+) -> Result<Option<String>, Issue> {
+    let start = map
+        .spawns
+        .get("haunted_1")
+        .ok_or_else(|| unreachable(&["haunted_1"]))?;
+    let from = tile(start.position.xyz);
+    let bounds = map
+        .dimensions
+        .get("minecraft:overworld")
+        .and_then(|d| d.bounds);
+    let locks = sites(map, "lock");
+    let number = |name: &str| {
+        rules
+            .and_then(|(settings, _)| settings.get(name))
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(0)
+    };
+    let haunted = |n| route::haunted(n, number("ghosts"), number("house") as u8);
+    // The guest cycles through these in numeric order. A smaller game
+    // need not use every start offered by the map.
+    let mut starts = sites(map, "haunted");
+    starts.truncate(rules.map_or(1, |(_, players)| haunted(players)));
+    let all: Vec<_> = (0..locks.len()).collect();
+    let vault = |i: usize| tile(map.objectives[locks[i]].position.xyz);
+    let mut check = |occupied: &[usize], targets: &[usize]| {
+        let mut grid = Grid::new(&mut block).within(bounds);
+        for &i in occupied {
+            grid.possible_vault(vault(i));
+        }
+        let mut blocked = Vec::new();
+        // The walking graph checks the same clearance in both directions.
+        // One flood therefore proves a route from every used spawn to
+        // every drawn approach, even on a large imported floor.
+        for &id in starts.iter().skip(1) {
+            if grid
+                .reach(from, tile(map.spawns[id].position.xyz))
+                .is_none()
+            {
+                blocked.push(id);
+            }
+        }
+        for &i in targets {
+            let id = locks[i];
+            let approach = map.markers.get(id).map(|p| tile(p.position.xyz));
+            if approach.and_then(|to| grid.reach(from, to)).is_none() {
+                blocked.push(id);
+            }
+        }
+        if blocked.is_empty() {
+            Ok(())
+        } else {
+            Err(unreachable(&blocked))
+        }
+    };
+    let Some((_, players)) = rules else {
+        check(&[], &all)?;
+        return Ok(None);
+    };
+    let Err(problem) = check(&all, &all) else {
+        return Ok(None);
+    };
+    check(&[], &all)?;
+    let mut largest = 0;
+    for n in 1..=players {
+        let haunted = haunted(n);
+        largest = largest.max(haunted * route::keys(number("keys"), haunted, locks.len()));
+    }
+    if largest >= locks.len() {
+        return Err(problem);
+    }
+    // At most ten rows of 32 decimal site indices fit one guest setting.
+    // Bound the search on large imported worlds, independent of the number
+    // of combinations. Every row still covers the full advertised roster.
+    let mut rng = rng::Rng::new(1);
+    let mut layouts = BTreeSet::new();
+    for _ in 0..32 {
+        let order = route::draw(all.iter().map(|&i| vault(i)[1]), |v| rng.shuffle(v));
+        let drawn = &order[..largest];
+        if check(drawn, drawn).is_ok() {
+            layouts.insert(
+                drawn
+                    .iter()
+                    .map(usize::to_string)
+                    .collect::<Vec<_>>()
+                    .join(","),
+            );
+            if layouts.len() == 10 {
+                break;
+            }
+        }
+    }
+    if layouts.is_empty() {
+        // A narrow passage may exclude several sites at once. Try building
+        // one safe hand incrementally before giving up on random redraws.
+        let mut drawn = Vec::new();
+        for i in route::draw(all.iter().map(|&i| vault(i)[1]), |v| rng.shuffle(v)) {
+            drawn.push(i);
+            if check(&drawn, &drawn).is_err() {
+                drawn.pop();
+            } else if drawn.len() == largest {
+                return Ok(Some(
+                    drawn
+                        .iter()
+                        .map(usize::to_string)
+                        .collect::<Vec<_>>()
+                        .join(","),
+                ));
+            }
+        }
+        return Err(problem);
+    }
+    Ok(Some(layouts.into_iter().collect::<Vec<_>>().join(";")))
+}
+
 pub(in crate::games::template) fn on_map<S: AsRef<str>>(
     settings: &Settings,
     seed: u64,
@@ -158,6 +279,11 @@ pub(in crate::games::template) fn on_map<S: AsRef<str>>(
     let mut rng = rng::Rng::new(seed.wrapping_mul(0x0100_0000_01B3).wrapping_add(1));
     let vault = |i: usize| tile(map.objectives[locks[i]].position.xyz);
     let order = route::draw((0..locks.len()).map(|i| vault(i)[1]), |v| rng.shuffle(v));
+    let order = route::playable(
+        order,
+        settings.get("vault_draws").map(String::as_str),
+        dealt,
+    );
     let bounds = map
         .dimensions
         .get("minecraft:overworld")
@@ -276,7 +402,7 @@ mod tests {
     use atoll_world::{MapStore, manor};
 
     #[test]
-    fn only_reachable_drawn_vaults_count_towards_the_quota() {
+    fn a_winnable_walk_does_not_certify_an_unreachable_fourth_vault() {
         let mut map = manor::generate(1).metadata;
         map.dimensions
             .get_mut("minecraft:overworld")
@@ -292,12 +418,16 @@ mod tests {
             map.objectives.get_mut(&id).unwrap().position.xyz = [x, 65., 1.5];
         }
         let settings = Settings::from([("origin".into(), "0 0 0".into())]);
-        let plan = |end| {
-            on_map(&settings, 1, &map, |[x, y, z]| {
+        let floor = |end| {
+            move |[x, y, z]: Tile| {
                 (y == 63 && z == 0 && (300..=end).contains(&x)).then_some("minecraft:stone")
-            })
+            }
         };
+        let plan = |end| on_map(&settings, 1, &map, floor(end));
         let script = plan(303).unwrap();
+        let issue = check_vaults(&map, floor(303), None).unwrap_err();
+        assert_eq!(issue.message, "The bots cannot reach lock_4.");
+        check_vaults(&map, floor(304), None).unwrap();
         let actual: BTreeSet<_> = script
             .steps
             .iter()
@@ -324,6 +454,12 @@ mod tests {
             let platform = manor::generate(seed);
             let world = maps.stage_platform(&platform).unwrap();
             let blocks = pinned_blocks(&store, world.id()).unwrap();
+            check_vaults(
+                &platform.metadata,
+                |at| blocks.get(&at),
+                Some((&Settings::new(), 16)),
+            )
+            .unwrap_or_else(|issue| panic!("seed {seed}: {}", issue.message));
             for (house, keys, quota, required) in [
                 ("0", "1", "75", 1),
                 ("1", "0", "75", 3),

@@ -119,6 +119,7 @@ mod tests {
                 member,
                 party: None,
                 team: 1,
+                menu: false,
             });
         }
         let players = [roster[0].member.player, roster[1].member.player];

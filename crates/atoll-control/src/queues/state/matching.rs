@@ -35,6 +35,8 @@ struct Participant {
     member: Member,
     party: Option<PartyRevision>,
     team: u8,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    menu: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -140,13 +142,19 @@ impl Book {
 
     // A queued game plays one round. The result can arrive before the first
     // heartbeat acknowledging Start, or after the slot was already retired.
-    pub(crate) fn finish_game(&mut self, row: &crate::StoredResult) -> bool {
+    pub(crate) fn finish_game(
+        &mut self,
+        tx: &WriteTx,
+        network: NetworkId,
+        row: &crate::StoredResult,
+        empty_start: bool,
+    ) -> atoll_store::Result<bool> {
         let Some(lease) = self
             .leases
             .values_mut()
             .find(|lease| lease.plays_round(row.instance_id, row.generation, row.record.match_id))
         else {
-            return false;
+            return Ok(false);
         };
         if lease.view.phase == MatchPhase::Starting {
             lease.consume_tickets(&mut self.entries);
@@ -154,7 +162,48 @@ impl Book {
         }
         lease.finished = true;
         lease.view.phase = MatchPhase::Closing;
-        true
+        // A guest can finish before the draw if it lost its minimum roster.
+        if !empty_start {
+            return Ok(true);
+        }
+        let policy = queues::settings(tx, network)?.policy;
+        let Some(room) = policy
+            .rooms
+            .iter()
+            .find(|room| room.group == lease.view.group)
+        else {
+            return Ok(true);
+        };
+        let now = Timestamp::now();
+        let ledger = admission::load(tx, network)?;
+        let present: Vec<_> = lease
+            .charges(&ledger, now)
+            .into_iter()
+            .filter(|(_, status)| *status == Status::Occupied)
+            .filter_map(|(claim, _)| {
+                let player = lease
+                    .roster
+                    .iter()
+                    .find(|p| p.member.player == claim.member.player)?;
+                Some((claim.member, player.menu))
+            })
+            .collect();
+        if present.len() < room.minimum as usize {
+            for (member, menu) in present {
+                // Reserve a new wait, never a seat. Fallback must reattach
+                // under the proxy's current epoch, party and admission checks.
+                // A full queue or a newer ticket takes precedence.
+                if !self.entries.contains_key(&member.player)
+                    && let Ok(key) = self.join(&policy, now, member, &room.host, &[])
+                    && let Some(ticket) = self.entries.get_mut(&key.player)
+                {
+                    ticket.menu = menu;
+                    ticket.live_until = now;
+                    ticket.expires = after(now, policy.grace_seconds);
+                }
+            }
+        }
+        Ok(true)
     }
 
     pub(crate) fn matched(&self, player: atoll_types::PlayerId) -> bool {

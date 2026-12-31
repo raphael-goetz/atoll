@@ -42,7 +42,7 @@ of repeated rounds. A single round has no range. Use
 | Part | Hardware and system |
 |---|---|
 | CPU | AMD Ryzen 9 5900X, 12 cores and 24 threads, x86_64 |
-| CPUs used | Servers on CPUs 0 to 3, which are two cores with two threads each. Bots on CPUs 8 to 15. The [comparison with Paper](performance.md#atoll-against-paper-and-velocity) uses CPUs 0 to 7 for the servers |
+| CPUs used | Servers on CPUs 0 to 3, which are two cores with two threads each. Bots on CPUs 8 to 15. The [comparison with Paper](performance.md#atoll-against-paper-and-velocity) uses CPUs 0 to 7 for the servers, the one [on two threads](performance.md#the-same-network-on-two-cpu-threads) CPUs 0 and 1 |
 | Memory | 23.5 GiB available to the system under test (`machine.memory_gib` in the [records](benchmarks/compare.jsonl)) |
 | System | Ubuntu 24.04 under WSL 2 |
 | Build | Distros, figures and the Paper comparison used `2026-12-26-comparison` in the release profile. The network on one host is `2026-12-26-load` for the load steps and first long run, then `2026-12-26-retest` for the second long run. |
@@ -441,6 +441,7 @@ The minutes are calculated from the windows and rounds, without the release buil
 | Host | `--suite host --repeat 1 --server-cpus 0-3 --bot-cpus 8-15` | 20 | Idle memory, and the first target that breaks as bots join | 99, and 30 for idle memory |
 | Host, long | `--suite host --bots 100 --repeat 3 --duration 1800 --server-cpus 0-3 --bot-cpus 8-15` | 120 | Whether 100 bots hold for three times 30 minutes | 99 |
 | Comparison | `--scenarios atoll,paper,atoll-proxy,velocity --steps --repeat 2 --warmup 90 --duration 60 --server-cpus 0-7 --bot-cpus 8-15` with the [Java options](performance.md#paper-comparison) | 50 | Atoll against Paper and Velocity | 30 |
+| Two threads | `--scenarios atoll-proxy --steps --bots 100,150,200 --repeat 1 --warmup 90 --duration 60 --server-cpus 0-1 --bot-cpus 8-15`, then the same with `velocity` and the Java options | 20 | How many players [two CPU threads](performance.md#the-same-network-on-two-cpu-threads) carry | 30 |
 
 `host` also builds `atoll` and the game templates. It uses the ports from
 `--port-base` to 29 above it. The comparison gives both sides eight CPUs, because

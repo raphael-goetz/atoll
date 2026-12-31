@@ -609,8 +609,11 @@ fn both_validators_reject_a_missing_spawn_even_if_the_authoring_head_has_it() ->
     Ok(())
 }
 
-#[test]
-fn legacy_game_recovery_and_rollback_preserve_the_snapshot() -> TestResult {
+#[tokio::test]
+async fn legacy_game_recovery_and_rollback_preserve_the_snapshot() -> TestResult {
+    use crate::distribution::{
+        Acknowledgement, ClientMessage, ConsumerKind, Grant, Hub, Phase, Rollout, ServerMessage,
+    };
     use crate::{RevisionMetadata, builtin::REWARD, storage};
     use atoll_store::Storage;
 
@@ -674,6 +677,44 @@ fn legacy_game_recovery_and_rollback_preserve_the_snapshot() -> TestResult {
         1,
         json!({"grants":[{"kind":"currency","currency":"arena:tokens","amount":20}]}),
     )?;
+    let trial = propose(&cms, &[changed.reference()])?;
+    let candidate = cms.submit_draft(trial.id, trial.edit_version)?;
+    let hub = Hub::new(cms.clone(), "dev", 8)?;
+    let generation = original.generation + 1;
+    hub.schedule_guarded(
+        Rollout {
+            generation,
+            groups: ["trial".to_owned()].into(),
+            start_at: None,
+            reject_at: std::num::NonZeroU32::new(1).unwrap(),
+        },
+        candidate.digest,
+        trial.author,
+    )?;
+    cms.publish(trial.id, candidate.digest, trial.author)?;
+    let grant = Grant::new("arena", ConsumerKind::Server, "dev")
+        .allow_graph(GAME)
+        .group("trial");
+    let hello = grant.hello();
+    let mut session = hub.subscribe(grant, hello).await?;
+    assert!(matches!(session.next().await?, ServerMessage::Snapshot(_)));
+    session
+        .receive(ClientMessage::Ack(Acknowledgement::new(
+            "arena",
+            generation,
+            Phase::Rejected(atoll_types::ApiError::new(
+                atoll_types::ErrorCode::InvalidInput,
+                "Game activation failed",
+            )),
+        )))
+        .await?;
+    let recovered = cms.active_release("dev")?.unwrap();
+    assert_eq!(recovered.generation, generation + 1);
+    assert_eq!(recovered.digest, original.digest);
+    assert_eq!(recovered.content, original.content);
+    cms.verify(&recovered)?;
+    hub.finish_rollout(generation)?;
+
     publish(&cms, changed.reference())?;
     let draft = cms.rollback(original.release, atoll_types::AccountId::generate())?;
     let candidate = cms.submit_draft(draft.id, draft.edit_version)?;

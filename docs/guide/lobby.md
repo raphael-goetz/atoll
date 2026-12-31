@@ -75,8 +75,9 @@ the control plane. Without it, these commands go to your servers.
 
 This optional [Ghost House](ghost-house.md) lobby adds a night road to the
 template manor. It uses the published game’s seed, even when you play on
-a map of your own. The caretaker sends players to your game's waiting room.
-The five gravestones teach the rules to anyone who comes within four blocks.
+a map of your own. Three lines above the gate tell arriving players how to
+join, turn a key and fight back. Walk within four blocks of a gravestone
+to read its epitaph.
 
 ### Make the forecourt
 
@@ -127,8 +128,10 @@ The shutter covers the glass while the surrounding light stays baked.
 Use `/pictures off` to skip [automatic scenes](publish-scene.md)
 on this server.
 
-Right-click the caretaker. Choose **Open the gate** to join the waiting
-room. After the draw, right-click one of four [kits](ghost-house.md#kits).
+Right-click the caretaker by the gate. Choose **Open the gate** to join the
+waiting room or ask a question first. From any answer, choose **Back** for
+another question or **Open the gate** to play. After the draw, right-click
+one of four [kits](ghost-house.md#kits).
 If you play alone, the house hunts you. The sign
 counts players in the game group. A dash means the count is unavailable.
 After the round, you return to the road.
@@ -157,6 +160,11 @@ your edits. Check `differences` in the plan, especially if you changed the
 gate route or the caretaker's dialogue.
 If the content is already published and only the group list changed,
 retry the release with `group.content.set` after approving the groups.
+
+To update an older lobby, run `lobby.scaffold` again and publish the draft.
+It adds the instructions and puts buttons on the original Ghost House
+answers if the dialogue still matches the previous template. If you edited
+the dialogue, add the buttons you want in the draft before publishing.
 
 ### Restore a lobby or archive a map
 

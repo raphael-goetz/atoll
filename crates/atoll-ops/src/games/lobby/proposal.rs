@@ -15,6 +15,9 @@ pub(super) struct Links {
     pub(super) route: String,
     pub(super) destination: GroupId,
     pub(super) world: BlobId,
+    // Older drafts offered the gate only on the opening screen.
+    #[serde(default)]
+    pub(super) answer_buttons: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -109,6 +112,44 @@ fn differences(actual: &Value, generated: &Value) -> BTreeSet<String> {
         .collect()
 }
 
+fn refresh_dialogue(payload: &mut Value, generated: &Value, old: &Links) {
+    let Some(nodes) = payload.get_mut("dialogue").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let Some(template) = generated["dialogue"].as_array() else {
+        return;
+    };
+    let gate = &template[0]["choices"][0]["action"];
+    let mut previous = gate.clone();
+    previous["route"] = json!(old.route);
+
+    // Upgrade only a verbatim copy of the old dialogue, and only once.
+    // A creator may have removed the buttons on purpose since then.
+    if !old.answer_buttons {
+        let mut legacy = template.clone();
+        legacy[0]["choices"][0]["action"] = previous.clone();
+        for node in legacy.iter_mut().skip(1).filter_map(Value::as_object_mut) {
+            node.remove("choices");
+        }
+        if *nodes == legacy {
+            nodes.clone_from(template);
+            return;
+        }
+    }
+
+    // Every copy of the gate must follow a new map, including a reply
+    // which the author moved or translated.
+    for choice in nodes
+        .iter_mut()
+        .filter_map(|node| node.get_mut("choices")?.as_array_mut())
+        .flatten()
+    {
+        if choice["action"] == previous {
+            choice["action"] = gate.clone();
+        }
+    }
+}
+
 impl Staged {
     pub(super) fn remember(&self, tx: &mut WriteTx, draft: DraftId) -> Result<(), ApiError> {
         let saved = Saved::Proposal {
@@ -146,13 +187,12 @@ impl Staged {
         let Some(old) = prior.filter(|old| *old != next) else {
             return;
         };
-        for path in ["/destination/route", "/dialogue/0/choices/0/action/route"] {
-            if let Some(route) = payload.pointer_mut(path)
-                && route.as_str() == Some(old.route.as_str())
-                && entry.payload.pointer(path).is_some()
-            {
-                *route = json!(next.route);
-            }
+        refresh_dialogue(payload, &entry.payload, old);
+        if let Some(route) = payload.pointer_mut("/destination/route")
+            && route.as_str() == Some(old.route.as_str())
+            && entry.payload.pointer("/destination/route").is_some()
+        {
+            *route = json!(next.route);
         }
         if let Some(world) = payload.pointer_mut("/starts/map_revision")
             && *world == json!(old.world)
@@ -242,5 +282,47 @@ impl Staged {
             previous,
             differences: differing,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_gate_reaches_every_answer_without_replacing_authored_choices() {
+        let mut old: Links = serde_json::from_value(json!({
+            "route":"old", "destination":GroupId::generate(), "world":BlobId::digest(b"map")
+        }))
+        .unwrap();
+        let network = ContentId::generate();
+        let gate =
+            |route: &str| json!({"action":{"kind":"transfer","network":network,"route":route}});
+        let mut saved = json!({"dialogue":[
+            {"id":"welcome","choices":[gate("old")]}, {"id":"help","text":"Listen."}
+        ]});
+        let template = json!({"dialogue":[
+            {"id":"welcome","choices":[gate("new")]},
+            {"id":"help","text":"Listen.","choices":[gate("new"),{"next":"welcome"}]}
+        ]});
+        let mut edited = saved.clone();
+        edited["dialogue"][1]["text"] = json!("Run.");
+        refresh_dialogue(&mut edited, &template, &old);
+        assert_eq!(edited["dialogue"][1], json!({"id":"help","text":"Run."}));
+        let mut removed = saved.clone();
+        refresh_dialogue(&mut saved, &template, &old);
+        assert_eq!(saved, template);
+
+        old.answer_buttons = true;
+        refresh_dialogue(&mut removed, &template, &old);
+        assert!(removed["dialogue"][1].get("choices").is_none());
+        saved["dialogue"][0]["choices"] = json!([gate("old")]);
+        saved["dialogue"][1]["choices"] = json!([gate("other"), gate("old")]);
+        refresh_dialogue(&mut saved, &template, &old);
+        assert_eq!(saved["dialogue"][0]["choices"][0], gate("new"));
+        assert_eq!(
+            saved["dialogue"][1]["choices"],
+            json!([gate("other"), gate("new")])
+        );
     }
 }

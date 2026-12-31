@@ -27,6 +27,17 @@ pub(crate) const WINDOW_SECONDS: u16 = 60;
 // docs/architecture/benchmarks.md — Every run, Comparison.
 pub(crate) const COMPARISON_THREADS: &str = "eight";
 
+// docs/architecture/performance.md — The same network on two CPU threads.
+// The most bots that every server of a side carried at full speed, and the
+// memory with the smaller number. Paper had its smallest tested heaps.
+pub(crate) const SMALL_DATE: &str = "30 and 31 December 2026";
+pub(crate) const SMALL_THREADS: &str = "two";
+pub(crate) const SMALL_STEPS: [u16; 3] = [100, 150, 200];
+pub(crate) const ATOLL_BOTS: u16 = 200;
+pub(crate) const PAPER_BOTS: u16 = 100;
+pub(crate) const SMALL_ATOLL_GIB: f64 = 0.6;
+pub(crate) const SMALL_PAPER_GIB: f64 = 3.5;
+
 // docs/architecture/benchmarks.md — Results. Excludes all game processes.
 pub(crate) const IDLE_MIB: u16 = 255;
 pub(crate) const IDLE_TIME: &str = "five minutes";
@@ -134,6 +145,57 @@ mod tests {
         assert!(prose.contains("Between 25.8 and 30.2 % of the packets from Paper and Velocity"));
         assert_eq!(UNREAD_PERCENT, (26, 30));
         assert!(BENCHMARKS.contains("under WSL 2"));
+    }
+
+    #[test]
+    fn the_bots_two_threads_carry_match_the_measured_rounds() {
+        let section = PERFORMANCE
+            .split_once("## The same network on two CPU threads")
+            .unwrap()
+            .1
+            .split_once("\n## ")
+            .unwrap()
+            .0;
+        let row = |setup: &str, bots: u16| {
+            let prefix = format!("| {setup} | {bots} |");
+            section
+                .lines()
+                .find(|line| line.starts_with(&prefix))
+                .unwrap()
+                .split('|')
+                .map(str::trim)
+                .collect::<Vec<_>>()
+        };
+        let gib = |cell: &str| {
+            let least = cell.split('–').next().unwrap().replace(',', "");
+            format!("{:.1}", least.parse::<f64>().unwrap() / 1024.0)
+        };
+        let [few, more, most] = SMALL_STEPS;
+        assert_eq!((few, most), (PAPER_BOTS, ATOLL_BOTS));
+        assert_eq!(row("`atoll-proxy`", ATOLL_BOTS)[7], "20.0");
+        for heap in ["`velocity`, 2 GB heaps", "`velocity`, 1 GB heaps"] {
+            assert!(row(heap, PAPER_BOTS)[7].ends_with("20.0"));
+            assert_eq!(row(heap, most)[5], "too slow");
+        }
+        assert_eq!(row("`velocity`, 2 GB heaps", more)[5], "too slow");
+        assert_eq!(
+            gib(row("`atoll-proxy`", few)[6]),
+            SMALL_ATOLL_GIB.to_string()
+        );
+        assert_eq!(
+            gib(row("`velocity`, 1 GB heaps", few)[6]),
+            SMALL_PAPER_GIB.to_string()
+        );
+        let prose = section.split_whitespace().collect::<Vec<_>>().join(" ");
+        for wording in [
+            format!("Measured on {SMALL_DATE}"),
+            format!("shared one processor core with {SMALL_THREADS} threads"),
+            format!("More than {ATOLL_BOTS} bots were not tried"),
+            "Less was not tried".to_owned(),
+            "On a small VPS both sides reach their limits earlier".to_owned(),
+        ] {
+            assert!(prose.contains(&wording), "{wording}");
+        }
     }
 
     #[test]

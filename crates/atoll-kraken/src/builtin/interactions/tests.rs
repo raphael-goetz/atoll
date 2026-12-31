@@ -160,6 +160,23 @@ fn rejects_bad_slots_unknown_actions_unapproved_operations_and_inline_clicks() {
 }
 
 #[test]
+fn a_reply_can_return_to_the_opening_but_cannot_loop_inside_a_branch() {
+    let schema = schema(&BindingCatalog::default(), NPC);
+    let mut guide = example(GUIDE, 2);
+    let back = json!({"translations":{"en":"Back"}, "packaged":"Back"});
+    guide["dialogue"][1]["choices"] = json!([{"label":back,"next":"welcome"}]);
+    local(&schema, &guide, &|_| true).unwrap();
+    let npc: Npc = serde_json::from_value(guide.clone()).unwrap();
+    assert_eq!(npc.next(1, 0), Some(0));
+
+    guide["dialogue"][1]["choices"][0]["next"] = json!("help");
+    assert_eq!(
+        local(&schema, &guide, &|_| true).unwrap_err(),
+        "/dialogue/1/choices/0/next"
+    );
+}
+
+#[test]
 fn rejects_invalid_skins_broken_dialogue_and_unauthorized_direct_actions() {
     let schema = schema(&BindingCatalog::default(), NPC);
     for (path, value) in [

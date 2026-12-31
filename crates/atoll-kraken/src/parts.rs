@@ -16,6 +16,38 @@ use crate::{
     Kraken, Result, RevisionMetadata, Schema, history, release::conflict, schema::invalid,
 };
 
+/// The complete pack contribution of one origin. An empty set removes that
+/// origin's files. Other origins always come from the release being edited.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct FileChange {
+    pub(crate) origin: String,
+    pub(crate) files: BTreeMap<String, atoll_store::BlobId>,
+}
+
+impl FileChange {
+    /// Apply only this draft's bindings to the previous release.
+    pub fn overlay(&self, files: &mut BTreeMap<String, atoll_store::BlobId>) -> Result<()> {
+        let prefix = format!("part/{}/", self.origin);
+        if self.origin.is_empty()
+            || self.origin.contains('/')
+            || self.files.keys().any(|key| !key.starts_with(&prefix))
+        {
+            return Err(invalid("The imported pack files belong to another part"));
+        }
+        files.retain(|name, _| !name.starts_with(&prefix));
+        files.extend(self.files.clone());
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Import {
+    pub(crate) content_author: Option<atoll_types::AccountId>,
+    pub(crate) retire: Vec<RevisionMetadata>,
+    pub(crate) withdraw: Vec<ContentId>,
+    pub(crate) files: Option<FileChange>,
+}
+
 // A retired family remains reserved so reinstalling a part cannot take
 // over a family someone else authored in the meantime.
 type Versions = BTreeMap<String, Option<u32>>;
@@ -25,6 +57,37 @@ pub(crate) fn versions(tx: &impl ReadTransaction, network: NetworkId) -> Result<
     Ok(tx
         .get(VERSIONS, &network)?
         .map(|row| row.value)
+        .unwrap_or_default())
+}
+
+/// Exact part bindings in the published development release. Pending
+/// installations and discarded imports have no effect on these files.
+pub fn published_files(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+) -> Result<BTreeMap<String, atoll_store::BlobId>> {
+    let Some(id) = crate::release::environment(tx, network, "dev")?.active else {
+        return Ok(BTreeMap::new());
+    };
+    Ok(crate::release::release(tx, network, id)?
+        .artifacts
+        .into_iter()
+        .filter_map(|(name, pin)| {
+            let path = crate::release::library_file(&name)?;
+            path.starts_with("part/").then(|| (path.to_owned(), pin))
+        })
+        .collect())
+}
+
+/// Families actually installed by each provider, including retired ones.
+/// A folder updated while switched off can declare types it never owned.
+pub fn type_owners(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+) -> Result<BTreeMap<String, String>> {
+    Ok(tx
+        .get(PROVIDERS, &network)?
+        .map(|row| row.value.owners)
         .unwrap_or_default())
 }
 
@@ -80,7 +143,7 @@ pub fn visit_open_entries(
     Ok(())
 }
 
-// Historical schemas remain readable. They do not authorize a new entry.
+// Historical schemas remain readable. Only an active version can be a new destination.
 // Check again inside the writer in case a part changed after planning.
 pub(crate) fn check_active(
     tx: &impl ReadTransaction,
@@ -94,9 +157,13 @@ pub(crate) fn check_active(
     {
         let message = match active {
             Some(current) => {
-                format!("Use the active version {current} of {family} for new entries")
+                format!(
+                    "Use the active version {current} of {family} for new entries and migrations"
+                )
             }
-            None => format!("Turn on the part that provides {family} before adding entries"),
+            None => format!(
+                "Turn on the part that provides {family} before adding or migrating entries"
+            ),
         };
         return Err(ApiError::new(ErrorCode::Conflict, message));
     }
@@ -173,17 +240,20 @@ impl PartTypes {
         }
         // A byte-identical version still belongs to the network. Accepting
         // it would silently reserve all of the family's other versions.
-        if let Some(catalog) = tx.get(crate::operations::CATALOG, &network)? {
-            for (id, _) in catalog.value {
-                if self.versions.contains_key(&id) && !before.contains_key(&id) {
+        // Networks predating the optional search index may have no catalogue
+        // or a partial one. Only the first claim needs a scan of immutable keys.
+        if self.versions.keys().any(|id| !before.contains_key(id)) {
+            tx.visit(crate::storage::SCHEMAS, |(owner, id, _), _| {
+                if owner == network && self.versions.contains_key(&id) && !before.contains_key(&id) {
                     return Err(ApiError::new(
                         ErrorCode::Conflict,
                         format!(
                             "Rename the part type {id} because the network already has its own type with that name."
                         ),
-                    ));
+                    ).into());
                 }
-            }
+                Ok(())
+            })?;
         }
         for schema in &self.schemas {
             let key = (network, schema.id.clone(), schema.version);
@@ -254,6 +324,54 @@ impl PartTypes {
         Ok(())
     }
 
+    /// Automatic recovery must reproduce the exact baseline, even when the
+    /// active canary no longer contains any entries from this part. Check
+    /// only a complete proposed set here, never a single disabled folder.
+    pub fn check_recovery(&self, tx: &impl ReadTransaction, network: NetworkId) -> Result<()> {
+        let current = versions(tx, network)?;
+        if current
+            .iter()
+            .all(|(name, version)| self.versions.get(name).copied().flatten() == *version)
+        {
+            return Ok(());
+        }
+        for (name, env) in crate::release::environments(tx, network)? {
+            let policy = crate::distribution::rollout::Policy::load(tx, &(network, name.clone()))?;
+            let Some(recovery) = policy
+                .rollout
+                .and_then(|gate| gate.recovery)
+                .filter(|recovery| recovery.restored.is_none())
+            else {
+                continue;
+            };
+            let baseline = crate::release::release(tx, network, recovery.baseline)?;
+            let check = |manifest: &crate::ReleaseManifest, reason: &str| -> Result<()> {
+                for row in manifest.content.values() {
+                    if current.contains_key(&row.schema)
+                        && self.versions.get(&row.schema) != Some(&Some(row.schema_version))
+                    {
+                        return Err(ApiError::new(
+                            ErrorCode::Conflict,
+                            format!(
+                                "Finish the guarded rollout in {name} first. {reason} needs {} version {}",
+                                row.schema, row.schema_version
+                            ),
+                        ));
+                    }
+                }
+                Ok(())
+            };
+            check(&baseline, "Automatic recovery")?;
+            // Before delivery the exact candidate must still be publishable.
+            // A migration would change its digest and invalidate the guard.
+            if env.active == Some(recovery.baseline) {
+                let scheduled = crate::publish::candidate(tx, network, recovery.candidate)?;
+                check(&scheduled.manifest, "The scheduled release")?;
+            }
+        }
+        Ok(())
+    }
+
     /// Install this complete set under the installer's generation check and
     /// attribution. Abort the transaction on error. Keep historic schemas so
     /// an existing match or enrolment can still read its own release.
@@ -264,6 +382,7 @@ impl PartTypes {
         who: history::Attribution,
     ) -> Result<()> {
         let network = cms.network;
+        self.check_recovery(tx, network)?;
         self.check_install(tx, network, true)?;
         let before = versions(tx, network)?;
         let mut after = self.versions.clone();
@@ -356,6 +475,45 @@ mod tests {
     use crate::DraftEdit;
     use atoll_store::{Storage, Store};
     use atoll_types::AccountId;
+
+    #[test]
+    fn a_partial_catalogue_cannot_hide_a_network_family_from_the_installer()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let network = NetworkId::generate();
+        let cms = Kraken::new(store.clone(), network);
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/parts/beacon-quests");
+        let part = atoll_part::check(&folder).unwrap();
+        let mut types = PartTypes::prepare([(&part.manifest, &part.documents)])?;
+        let schema = types
+            .schemas
+            .iter()
+            .find(|s| s.id == "trail.place")
+            .unwrap();
+        cms.register_schema(schema.clone())?;
+        store.write(|tx| tx.delete(crate::operations::CATALOG, &network, None))?;
+        cms.register_schema(Schema::new("other.name", 1, json!({"type":"object"})))?;
+        for version in [1, 2] {
+            types.versions.insert("trail.place".into(), Some(version));
+            types
+                .schemas
+                .iter_mut()
+                .find(|s| s.id == "trail.place")
+                .unwrap()
+                .version = version;
+            let error = store
+                .read(|tx| Ok(types.check_install(tx, network, true)))?
+                .unwrap_err();
+            assert_eq!(error.code, ErrorCode::Conflict);
+            assert!(
+                error.message.contains("Rename the part type trail.place"),
+                "{error:?}"
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn upgrading_after_review_requires_the_named_migration_even_for_inherited_entries()

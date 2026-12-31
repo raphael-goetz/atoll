@@ -19,7 +19,7 @@ use atoll_kraken::{
 use atoll_pack::{
     compiler::{AssetSource, CompileOptions, CompiledPack, PackLayer, PackManifest, compile},
     host::PreparedBuild,
-    parts::{PartAssets, is_part_file, overlay},
+    parts::{is_part_file, overlay},
 };
 use atoll_store::{BlobError, BlobId, BlobStore, Storage, Store};
 use atoll_types::{NetworkId, OperationId, Timestamp};
@@ -345,7 +345,6 @@ struct Site {
     store: Store,
     cms: Kraken,
     scope: String,
-    network: NetworkId,
 }
 
 impl Site {
@@ -354,19 +353,11 @@ impl Site {
             store: ctx.service::<WriteServices>()?.store.clone(),
             cms: kraken::service(ctx)?,
             scope: ctx.principal.scope.clone(),
-            network: kraken::network(ctx)?,
         })
     }
 
     fn inputs(&self, source: DiffTarget, target: Target) -> Result<Inputs, ApiError> {
-        read_inputs(
-            &self.store,
-            &self.cms,
-            &self.scope,
-            source,
-            target,
-            self.network,
-        )
+        read_inputs(&self.store, &self.cms, &self.scope, source, target)
     }
 
     fn stage(&self, release: ReleaseId, target: Target) -> Result<PreparedBuild, ApiError> {
@@ -406,7 +397,6 @@ pub(crate) fn publish_followed(
         store: store.clone(),
         cms: Kraken::new(store.clone(), network),
         scope: format!("network:{network}"),
-        network,
     };
     let staged = store.read(|tx| Ok(PackHost::inspect(tx, &site.scope, release, pinned())))?;
     match staged {
@@ -471,15 +461,13 @@ fn read_inputs(
     scope: &str,
     source: DiffTarget,
     target: Target,
-    network: NetworkId,
 ) -> Result<Inputs, ApiError> {
     let (snapshot, parts, library, base, reserved, staged, reusable) = store.read(|tx| {
         let snapshot = cms.pack_snapshot(tx, source)?;
-        let parts = if snapshot.frozen || snapshot.restores.is_some() {
-            part_files(&snapshot.artifacts)
-        } else {
-            PartAssets::active(tx, network)?
-        };
+        let mut parts = part_files(&snapshot.artifacts);
+        if let Some(change) = &snapshot.part_files {
+            change.overlay(&mut parts)?;
+        }
         let library = crate::assets::bindings(tx, scope)?.into_iter().collect();
         let base = predecessor(tx, cms, scope, snapshot.base, target, false)?;
         let reserved = predecessor(tx, cms, scope, snapshot.base, target, true)?;
@@ -627,19 +615,21 @@ pub(crate) fn review(
     proposed: &ProposedRelease<'_>,
     reviewed: Option<&Reviewed>,
 ) -> Result<Option<Files>, ApiError> {
-    let active = store.read(|tx| PartAssets::active(tx, network))?;
     let packed = proposed
         .content
         .values()
         .any(|row| in_pack(&row.schema, row.schema_version));
-    if !packed && active.is_empty() && proposed.restores.is_none() {
+    if !packed
+        && proposed.part_files.is_none()
+        && proposed.parent.is_none()
+        && proposed.restores.is_none()
+    {
         return Ok(Some(Files::new()));
     }
     let site = Site {
         store: store.clone(),
         cms: Kraken::new(store.clone(), network),
         scope: format!("network:{network}"),
-        network,
     };
     let (parent, restores, reserved, library) = store.read(|tx| {
         let release = |id| site.cms.pack_snapshot(tx, DiffTarget::Release(id));
@@ -658,20 +648,19 @@ pub(crate) fn review(
         .as_ref()
         .map(|release| part_files(&release.artifacts))
         .unwrap_or_default();
-    // A partial restore changes selected entries only. Carry the remaining
-    // inputs of the running release forward without consulting today's parts.
-    let parts = if restores.is_some() {
-        &prior_parts
-    } else {
-        &active
-    };
+    // An ordinary content edit inherits exactly the published pack. Only
+    // a part's own import may replace that origin's contribution.
+    let mut parts = prior_parts.clone();
+    if let Some(change) = proposed.part_files {
+        change.overlay(&mut parts)?;
+    }
     if !packed && parts.is_empty() {
         return Ok(Some(Files::new()));
     }
     // A draft without a change to the pack takes over what players have. A
     // file that somebody replaced or a stricter compiler is not its concern.
     let unchanged = restores.is_none()
-        && *parts == prior_parts
+        && parts == prior_parts
         && parent
             .as_ref()
             .is_some_and(|release| pack_rows(&release.entries).eq(pack_rows(proposed.content)));
@@ -718,8 +707,9 @@ pub(crate) fn review(
         return keep(known);
     }
     let inputs = Inputs {
-        parts: parts.clone(),
+        parts,
         snapshot: PackSnapshot {
+            part_files: None,
             entries: proposed.content.clone(),
             artifacts,
             frozen: false,
@@ -1240,7 +1230,6 @@ mod tests {
                 store: self.store.clone(),
                 cms: self.cms.clone(),
                 scope: self.scope(),
-                network: self.network,
             };
             let inputs = site.inputs(DiffTarget::Release(release), pinned()).unwrap();
             let compiled = loop {
@@ -1305,7 +1294,7 @@ mod tests {
         assert!(f.cms.schema("trail.quest", 1)?.is_none());
         assert!(
             f.store
-                .read(|tx| PartAssets::active(tx, f.network))?
+                .read(|tx| atoll_pack::parts::PartAssets::active(tx, f.network))?
                 .is_empty()
         );
         let draft = f.store.write(|tx| {
@@ -1587,6 +1576,7 @@ mod tests {
         let first = f.release(&[DraftEdit::Pin(f.item("coin").reference())]);
         let content = f.cms.release(first).unwrap().content;
         let proposed = ProposedRelease {
+            part_files: None,
             content: &content,
             parent: None,
             restores: None,
@@ -1629,6 +1619,7 @@ mod tests {
         let content = f.cms.release(first).unwrap().content;
         let review = || {
             let proposed = ProposedRelease {
+                part_files: None,
                 content: &content,
                 parent: None,
                 restores: None,
@@ -1723,6 +1714,7 @@ mod tests {
 
         let review = |content, parent| {
             let proposed = ProposedRelease {
+                part_files: None,
                 content,
                 parent,
                 restores: None,
@@ -1916,7 +1908,6 @@ mod tests {
             store: f.store.clone(),
             cms: f.cms.clone(),
             scope: f.scope(),
-            network: f.network,
         };
         let report = check(&site, DiffTarget::Release(restored), pinned()).unwrap();
         assert!(!report.pinned && report.diagnostics.is_empty());

@@ -34,13 +34,15 @@ remain open.
   and respawned. They moved more often, and the driver could not decode
   25.8 to 30.2 % of packets from Paper and Velocity. That workload differed
   from the four-server test. The 2.6 threads are a rough extrapolation.
-  A longer Java warm-up may change the result.
+  A longer Java warm-up may change the result. The rounds [on two threads](performance.md#the-same-network-on-two-cpu-threads)
+  gave a factor of 2.3 between the medians with 100 bots.
 - **Heap.** 2 GB is what the comparison used. 4 GB is the start command in PaperMC's
   [getting started][paper-start]. Its page on [startup flags][paper-flags] recommends
   at least 6 to 10 GB "no matter how few players"; four such servers fit no size in the table.
   Velocity gets 512 MB, or 1 GB as in [its start command][velocity-start] in the case with 4 GB.
 - **Beside the heap** a Paper server used about 600 MiB and Velocity about 200 MiB in the comparison.
-- **Players.** That Paper holds 200 players in this shape was not tested.
+- **Players.** That Paper holds 200 players in this shape was not tested. On two CPU threads, Velocity
+  with two Paper servers [was too slow with 150 bots](performance.md#the-same-network-on-two-cpu-threads).
 
 [paper-start]: https://docs.papermc.io/paper/getting-started/
 [paper-flags]: https://docs.papermc.io/paper/aikars-flags/
@@ -61,7 +63,8 @@ players online on average:
 **Limits of these projections**
 
 - With a 1 GB heap per Paper server and the same memory outside each heap,
-  the total would be about 7.0 GiB. That configuration was never tested.
+  the total would be about 7.0 GiB. Only half of it was tested: Velocity and two Paper servers
+  with 1 GB heaps [carried 100 bots](performance.md#the-same-network-on-two-cpu-threads) in 3.5 GiB.
 - Sustainable concurrency on a VPS is unknown. The longest desktop trials ran
   for [30 minutes](benchmarks.md#thirty-minutes) with 100 bots. The first lost
   two connections and the second lost none. The two-minute steps met the

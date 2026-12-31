@@ -1,4 +1,4 @@
-use atoll_world::{MapStore, manor};
+use atoll_world::{Cuboid, MapStore, Platform, manor};
 
 use super::*;
 
@@ -30,10 +30,9 @@ pub(super) fn saved(f: &Fixture) -> Value {
 
 // A corridor well outside the generated manor. The only route to the
 // vaults bends round a wall. Closing the gap cuts off all twelve.
-fn corridor(f: &Fixture, closed: bool) -> Value {
-    use atoll_world::{Cuboid, MapBounds, Platform};
+fn corridor(closed: bool) -> Platform {
+    use atoll_world::MapBounds;
 
-    let maps = MapStore::new(f.store.clone());
     let mut map = manor::generate(1).metadata;
     map.dimensions
         .get_mut("minecraft:overworld")
@@ -81,7 +80,7 @@ fn corridor(f: &Fixture, closed: bool) -> Value {
         }
         false
     });
-    let house = Platform {
+    Platform {
         spawn: [201, 64, 1],
         metadata: map,
         blocks: vec![
@@ -103,8 +102,12 @@ fn corridor(f: &Fixture, closed: bool) -> Value {
                 block: "minecraft:stone",
             },
         ],
-    };
-    let world = maps.stage_platform(&house).unwrap();
+    }
+}
+
+fn gallery(f: &Fixture, house: &Platform) -> Value {
+    let maps = MapStore::new(f.store.clone());
+    let world = maps.stage_platform(house).unwrap();
     let map = f
         .store
         .write(|tx| Ok(maps.create(tx, &f.ctx.principal.scope, "Gallery", None, &world)?))
@@ -113,17 +116,123 @@ fn corridor(f: &Fixture, closed: bool) -> Value {
 }
 
 #[tokio::test]
+async fn solo_draws_keep_a_doorway_open_even_when_two_vaults_can_seal_the_wall() {
+    let f = Fixture::new().await;
+    let mut map = corridor(false);
+    // Two openings in the dividing wall. Even the doorway vaults have
+    // their markers on the far side, reached through the other opening.
+    map.blocks.retain(|wall| wall.min[0] != 205);
+    for (lo, hi) in [(0, 0), (2, 4), (6, 6)] {
+        map.blocks.push(Cuboid {
+            min: [205, 64, lo],
+            max: [205, 68, hi],
+            block: "minecraft:stone",
+        });
+    }
+    for (id, z) in [("lock_1", 1.5), ("lock_2", 5.5)] {
+        let vault = map.metadata.objectives.get_mut(id).unwrap();
+        vault.position.xyz = [205.5, 65., z];
+        map.metadata.markers.get_mut(id).unwrap().position.xyz = [206.5, 64., z];
+    }
+    let revision = gallery(&f, &map);
+    for (key, keys) in [("single", 1_usize), ("pair", 2)] {
+        let mut setup = house(key);
+        setup["map"] = revision.clone();
+        setup["values"] = json!({"players":1,"numbers":{"keys":keys,"quota":100}});
+        let built = f.change("game.scaffold", setup).await;
+        assert_eq!(built["manifest"]["scenario"]["players"], 1);
+        let rows = built["manifest"]["guest"]["settings"]["vault_draws"]
+            .as_str()
+            .unwrap();
+        for row in rows.split(';') {
+            let sites: Vec<_> = row.split(',').collect();
+            assert_eq!(sites.len(), keys);
+            assert!(!(sites.contains(&"0") && sites.contains(&"1")), "{row}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_vault_cannot_seal_off_another_even_when_the_preview_can_win() {
+    let f = Fixture::new().await;
+    let mut map = corridor(false);
+    // The eleventh vault fills the only doorway to the twelfth. Even if
+    // both appear in the preview, three of the four vaults still suffice.
+    let vault = map.metadata.objectives.get_mut("lock_11").unwrap();
+    vault.position.xyz = [217.5, 65., 2.5];
+    map.metadata
+        .markers
+        .get_mut("lock_11")
+        .unwrap()
+        .position
+        .xyz = [216.5, 64., 2.5];
+    for (lo, hi) in [(0, 1), (3, 6)] {
+        map.blocks.push(Cuboid {
+            min: [217, 64, lo],
+            max: [217, 68, hi],
+            block: "minecraft:stone",
+        });
+    }
+    let mut setup = house("gallery");
+    setup["map"] = gallery(&f, &map);
+    let choice = json!({"map":setup["map"]["map"], "branch":"main", "game":"ghost-house"});
+    let shown = f.read("map.metadata", choice).await;
+    let error = f.refused("game.scaffold", setup.clone()).await;
+    assert!(error.message.contains("cannot reach lock_12"), "{error:?}");
+    // The picker does not know how many vaults the game will draw.
+    assert!(shown["game_problem"].is_null());
+    assert_eq!(f.read("game.list", json!({})).await, json!([]));
+
+    // A replacement script can skip the vaults. It cannot certify this map.
+    let mut valid = house("gallery");
+    valid["map"] = gallery(&f, &corridor(false));
+    f.change("game.scaffold", valid).await;
+    let bytes = b"component of an author";
+    f.change("game.build.push", json!({
+        "key":"gallery","upload":f.upload(bytes).await, "digest":BlobId::digest(bytes),
+        "scenario":{"players":1,"steps":[{"act":{"do":"wait","ticks":5}}],"expect":{"end":"winner"}},
+    })).await;
+    let rejected = f.refused("game.scaffold", setup).await;
+    assert_eq!(rejected.message, error.message);
+}
+
+#[tokio::test]
+async fn a_second_haunted_start_cannot_strand_half_the_keys() {
+    let f = Fixture::new().await;
+    let mut map = corridor(false);
+    // The second start has a floor and headroom, but no way out. With
+    // three players the first haunted player has only three of five needed.
+    let second = map.metadata.spawns.get_mut("haunted_2").unwrap();
+    second.position.xyz = [210.5, 64., 4.5];
+    for (x, z) in [(209, 4), (211, 4), (210, 3), (210, 5)] {
+        map.blocks.push(Cuboid {
+            min: [x, 64, z],
+            max: [x, 68, z],
+            block: "minecraft:stone",
+        });
+    }
+    let mut setup = house("gallery");
+    setup["map"] = gallery(&f, &map);
+    setup["values"] = json!({"players":3});
+    let error = f.refused("game.scaffold", setup.clone()).await;
+    assert!(error.message.contains("haunted_2"), "{error:?}");
+    assert_eq!(f.read("game.list", json!({})).await, json!([]));
+    setup["values"] = json!({"players":2});
+    f.change("game.scaffold", setup).await;
+}
+
+#[tokio::test]
 async fn scaffold_trial_and_evidence_use_one_walk_on_the_saved_floor() {
     use atoll_ops::games::{Act, BuildManifest};
 
     let f = Fixture::new().await;
     let mut setup = house("gallery");
-    setup["map"] = corridor(&f, true);
+    setup["map"] = gallery(&f, &corridor(true));
     let error = f.refused("game.scaffold", setup.clone()).await;
     assert!(error.message.contains("cannot reach lock_"), "{error:?}");
     assert_eq!(f.read("game.list", json!({})).await, json!([]));
 
-    setup["map"] = corridor(&f, false);
+    setup["map"] = gallery(&f, &corridor(false));
     let written = f.change("game.scaffold", setup).await;
     let built: BuildManifest = serde_json::from_value(written["manifest"].clone()).unwrap();
     assert!(built.scenario.steps.iter().any(|s| matches!(&s.act,

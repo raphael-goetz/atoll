@@ -3,16 +3,20 @@ use super::{backups::mount, *};
 use std::collections::BTreeMap;
 
 fn choose(dom: &mut VirtualDom, files: BTreeMap<String, Vec<u8>>) {
+    choose_at(dom, "part-folder", files);
+}
+
+fn choose_at(dom: &mut VirtualDom, id: &str, files: BTreeMap<String, Vec<u8>>) {
     use dioxus_html::{
         PlatformEventData, SerializedFileData, SerializedFormData, SerializedFormObject,
         SerializedHtmlEventConverter, set_event_converter,
     };
     set_event_converter(Box::new(SerializedHtmlEventConverter));
-    let input = control(dom, dom.base_scope().root_node(), "part-folder").unwrap();
+    let input = control(dom, dom.base_scope().root_node(), id).unwrap();
     let files = files
         .into_iter()
         .map(|(name, bytes)| SerializedFormObject {
-            key: "part-folder".into(),
+            key: id.into(),
             text: None,
             file: Some(SerializedFileData {
                 path: format!("local-folder/{name}").into(),
@@ -55,7 +59,12 @@ async fn beacon_quests_folder_needs_review_for_install_update_switch_and_removal
     let network = sample_network(&owner, &store).await;
     let client = owner.clone().with_scope(Scope::Network(network));
     let list = format!("/settings/parts?network={network}");
-    let mut dom = mount(&owner, &format!("{list}&part=add"));
+    let history: Rc<dyn History> =
+        Rc::new(MemoryHistory::with_initial_path(format!("{list}&part=add")));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history.clone())
+        .with_root_context(owner.clone());
+    dom.rebuild_in_place();
     settle(&mut dom, "the folder picker", |html| {
         html.contains("webkitdirectory") && html.contains("part-folder")
     })
@@ -74,7 +83,24 @@ async fn beacon_quests_folder_needs_review_for_install_update_switch_and_removal
     assert_eq!(before.output["items"], json!([]));
     interact(&mut dom, &approve, None);
     settle(&mut dom, "the installed part", |html| {
-        html.contains("Beacon quests · 1.0.0") && html.contains("part-add")
+        html.contains("Beacon quests · 1.0.0")
+            && html.contains("part-add")
+            && html.contains("Installed the part.")
+            && html.contains("title=\"Open\"")
+    })
+    .await;
+    let drafts = crate::kraken::collect(&client, "kraken.draft.list", json!({"environment":"dev"}))
+        .await
+        .unwrap();
+    assert_eq!(drafts.len(), 1);
+    let expected = crate::Route::content_review(
+        Some(network),
+        "dev",
+        drafts[0]["draft_id"].as_str().unwrap(),
+    );
+    press(&mut dom, "Open");
+    settle(&mut dom, "the receipt's exact content review", |html| {
+        history.current_route() == expected.to_string() && html.contains("kr-publication")
     })
     .await;
     drop(dom);
@@ -115,5 +141,81 @@ async fn beacon_quests_folder_needs_review_for_install_update_switch_and_removal
         html.contains("This network has no parts yet.")
     })
     .await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn one_review_updates_the_provider_and_the_remaining_dependent_folder() {
+    fn folder(name: &str, major: u32) -> BTreeMap<String, Vec<u8>> {
+        let mut manifest = format!(
+            r#"
+format = 1
+id = "test.{name}"
+version = "{major}.0.0"
+host = "^1"
+provide = [{{id="test.{name}_text",kind="texts",file="en.json"}}]
+"#
+        );
+        if name == "client" {
+            manifest.push_str(&format!(
+                r#"require = [{{id="test.base",version="^{major}"}}]"#
+            ));
+        }
+        BTreeMap::from([
+            ("part.toml".into(), manifest.into_bytes()),
+            ("en.json".into(), br#"{"hello":"Hello"}"#.to_vec()),
+        ])
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let (owner, server) = serve(&store, Limits::default()).await;
+    let network = sample_network(&owner, &store).await;
+    let client = owner.clone().with_scope(Scope::Network(network));
+    for name in ["base", "client"] {
+        let bytes = atoll_part::encode_folder(&folder(name, 1)).unwrap();
+        let receipt = client.upload::<Value>("part", None, bytes).await.unwrap();
+        crate::library::change(&client, "part.install", json!({"upload":receipt["upload"]}))
+            .await
+            .unwrap();
+    }
+    let mut dom = mount(
+        &owner,
+        &format!("/settings/parts?network={network}&part=test.base"),
+    );
+    settle(&mut dom, "the dependent picker", |html| {
+        ready(html, "part-include")
+    })
+    .await;
+    choose(&mut dom, folder("base", 2));
+    interact(&mut dom, "part-include", None);
+    interact(&mut dom, "part-include", None);
+    settle(&mut dom, "two distinct pickers", |html| {
+        html.contains("part-folder-1")
+            && html.contains("part-folder-2")
+            && !ready(html, "part-review")
+    })
+    .await;
+    choose_at(&mut dom, "part-folder-2", folder("client", 2));
+    interact(&mut dom, "part-exclude-1", None);
+    let approve = review(&mut dom, "part-review", "Update").await;
+    let html = dioxus::ssr::render(&dom);
+    assert!(html.contains("Update test.client from 1.0.0 to 2.0.0"));
+    let before = client.read::<Value>("part.list", &json!({})).await.unwrap();
+    assert_eq!(before.output["generation"], 2);
+    interact(&mut dom, &approve, None);
+    settle(&mut dom, "the upgraded provider", |html| {
+        html.contains("Version 2.0.0")
+    })
+    .await;
+    let after = client.read::<Value>("part.list", &json!({})).await.unwrap();
+    assert_eq!(after.output["generation"], 3);
+    let items = after.output["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert!(
+        items
+            .iter()
+            .all(|item| item["enabled"] == true && item["version"] == "2.0.0")
+    );
     server.abort();
 }

@@ -363,6 +363,7 @@ pub(super) fn prepare_submission(
     promotion: bool,
 ) -> Result<Prepared<DraftSummary>> {
     let n = cms.network;
+    crate::parts::ownership::check_import_change(tx, n, &item)?;
     let env = release::environment(tx, n, &item.environment)?;
     let rows = pending(tx, n, item.id)?;
     let proposal = publish::submission(

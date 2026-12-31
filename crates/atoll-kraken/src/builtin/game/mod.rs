@@ -24,59 +24,8 @@ pub use settings::*;
 
 /// Game definition family.
 pub const GAME: &str = "atoll.game";
-/// New games use literal schema IDs, including IDs defined by the network.
-pub const GAME_VERSION: u32 = 2;
 
-/// Interpret the short resource names of a v1 game without changing any
-/// bytes in its signed-off revision. Only a new edit stores the expanded IDs.
-pub fn game_payload(
-    version: u32,
-    payload: &serde_json::Value,
-) -> std::borrow::Cow<'_, serde_json::Value> {
-    use serde_json::Value;
-
-    if version != 1 {
-        return std::borrow::Cow::Borrowed(payload);
-    }
-    fn qualify(value: Option<&mut Value>) {
-        let Some(Value::String(name)) = value else {
-            return;
-        };
-        // Frozen v1 spellings. A v2 part can own a literal ID such as "kit".
-        let schema = match name.as_str() {
-            "kit" => super::KIT,
-            "reward" => super::REWARD,
-            "message" => super::MESSAGE,
-            "item" => super::ITEM,
-            "block" => super::BLOCK,
-            "menu" => super::MENU,
-            "npc" => super::NPC,
-            "font" => super::FONT,
-            "hud" => super::HUD,
-            "sidebar" => super::SIDEBAR,
-            "tab_list" => super::TAB_LIST,
-            "sound" => super::SOUND,
-            "mob" => super::MOB,
-            "scene" => super::SCENE,
-            _ => return,
-        };
-        *name = schema.into();
-    }
-    let mut game = payload.clone();
-    if let Some(Value::Object(settings)) = game.get_mut("settings_schema") {
-        for setting in settings.values_mut() {
-            if setting["kind"] == "reference" {
-                qualify(setting.get_mut("target"));
-            }
-        }
-    }
-    if let Some(Value::Array(dependencies)) = game.get_mut("dependencies") {
-        for dependency in dependencies {
-            qualify(dependency.get_mut("kind"));
-        }
-    }
-    std::borrow::Cow::Owned(game)
-}
+pub use atoll_content::{GAME_VERSION, game_payload};
 
 /// Inclusive roster or team bounds. Spectators do not occupy player seats.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
