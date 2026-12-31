@@ -61,6 +61,11 @@ grid. Omit an icon's action for decoration. An optional `background` has a
 `font` content ID and a `glyph` name that must select a bitmap in that
 exact font revision. Page navigation is local to the inventory.
 
+Instead of `pages`, `list` names a list of an installed part, for example
+`"list": "trail.quest_list"`. The part supplies the title and one row per
+entry for each player ([how it works](../architecture/hud-menu-runtime.md#lists-of-parts)).
+A menu has pages or a list, never both.
+
 Optional `opened_by` lists up to 16 distinct [custom items](custom-items.md)
 by content ID, for example `"opened_by": ["cnt_01J00000000000000000000001"]`.
 A player who uses one of them opens the menu. The item's own `permission` node
@@ -246,7 +251,8 @@ also requires `rewards.settle`, held by administrators and owners. The host
 checks the publisher's current rights again when paying a claim.
 
 An `interact` action addresses a released entry by ID and family. The
-network dispatches `atoll.interaction.accepted` to subscribed recipes.
+network dispatches `atoll.interaction.accepted` to the recipes that name this
+word in `on`. Review warns about a word that no installed part declares.
 Only a figure or its dialogue can identify a place. The entry must refer
 to that place and its map must match the server's assigned world.
 

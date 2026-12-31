@@ -57,11 +57,21 @@ change that record.
 
 A part can ask for a right of another part only once that part is installed,
 so a new right and its first user take two changes. Parts installed by an
-earlier build define no rights until the installed set changes again. A
-quest step that waits for a return works only on a map that a game has
-published, so the beacon cannot stand in a lobby yet. Whoever writes a menu
-or a sign types the word for its click by hand, such as `accept`. A part
-should later declare the words it listens for, so that Studio can offer them.
+earlier build define no rights until the installed set changes again.
+
+A part names the words it listens for, each with a plain label and the type
+of its entry. Studio offers them for a click. The review of a draft names a
+word or a list that no installed part knows. A part can also describe a
+[list for players](../../crates/atoll-part/README.md#talk-with-players). Its
+rows come from one function of that part, asked for the player who opens it.
+A menu in the content shows the list, and a chat command opens the same one.
+[The menu runtime](hud-menu-runtime.md#lists-of-parts) describes the way
+from the player to the part and back.
+
+A place counts only for a player whose visit, server, release and map are
+known. Every lobby and arena proves them in the same way. The place names an
+entry of the type `atoll.map`. A game brings the entry of its own map, and
+`map.entry.save` writes one for the map of a lobby.
 
 Reserve three places for future recipes.
 Release placement follows verification and precedes deployment. Matchmaking

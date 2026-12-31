@@ -100,6 +100,7 @@ steps in Studio.
 | Open a menu when a player uses an item | Works. List the item in the menu's `opened_by`. |
 | Let only some players use the item | Works. Set the item's `permission` node. |
 | A click that opens another menu | Works. |
+| Show each player rows of their own, such as their quests | Works with a [list of an installed part](#lists-of-parts), from a menu or a chat command. |
 | A click that tells the running game something | Works while the player is in a match whose build is the one the release names. |
 | Show the player's name, players on this server, the time | Works. An open page updates by itself, at most once a second. |
 | Show players in the whole network or in a group, the server's or group's name | Works. The numbers are about two to four seconds old. A dash means that the value is not known. |
@@ -292,6 +293,46 @@ unconfirmed seats. A finished match uses the usual return to a lobby. See
 `crates/atoll-proxy/src/session/rooms.rs` and
 `crates/atoll-control/src/admission/queues.rs`.
 
+### Lists of parts
+
+A menu names a list of an installed part in `list` instead of `pages`. The
+part describes it, see [Talk with players](../../crates/atoll-part/README.md#talk-with-players).
+Everything that opens a menu opens the list too. A chat command of the part
+opens it without a menu.
+
+| Step | Where |
+| --- | --- |
+| Open a window with "One moment…" and write the request like a click, with the list and the player's language | `crates/atoll-server/src/menus/list.rs` |
+| Check the visit as for a click. Check that the server's release has the menu with this list, or that the command is switched on | `crates/atoll-auth/src/players/menus/lists.rs` |
+| Call the part's function once per entry, from one snapshot | `crates/atoll/src/up/parts/list.rs` |
+| Send the rows with the server's next live values | `crates/atoll-node/src/live.rs` |
+| Draw the rows, or the part's sentence for an empty or failed list | `crates/atoll-server/src/menus/list.rs` |
+
+The function sees the records of the player who asked and can only read. A
+row with a word sends it with the row's entry. From there it is the same event
+as a click on a slot, but it proves no place. The server then asks for the
+rows again, so the player sees the new numbers. An entry that has left the
+content keeps its row for a player who started it, with the version from that
+time.
+
+The commands of the network arrive with the live values. The server registers
+them in the engine's dispatcher, so the chat completes them, and it sends the
+new list to its players when it changes. On Bedrock the rows are buttons with
+all their lines. The proxy answers Bedrock commands itself, so it learns these
+names from the installation or, on another machine, from the control plane. It
+offers them to a player on every arrival and passes on the name only, nothing
+else from the client's packet.
+
+| Limit | Value |
+| --- | --- |
+| Entries per list | 128 |
+| Rows per page | 45 |
+| Size of a list for one player | 48 KiB |
+| Reads per player in a minute | 40 |
+| Lists read at the same time | 4, at most 2 of one part |
+| Time of the part for one list | 2 seconds |
+| Longest wait of a player | 10 seconds, then a sentence |
+
 ### Operations
 
 Naming an operation in a menu gives no right to run it. Somebody approves it
@@ -480,7 +521,7 @@ so menu drafts can be created there (item icons also need
 `kraken.schema.install_packs`). In Studio, **Install built-in types**
 on the page **Content** installs all types. Repeating it changes
 nothing. A differing registered version is a conflict. `atoll.menu` is at
-version 2, `atoll.npc` at version 4 and `atoll.hologram` at version 2. A host
+version 3, `atoll.npc` at version 4 and `atoll.hologram` at version 2. A host
 with an earlier version gets the new one next to it, and its entries stay
 valid. To use
 the new actions in one of them, move it with the `version` field of
@@ -493,9 +534,10 @@ button installs them. A menu with `emit_event`,
 
 ### Bring an entry to a new version
 
-New menus use version 2. A menu of version 1 cannot name an operation, move a
-player to another group or give a kit with the built-in roles. To bring one to
-version 2, call `kraken.draft.patch` in a draft with `"version": 2`, with your
+New menus use version 3. A menu of version 1 cannot name an operation, move a
+player to another group or give a kit with the built-in roles. Only version 3
+can show a [list of a part](#lists-of-parts). To bring a menu to version 3,
+call `kraken.draft.patch` in a draft with `"version": 3`, with your
 edits or with `"edits": []`, then submit and publish the draft. The fields stay
 the same.
 
@@ -505,7 +547,7 @@ and skins. A skin must be 64 by 64 pixels. Version 4 adds the option
 `"follow_viewer": true` to turn the NPC's head towards nearby players. All
 existing NPCs keep their placed facing.
 
-Bringing a menu to version 2 or an NPC to version 4 has two consequences,
+Bringing a menu to version 3 or an NPC to version 4 has two consequences,
 because a release that is brought back must keep every entry's schema version:
 
 - `kraken.release.restore` refuses a whole earlier release that holds the
