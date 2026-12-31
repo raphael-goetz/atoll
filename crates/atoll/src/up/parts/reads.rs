@@ -10,7 +10,7 @@ use atoll_kraken::{
     builtin::{Reward, RewardGrant},
     distribution::{ConsumerKind, Grant},
 };
-use atoll_part::{ActivePart, ActiveSet, Contribution, Function, KeyKind, Kind};
+use atoll_part::{ActivePart, ActiveSet, Contribution, Function, KeyKind, Kind, Pace};
 use atoll_store::{ReadTransaction, Result, Snapshot, Store};
 use atoll_types::{NetworkId, players::PlayerRef};
 use serde_json::{Value, json};
@@ -93,11 +93,19 @@ pub(super) fn declaration<'a>(
         .find(|(_, item)| item.id == id)
         .ok_or_else(denied)?;
     let schema = owner.documents.definitions.get(id).ok_or_else(invalid)?;
-    Ok((
-        State::new(network, &owner.manifest.id, item, schema)?,
-        item,
-        schema.version,
-    ))
+    let mut state = State::new(network, &owner.manifest.id, item, schema)?;
+    // The checker ties such a fact to one type and to a state of this part.
+    let mut rhythms = owner.documents.definitions.values();
+    let waiting = rhythms.find_map(|definition| {
+        let name = definition.rhythm.as_ref()?.keep_while.as_ref()?;
+        let facts = &owner.documents.facts;
+        facts.get(name).filter(|fact| fact.state == id)
+    });
+    if let Some(fact) = waiting {
+        let holds = fact.equals.clone().unwrap_or(Value::Bool(true));
+        state = state.kept_while(fact.field.clone(), holds);
+    }
+    Ok((state, item, schema.version))
 }
 
 pub(super) fn key(
@@ -202,6 +210,23 @@ fn trigger(request: &DeliveryRequest) -> wit::Event {
 }
 
 impl Inputs<'_> {
+    /// How often the selected version of the entry starts over.
+    pub(super) fn pace(&self) -> Result<Pace> {
+        let Some(pins) = &self.request.pins else {
+            return Ok(Pace::Once);
+        };
+        let owner = self.active.contribution(&pins.family);
+        let definition = owner.and_then(|(owner, _)| owner.documents.definitions.get(&pins.family));
+        let Some(rhythm) = definition.and_then(|definition| definition.rhythm.as_ref()) else {
+            return Ok(Pace::Once);
+        };
+        let cms = Kraken::new(self.store.clone(), self.request.network);
+        let entry = cms.get(pins.root.id, Some(pins.root.revision))?;
+        let entry = entry.filter(|entry| entry.schema == pins.family);
+        let entry = entry.ok_or_else(denied)?;
+        rhythm.pace(&entry.payload).ok_or_else(invalid)
+    }
+
     fn definitions(
         &self,
         service: &Contribution,

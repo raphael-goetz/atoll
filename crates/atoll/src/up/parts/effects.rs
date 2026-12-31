@@ -195,11 +195,15 @@ impl Effects {
                 .as_deref()
                 .map(serde_json::from_str::<Value>)
                 .transpose()?;
+            let mut state = decl.clone();
             if let Some(value) = &value {
                 validate(&schema.json_schema, value)?;
+                if row.value.is_none() {
+                    state = state.paced(inputs.pace()?);
+                }
             }
             self.edits.push(Edit {
-                state: decl.clone(),
+                state,
                 index: *index,
                 value,
             });
