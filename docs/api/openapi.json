@@ -57276,6 +57276,109 @@
         "title": "MetadataReceipt",
         "type": "object"
       },
+      "map.entry.save.Input": {
+        "$defs": {
+          "ContentKey": {
+            "description": "A human-readable lookup key such as `lobby:menu/navigator`.\n\nThe namespace and each slash-separated path component consist of lowercase\nASCII letters, digits, dots, underscores or hyphens. Empty components and\nthe special components `.` and `..` are forbidden.",
+            "type": "string"
+          },
+          "DraftId": {
+            "pattern": "^drf_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "MapId": {
+            "pattern": "^map_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "MapReleaseId": {
+            "pattern": "^mrel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "draft_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/map.entry.save.Input/$defs/DraftId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Draft to extend. Left out, a new one opens."
+          },
+          "key": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/map.entry.save.Input/$defs/ContentKey"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Name of a new entry, such as `lobby:main`. Left out, it follows the\nname of the map. A map that already has an entry keeps its name."
+          },
+          "map": {
+            "$ref": "#/components/schemas/map.entry.save.Input/$defs/MapId",
+            "description": "Published map."
+          },
+          "release": {
+            "$ref": "#/components/schemas/map.entry.save.Input/$defs/MapReleaseId",
+            "description": "The publication that servers run."
+          }
+        },
+        "required": [
+          "map",
+          "release"
+        ],
+        "title": "EntryInput",
+        "type": "object"
+      },
+      "map.entry.save.Output": {
+        "$defs": {
+          "ContentId": {
+            "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "ContentKey": {
+            "description": "A human-readable lookup key such as `lobby:menu/navigator`.\n\nThe namespace and each slash-separated path component consist of lowercase\nASCII letters, digits, dots, underscores or hyphens. Empty components and\nthe special components `.` and `..` are forbidden.",
+            "type": "string"
+          },
+          "DraftId": {
+            "pattern": "^drf_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "properties": {
+          "draft_id": {
+            "$ref": "#/components/schemas/map.entry.save.Output/$defs/DraftId",
+            "description": "Submit this draft for review together with the places that need it."
+          },
+          "edit_version": {
+            "description": "Expected version for kraken.review.request.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "entry": {
+            "$ref": "#/components/schemas/map.entry.save.Output/$defs/ContentId",
+            "description": "The entry, to select where a place asks for its map."
+          },
+          "key": {
+            "$ref": "#/components/schemas/map.entry.save.Output/$defs/ContentKey",
+            "description": "Its name."
+          }
+        },
+        "required": [
+          "draft_id",
+          "edit_version",
+          "entry",
+          "key"
+        ],
+        "title": "EntryDraft",
+        "type": "object"
+      },
       "map.import.Input": {
         "$defs": {
           "UploadId": {
@@ -78513,6 +78616,36 @@
             "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
+          "ListRequest": {
+            "additionalProperties": false,
+            "description": "Rows that a player opened, or a click on one of them.",
+            "properties": {
+              "list": {
+                "description": "List of an installed part, such as `trail.quest_list`.",
+                "type": "string"
+              },
+              "locale": {
+                "description": "Language of the player, such as `de`.",
+                "type": "string"
+              },
+              "row": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/node.live.Input/$defs/RowClick"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The clicked row. Without one the server asks for all of them."
+              }
+            },
+            "required": [
+              "list",
+              "locale"
+            ],
+            "type": "object"
+          },
           "MenuClick": {
             "additionalProperties": false,
             "description": "One click on a menu slot, an NPC, a hologram or a piece of furniture whose\naction needs the control plane. It names the place only: the control plane\nreads the action from the release.",
@@ -78542,9 +78675,27 @@
                 "$ref": "#/components/schemas/node.live.Input/$defs/InstanceId",
                 "description": "Server the player clicked on."
               },
+              "list": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/node.live.Input/$defs/ListRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The list this menu shows, or the one that the command opens."
+              },
               "menu": {
-                "$ref": "#/components/schemas/node.live.Input/$defs/ContentId",
-                "description": "Menu, NPC, hologram or furniture in the server's release."
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/node.live.Input/$defs/ContentId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Menu, NPC, hologram or furniture in the server's release. A list that\na player opened with a chat command has none."
               },
               "page": {
                 "description": "Zero-based page of a menu, or node of an NPC's dialogue.",
@@ -78587,7 +78738,6 @@
               "generation",
               "sequence",
               "player",
-              "menu",
               "page",
               "slot",
               "at"
@@ -78610,6 +78760,25 @@
           "ReleaseId": {
             "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
+          },
+          "RowClick": {
+            "additionalProperties": false,
+            "description": "A click on a row, which the control plane checks like one on a slot.",
+            "properties": {
+              "entry": {
+                "$ref": "#/components/schemas/node.live.Input/$defs/ContentId",
+                "description": "Entry of the row."
+              },
+              "word": {
+                "description": "Word that the row sends.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "entry",
+              "word"
+            ],
+            "type": "object"
           },
           "SessionEpoch": {
             "pattern": "^epoch_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
@@ -78731,9 +78900,100 @@
               }
             ]
           },
+          "ContentId": {
+            "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
           "InstanceId": {
             "pattern": "^ins_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
+          },
+          "ListAnswer": {
+            "additionalProperties": false,
+            "description": "The rows for one request.",
+            "properties": {
+              "sequence": {
+                "description": "Sequence of the click that asked.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "view": {
+                "$ref": "#/components/schemas/node.live.Output/$defs/ListView",
+                "description": "What to show."
+              }
+            },
+            "required": [
+              "sequence",
+              "view"
+            ],
+            "type": "object"
+          },
+          "ListRow": {
+            "additionalProperties": false,
+            "description": "One entry in a list.",
+            "properties": {
+              "click": {
+                "description": "Word that a click sends.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "entry": {
+                "$ref": "#/components/schemas/node.live.Output/$defs/ContentId",
+                "description": "Entry that a click belongs to."
+              },
+              "lines": {
+                "description": "Lines below the name.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "name": {
+                "description": "First line.",
+                "type": "string"
+              },
+              "picture": {
+                "description": "Item of Minecraft that stands for it.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "entry",
+              "picture",
+              "name"
+            ],
+            "type": "object"
+          },
+          "ListView": {
+            "additionalProperties": false,
+            "description": "A list for one player, in the player's language and ready to draw.",
+            "properties": {
+              "note": {
+                "description": "Takes the place of the rows when there are none.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "rows": {
+                "description": "One for each entry that the player sees.",
+                "items": {
+                  "$ref": "#/components/schemas/node.live.Output/$defs/ListRow"
+                },
+                "type": "array"
+              },
+              "title": {
+                "description": "Above the rows.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "title"
+            ],
+            "type": "object"
           },
           "LiveValues": {
             "additionalProperties": false,
@@ -78745,6 +79005,13 @@
                   "$ref": "#/components/schemas/node.live.Output/$defs/ClickAnswer"
                 },
                 "type": "array"
+              },
+              "commands": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "Chat commands of installed parts and the list that each one opens.",
+                "type": "object"
               },
               "deferred": {
                 "description": "Clicks to resend with their original timestamps after the next report.",
@@ -78786,6 +79053,13 @@
               "instance_id": {
                 "$ref": "#/components/schemas/node.live.Output/$defs/InstanceId",
                 "description": "Server."
+              },
+              "lists": {
+                "description": "Rows that players of this server asked for. They are repeated a few\ntimes, so one lost answer does no harm.",
+                "items": {
+                  "$ref": "#/components/schemas/node.live.Output/$defs/ListAnswer"
+                },
+                "type": "array"
               },
               "online": {
                 "description": "Players on the network.",
@@ -82153,6 +82427,69 @@
         "title": "Recent",
         "type": "object"
       },
+      "part.command.set.Input": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "Part that owns the list.",
+            "type": "string"
+          },
+          "list": {
+            "description": "List that the command opens.",
+            "type": "string"
+          },
+          "on": {
+            "description": "Whether players can use the command. Menus open the list either way.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "list",
+          "on"
+        ],
+        "title": "CommandInput",
+        "type": "object"
+      },
+      "part.command.set.Output": {
+        "properties": {
+          "draft_id": {
+            "description": "Development draft awaiting review, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "generation": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "installed": {
+            "type": "boolean"
+          },
+          "publication": {
+            "description": "What still needs to be published.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "generation",
+          "installed",
+          "enabled",
+          "draft_id",
+          "publication"
+        ],
+        "title": "Switched",
+        "type": "object"
+      },
       "part.disable.Input": {
         "additionalProperties": false,
         "properties": {
@@ -82346,6 +82683,34 @@
               "kind"
             ],
             "type": "object"
+          },
+          "Rows": {
+            "description": "Rows that players open from a menu or with a chat command.",
+            "properties": {
+              "command": {
+                "description": "Without the slash.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "list": {
+                "type": "string"
+              },
+              "on": {
+                "description": "Whether players can use the command.",
+                "type": "boolean"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "list",
+              "title",
+              "on"
+            ],
+            "type": "object"
           }
         },
         "properties": {
@@ -82367,6 +82732,13 @@
           },
           "id": {
             "type": "string"
+          },
+          "lists": {
+            "description": "Lists that players can open, with the command of each.",
+            "items": {
+              "$ref": "#/components/schemas/part.inspect.Output/$defs/Rows"
+            },
+            "type": "array"
           },
           "own_recipes": {
             "description": "Recipes of this part that run in a version of your own.",
@@ -82410,7 +82782,8 @@
           "contributions",
           "replacements",
           "own_recipes",
-          "requires"
+          "requires",
+          "lists"
         ],
         "title": "Detail",
         "type": "object"
@@ -82675,6 +83048,13 @@
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "word": {
+                "description": "Declared word that a click has to carry. Clicks need one, and no\nother event has any.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -83577,6 +83957,55 @@
                 "type": "object"
               }
             ]
+          },
+          "Rows": {
+            "description": "Rows that players open from a menu or with a chat command.",
+            "properties": {
+              "command": {
+                "description": "Without the slash.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "list": {
+                "type": "string"
+              },
+              "on": {
+                "description": "Whether players can use the command.",
+                "type": "boolean"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "list",
+              "title",
+              "on"
+            ],
+            "type": "object"
+          },
+          "Word": {
+            "properties": {
+              "entry": {
+                "description": "Type of the entry that belongs to the click.",
+                "type": "string"
+              },
+              "label": {
+                "description": "What the click does, such as Accept a quest.",
+                "type": "string"
+              },
+              "word": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "word",
+              "label",
+              "entry"
+            ],
+            "type": "object"
           }
         },
         "properties": {
@@ -83589,6 +84018,20 @@
           "items": {
             "items": {
               "$ref": "#/components/schemas/part.studio.list.Output/$defs/Item"
+            },
+            "type": "array"
+          },
+          "lists": {
+            "description": "What a menu can show in place of pages, if you may write content.",
+            "items": {
+              "$ref": "#/components/schemas/part.studio.list.Output/$defs/Rows"
+            },
+            "type": "array"
+          },
+          "words": {
+            "description": "What a click can send to a part, if you may write content.",
+            "items": {
+              "$ref": "#/components/schemas/part.studio.list.Output/$defs/Word"
             },
             "type": "array"
           }
@@ -122444,6 +122887,139 @@
         "x-version": 1
       }
     },
+    "/v1/operations/map.entry.save": {
+      "post": {
+        "description": "Write the map of a lobby, or another published map without a game, to a dev draft as an atoll.map entry. A place can then point to it. Run it again after publishing a new version of the map. A game adds its own map when it is launched.",
+        "operationId": "map.entry.save",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/map.entry.save.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/map.entry.save.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Make a published map available to places in the content",
+        "x-capability": "cms.write",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
     "/v1/operations/map.import": {
       "post": {
         "description": "Poll job.get for the published revision. The upload is consumed only on success.",
@@ -131901,6 +132477,139 @@
         "x-version": 1
       }
     },
+    "/v1/operations/part.command.set": {
+      "post": {
+        "description": "Switch the chat command of a list on or off in the selected network. Review contributions, rights and dependencies. A staff member must confirm this exact plan.",
+        "operationId": "part.command.set",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/part.command.set.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/part.command.set.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Switch the chat command of a list on or off",
+        "x-capability": "parts.manage",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
     "/v1/operations/part.disable": {
       "post": {
         "description": "Switch off a part and keep its data in the selected network. Review contributions, rights and dependencies. A staff member must confirm this exact plan.",
@@ -132302,7 +133011,7 @@
     },
     "/v1/operations/part.inspect": {
       "post": {
-        "description": "See the part's contributions, the rights it asks for and defines, dependencies and local recipe choices in the selected network.",
+        "description": "See the part's contributions, the rights it asks for and defines, dependencies, the lists and commands for players and local recipe choices in the selected network.",
         "operationId": "part.inspect",
         "parameters": [
           {
@@ -133089,7 +133798,7 @@
     },
     "/v1/operations/part.studio.list": {
       "post": {
-        "description": "See which pages of installed parts you can open in the selected network and which operations you can use on each. Recipes are listed if you may see the installed parts.",
+        "description": "See which pages of installed parts you can open in the selected network and which operations you can use on each. If you may write content, the words that a click can send with an entry and the lists that a menu can show to players are listed too. Recipes are listed if you may see the installed parts.",
         "operationId": "part.studio.list",
         "parameters": [
           {
@@ -133162,7 +133871,7 @@
             "session": []
           }
         ],
-        "summary": "List the pages and recipes of installed parts",
+        "summary": "List the pages, words, lists and recipes of installed parts",
         "x-capability": "network.read",
         "x-idempotent": true,
         "x-risk": "read",
