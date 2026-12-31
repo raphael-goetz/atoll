@@ -123,7 +123,7 @@ fn an_operation_names_its_player_and_its_entry() {
         (
             Value::Null,
             &[
-                "keeps the version of its entry. Name the input that selects the entry in about",
+                "belongs to an entry. Name the input that selects the entry in about",
                 "belongs to a player. Name the input that selects the player in about",
             ][..],
         ),

@@ -73,8 +73,8 @@ pub fn enrolled(
         .collect())
 }
 
-/// Include all pinned graphs, including those of disabled parts and records
-/// without a player, in the same snapshot used for release collection.
+/// Include the graph of every record about a player and an entry, also of
+/// disabled parts, in the same snapshot used for release collection.
 pub fn retained_releases(
     tx: &impl ReadTransaction,
     network: NetworkId,
@@ -187,7 +187,11 @@ pub(super) fn replace(
                 .get(RECORDS, key)?
                 .ok_or(Error::Corrupt("missing part record"))?;
             if address == Some(key) {
-                if saved.as_ref().is_none_or(|s| {
+                if saved.as_ref().is_some_and(|s| s.pins.is_none()) {
+                    // An earlier build saved a version with the records for
+                    // everybody. Such a record gives it up here.
+                    enrol(tx, old.network, &previous.value, false)?;
+                } else if saved.as_ref().is_none_or(|s| {
                     s.pins != previous.value.pins || s.owner != previous.value.owner
                 }) {
                     return Err(crate::conflict(

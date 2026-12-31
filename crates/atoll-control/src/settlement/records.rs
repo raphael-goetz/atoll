@@ -68,7 +68,8 @@ pub struct Row {
     pub version: u64,
     /// Shared across records of this player and entry. Empty if ambiguous.
     pub enrolment: String,
-    /// The original published graph for an existing entry-bound record.
+    /// The original published graph for an existing record about a player and
+    /// an entry.
     pub pins: Option<Pins>,
 }
 
@@ -196,7 +197,7 @@ impl State {
             key: saved.key,
             value: Some(saved.value),
             version: saved.version,
-            pins: saved.pins,
+            pins: saved.pins.filter(|_| self.personal()),
         })
     }
 

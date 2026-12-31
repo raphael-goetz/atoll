@@ -100,6 +100,15 @@ impl State {
         Ok(digest(&("enrolment", self.group.0, owner, root))?.to_string())
     }
 
+    /// Only a record with a player keeps the version of its entry. One for
+    /// everybody goes on under each version, or whoever starts after the next
+    /// publication could never use it together with a record of their own.
+    pub(super) fn personal(&self) -> bool {
+        self.columns.iter().any(|c| c.kind == KeyKind::Player)
+    }
+
+    /// The version to save with a record. The host has to know one of the
+    /// entry in the key, also for a record that does not keep it.
     pub(super) fn pins(&self, row: &Row, supplied: Option<&Pins>) -> Result<Option<Pins>> {
         let entries = self.columns.iter().filter(|c| c.kind == KeyKind::Entry);
         if entries.clone().next().is_none() {
@@ -118,7 +127,7 @@ impl State {
                 && entry(&row.key[&column.name])? == pins.root.id
                 && pins.root.revision > 0
             {
-                return Ok(Some(pins.clone()));
+                return Ok(self.personal().then(|| pins.clone()));
             }
         }
         Err(invalid("Pin the entry named in the record key"))

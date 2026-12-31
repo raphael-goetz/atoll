@@ -59,7 +59,7 @@ impl Scope<'_> {
             needs(
                 bound(KeyKind::Entry).next().is_some()
                     && !bound(KeyKind::Entry).any(|source| Some(source) == entry),
-                format!("A record of {state} keeps the version of its entry"),
+                format!("A record of {state} belongs to an entry"),
                 "the entry",
             );
             needs(

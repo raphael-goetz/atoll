@@ -97,10 +97,21 @@ or the enrolment being processed. A round can be delivered once to each
 matching enrolment. An optional `cutoff` names a bound entry key and a
 field of UTC milliseconds. An event at or after that time is too late.
 
-A record with an entry in its key keeps the version of the entry that it was
-first saved with. Clicks, lists and operations work with this version until
-the record is deleted, also if the key names no player, as for the stock of
-a shop.
+A record with a player and an entry in its key keeps the version of the entry
+that it was first saved with. Clicks, lists and operations work with this
+version until the record is deleted, so the terms of a player never change
+halfway.
+
+A record with an entry and no player, such as the stock of a shop, belongs to
+everybody and keeps no version. Whoever uses it brings the version, which is
+the one of their own records about this entry or else the current one. So a
+new price counts at once although the stock is older, and players with an old
+and a new version use the same stock. Put into such a record only what may go
+on under new terms, for example a number. Never copy terms into it, such as
+the price.
+
+An alarm keeps the version from when it was set. A shop that restocks by alarm
+has to set it again when it hears `atoll.entry.released`.
 
 For an overview, bind only the beginning of a key and supply `limit`.
 The function must back a read operation. The host selects one page and
