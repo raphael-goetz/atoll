@@ -53,7 +53,17 @@ same checks as built-in operations. An operation cannot act on one entry or
 one player yet, for example when staff want to reset a player's quest. For
 that the host still needs an input that names both, and a check that the
 entry is released, the player belongs to the network and the caller may
-change that record. Reserve three places for future recipes.
+change that record.
+
+A part can ask for a right of another part only once that part is installed,
+so a new right and its first user take two changes. Parts installed by an
+earlier build define no rights until the installed set changes again. A
+quest step that waits for a return works only on a map that a game has
+published, so the beacon cannot stand in a lobby yet. Whoever writes a menu
+or a sign types the word for its click by hand, such as `accept`. A part
+should later declare the words it listens for, so that Studio can offer them.
+
+Reserve three places for future recipes.
 Release placement follows verification and precedes deployment. Matchmaking
 facts and ranking feed the seat allocator. Staff stages and escalation
 surround protected case decisions. The host retains authority over
