@@ -20,6 +20,7 @@
 - [Lead players to your games](guide/lobby.md)
 - [Make a lobby menu](guide/menu-actions.md)
 - [Give a kit or run an operation from a menu](guide/menu-buttons.md)
+- [Give players quests](guide/quests.md)
 - [Try changes on a development server](guide/dev-server.md)
 - [Try your network with test bots](guide/test-bots.md)
 

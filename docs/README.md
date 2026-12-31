@@ -26,6 +26,7 @@ or connect programs to it.
 | Make a game | [Start from a template](guide/make-a-game.md) |
 | Send players from the lobby to a game | [Make a lobby menu](guide/menu-actions.md) |
 | Give kits or start servers from a menu | [Give a kit or run an operation](guide/menu-buttons.md) |
+| Give players something to do every day | [Give players quests](guide/quests.md) |
 | Add a map and build in it | [Add a map](guide/maps.md) and [Build in the game](guide/building.md) |
 | Use my own models and sounds | [Upload models, textures and sounds](guide/assets.md) and [Publish an item](guide/publish-content.md) |
 | Make a mob or a scene | [Publish a mob](guide/publish-creature.md) and [Publish a scene](guide/publish-scene.md) |
