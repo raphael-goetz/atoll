@@ -1,6 +1,6 @@
 # Atoll
 
-Atoll is a free, open-source platform for making games and running a Minecraft Java Edition network.
+Atoll is a free, open-source platform for making games and running a Minecraft network.
 One Rust program starts a lobby, a proxy, game servers and Studio, the web app
 where you manage them. You can start with a parkour course, let bots try it,
 then open it to friends without writing code. [Visit the website](https://raphael-goetz.github.io/atoll/)
@@ -10,7 +10,7 @@ or [read the guide](https://raphael-goetz.github.io/atoll/docs/) there.
   <picture><source media="(prefers-reduced-motion: reduce)" srcset="design/banner.png"><img src="design/banner.gif" width="1280" alt="Atoll. Make Minecraft networks affordable again."></picture>
 </p>
 
-**Pre-alpha · Java Edition 26.4.1 only.**
+**Pre-alpha · Java Edition 26.4.1 · Bedrock 26.70 and 26.71.**
 The [load tests](docs/architecture/benchmarks.md#results) used bots on a
 desktop computer. Try a fresh world and keep backups of anything you care about.
 
@@ -64,9 +64,12 @@ Only this computer can connect by default. Before opening the game to
   and [publish an item](docs/guide/publish-content.md) with its resource pack.
 - [Invite helpers](docs/guide/invite-helpers.md), [handle reports](docs/guide/moderation.md)
   and [set up encrypted backups](docs/guide/backups.md).
+- [Let Bedrock players join](docs/guide/let-bedrock-players-join.md) from phones,
+  tablets and Windows, next to Java players. So far only test bots have proved
+  this. A real phone has not joined yet.
 
 Plan on **one machine**. A second node can register but cannot run a server yet.
-Survival has no travel to the Nether or the End. Bedrock clients cannot join.
+Survival has no travel to the Nether or the End.
 Atoll does not run Java plugins and has no plans to support them.
 Check the [known issues](docs/STATUS.md#known-issues-and-follow-ups)
 before trusting Atoll with a world or player data.

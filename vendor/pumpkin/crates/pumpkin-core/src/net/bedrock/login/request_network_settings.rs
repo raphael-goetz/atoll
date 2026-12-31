@@ -101,6 +101,13 @@ impl BedrockClient {
             .info
             .clone();
 
+        // P337: a quick client answers before this task goes on, and it
+        // compresses from then on. Another task reads that answer.
+        self.network_reader
+            .lock()
+            .await
+            .set_compression(compression.threshold as usize);
+
         self.send_packet(&CNetworkSettings {
             compression_threshold: compression.threshold as u16,
             compression_algorithm: 0,
