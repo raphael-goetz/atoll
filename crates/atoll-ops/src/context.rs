@@ -58,6 +58,8 @@ pub trait Authority: Send + Sync + 'static {
 }
 
 /// An authenticated, opaque subject and its effective grants in one scope.
+/// Resolve it again for every request. A grant that ends counts at once, and
+/// a new one from the next request on.
 #[derive(Clone)]
 pub struct Principal {
     /// Stable, non-personal subject identifier supplied by the authenticator.

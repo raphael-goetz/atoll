@@ -49,6 +49,7 @@ async fn each_person_gets_the_pages_and_controls_that_are_open_to_them() {
     let empty = json!({"generation":0,"items":[]});
     assert_eq!(list(&n, &n.ctx).await, empty);
     n.change("part.install", n.upload(&quests())).await.unwrap();
+    n.next_request();
 
     let all = list(&n, &n.ctx).await;
     assert_eq!(all["generation"], 1);

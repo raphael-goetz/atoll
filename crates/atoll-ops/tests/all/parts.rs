@@ -18,8 +18,15 @@ struct Network {
     store: Store,
     network: NetworkId,
     registry: Registry,
+    session: String,
     ctx: Context,
     dir: tempfile::TempDir,
+}
+
+fn request(auth: &Authenticator, session: &str, network: NetworkId) -> Context {
+    let scope = Some(Scope::Network(network));
+    let staff = auth.authenticate(session, PrincipalKind::Staff, scope);
+    auth.context(staff.unwrap())
 }
 
 type Files = BTreeMap<String, Vec<u8>>;
@@ -43,21 +50,22 @@ impl Network {
 
     fn login(dir: tempfile::TempDir, store: Store, network: NetworkId, password: &str) -> Self {
         let auth = Authenticator::new(store.clone());
-        let session = auth.login("owner", password, "test").unwrap();
-        let staff = auth
-            .authenticate(
-                &session.token,
-                PrincipalKind::Staff,
-                Some(Scope::Network(network)),
-            )
-            .unwrap();
+        let session = auth.login("owner", password, "test").unwrap().token;
         Self {
             store,
             network,
             registry: atoll_auth::registry().unwrap(),
-            ctx: auth.context(staff),
+            ctx: request(&auth, &session, network),
+            session,
             dir,
         }
+    }
+
+    /// The owner's next request in the same session. The host resolves the
+    /// session each time, so this is when the rights of a new part arrive.
+    fn next_request(&mut self) {
+        let auth = Authenticator::new(self.store.clone());
+        self.ctx = request(&auth, &self.session, self.network);
     }
 
     async fn second_operator(&mut self, password: &str) -> Result<Context, ApiError> {

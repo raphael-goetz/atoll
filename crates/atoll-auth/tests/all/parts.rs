@@ -247,6 +247,14 @@ async fn install(
     f.change(staff, "part.install", input).await
 }
 
+/// The next request of somebody who stays signed in. The host resolves the
+/// session each time as well.
+fn request(f: &Fixture, session: &str, scope: &Scope) -> Context {
+    let kind = PrincipalKind::Staff;
+    let principal = f.auth.authenticate(session, kind, Some(scope.clone()));
+    f.auth.context(principal.unwrap())
+}
+
 async fn give(f: &Fixture, id: AccountId, role: &str, scope: &Scope) {
     let input = json!({"account_id":id,"role":role,"scope":scope});
     f.change(&f.owner, "role.assign", input).await.unwrap();
@@ -266,22 +274,27 @@ async fn owners_and_administrators_hold_the_rights_of_a_part_and_hand_them_on() 
     let scope = Scope::Network(network);
     let (id, password) = f.account("chief").await;
     give(&f, id, "owner", &scope).await;
-    let chief = staff(&f.auth, "chief", &password, Some(scope.clone()));
+    let session = f.auth.login("chief", &password, "test").unwrap();
+    let chief = || request(&f, &session.token, &scope);
     let role = json!({"name":"guide","capabilities":[READ]});
     let early = f.change(&f.owner, "role.create", role.clone()).await;
     assert_eq!(early.unwrap_err().code, ErrorCode::Forbidden);
 
     // The review names what the part introduces beside what it asks for.
     let files = folder("trail.quests", "1.0.0", &[READ, EDIT]);
-    let input = json!({"upload":stage(&f, &chief, &files)});
-    let plan = f.plan(&chief, "part.install", &input).await.unwrap();
+    let install = chief();
+    let input = json!({"upload":stage(&f, &install, &files)});
+    let plan = f.plan(&install, "part.install", &input).await.unwrap();
     let changes = &plan.impact.changes;
     assert_eq!(changes["rights"], json!([EDIT, READ]));
     assert_eq!(changes["defines"], json!([EDIT, READ]));
     assert_eq!(changes["blocked"], json!([]));
-    assert!(!chief.principal.allows(READ));
-    f.change(&chief, "part.install", input).await.unwrap();
-    assert!(chief.principal.allows(READ));
+    assert!(!install.principal.allows(READ));
+    f.change(&install, "part.install", input).await.unwrap();
+    // A request keeps to what it began with. The next one of the same
+    // session has the right, so nobody needs to sign in again.
+    assert!(!install.principal.allows(READ));
+    assert!(chief().principal.allows(READ));
     // A session without a network reads the records of none.
     assert!(!f.owner.principal.allows(READ));
 
@@ -338,16 +351,16 @@ async fn the_rights_of_a_part_end_with_it_and_a_namesake_inherits_nothing() {
     let scopes = [NetworkId::generate(), NetworkId::generate()].map(Scope::Network);
     let (chief_id, chief_password) = f.account("chief").await;
     let (mira_id, mira_password) = f.account("mira").await;
-    let mut chiefs = Vec::new();
-    for scope in &scopes {
+    let session = f.auth.login("chief", &chief_password, "test").unwrap();
+    let chief = |network: usize| request(&f, &session.token, &scopes[network]);
+    let files = folder("trail.quests", "1.0.0", &[READ, EDIT]);
+    for (i, scope) in scopes.iter().enumerate() {
         give(&f, chief_id, "owner", scope).await;
-        let chief = staff(&f.auth, "chief", &chief_password, Some(scope.clone()));
-        let files = folder("trail.quests", "1.0.0", &[READ, EDIT]);
-        install(&f, &chief, &files).await.unwrap();
-        chiefs.push(chief);
+        install(&f, &chief(i), &files).await.unwrap();
     }
     let role = json!({"name":"guide","capabilities":[READ,"content.read"]});
     f.change(&f.owner, "role.create", role).await.unwrap();
+    // Requests that began with the right lose it all the same.
     let mut guides = Vec::new();
     let mut programs = Vec::new();
     for scope in &scopes {
@@ -381,29 +394,29 @@ async fn the_rights_of_a_part_end_with_it_and_a_namesake_inherits_nothing() {
 
     // An update that no longer names a right ends it in this network only.
     let next = folder("trail.quests", "1.1.0", &[EDIT]);
-    let input = json!({"id":"trail.quests","upload":stage(&f, &chiefs[0], &next)});
-    let plan = f.plan(&chiefs[0], "part.update", &input).await.unwrap();
+    let input = json!({"id":"trail.quests","upload":stage(&f, &chief(0), &next)});
+    let plan = f.plan(&chief(0), "part.update", &input).await.unwrap();
     let notice = format!("Roles and tokens lose the right {READ}");
     let affected = plan.impact.changes["affected"].as_array().unwrap();
     assert!(affected.contains(&json!(notice)), "{affected:?}");
-    f.change(&chiefs[0], "part.update", input).await.unwrap();
-    assert!(!chiefs[0].principal.allows(READ));
-    assert!(chiefs[0].principal.allows(EDIT));
+    f.change(&chief(0), "part.update", input).await.unwrap();
+    assert!(!chief(0).principal.allows(READ));
+    assert!(chief(0).principal.allows(EDIT));
     assert!(!guides[0].principal.allows(READ));
     assert!(guides[0].principal.allows("content.read"));
     assert!(!programs[0].allows(READ));
     assert_eq!(allowed(policies[0]).await, json!(["content.read", EDIT]));
-    assert!(chiefs[1].principal.allows(READ));
+    assert!(chief(1).principal.allows(READ));
     assert!(guides[1].principal.allows(READ));
     assert!(programs[1].allows(READ));
     assert_eq!(allowed(None).await, json!(["content.read", EDIT, READ]));
 
     let remove = json!({"id":"trail.quests","data":"keep"});
-    for chief in &chiefs {
-        f.change(chief, "part.remove", remove.clone())
+    for i in 0..scopes.len() {
+        f.change(&chief(i), "part.remove", remove.clone())
             .await
             .unwrap();
-        assert!(!chief.principal.allows(EDIT));
+        assert!(!chief(i).principal.allows(EDIT));
     }
     assert!(!guides[1].principal.allows(READ));
     assert!(!programs[1].allows(READ));
@@ -417,14 +430,13 @@ async fn the_rights_of_a_part_end_with_it_and_a_namesake_inherits_nothing() {
 
     // Whoever held the right of the old part holds nothing of this one.
     let camp = folder("camp.paths", "1.0.0", &[READ]);
-    install(&f, &chiefs[0], &camp).await.unwrap();
-    assert!(chiefs[0].principal.allows(READ));
+    install(&f, &chief(0), &camp).await.unwrap();
+    assert!(chief(0).principal.allows(READ));
     assert!(!guides[0].principal.allows(READ));
     assert!(!programs[0].allows(READ));
     // The same holds for the old part itself, once it comes back.
-    let files = folder("trail.quests", "1.0.0", &[READ, EDIT]);
-    install(&f, &chiefs[1], &files).await.unwrap();
-    assert!(chiefs[1].principal.allows(READ));
+    install(&f, &chief(1), &files).await.unwrap();
+    assert!(chief(1).principal.allows(READ));
     assert!(!guides[1].principal.allows(READ));
     assert!(!programs[1].allows(READ));
 }
