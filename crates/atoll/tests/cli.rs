@@ -843,6 +843,8 @@ mod clients;
 mod erasure;
 #[path = "cli/networks.rs"]
 mod networks;
+#[path = "cli/parts.rs"]
+mod parts;
 #[path = "cli/uploads.rs"]
 mod uploads;
 
@@ -1548,4 +1550,76 @@ fn a_password_never_goes_to_a_server_that_others_could_have_named() {
     // The new file is private, so its server counts again.
     assert_eq!(printed(&login(&[]))["server"], json!(base));
     assert!(other.seen().is_empty());
+}
+
+#[test]
+fn beacon_quests_reports_exactly_what_is_still_missing() {
+    let folder = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/parts/beacon-quests"
+    );
+    let result = run(&["part", "check", folder]);
+    assert!(result.status.success(), "{result:?}");
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["id"], "trail.beacon_quests");
+    assert_eq!(
+        report["available"],
+        json!([
+            "Check Studio page descriptions",
+            "Check content schemas and reference paths",
+            "Check recipe connections",
+            "Check service component exports",
+            "Check the folder and verify file digests",
+            "Deliver custom types and nested references to servers",
+            "Install, update and remove parts",
+            "Load texts and pack files from parts"
+        ])
+    );
+    // Remove a line only with a passing acceptance test for that host path.
+    assert_eq!(
+        report["pending"],
+        json!([
+            "Deliver custom types to running games and services",
+            "Evaluate facts from permitted records",
+            "Open contributed pages and forms in Studio",
+            "Publish and replay events from parts",
+            "Read records in bounded pages",
+            "Register operations from parts",
+            "Run recipes",
+            "Run services on network events",
+            "Store progress and settle rewards once per enrolment"
+        ])
+    );
+    let human = command().args(["part", "check", folder]).output().unwrap();
+    assert!(human.status.success(), "{human:?}");
+    let text = String::from_utf8(human.stdout).unwrap();
+    assert!(text.contains("Available now") && text.contains("Not yet available"));
+    let lock = run(&["part", "check", folder, "--lock"]);
+    assert!(lock.status.success(), "{lock:?}");
+    assert_eq!(
+        lock.stdout,
+        std::fs::read(std::path::Path::new(folder).join("part.lock")).unwrap()
+    );
+}
+
+#[test]
+fn part_check_reports_each_file_and_line_and_fails_without_writing() {
+    let folder = tempfile::tempdir().unwrap();
+    let result = command()
+        .args(["part", "check"])
+        .arg(folder.path())
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(7));
+    assert!(
+        String::from_utf8(result.stderr)
+            .unwrap()
+            .contains("part.toml:1:")
+    );
+    let json = run(&["part", "check", folder.path().to_str().unwrap()]);
+    assert_eq!(json.status.code(), Some(7));
+    let problem: Value = serde_json::from_slice(&json.stderr).unwrap();
+    assert_eq!(problem["problems"][0]["file"], "part.toml");
+    assert_eq!(problem["problems"][0]["line"], 1);
+    assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0);
 }

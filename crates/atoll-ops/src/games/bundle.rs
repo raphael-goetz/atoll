@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use atoll_kraken::{
     ContentKey,
-    builtin::{FONT, GameDependency, GameResource, HUD, ITEM, SOUND, VERSION},
+    builtin::{FONT, GameDependency, HUD, VERSION},
 };
 use atoll_store::BlobId;
 use atoll_types::{ApiError, ErrorCode};
@@ -22,9 +22,9 @@ const FILES: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/game_assets.
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Row {
+struct Row<'a> {
     key: ContentKey,
-    schema: String,
+    schema: &'a str,
     version: u32,
     payload: Value,
 }
@@ -87,7 +87,7 @@ pub(super) fn load(template: Template) -> Result<Bundle, ApiError> {
         }
         bundle.files.insert(key, bytes);
     }
-    let mut rows: Vec<Row> =
+    let mut rows: Vec<Row<'static>> =
         serde_json::from_slice(entries).map_err(|_| invalid("entries.json"))?;
     if let Some(titles) = file(template, "titles.json") {
         let titles: Vec<Title> =
@@ -101,7 +101,7 @@ pub(super) fn load(template: Template) -> Result<Bundle, ApiError> {
             }
             rows.push(Row {
                 key: title.key,
-                schema: HUD.into(),
+                schema: HUD,
                 version: VERSION,
                 payload: json!({
                     "surface": "title", "width": title.width,
@@ -118,18 +118,14 @@ pub(super) fn load(template: Template) -> Result<Bundle, ApiError> {
         if !ids.insert(id) || row.version != VERSION {
             return Err(invalid("entries.json"));
         }
-        let (schema, kind) = match row.schema.as_str() {
-            ITEM => (ITEM, GameResource::Item),
-            SOUND => (SOUND, GameResource::Sound),
-            FONT => (FONT, GameResource::Font),
-            HUD => (HUD, GameResource::Hud),
-            _ => return Err(invalid("entries.json")),
-        };
-        bundle.dependencies.push(GameDependency { id, kind });
+        bundle.dependencies.push(GameDependency {
+            id,
+            kind: row.schema.into(),
+        });
         bundle.entries.push(Entry {
             id,
             key: row.key,
-            schema,
+            schema: row.schema,
             payload: row.payload,
         });
     }

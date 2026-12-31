@@ -314,7 +314,6 @@ impl Session {
 }
 
 impl Query {
-    #[cfg(target_arch = "wasm32")]
     pub(crate) fn forget(&self) {
         let mut memory = self.memory;
         memory.0.write().forget(Some(&self.key));

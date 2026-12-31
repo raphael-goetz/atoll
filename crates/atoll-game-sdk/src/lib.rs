@@ -58,6 +58,45 @@ mod rng;
 pub mod teams;
 pub mod zones;
 
+/// Network services receive one event with permitted snapshots and propose
+/// effects. Implement [`service::Guest`] and call `service::export!(MyService)`.
+/// These bindings provide no way to perform a write or assert a caller's rights.
+pub mod service {
+    /// Generated from the same world the service host will consume.
+    #[allow(missing_docs, unreachable_pub, clippy::all)]
+    pub mod bindings {
+        wit_bindgen::generate!({
+            path: "wit/service",
+            world: "service",
+            pub_export_macro: true,
+            export_macro_name: "__export_service_world",
+            default_bindings_module: "atoll_game_sdk::service::bindings",
+            additional_derives: [PartialEq],
+        });
+    }
+
+    pub use bindings::__export_service_world as export;
+    pub use bindings::exports::atoll::service::handler::*;
+}
+
+/// Callable match steps with typed settings and ports declared by the part.
+pub mod steps {
+    /// Bindings of the match-steps world, including the match imports.
+    #[allow(missing_docs, unreachable_pub, clippy::all)]
+    pub mod bindings {
+        wit_bindgen::generate!({
+            path: "wit",
+            world: "match-steps",
+            pub_export_macro: true,
+            export_macro_name: "__export_steps_world",
+            default_bindings_module: "atoll_game_sdk::steps::bindings",
+        });
+    }
+
+    pub use bindings::__export_steps_world as export;
+    pub use bindings::exports::atoll::game::steps::Guest;
+}
+
 /// Generated bindings of the `interactive-game` world. Prefer the re-exports at the crate root.
 #[allow(missing_docs, unreachable_pub, clippy::all)]
 pub mod bindings {

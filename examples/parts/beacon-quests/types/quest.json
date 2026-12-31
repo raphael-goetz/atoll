@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "json_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["title", "steps", "reward"],
+    "properties": {
+      "title": {"type": "string", "minLength": 1, "maxLength": 120},
+      "steps": {
+        "type": "array", "minItems": 2, "maxItems": 64,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "condition", "map"],
+          "properties": {
+            "id": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,47}$"},
+            "condition": {"type": "string", "enum": ["win", "return"]},
+            "map": {"type": "string"},
+            "place": {"type": "string"}
+          },
+          "if": {"properties": {"condition": {"const": "return"}}},
+          "then": {"required": ["place"]}
+        }
+      },
+      "reward": {"type": "string"}
+    }
+  },
+  "references": {
+    "/steps/*/map": "atoll.map",
+    "/steps/*/place": "trail.place",
+    "/reward": "atoll.reward"
+  }
+}

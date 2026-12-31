@@ -1,4 +1,4 @@
-# ADR-0015 · Native Bedrock connections
+# ADR-0016 · Native Bedrock connections
 
 **Status** Accepted · **Date** 2026-12-30
 

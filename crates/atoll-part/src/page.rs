@@ -1,0 +1,413 @@
+//! A page is data. Labels are plain text. Bindings select values from a
+//! permitted read, form, selection or host context. There is no expression
+//! evaluator or author-defined browser code.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::{name, qualified};
+
+/// Existing Studio destinations. A part cannot create a new top-level area.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Area {
+    /// Network overview.
+    Home,
+    /// Games and their trials.
+    Games,
+    /// Running servers.
+    Servers,
+    /// Player and staff work.
+    Players,
+    /// Authoring and review.
+    #[default]
+    Content,
+    /// Places and builds.
+    Maps,
+    /// Network configuration.
+    Settings,
+}
+
+/// One call described by named inputs. The host resolves these bindings and
+/// enforces the registered schema, grants, plans and confirmation rules.
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Call {
+    /// Registered operation.
+    pub operation: String,
+    /// Argument name to field path, e.g. `draft_id` to `selection.id`.
+    #[serde(default)]
+    pub arguments: BTreeMap<String, String>,
+    /// Literal string arguments, such as a filter on the schema ID.
+    #[serde(default)]
+    pub constants: BTreeMap<String, String>,
+}
+
+/// Optional text overrides. Studio supplies each omitted label and keeps
+/// stale data visibly marked even when a page supplies its own text.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct States {
+    /// Read in progress.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub loading: Option<String>,
+    /// No rows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub empty: Option<String>,
+    /// Last known result.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stale: Option<String>,
+    /// Failure with recovery advice.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl States {
+    fn labels(&self) -> impl Iterator<Item = &str> {
+        [&self.loading, &self.empty, &self.stale, &self.error]
+            .into_iter()
+            .filter_map(Option::as_deref)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.labels().next().is_none()
+    }
+}
+
+/// A reusable description rendered by Studio on demand.
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Page {
+    /// Positive revision of this view.
+    #[schemars(range(min = 1))]
+    pub version: u32,
+    /// Heading and navigation label.
+    pub title: String,
+    /// One slug under the protected parts route.
+    pub address: String,
+    /// Where navigation shows the page.
+    #[serde(default)]
+    pub area: Area,
+    /// Named, individually authorized data sources.
+    pub reads: BTreeMap<String, Call>,
+    /// Omit to use Studio's loading and recovery text.
+    #[serde(default, skip_serializing_if = "States::is_empty")]
+    pub states: States,
+    /// Reading order.
+    pub blocks: Vec<Block>,
+}
+
+/// A stable, independently replaceable control.
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Block {
+    /// Permanent within the page.
+    pub id: String,
+    /// Accessible name.
+    pub label: String,
+    /// Built-in renderer and its data.
+    pub widget: Widget,
+}
+
+/// A table column survives reordering and local changes.
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Column {
+    /// Permanent within this table.
+    pub id: String,
+    /// Visible heading.
+    pub label: String,
+    /// Field of the current row.
+    pub field: String,
+}
+
+/// Closed set of controls. Actions go through the trusted operation client.
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Widget {
+    /// Group related controls.
+    Section {
+        /// Ordered controls.
+        children: Vec<Block>,
+    },
+    /// Disclose detail on request.
+    Details {
+        /// Ordered controls.
+        children: Vec<Block>,
+    },
+    /// Rows from a single batched read.
+    Table {
+        /// Name in the page's reads.
+        read: String,
+        /// Collection within the result, defaulting to the whole result.
+        rows: Option<String>,
+        /// Visible columns in order.
+        columns: Vec<Column>,
+    },
+    /// A single reading.
+    Figure {
+        /// Name in the page's reads.
+        read: String,
+        /// Result field.
+        field: String,
+    },
+    /// A section of a type's generated editor.
+    Form {
+        /// Type to edit.
+        definition: String,
+        /// Read and field to edit, e.g. `draft.payload`. Omit for a new value.
+        source: Option<String>,
+        /// Ordered field paths, including nested list controls.
+        fields: Vec<Field>,
+    },
+    /// Collect typed arguments for a registered operation. A separate action
+    /// binds each argument to `form_id.argument`. The host handles approval.
+    OperationForm {
+        /// Operation whose input schema describes these fields.
+        operation: String,
+        /// Editable paths within the operation input.
+        fields: Vec<Field>,
+    },
+    /// Preview unsaved changes in this form.
+    Preview {
+        /// Form block ID.
+        form: String,
+    },
+    /// Open an authorized action. A part never renders confirmation itself.
+    Action {
+        /// Operation and arguments.
+        call: Call,
+        /// At most one primary button on a page.
+        #[serde(default)]
+        primary: bool,
+    },
+}
+
+/// Editor control for a JSON Pointer pattern in a value or operation input.
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Field {
+    /// Use * to descend through each member of a repeated object.
+    pub path: String,
+    /// Accessible field label.
+    pub label: String,
+    /// Reference family of a picker. Must agree with the type.
+    pub picker: Option<String>,
+    /// Stable member key of a reorderable list.
+    pub reorder_by: Option<String>,
+}
+
+/// Structural JSON Schema. Cross-file links are checked separately.
+pub fn schema() -> schemars::Schema {
+    schemars::schema_for!(Page)
+}
+
+impl Page {
+    /// Report invalid controls and bindings as (field or ID, explanation).
+    pub fn validate(&self, issue: &mut impl FnMut(&str, &str)) {
+        if self.version == 0 || !name(&self.address) || self.title.trim().is_empty() {
+            issue(
+                "address",
+                "Give the page a version, title and one lowercase address",
+            );
+        }
+        if self.states.labels().any(|label| label.trim().is_empty()) {
+            issue(
+                "states",
+                "Give each custom state a label or omit it to use Studio's text",
+            );
+        }
+        // Keep the first render small and prevent a request per row.
+        if self.blocks.is_empty() || self.reads.len() > 16 {
+            issue("blocks", "Add controls and use at most 16 batched reads");
+        }
+        let mut graph = BTreeMap::new();
+        for (alias, call) in &self.reads {
+            if !name(alias) || reserved(alias) || !call.valid() {
+                issue(
+                    alias,
+                    "Name the read and bind it to a dotted operation and named arguments",
+                );
+            }
+            let mut needs = BTreeSet::new();
+            for path in call.arguments.values() {
+                let source = root(path);
+                if self.reads.contains_key(source) {
+                    needs.insert(source);
+                } else if !reserved(source) {
+                    issue(path, "Bind this argument to a read, selection or context");
+                }
+            }
+            graph.insert(alias.as_str(), needs);
+        }
+        if crate::resolve::ordered(graph).is_err() {
+            issue("reads", "Remove the cycle between page reads");
+        }
+        let mut ids = BTreeSet::new();
+        let mut primary = false;
+        let mut todo: Vec<_> = self.blocks.iter().map(|b| (b, 1)).collect();
+        let mut forms = BTreeMap::new();
+        let mut previews = vec![];
+        let mut actions = vec![];
+        while let Some((block, depth)) = todo.pop() {
+            let id = &block.id;
+            if !name(id) || !ids.insert(id) || block.label.trim().is_empty() {
+                issue(id, "Give each control a distinct stable ID and label");
+            }
+            // Bound layout work, keyboard traversal and nested disclosures.
+            if ids.len() > 128 || depth > 8 {
+                issue(id, "Use at most 128 controls and eight levels");
+                break;
+            }
+            match &block.widget {
+                Widget::Section { children } | Widget::Details { children } => {
+                    todo.extend(children.iter().map(|child| (child, depth + 1)));
+                }
+                Widget::Table {
+                    read,
+                    rows,
+                    columns,
+                } => {
+                    if !self.reads.contains_key(read) {
+                        issue(read, "Name a read from this page");
+                    }
+                    if rows.as_ref().is_some_and(|field| !binding(field)) {
+                        issue(id, "Choose a list field for the table");
+                    }
+                    let mut keys = BTreeSet::new();
+                    if columns.is_empty()
+                        || columns.len() > 32
+                        || columns.iter().any(|c| {
+                            !name(&c.id)
+                                || !keys.insert(&c.id)
+                                || c.label.trim().is_empty()
+                                || !binding(&c.field)
+                        })
+                    {
+                        issue(id, "Use 1 to 32 distinct named columns bound to row fields");
+                    }
+                }
+                Widget::Figure { read, field } => {
+                    if !self.reads.contains_key(read) || !binding(field) {
+                        issue(id, "Name a page read and a result field");
+                    }
+                }
+                Widget::Form {
+                    definition: target,
+                    fields,
+                    ..
+                }
+                | Widget::OperationForm {
+                    operation: target,
+                    fields,
+                } => {
+                    forms.insert(id.as_str(), &block.widget);
+                    if reserved(id) || self.reads.contains_key(id) {
+                        issue(
+                            id,
+                            "Give the form a name distinct from reads, selection and context",
+                        );
+                    }
+                    if let Widget::Form {
+                        source: Some(path), ..
+                    } = &block.widget
+                        && (!binding(path) || !self.reads.contains_key(root(path)))
+                    {
+                        issue(path, "Choose a page read for the form's initial value");
+                    }
+                    if !qualified(target) || fields.is_empty() {
+                        issue(id, "Name the form's type or operation and its fields");
+                    }
+                    let mut paths = BTreeSet::new();
+                    for field in fields {
+                        if field.label.trim().is_empty()
+                            || !crate::documents::pointer(&field.path)
+                            || !paths.insert(&field.path)
+                            || field.picker.as_ref().is_some_and(|p| !qualified(p))
+                            || field.reorder_by.as_ref().is_some_and(|key| !name(key))
+                        {
+                            issue(
+                                &field.path,
+                                "Label each field and give it a distinct path and valid picker or reorder key",
+                            );
+                        }
+                    }
+                }
+                Widget::Preview { form } => previews.push(form),
+                Widget::Action {
+                    call,
+                    primary: is_primary,
+                } => {
+                    actions.push(call);
+                    if !call.valid() {
+                        issue(
+                            id,
+                            "Bind the action to a dotted operation and named arguments",
+                        );
+                    }
+                    if *is_primary && std::mem::replace(&mut primary, true) {
+                        issue(id, "Choose one primary action");
+                    }
+                }
+            }
+        }
+        for call in actions {
+            for (argument, path) in &call.arguments {
+                let source = root(path);
+                if let Some(Widget::OperationForm { operation, fields }) = forms.get(source) {
+                    // A nested control such as /order/quantity contributes to
+                    // the single top-level order argument.
+                    if operation != &call.operation
+                        || path.split_once('.').map(|(_, field)| field) != Some(argument.as_str())
+                        || !fields
+                            .iter()
+                            .any(|f| f.path.split('/').nth(1) == Some(argument.as_str()))
+                    {
+                        issue(
+                            path,
+                            "Bind this form to the same operation and a matching input field",
+                        );
+                    }
+                } else if !reserved(source)
+                    && !self.reads.contains_key(source)
+                    && !forms.contains_key(source)
+                {
+                    issue(
+                        path,
+                        "Bind this argument to a read, form, selection or context",
+                    );
+                }
+            }
+        }
+        for form in previews {
+            if !forms.contains_key(form.as_str()) {
+                issue(form, "Preview a form from this page");
+            }
+        }
+    }
+}
+
+fn reserved(source: &str) -> bool {
+    matches!(source, "selection" | "context")
+}
+
+fn root(path: &str) -> &str {
+    path.split_once('.').map_or(path, |(first, _)| first)
+}
+
+fn binding(s: &str) -> bool {
+    s.split('.').all(name)
+}
+
+impl Call {
+    fn valid(&self) -> bool {
+        qualified(&self.operation)
+            && self.arguments.iter().all(|(k, v)| name(k) && binding(v))
+            && self
+                .constants
+                .keys()
+                .all(|k| name(k) && !self.arguments.contains_key(k))
+    }
+}

@@ -333,18 +333,92 @@ peer throttling returns 429. Supply socket connect info on the listener.
 Clients behind the same reverse proxy share its budget. Listeners without
 connect info share one budget across all peers.
 
+## Manage parts
+
+Select one network. With `parts.read`, call `part.list` with `{}` or
+`part.inspect` with `{"id":"trail.beacon_quests"}`. Changes need
+`parts.manage`. Stage files with the same credential and scope you will use
+to install them.
+
+- Upload a folder as `kind=part` using either route below. Rust clients can
+  use `atoll_part::encode_folder`. Send `ATOLL-PART-1` and a newline, then
+  repeat until the end of the body. Write two little-endian 32-bit unsigned
+  lengths (path bytes, file bytes), the relative UTF-8 path, then the file
+  bytes. Include `part.toml` at the root. Use regular files only, up to 32 MiB
+  total and 1,024 files and directories.
+- Or plan and apply `part.fetch` with `url` and `commit`. Use a public HTTPS
+  Git repository with smart HTTP v2, shallow fetches and a full lowercase
+  commit ID (40 or 64 hex digits). The host needs Git for this step. It
+  follows no redirects and allows up to 20 seconds and 34 MiB on the wire.
+  Staging returns an expiring `upload` and leaves the active set alone.
+
+Use `part.install` with `upload`, or `part.update` with `id` and `upload`.
+Install dependencies first. Check the network ID, folder lock digest or
+verified Git commit, dependency versions and rights in `impact.changes`.
+Review the additions, removals and affected entries. Resolve issues in `blocked`
+and plan again. The host checks the upload and active generation again on
+apply. It keeps earlier releases for readers that still use them.
+
+Updating a provider rechecks its enabled dependents, including indirect
+ones. A compatible part can keep its installed files and receive a new lock.
+To replace dependent folders in the same switch, pass their upload handles
+in the optional `together` array on `part.update`. Only parts that already
+depend on the selected provider qualify. Each can appear once. Keep the
+combined encoded uploads within 128 MiB. A supplied `part.lock` must match
+the proposed set. Parts that are off keep their pins unless included
+explicitly and stay off either way.
+
+Check `impact.changes.coordinated` for the other versions, origins, rights
+and dependency pins. Confirm with the same handles in the same order.
+The host consumes all uploads, saves the new locks and changes the network
+generation once in one transaction. A failed switch leaves the old set
+and its content reviews intact.
+
+The switch selects the enabled parts' type versions and pack files in
+the same transaction. The receipt gives the next step in `publication`.
+Review and publish each listed **Content import** draft in development.
+`draft_id` opens the selected part's draft, or the first pending import
+when only its dependents have drafts. A draft can change only pack files.
+Review shows the files to add, replace or remove.
+
+Switching off a part hides its types from new forms. New submissions inherit
+the released files until the removal draft is published. Existing reviews
+and releases keep their pinned files, even if the pack is built later.
+A switch that replaces the part's own import
+closes its previous review. Unchanged imported translations are proposed
+for retirement. Translations edited by the network stay with the network.
+
+Editorial history exports retain ownership of types and imported texts.
+Importing that history does not install parts. Entries from missing parts
+show their provider and stay read-only until it is installed and enabled.
+
+Use `part.disable` or `part.enable` with `id`. Removal requires
+`part.remove` with `id` and `data: "keep"` and a reviewer with
+`ops.production`. Removal never erases progress. Before removing a type,
+resolve open drafts and proposals, retire its authored entries and publish releases without those entries
+in every environment that uses them. To set a local recipe
+choice, call `part.replace` with `id`, `recipe`, `step` and `with` (the
+inner recipe ID). Omit `with` to restore the folder's choice.
+
+Each switch requires staff confirmation. An MCP client must keep its
+`approval_token` and wait for a person to confirm the exact plan with
+`plan.approve`. The confirming account sets the ceiling for the part's
+rights. A service that needs verified results requires a person with
+`players.read`. The agent gets no access to the player directory.
+
 ## Upload files and manage the asset library
 
 Files reach the host through one streaming route or through chunked
 [operations](../../crates/atoll-ops/src/uploads.rs). Both share one store,
 one set of limits and the same checks, so REST, the CLI and MCP behave alike.
-Uploads need `content.write` and a network scope for assets, or `maps.write`
-for worlds. Browser requests carry the session cookie, the `x-atoll-csrf`
+Uploads need `content.write` for assets, `parts.manage` for parts and
+`maps.write` for worlds. Select a network for assets and parts.
+Browser requests carry the session cookie, the `x-atoll-csrf`
 proof and the trusted `Origin`, like every other browser mutation.
 
 | Route or operation | Grant | Input and result |
 | --- | --- | --- |
-| `POST /v1/uploads?kind=asset\|world&name=` | per kind | Raw body, streamed to disk with bounded memory. Returns `201` with `upload`, `size`, `digest` (BLAKE3) and `expires_at`. For a world the ZIP is checked and staged at once; `map_upload` goes to `map.import`, and `findings` lists what was left out of the archive (`skipped_workspace_data`, `skipped_system_file`, `skipped_empty_region`) or changed in it (`removed_item_identity`). A refusal names the entry in the message and in `details.path`. |
+| `POST /v1/uploads?kind=asset\|world\|part&name=` | per kind | Raw body, streamed to disk with bounded memory. Returns `201` with `upload`, `size`, `digest` (BLAKE3) and `expires_at`. For a world the ZIP is checked and staged at once; `map_upload` goes to `map.import`, and `findings` lists what was left out of the archive (`skipped_workspace_data`, `skipped_system_file`, `skipped_empty_region`) or changed in it (`removed_item_identity`). A refusal names the entry in the message and in `details.path`. |
 | `upload.begin` | per kind | `kind`, exact `size`, optional `name`. Returns the handle and `chunk_bytes`. |
 | `upload.append` | per kind | `upload`, `offset` (bytes received so far), `data_base64` of at most `chunk_bytes` (96 KiB, which fits the JSON body limit). |
 | `POST /v1/uploads/{upload}/parts?offset=` | per kind | Raw part of up to 4 MiB for an open upload; Studio uses it to show progress. |

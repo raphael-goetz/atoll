@@ -9,9 +9,8 @@ use std::{
 use atoll_kraken::{
     ContentKey, Kraken, ReleaseManifest, RevisionMetadata,
     builtin::{
-        GAME, Game, GameMap, GameResource, ITEM, KIT, Kit, KitEntry, KitEntryId, KitSlot, MAP, Map,
-        PlayerBounds, REWARD, RequiredSpawn, Reward, RewardGrant, Setting, SettingInput,
-        SettingValue,
+        GAME, Game, GameMap, ITEM, KIT, Kit, KitEntry, KitEntryId, KitSlot, MAP, Map, PlayerBounds,
+        REWARD, RequiredSpawn, Reward, RewardGrant, Setting, SettingInput, SettingValue, in_pack,
         validation::{self, Target, Targets},
     },
     canonical_json,
@@ -310,7 +309,7 @@ pub(super) fn generate(source: &Source<'_>) -> Result<Generated, ApiError> {
         settings_schema.insert(
             format!("kit_{team}"),
             Setting::Reference {
-                target: GameResource::Kit,
+                target: KIT.into(),
                 default: None,
             },
         );
@@ -329,7 +328,7 @@ pub(super) fn generate(source: &Source<'_>) -> Result<Generated, ApiError> {
         settings_schema.insert(
             format!("reward_{name}"),
             Setting::Reference {
-                target: GameResource::Reward,
+                target: REWARD.into(),
                 default: None,
             },
         );
@@ -477,6 +476,10 @@ pub(super) struct Row {
 }
 
 impl Row {
+    pub(super) fn game_payload(&self) -> std::borrow::Cow<'_, Value> {
+        atoll_kraken::builtin::game_payload(self.schema_version, &self.payload)
+    }
+
     pub(super) fn payload(&self) -> &Value {
         &self.payload
     }
@@ -676,7 +679,8 @@ fn derive(
         ..issue
     };
     let parts = || -> Result<_, Issue> {
-        let game: Game = decode(game_row)?;
+        let game = Game::deserialize(game_row.game_payload().as_ref())
+            .map_err(|_| Issue::new("", "this game cannot be read"))?;
         let map_row = rows
             .get(&game.map.id)
             .ok_or_else(|| at_game(Issue::new("/map/id", "select a live map")))?;
@@ -832,7 +836,8 @@ fn derive(
             || game
                 .dependencies
                 .iter()
-                .any(|edge| edge.kind != GameResource::Message),
+                .filter_map(|edge| rows.get(&edge.id))
+                .any(|row| in_pack(&row.schema, row.schema_version)),
         items,
         dynamic_light,
         digest: hash(&candidate)?,

@@ -147,6 +147,10 @@ mod index;
 mod model;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod operations;
+#[cfg(unix)]
+pub mod part_texts;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod parts;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod privacy;
 #[cfg(not(target_arch = "wasm32"))]
@@ -182,7 +186,7 @@ pub use canonical::canonical_json;
 #[cfg(not(target_arch = "wasm32"))]
 pub use draft::{Draft, DraftEdit, DraftId, DraftStatus, Review, ReviewDecision};
 #[cfg(not(target_arch = "wasm32"))]
-pub use index::ListFilter;
+pub use index::{ListFilter, REFERENCE_INDEX};
 pub use model::{ContentKey, Dependency, InvalidKey, RevisionRef};
 #[cfg(not(target_arch = "wasm32"))]
 pub use model::{ContentRevision, RevisionMetadata};
@@ -259,6 +263,8 @@ impl Verified {
 /// A changeset that asks for review, with everything it would release.
 #[cfg(not(target_arch = "wasm32"))]
 pub struct ProposedRelease<'a> {
+    /// Replacement authorized by this import, if it changes a part's files.
+    pub part_files: Option<&'a parts::FileChange>,
     /// Complete resolved graph, including pending edits of the draft.
     pub content: &'a BTreeMap<ContentId, RevisionMetadata>,
     /// Release that this one would follow in its environment.
@@ -458,8 +464,8 @@ impl<S: Storage> Kraken<S> {
         self.retain_payload(current, Change::Renamed(old))
     }
 
-    /// Permanently retire an identity and its final key. Exact reads still
-    /// resolve it. Live lists omit it and new payloads cannot reference it.
+    /// Permanently retire an identity and its final key after removing all
+    /// live references. Exact historical reads still resolve it.
     pub fn delete(&self, id: ContentId, expected_revision: u64) -> Result<ContentRevision> {
         let mut current = self.current(id, expected_revision)?;
         current.tombstone = true;
@@ -490,7 +496,8 @@ impl<S: Storage> Kraken<S> {
         self.hydrate(row)
     }
 
-    /// List live heads in order of joining this exact schema or namespace.
+    /// List live heads in order of joining this schema, namespace or set of
+    /// entries referring to a target.
     /// Pass 1 to [MAX_PAGE_SIZE] and reuse the cursor only in the same scope.
     /// Restart pagination after a membership change invalidates a cursor.
     pub fn list(
@@ -503,6 +510,7 @@ impl<S: Storage> Kraken<S> {
         let valid = match filter {
             ListFilter::Schema(id) => schema::valid_id(id),
             ListFilter::Namespace(ns) => model::valid_component(ns),
+            ListFilter::References(_) => true,
         };
         if !valid {
             return Err(invalid("provide an exact schema ID or namespace"));
@@ -542,6 +550,9 @@ impl<S: Storage> Kraken<S> {
     }
 
     fn authored_schema(&self, id: &str, version: u32) -> Result<Schema> {
+        if id == builtin::GAME && version == 1 {
+            return Err(invalid("save games with schema version 2"));
+        }
         if id == builtin::MAP {
             return Err(
                 builtin::Problem::new("/schema", "import a verified world release").error(),
@@ -575,9 +586,25 @@ impl<S: Storage> Kraken<S> {
         let bytes = canonical_json(&payload).map_err(|_| invalid("cannot encode payload"))?;
         let payload =
             serde_json::from_slice(&bytes).map_err(|_| invalid("cannot decode payload"))?;
-        let dependencies = schema.validate_as(id, &payload, &|permission| {
-            self.binding_permissions.contains(permission)
-        })?;
+        let dependencies = schema.validate_with(
+            &schema.validator()?,
+            id,
+            &payload,
+            &|permission| self.binding_permissions.contains(permission),
+            |edges, issues| {
+                Ok(self.store.read(|tx| {
+                    storage::check_edges(
+                        tx,
+                        self.network,
+                        id,
+                        parent.is_some(),
+                        edges,
+                        &BTreeMap::new(),
+                        issues,
+                    )
+                })?)
+            },
+        )?;
         self.check_operations(id, &schema.id, &payload)?;
         if schema.id == builtin::GAME
             && let Some(previous) = parent
@@ -670,6 +697,17 @@ fn install(
     allow_identical: bool,
 ) -> atoll_store::Result<()> {
     retention::initialize(tx, network)?;
+    if !allow_identical {
+        let managed = parts::versions(tx, network)?;
+        if schemas
+            .iter()
+            .any(|schema| managed.contains_key(&schema.id))
+        {
+            return Err(
+                schema::invalid("Update this type through the part that provides it").into(),
+            );
+        }
+    }
     let mut catalog = tx
         .get(operations::CATALOG, &network)?
         .map(|r| r.value)

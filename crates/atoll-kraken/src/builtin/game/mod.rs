@@ -25,6 +25,8 @@ pub use settings::*;
 /// Game definition family.
 pub const GAME: &str = "atoll.game";
 
+pub use atoll_content::{GAME_VERSION, game_payload};
+
 /// Inclusive roster or team bounds. Spectators do not occupy player seats.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -56,74 +58,21 @@ impl PlayerBounds {
 }
 
 /// A dependency whose schema is part of the guest's contract.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GameDependency {
     /// Permanent content identity, resolved in the same release.
     pub id: ContentId,
-    /// Required target family.
-    pub kind: GameResource,
+    /// Full target schema ID, such as `atoll.kit` or `league.prize`.
+    pub kind: String,
 }
 
-/// Families a game can consume as typed settings or explicit dependencies.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum GameResource {
-    /// Equipment layout.
-    Kit,
-    /// Typed grants.
-    Reward,
-    /// Translation bundle.
-    Message,
-    /// Custom item.
-    Item,
-    /// Custom block.
-    Block,
-    /// Inventory view.
-    Menu,
-    /// Interactive character.
-    Npc,
-    /// Bitmap font.
-    Font,
-    /// HUD layout.
-    Hud,
-    /// Sidebar layout.
-    Sidebar,
-    /// Tab list layout.
-    TabList,
-    /// Registered sound.
-    Sound,
-    /// Registered mob.
-    Mob,
-    /// Registered scene.
-    Scene,
-}
-
-impl GameResource {
-    fn family(self) -> &'static str {
-        match self {
-            Self::Kit => super::KIT,
-            Self::Reward => super::REWARD,
-            Self::Message => super::MESSAGE,
-            Self::Item => super::ITEM,
-            Self::Block => super::BLOCK,
-            Self::Menu => super::MENU,
-            Self::Npc => super::NPC,
-            Self::Font => super::FONT,
-            Self::Hud => super::HUD,
-            Self::Sidebar => super::SIDEBAR,
-            Self::TabList => super::TAB_LIST,
-            Self::Sound => super::SOUND,
-            Self::Mob => super::MOB,
-            Self::Scene => super::SCENE,
-        }
-    }
-
-    fn edge(self, path: String, id: ContentId) -> Dependency {
+impl GameDependency {
+    fn edge(&self, path: String) -> Dependency {
         Dependency {
             path,
-            id,
-            schema: self.family().into(),
+            id: self.id,
+            schema: self.kind.clone(),
         }
     }
 }
@@ -296,7 +245,13 @@ impl Game {
         }];
         self.resolve_settings(&mut edges)?;
         for (i, dep) in self.dependencies.iter().enumerate() {
-            edges.push(dep.kind.edge(format!("/dependencies/{i}/id"), dep.id));
+            if !crate::schema::valid_id(&dep.kind) {
+                return Err(Problem::new(
+                    format!("/dependencies/{i}/kind"),
+                    "name the target schema",
+                ));
+            }
+            edges.push(dep.edge(format!("/dependencies/{i}/id")));
         }
         for (table, entries) in &self.loot_tables {
             let path = format!("/loot_tables/{}", escape(table));
@@ -315,7 +270,11 @@ impl Game {
                             "use positive weights totaling at most 4294967295",
                         )
                     })?;
-                edges.push(GameResource::Item.edge(format!("{path}/{i}/item"), entry.item));
+                edges.push(Dependency {
+                    id: entry.item,
+                    path: format!("{path}/{i}/item"),
+                    schema: super::ITEM.into(),
+                });
             }
         }
         Ok(edges)
@@ -377,7 +336,7 @@ impl MatchPins {
             .get(&id)
             .filter(|t| t.schema == GAME && t.revision > 0)
             .ok_or_else(|| Problem::new("/game", "select a released game"))?;
-        let game: Game = decode(&row.payload)?;
+        let game: Game = decode(&game_payload(row.schema_version, &row.payload))?;
         let map = game.resolved_map(targets)?;
         Self::collect(
             RevisionRef {
@@ -389,7 +348,7 @@ impl MatchPins {
             |edge| {
                 targets
                     .get(&edge.id)
-                    .filter(|t| t.schema == edge.schema && t.schema_version == 1)
+                    .filter(|t| t.matches(&edge.schema))
                     .map(|t| t.revision)
             },
         )
@@ -417,12 +376,12 @@ impl MatchPins {
         };
         for edge in game.validate()? {
             let revision = revision(&edge)
-                .filter(|&v| v > 0 && (edge.schema != MAP || v == game.map.revision))
+                .filter(|&v| v > 0 && (edge.id != game.map.id || v == game.map.revision))
                 .ok_or_else(|| Problem::new(edge.path, "missing or incompatible release pin"))?;
             let group = match edge.schema.as_str() {
                 super::KIT => &mut pins.kits,
                 super::MESSAGE => &mut pins.translations,
-                MAP => continue,
+                MAP if edge.id == game.map.id => continue,
                 _ => &mut pins.dependencies,
             };
             group.insert(edge.id, revision);

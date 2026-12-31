@@ -112,6 +112,7 @@ struct Record {
     staged: bool,
     changes: usize,
     read_only: Option<String>,
+    migration: Option<String>,
     /// What the host flagged when planning the last successful draft write.
     warnings: Vec<String>,
 }
@@ -127,6 +128,9 @@ impl Record {
             ("draft.add", input)
         } else {
             input["id"] = json!(self.id);
+            if self.migration.is_some() {
+                input["version"] = schema["version"].clone();
+            }
             input["edits"] = json!([{"path":"","value":payload}]);
             ("draft.patch", input)
         }
@@ -167,6 +171,23 @@ struct Document {
     definition: Rc<Definition>,
 }
 
+// Expand historical spellings before choosing picker families or comparing
+// two edits. History and the retained release keep their original payload.
+fn edit_values(entry: &Value) -> (Value, Value, Option<String>) {
+    if entry["schema"] == "atoll.game" && entry["schema_version"] == 1 {
+        return (
+            json!(atoll_content::GAME_VERSION),
+            atoll_content::game_payload(1, &entry["payload"]).into_owned(),
+            Some("qualify-game-references".into()),
+        );
+    }
+    (
+        entry["schema_version"].clone(),
+        entry["payload"].clone(),
+        None,
+    )
+}
+
 async fn load(
     cms: Cms,
     schema: String,
@@ -192,15 +213,55 @@ async fn load(
     };
     // History never mounts field controls. Restoring needs only the type
     // identity to return to the editor, not every possible reference target.
+    let (version_to_load, payload, mut migration) = if history {
+        (
+            entry["schema_version"].clone(),
+            entry["payload"].clone(),
+            None,
+        )
+    } else {
+        edit_values(&entry)
+    };
+    let mut locked = None;
     let schema = if history {
         json!({"id":entry["schema"], "version":entry["schema_version"]})
     } else {
         let query = if id.is_empty() {
             json!({"schema":schema,"version":version})
         } else {
-            json!({"schema":entry["schema"], "version":entry["schema_version"]})
+            json!({"schema":entry["schema"], "version":version_to_load})
         };
-        cms.read("schema.get", query).await?
+        let mut selected = cms.read("schema.get", query).await?;
+        if !id.is_empty() && !text(&entry["schema"]).starts_with("atoll.") {
+            let family = text(&entry["schema"]);
+            let old = entry["schema_version"].as_u64().unwrap_or_default() as u32;
+            let versions = super::explorer::versions(cms).await?;
+            match versions.get(&family) {
+                Some(active) if active.contains(&old) => {}
+                Some(active) if active.last().is_some_and(|v| *v > old) => {
+                    let next = cms
+                        .read(
+                            "schema.get",
+                            json!({"schema":family,"version":active.last()}),
+                        )
+                        .await?;
+                    if let Some(name) = next["migrations"][old.to_string()].as_str() {
+                        migration = Some(name.to_owned());
+                        selected = next;
+                    } else {
+                        locked = Some(format!(
+                            "Ask the part author for a migration from version {old}."
+                        ));
+                    }
+                }
+                _ => {
+                    locked = Some(format!(
+                        "Turn on the part that provides {family} to edit this entry."
+                    ))
+                }
+            }
+        }
+        selected
     };
     let mut families = schema["references"]
         .as_object()
@@ -212,6 +273,9 @@ async fn load(
     if !history {
         let id = schema["id"].as_str().unwrap_or_default();
         families.extend(references::families(id).into_iter().map(str::to_owned));
+        if id == "atoll.game" {
+            families.extend(references::game_families(&payload).map(str::to_owned));
+        }
         if id == "atoll.menu" {
             // These links point back to the menu. The figure owns the action.
             families.extend(["atoll.npc".to_owned(), "atoll.hologram".to_owned()]);
@@ -249,7 +313,13 @@ async fn load(
     } else {
         entry["revision"].as_u64()
     };
-    let read_only = if !details["agent"].is_null() {
+    let read_only = if let Some(part) = entry["missing_part"].as_str() {
+        Some(format!(
+            "This entry is read-only until you install and turn on {part}."
+        ))
+    } else if locked.is_some() {
+        locked
+    } else if !details["agent"].is_null() {
         Some("Open Publish to copy this proposal and its references before editing.".into())
     } else if details["status"] == "discarded"
         || details["status"].is_object()
@@ -261,9 +331,9 @@ async fn load(
         None
     };
     let base = if id.is_empty() {
-        fields::seed(&schema["json_schema"], &schema["json_schema"])
+        fields::seed(&schema, &schema["json_schema"], "")
     } else {
-        entry["payload"].clone()
+        payload
     };
     Ok(Document {
         record: Record {
@@ -277,6 +347,7 @@ async fn load(
             staged,
             changes: changes.len(),
             read_only,
+            migration,
             warnings: Vec::new(),
         },
         definition: Rc::new(Definition {
@@ -413,10 +484,10 @@ async fn compare(cms: Cms, mut record: Record, proposed: Value) -> Result<Compar
             ));
         }
         if let Some(parent) = record.head {
-            base = cms
+            let earlier = cms
                 .read("entry.get", json!({"id":record.id,"revision":parent}))
-                .await?["payload"]
-                .clone();
+                .await?;
+            base = edit_values(&earlier).1;
         }
         new_draft = true;
         record.draft.clear();
@@ -432,7 +503,7 @@ async fn compare(cms: Cms, mut record: Record, proposed: Value) -> Result<Compar
         latest["parent"].as_u64()
     };
     record.key = text(&latest["key"]);
-    record.base = latest["payload"].clone();
+    record.base = edit_values(&latest).1;
     let current = (latest["tombstone"] != true).then(|| record.base.clone());
     Ok(Comparison {
         base,
@@ -711,6 +782,7 @@ impl Editing {
             )
         })?;
         record.base = restore.map_or(payload, |(_, payload)| payload);
+        record.migration = None;
         record.candidate = None;
         record.changes += usize::from(!record.staged);
         record.staged = true;
@@ -806,7 +878,7 @@ fn History(
                                             div { class:"ui-row",
                                                 Button { id:"kr-restore-{number}", label:"Bring this version back", disabled: !enabled,
                                                     on_press: {
-                                                        let payload = entry["payload"].clone();
+                                                        let payload = edit_values(&entry).1;
                                                         move |_| on_restore.call((number,payload.clone()))
                                                     } }
                                             }
@@ -1291,11 +1363,13 @@ fn Editor(doc: Document, history: bool) -> Element {
         errors
     };
     let available = writable && !working && cms.connected() && comparison.read().is_none();
-    let ready = available && key_issue.is_none() && errors.is_empty() && dirty;
+    let migrating = saved.migration.is_some();
+    let ready = available && key_issue.is_none() && errors.is_empty() && (dirty || migrating);
     let last_error = failure()
         .filter(|(version, _)| *version == tick)
         .map(|(_, e)| e);
-    let mut todo = todo(&family, &errors, &document);
+    let mut todo = fields::reference_summary(&definition, &errors, &document)
+        .or_else(|| todo(&family, &errors, &document));
     // Nothing is red before somebody did something wrong at that place.
     let mut errors = errors
         .into_iter()
@@ -1339,6 +1413,7 @@ fn Editor(doc: Document, history: bool) -> Element {
     // The first valid change opens its own draft. A reviewed candidate or a
     // merge needs a deliberate save. Never loop automatically on a failed write.
     let auto = ready
+        && !migrating
         && last_error.is_none()
         && saved.candidate.is_none()
         && !require_save()
@@ -1367,6 +1442,7 @@ fn Editor(doc: Document, history: bool) -> Element {
         def: definition.clone(),
         body,
         errors: Rc::new(errors),
+        writable,
         raw: false,
     };
     let title = if new && saved.key.is_empty() {
@@ -1387,12 +1463,13 @@ fn Editor(doc: Document, history: bool) -> Element {
         }
     };
     let show_key = new && (edit_key() || key_issue.is_some());
-    let manual =
-        writable && dirty && (last_error.is_some() || require_save() || saved.candidate.is_some());
+    let manual = writable
+        && (migrating
+            || dirty && (last_error.is_some() || require_save() || saved.candidate.is_some()));
     let actions = rsx! {
         if !history && comparison.read().is_none() {
             if manual {
-                Button { id:"kr-save", label:if last_error.is_some() { "Save again" } else { "Save" },
+                Button { id:"kr-save", label:if migrating { "Save migration" } else if last_error.is_some() { "Save again" } else { "Save" },
                     variant:ButtonVariant::Game, disabled:!ready, on_press:move |_|save.call(None) }
             } else if saved.staged && saved.changes > 0 {
                 Button { id:"kr-publish", label:super::explorer::publish_label(saved.changes), variant:ButtonVariant::Game,
@@ -1466,7 +1543,10 @@ fn Editor(doc: Document, history: bool) -> Element {
                 } }
             }
         }
-        if saved.candidate.is_some() && writable && dirty {
+        if let Some(name) = &saved.migration {
+            p { role:"status", "Migration {name} to version {version}. Check the new fields and save the migration to your draft." }
+        }
+        if saved.candidate.is_some() && writable && (dirty || migrating) {
             p { class:"ui-field-help", "Saving opens this review again. Whoever approved it has to look once more." }
         }
         if !writable && !history && elsewhere.read().is_none() {
@@ -1619,6 +1699,35 @@ mod tests {
     }
 
     #[test]
+    fn a_v1_game_opens_in_the_new_form_with_resolvable_dependencies_and_settings() {
+        let mut entry = json!({"schema":"atoll.game","schema_version":1,"payload":{
+            "dependencies":[{"kind":"reward","id":"prize"}],
+            "settings_schema":{"gear":{"kind":"reference","target":"kit"}},
+            "settings":{"gear":"start"}
+        }});
+        let (version, payload, migration) = edit_values(&entry);
+        assert_eq!(version, 2);
+        assert!(migration.is_some());
+        assert_eq!(
+            references::game_families(&payload).collect::<Vec<_>>(),
+            ["atoll.reward", "atoll.kit"]
+        );
+        assert_eq!(
+            references::family("atoll.game", "/dependencies/0/id", &payload).as_deref(),
+            Some("atoll.reward")
+        );
+        assert_eq!(
+            references::family("atoll.game", "/settings/gear", &payload).as_deref(),
+            Some("atoll.kit")
+        );
+        assert_eq!(entry["payload"]["dependencies"][0]["kind"], "reward");
+        entry["schema_version"] = json!(2);
+        let (_, literal, migration) = edit_values(&entry);
+        assert_eq!(literal, entry["payload"]);
+        assert!(migration.is_none());
+    }
+
+    #[test]
     fn a_patch_carries_the_loaded_edit_version_and_full_typed_payload() {
         let schema = json!({"id":"game.quest","version":2});
         let mut record = Record {
@@ -1632,6 +1741,7 @@ mod tests {
             staged: false,
             changes: 0,
             read_only: None,
+            migration: None,
             warnings: Vec::new(),
         };
         let payload = json!({"title":"Arrival","enabled":true, "cost":4});
@@ -1649,5 +1759,9 @@ mod tests {
             patch,
             json!({"draft_id":"test-draft","expected":5,"id":"test-entry","edits":[{"path":"","value":payload}]})
         );
+        record.migration = Some("game.upgrade".into());
+        let (_, migrated) = record.request(&schema, &payload);
+        assert_eq!(migrated["version"], 2);
+        assert_eq!(migrated["edits"][0]["value"], payload);
     }
 }

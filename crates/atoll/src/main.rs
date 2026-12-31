@@ -8,6 +8,7 @@ mod friendly;
 mod games;
 mod mcp;
 mod node;
+mod part;
 mod picture;
 mod remote;
 mod serve;
@@ -59,6 +60,10 @@ async fn main() -> anyhow::Result<ExitCode> {
     };
     let result = if let Err(error) = remote::check_leading(&cli, &matches) {
         Err(error)
+    } else if let Some(args) = matches.subcommand_matches("part")
+        && matches!(args.subcommand_name(), Some("catalogue" | "check"))
+    {
+        return part::run(args, matches.get_flag("json"), &registry);
     } else if let Some(result) = session::run(&matches).await {
         result
     } else if let Some(args) = matches.subcommand_matches("up") {
@@ -189,6 +194,14 @@ fn human_output(out: &mut impl Write, matches: &ArgMatches, value: &Value) -> io
         writeln!(out, "{result:#}")?;
     }
     if let Some(hint) = remote::next_step(result, remote::uses_token(matches)) {
+        if matches.subcommand_name() == Some("part")
+            && let Some(handle) = result["upload"].as_str()
+        {
+            writeln!(
+                out,
+                "Use --upload {handle} in place of the folder or Git source."
+            )?;
+        }
         writeln!(out, "{hint}")?;
     }
     if let Some(next) = value["next_cursor"].as_str() {
@@ -207,18 +220,13 @@ fn command(registry: &Registry, ctx: &Context) -> Command {
                 .about("Show an operation and its schemas")
                 .arg(arg!(<name> "Dotted operation name")),
         )
-        .subcommand(with_modes(
+        .subcommand(with_review(
             Command::new("call")
                 .about("Call an operation by name")
                 .after_help("On a host, a top-level network_id in the input selects that network unless you pass --scope.")
                 .arg(arg!(<name> "Dotted operation name"))
                 .arg(arg!(--input <JSON> "Inline JSON, @file or - for stdin").default_value("{}"))
-                .arg(arg!(--cursor <HANDLE> "Continue a remote read").conflicts_with_all(["plan", "apply", "review"]))
-                .arg(arg!(--"idempotency-key" <ID> "Remote apply request ID (defaults to the plan's ULID)"))
-                .arg(arg!(--review "Show a new plan and confirm it at the terminal, signed in as staff")
-                    .conflicts_with_all(["dry-run", "plan", "apply"]))
-                .arg(arg!(--"approve-plan" <DIGEST> "With --apply: confirm the plan you reviewed by its digest, signed in as staff")
-                    .requires("apply")),
+                .arg(arg!(--cursor <HANDLE> "Continue a remote read").conflicts_with_all(["plan", "apply", "review"])),
         ))
         .subcommand(
             Command::new("upload")
@@ -271,6 +279,7 @@ fn command(registry: &Registry, ctx: &Context) -> Command {
         )
         .subcommand(remote::options(ops, &remote::OPTIONS))
         .subcommand(games::project::command())
+        .subcommand(part::command())
         .subcommand(mcp::agent_command())
         .subcommand(mcp::command());
     for descriptor in registry.descriptors(&ctx.principal) {
@@ -300,6 +309,15 @@ fn with_modes(command: Command) -> Command {
         .arg(arg!(--plan "Create a plan for review"))
         .arg(arg!(--apply <PLAN_ID> "Apply a previously reviewed plan"))
         .group(ArgGroup::new("execution").args(["dry-run", "plan", "apply"]))
+}
+
+fn with_review(command: Command) -> Command {
+    with_modes(command)
+        .arg(arg!(--"idempotency-key" <ID> "Remote apply request ID (defaults to the plan's ULID)"))
+        .arg(arg!(--review "Show a new plan and confirm it at the terminal, signed in as staff")
+            .conflicts_with_all(["dry-run", "plan", "apply"]))
+        .arg(arg!(--"approve-plan" <DIGEST> "With --apply: confirm the plan you reviewed by its digest, signed in as staff")
+            .requires("apply"))
 }
 
 async fn execute(
@@ -339,6 +357,9 @@ async fn execute(
     }
     if let Some(result) = games::project::run(matches).await {
         return result;
+    }
+    if let Some(parts) = matches.subcommand_matches("part") {
+        return part::manage(matches, parts).await;
     }
     let (name, args, input) = if let Some(ops) = matches.subcommand_matches("ops") {
         let Some((command, args)) = ops.subcommand() else {

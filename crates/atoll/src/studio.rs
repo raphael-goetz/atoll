@@ -303,6 +303,7 @@ pub(super) fn load(
                 "/settings/appearance",
                 "/settings/joining",
                 "/settings/team",
+                "/settings/parts",
                 "/settings/networks",
                 "/settings/tern",
                 "/settings/integrations",

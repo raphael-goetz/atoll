@@ -120,6 +120,9 @@ impl Required {
 
     pub(super) fn row(&mut self, table: &str, schema: u32, bytes: &[u8]) -> Result<()> {
         match table {
+            "parts.files" => self
+                .blobs
+                .extend(serde_json::from_slice::<BTreeMap<String, BlobId>>(bytes)?.into_values()),
             "control.game_results" => {
                 let result: StoredResult = serde_json::from_slice(bytes)?;
                 let digest = blake3::hash(result.record.key.as_bytes());

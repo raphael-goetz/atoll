@@ -17,6 +17,7 @@ These definitions describe the [planned product](vision.md). The source column l
 | **Acceptance test** | A repeatable demonstration that checks a roadmap step’s stated completion criteria against observable results. | [Roadmap] |
 | **Account linking** | Verifying that a person controls two accounts before connecting their identities for permitted features. | [Moderation] |
 | **Acknowledgement** | A consumer’s report that a particular release was staged, applied or rejected, with the reason for any rejection. | [CMS] |
+| **Action** | A typed request to change state, affect a world or call a service. Its outcome can feed another step. | [Parts] |
 | **Action bar** | A short, replaceable line of text above the player’s hotbar. | [Content] |
 | **Activation** | The point at which a consumer begins using a verified release. | [CMS] |
 | **Activation boundary** | The safe moment to switch a set of related definitions, such as the next tick, pack confirmation, next match or restart. | [CMS] |
@@ -121,6 +122,8 @@ These definitions describe the [planned product](vision.md). The source column l
 | **Compatibility record** | The exact engine revision, Java protocol, world data version, pack format and content schema a release supports. | [Runtime] |
 | **Component (game)** | Rust game logic compiled into a WebAssembly component with a defined interface to the game host. | [Games] |
 | **Component (item)** | A typed property attached to an item stack, such as its model, name or custom data. | [Content] |
+| **Concept** | A reusable building block of a recipe. The nine concepts are definition, subject, place, state, event, condition, action, right and view. | [Parts] |
+| **Condition** | A read-only question about permitted definitions, events or state, such as whether a player won on the specified map. | [Parts] |
 | **Confinement** | A restriction that limits a player’s destinations or actions while preserving access to help. | [Moderation] |
 | **Connection capacity** | The total number of connections a destination can accept, including spectators and other nonparticipants. | [Network] |
 | **Consumer** | A server, proxy or other authorized client that receives and applies published content. | [CMS] |
@@ -151,6 +154,7 @@ These definitions describe the [planned product](vision.md). The source column l
 
 | Term | Meaning | Source |
 |---|---|---|
+| **Definition** | A typed, versioned value, file or reference that other definitions, rules and views can use. | [Parts] |
 | **Delegation** | Giving a client limited authority to act on a requester’s behalf, bounded by the requester’s own rights and current policy. | [AI] |
 | **Delivery outcome** | The recorded fate of a message, distinguishing attempts, rejection, transformation and actual delivery to an audience. | [Moderation] |
 | **Delta** | The changes needed to advance a known snapshot to a later generation. | [CMS] |
@@ -195,7 +199,7 @@ These definitions describe the [planned product](vision.md). The source column l
 | **Environment head** | The pointer to the release currently selected for an environment. Each consumer reports which release it has actually activated. | [CMS] |
 | **Erasure** | A tracked process that removes eligible source and derived player data and records retention exceptions and backup expiry. | [Moderation] |
 | **Escalation** | Moving a support request to staff with the authority or expertise to handle it. | [Moderation] |
-| **Event** | A record that something happened, such as a committed publication, player arrival or completed job. | [Platform] |
+| **Event** | A typed fact from an identified source, such as a confirmed round result. A recipe can subscribe to it. | [Parts], [Platform] |
 | **Evidence** | Preserved material for a case with its source, capture time, integrity digest, visibility and retention rules. | [Moderation] |
 | **Evidence buffer** | A short, bounded history of recent events from which authorized context can be preserved when a report arrives. | [Moderation] |
 | **Execution budget** | The time, memory, instruction allowance and host calls a single match may consume. | [Games] |
@@ -206,6 +210,7 @@ These definitions describe the [planned product](vision.md). The source column l
 
 | Term | Meaning | Source |
 |---|---|---|
+| **Fact** | A named value or comparison the host reads from one record for an authorized caller. A wardrobe can check whether someone finished a quest without seeing their progress. | [Parts] |
 | **Failure domain** | A set of resources that can fail together, such as all the processes on one machine. | [Cloud] |
 | **Fallback** | The next permitted destination when a move fails or a backend becomes unavailable, usually a lobby or limbo. | [Network] |
 | **Feature flag** | A versioned setting that enables or disables behavior for a defined target. | [CMS] |
@@ -227,7 +232,7 @@ These definitions describe the [planned product](vision.md). The source column l
 | **Game definition** | The editable rules, phases, team sizes, presentation and content references of a game. | [Games] |
 | **Game host** | The runtime that starts game components, supplies checked inputs and enforces match boundaries and budgets. | [Games] |
 | **Game release** | A game definition and executable component pinned together with the exact maps, kits, packs and other dependencies they require. | [Games] |
-| **Game SDK (software development kit)** | The Rust types, bindings, macros and reusable gameplay functions authors use to build game components. | [Games] |
+| **Game SDK (software development kit)** | The permissive Rust types, bindings, macros and gameplay functions authors use to build game and service components. | [Games], [Parts] |
 | **Game template** | A starting project with Rust logic, definitions, assets and tests from which the scaffolder creates a new game. | [Games] |
 | **GDPR** | The General Data Protection Regulation. Atoll’s privacy work includes registered procedures for finding, exporting, retaining and erasing player data. | [Roadmap], [Moderation] |
 | **Generation** | A number that advances on each publication within an environment, including rollback. Replicas use a separate generation to distinguish process lifetimes. | [CMS], [Cloud] |
@@ -394,6 +399,7 @@ These definitions describe the [planned product](vision.md). The source column l
 | **Palette** | A local table of values, such as block states, that a chunk section or schematic refers to by index. | [Maps] |
 | **Paper** | A JVM-based Minecraft Java server used here as an example of a conventional game process. | [Vision] |
 | **Parkour** | A movement challenge in which players navigate a course, used as the reference activity in the lobby. | [Games] |
+| **Part** | A folder a team installs as a unit. It can bring types, state, facts, behavior, events, operations, recipes, Studio pages, texts, pack files and tests. | [Parts] |
 | **Participant** | A player admitted to compete in a match and counted against its playing capacity. | [Games] |
 | **Participant capacity** | The maximum number of active players permitted to compete, counted separately from spectators and total connections. | [Network] |
 | **Particle** | A short-lived visual effect, such as a spark, sent to selected viewers at a world position. | [Content] |
@@ -406,6 +412,7 @@ These definitions describe the [planned product](vision.md). The source column l
 | **Picking** | Resolving a click in the 3D viewer to a block, face or object in a particular revision. | [Maps] |
 | **Pivot** | The point about which a bone or model part rotates or scales. | [Content] |
 | **Placeholder** | A named, typed value filled into a message at display time, such as a queue position. | [CMS] |
+| **Place** | A named point, region or destination used to choose subjects or locate effects. | [Parts] |
 | **Placement** | The assignment of an instance to a compatible node with sufficient resources and access to the required data. | [Cloud] |
 | **Placement (map)** | A saved occurrence of an asset with an identity, position, transform and pinned asset revision. | [Maps] |
 | **Plan** | An immutable proposal binding exact inputs, target, expected versions, effects, risk and expiry to a digest for review. | [AI] |
@@ -458,7 +465,7 @@ These definitions describe the [planned product](vision.md). The source column l
 | **Read-only world** | A world whose stored source data cannot be changed by the running server, including during load and conversion. | [Runtime] |
 | **Readiness** | The signal that the server has loaded compatible content and worlds, ticked successfully and can accept its assigned work. | [Cloud] |
 | **Receipt** | The saved result of a request, including identifiers needed to trace it, follow a job or recognize a retry. | [AI] |
-| **Recipe** | A saved, scoped workflow for repeating a set of operations or evaluations against chosen inputs. | [AI] |
+| **Recipe** | A saved connection of concepts with named inputs and outputs, permanent step and connection IDs and replaceable inner recipes. | [Parts] |
 | **Reconciliation** | Repeatedly comparing desired and observed state and doing only the work still needed. Starting instances count as work in progress. | [Cloud] |
 | **Reconnect grace** | The interval during which a disconnected player may recover eligible party, queue or match state. | [Network] |
 | **Reconnect grant** | A short-lived right to request return to a previous queue or match, subject to current policy and runtime checks. | [Network] |
@@ -494,6 +501,7 @@ These definitions describe the [planned product](vision.md). The source column l
 | **Reward** | A defined grant a player earns from an eligible game outcome or action. | [Games] |
 | **Rich text** | A structured message containing formatted spans, typed placeholders or permitted interactions. | [CMS] |
 | **Rig** | A hierarchy of bones and attached model parts that can be posed and animated as one character or object. | [Content] |
+| **Right** | Authority for a subject to read or act on a resource within a scope, checked at execution. | [Parts] |
 | **Risk level** | The classification of an operation’s potential impact that determines which checks or approvals it requires. | [AI] |
 | **Role** | A named set of capabilities that can be assigned within a scope, such as builder or reviewer. | [Platform] |
 | **Rollback** | Selecting a retained, compatible release again in a new generation. Intervening history and durable player progress remain intact. | [CMS] |
@@ -542,6 +550,7 @@ These definitions describe the [planned product](vision.md). The source column l
 | **Server group** | The full name for a group of server replicas with a common policy. | [Cloud] |
 | **Server list** | The client’s pre-login view of a network, including its description, advertised version and displayed player count. | [Network] |
 | **Server template** | The template a group uses to start replicas, distinct from a game template used to create an authoring project. | [Cloud] |
+| **Service (part)** | A Rust WebAssembly component that handles a network event or operation and returns proposals for the host to check. | [Parts] |
 | **Session** | One authenticated period of activity for a player or staff member. A player session can span several backends. | [Network] |
 | **Session epoch** | An increasing ownership number that prevents an earlier proxy from acting for a session after a handoff. | [Network] |
 | **Session owner** | The single proxy authorized to move a live player or remove that player’s presence. | [Network] |
@@ -562,9 +571,11 @@ These definitions describe the [planned product](vision.md). The source column l
 | **Staging** | Preparing and verifying a release before activation. The name also refers to an environment used for pre-production checks. | [CMS] |
 | **Stale plan** | A proposal whose expected state, dependencies or policy have changed since review. Applying it requires a fresh plan and any required approval. | [AI] |
 | **Standard library** | The reusable game primitives supplied with the SDK, such as team management, timers, kits and objectives. | [Games] |
+| **State** | A value with an owner, key, version and lifetime. The key can identify a player and a quest together. Changes require the version read by the recipe. | [Parts] |
 | **State machine** | A set of named states and allowed transitions, used for tasks such as choosing an actor’s animation or advancing a match. | [Content], [Games] |
 | **Statistic** | A recorded measure of play, such as completed matches, that can be aggregated across games or seasons. | [Games] |
 | **Studio** | Atoll’s browser application for creating content, operating the network, reviewing releases and helping players. | [Platform] |
+| **Subject** | A player, staff member, server or group that can own state, experience an event or receive an action. | [Parts] |
 | **Subscription** | A continuing request for authorized event updates that can be stopped when the caller loses access. | [Platform] |
 | **Support ticket** | The work record for a private help conversation, including its assignee, status, escalation and reopening history. | [Moderation] |
 | **Survival distro** | A profile for persistent worlds with terrain generation, player saves and the vanilla simulation supported by the engine pin. | [Runtime] |
@@ -617,6 +628,7 @@ These definitions describe the [planned product](vision.md). The source column l
 | **Vanilla** | The unmodified Minecraft client, built-in content or standard behavior for the selected version. | [Content] |
 | **Velocity modern forwarding** | A protocol through which a backend checks that player identity information came from a trusted proxy for the current login. | [Network] |
 | **Verification evidence** | A test record tied to exact inputs, runtime, scenario and outcome so a reviewer can tell which build was tested. | [AI] |
+| **View** | A picture, text, form or control bound to authorized reads and actions in Studio or in the game. | [Parts] |
 | **View distance** | The radius, measured in chunks, of terrain the server makes available to a player. | [Runtime] |
 | **Viewer** | A player for whom the server tracks which actors, sounds, scenes or interface elements should be visible or audible. | [Content] |
 | **Virtual clock** | A test clock advanced by the scenario runner so time-dependent rules can be checked without waiting in real time. | [Games] |
@@ -675,5 +687,6 @@ The vocabulary follows [`docs/ROADMAP.md`](ROADMAP.md) and [`docs/architecture/c
 [Platform]: requirements/platform.md
 [Runtime]: requirements/runtime.md
 [Vision]: vision.md
+[Parts]: adr/0015-parts-and-recipes.md
 [Roadmap]: ROADMAP.md
 [Crates]: architecture/crate-map.md

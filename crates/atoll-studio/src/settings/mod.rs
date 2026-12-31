@@ -7,6 +7,7 @@ mod directory;
 pub(crate) mod host;
 pub(crate) mod joining;
 pub(crate) mod kept;
+mod parts;
 mod pictures;
 pub(crate) mod private;
 mod team;
@@ -24,6 +25,7 @@ use serde_json::{Value, json};
 
 pub(crate) use appearance::{Appearance, Preferences};
 pub(crate) use joining::door;
+pub(crate) use parts::PartsSettings;
 
 #[derive(Clone, Copy)]
 pub(crate) struct InstallationClient(pub Signal<Client>);
@@ -34,6 +36,7 @@ pub(crate) enum Section {
     Appearance,
     Joining,
     Team,
+    Parts,
     Tern,
     Integrations,
     Retention,
@@ -49,6 +52,7 @@ impl Section {
             Self::Appearance => "Appearance",
             Self::Joining => "Joining",
             Self::Team => "Team",
+            Self::Parts => "Parts",
             Self::Tern => "Tern",
             Self::Integrations => "Discord and webhooks",
             Self::Retention => "Data retention",
@@ -64,6 +68,10 @@ impl Section {
             Self::Appearance => Route::AppearanceSettings { network },
             Self::Joining => Route::JoiningSettings { network },
             Self::Team => Route::TeamSettings { network },
+            Self::Parts => Route::PartsSettings {
+                network,
+                part: None,
+            },
             Self::Tern => crate::assistant::settings::route(id),
             Self::Integrations => crate::integrations::route(id),
             Self::Retention => Route::RetentionSettings { network },
@@ -118,6 +126,9 @@ fn sections(
     }
     if global("account.list") || global("token.list") || scoped("moderation.staff.list") {
         list.push(Section::Team);
+    }
+    if scoped("part.list") {
+        list.push(Section::Parts);
     }
     if scoped("assistant.configure") || scoped("moderation.assist.configure") {
         list.push(Section::Tern);
@@ -267,6 +278,9 @@ fn Index(
                     Row { title:"Team", href:link(Section::Team), detail:"Sign-ins and rights" }
                 }
             }
+            if allowed.contains(&Section::Parts) {
+                Row { title:"Parts", href:link(Section::Parts), detail:"What this network uses" }
+            }
             if let Some(part) = first(&[Section::Tern, Section::Integrations]) {
                 Row { title:"Connections", href:link(part), detail:(connections.0)().map(|r| r.unwrap_or_else(|_| "Connection status unavailable".into())).unwrap_or_default() }
                 {retry_summary("retry-connections", connections)}
@@ -311,6 +325,7 @@ fn TeamSummary(client: Signal<Client>, href: String) -> Element {
 pub(crate) fn Layout(
     section: Section,
     #[props(default)] set_up_backups: bool,
+    detail: Option<String>,
     children: Option<Element>,
 ) -> Element {
     let session = use_context::<Session>();
@@ -327,7 +342,11 @@ pub(crate) fn Layout(
         if session.network.is_none()
             || matches!(
                 section,
-                Section::Tern | Section::Integrations | Section::Appearance | Section::Joining
+                Section::Tern
+                    | Section::Integrations
+                    | Section::Appearance
+                    | Section::Joining
+                    | Section::Parts
             )
         {
             return Ok(());
@@ -404,10 +423,16 @@ pub(crate) fn Layout(
             waiting: 0,
         })
         .collect::<Vec<_>>();
+    let parent = if detail.is_some() {
+        section
+    } else {
+        Section::Index
+    };
     let back = (section != Section::Index).then(|| BackLink {
-        label: "Settings".into(),
-        href: links(Section::Index),
+        label: parent.title().into(),
+        href: links(parent),
     });
+    let title = detail.as_deref().unwrap_or(title);
     let system = offers(global, "system.info");
     let backups = offers(global, "backup.status");
     let create = offers(global, "backup.create");
@@ -420,7 +445,8 @@ pub(crate) fn Layout(
             div { class:"settings-body ui-stack",
                 kept::RefreshNotice { since }
                 if since().is_some() { Button { label:"Try again", on_press:move |_|access.restart() } }
-                if matches!(section, Section::Tern | Section::Integrations) {
+                if matches!(section, Section::Tern | Section::Integrations)
+                    || (section == Section::Parts && allowed.contains(&section)) {
                     {children}
                 } else if section == Section::Appearance {
                     Appearance {}
@@ -526,6 +552,7 @@ mod tests {
     fn network_tools_require_a_network_and_preserve_it_in_deep_links() {
         let local = catalog(&[
             "network.access.get",
+            "part.list",
             "moderation.staff.list",
             "moderation.assist.configure",
             "webhook.list",
@@ -535,6 +562,7 @@ mod tests {
         let allowed = sections(Some(id), false, &local, &[]);
         for section in [
             Section::Joining,
+            Section::Parts,
             Section::Team,
             Section::Tern,
             Section::Integrations,

@@ -4,7 +4,7 @@ A phone, tablet or Windows player should be able to add a server by address,
 join a Java friend and change games without reconnecting. Consoles have no
 supported way to add a server by address. Atoll does not offer a workaround.
 
-[ADR-0015](../adr/0015-native-bedrock.md) records the decision. A dash means
+[ADR-0016](../adr/0016-native-bedrock.md) records the decision. A dash means
 a passing Bedrock bot test for the whole row has yet to be recorded. A check
 needs a test name and a path so another contributor can repeat it.
 

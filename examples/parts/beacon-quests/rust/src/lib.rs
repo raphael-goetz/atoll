@@ -1,0 +1,237 @@
+//! Beacon Quests. The host checks every read and commits each delivery once per recipe and record.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use atoll_game_sdk::service::{
+    CallerKind, Change, Delivery, Effect, Event, Guest, Payment, Proposal, Publication, Snapshot,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+/// Entry point for the quest recipes and participation read.
+pub struct Quests;
+
+#[cfg(target_arch = "wasm32")]
+atoll_game_sdk::service::export!(Quests);
+
+#[derive(Deserialize)]
+struct Quest {
+    steps: Vec<Step>,
+    reward: String,
+}
+
+#[derive(Deserialize)]
+struct Step {
+    id: String,
+    condition: String,
+    map: String,
+    place: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Progress {
+    step: String,
+    status: Status,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Status {
+    Active,
+    Abandoned,
+    Completed,
+}
+
+fn read<T: serde::de::DeserializeOwned>(s: &str) -> Result<T, String> {
+    serde_json::from_str(s).map_err(|_| "Check the quest, event and progress data".into())
+}
+
+fn output(value: Value) -> Proposal {
+    Proposal {
+        output: value.to_string(),
+        changes: vec![],
+        effects: vec![],
+    }
+}
+
+fn save(state: &Snapshot, step: &Step, status: Status, message: &str) -> Proposal {
+    Proposal {
+        output: "null".into(),
+        changes: vec![Change {
+            handle: state.handle.clone(),
+            expected: state.version,
+            value: Some(json!({"step": step.id, "status": status}).to_string()),
+        }],
+        effects: vec![Effect::Notify(message.into())],
+    }
+}
+
+fn confirmed(event: &Event) -> bool {
+    let Some(proof) = &event.proof else {
+        return false;
+    };
+    if event.kind != "atoll.round.confirmed"
+        || proof.kind != "atoll.round.result"
+        || proof.version != 1
+    {
+        return false;
+    }
+    let Ok(data) = read::<Value>(&proof.body) else {
+        return false;
+    };
+    ["game", "instance", "release"]
+        .into_iter()
+        .all(|key| data[key].as_str().is_some_and(|s| !s.is_empty()))
+        && data["match"].as_u64().is_some()
+        && ["generation", "round"]
+            .into_iter()
+            .all(|key| data[key].as_u64().is_some_and(|n| n > 0))
+}
+
+const PAGE_LIMIT: usize = 128;
+
+fn participation(input: &Delivery) -> Result<Proposal, String> {
+    let args: Value = read(&input.arguments)?;
+    let quest = args["quest"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .ok_or("Select a quest")?;
+    if input.state.len() > PAGE_LIMIT {
+        return Err("Supply one page of quest progress".into());
+    }
+    let mut by_step = BTreeMap::<String, (usize, usize)>::new();
+    let mut completed = 0;
+    for state in &input.state {
+        if state.entry.as_deref() != Some(quest) || read::<Value>(&state.key)?["quest"] != quest {
+            return Err("Supply progress for the selected quest only".into());
+        }
+        let Some(value) = &state.value else { continue };
+        let progress: Progress = read(value)?;
+        match progress.status {
+            Status::Completed => completed += 1,
+            Status::Active => by_step.entry(progress.step).or_default().0 += 1,
+            Status::Abandoned => by_step.entry(progress.step).or_default().1 += 1,
+        }
+    }
+    let active: usize = by_step.values().map(|(waiting, _)| waiting).sum();
+    let steps: Vec<_> = by_step.into_iter()
+        .map(|(step, (waiting, abandoned))| json!({"step":step,"waiting":waiting,"abandoned":abandoned}))
+        .collect();
+    Ok(output(json!({
+        "active":active, "completed":completed, "steps":steps, "next_cursor":input.next_cursor,
+    })))
+}
+
+impl Guest for Quests {
+    fn handle(input: Delivery) -> Result<Proposal, String> {
+        for s in &input.state {
+            if s.read != "progress" || s.kind != "trail.progress" || s.schema != 1 {
+                return Err("Supply quest progress version 1".into());
+            }
+        }
+        if input.function == "participation" {
+            return participation(&input);
+        }
+        let [state] = input.state.as_slice() else {
+            return Err("Select one enrolment".into());
+        };
+        let enrolment = state
+            .enrolment
+            .as_ref()
+            .filter(|s| !s.is_empty())
+            .ok_or("Supply the enrolment handle")?;
+        let entry = state.entry.as_deref().ok_or("Select the enrolled quest")?;
+        let event = &input.trigger;
+        let key: Value = read(&state.key)?;
+        if event.version != 1
+            || event.subject.is_empty()
+            || key["player"] != event.subject
+            || key["quest"] != entry
+        {
+            return Err("Supply progress for this player and quest".into());
+        }
+
+        let pin = |kind: &str, id: &str| {
+            input
+                .definitions
+                .iter()
+                .find(|d| d.kind == kind && d.id == id && d.schema == 1)
+                .map(|d| d.value.as_str())
+                .ok_or_else(|| format!("Pin {kind} with schema version 1"))
+        };
+        let quest: Quest = read(pin("trail.quest", entry)?)?;
+        let (last, wins) = quest.steps.split_last().ok_or("Add quest steps")?;
+        let mut ids = BTreeSet::new();
+        if last.condition != "return"
+            || wins.is_empty()
+            || wins.iter().any(|s| s.condition != "win")
+            || quest.steps.iter().any(|s| !ids.insert(&s.id))
+        {
+            return Err("Use distinct steps with one or more wins and a final return".into());
+        }
+        pin("atoll.reward", &quest.reward)?;
+        let place = last.place.as_deref().ok_or("Choose a return place")?;
+        if read::<Value>(pin("trail.place", place)?)?["map"] != last.map {
+            return Err("Choose a return place on the final map".into());
+        }
+
+        let body: Value = read(&event.body)?;
+        let interaction = event.kind == "atoll.interaction.accepted"
+            && matches!(input.caller.kind, CallerKind::Player)
+            && input.caller.id == event.subject
+            && body["entry"] == entry
+            && body["action"] == input.function;
+        let progress = state.value.as_deref().map(read::<Progress>).transpose()?;
+        let current = progress
+            .as_ref()
+            .filter(|p| matches!(p.status, Status::Active))
+            .and_then(|p| quest.steps.iter().position(|s| s.id == p.step));
+        Ok(match (input.function.as_str(), current) {
+            ("accept", None) if interaction && progress.is_none() => {
+                save(state, &wins[0], Status::Active, "trail.accepted")
+            }
+            ("abandon", Some(i)) if interaction => {
+                save(state, &quest.steps[i], Status::Abandoned, "trail.abandoned")
+            }
+            ("qualify", _) => {
+                let won = confirmed(event)
+                    && body["outcome"] == "win"
+                    && current
+                        .and_then(|i| wins.get(i))
+                        .is_some_and(|s| body["map"] == s.map);
+                output(json!({"eligible":won}))
+            }
+            ("advance", Some(i))
+                if i < wins.len()
+                    && confirmed(event)
+                    && read::<Value>(&input.arguments)?["eligible"] == true =>
+            {
+                save(state, &quest.steps[i + 1], Status::Active, "trail.advanced")
+            }
+            ("turn_in", Some(i))
+                if interaction
+                    && i == wins.len()
+                    && body["map"] == last.map
+                    && body["place"] == place =>
+            {
+                let mut proposal = save(state, last, Status::Completed, "trail.completed");
+                proposal.effects.push(Effect::Pay(Payment {
+                    enrolment: enrolment.clone(),
+                    reward: quest.reward,
+                    slot: "completion".into(),
+                }));
+                proposal.effects.push(Effect::Publish(Publication {
+                    kind: "trail.completed".into(),
+                    version: 1,
+                    body: json!({"outcome":"completed"}).to_string(),
+                }));
+                proposal
+            }
+            ("accept" | "abandon" | "advance" | "turn_in", _) => output(Value::Null),
+            _ => return Err("Choose a quest function".into()),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

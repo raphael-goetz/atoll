@@ -63,6 +63,67 @@ atoll ops call group.list --input '{"network_id":"<id>"}'
 3. When you're done, run `atoll auth logout`. Otherwise the saved sign-in
    expires after 30 minutes without use or 12 hours in total.
 
+## Add a part
+
+Select your network in Studio and open **Settings → Parts → Add a part**.
+Choose the folder containing `part.toml`, or enter a public Git address and
+the full commit ID. Check the folder before sending it. Atoll
+can receive files the part doesn't use.
+
+From a source checkout you can try the same steps in a terminal. Replace
+`<id>` with your network ID. The first command works offline.
+
+```sh
+atoll part check examples/parts/beacon-quests
+atoll part install examples/parts/beacon-quests --scope '{"network":"<id>"}' --review
+atoll part list --scope '{"network":"<id>"}'
+atoll part inspect trail.beacon_quests --scope '{"network":"<id>"}'
+```
+
+Read what the part adds and which rights it requests. Install any missing
+dependencies first. A staff member with those rights must confirm the plan.
+The host keeps the checked files, so the folder can go away after upload.
+The offline check lists which features the host can run today.
+
+To update, use `part update` followed by the installed ID and the new
+folder. For either command you can replace the folder with `--git <url>
+--commit <commit>`. A separate `--plan` returns an upload handle. For
+`--apply`, pass that handle with `--upload` in place of the folder or Git
+address. If the installed set changed, make a new plan.
+
+### Update dependent parts together
+
+When you update a part, Atoll checks everything switched on that uses it.
+Review the new locks for parts that can keep their files. If one needs
+a new version too, choose **Include a dependent part** in Studio or add
+`--also <folder>` or `--also-git <url> <commit>` in the terminal.
+Repeat for each new folder or commit. For example, to change a library
+and the game that uses it together, run
+
+```sh
+atoll part update demo.library ./library --also ./game --scope '{"network":"<id>"}' --review
+```
+
+Check the source, dependencies and rights of each part. One confirmation
+switches the whole group. If a folder includes `part.lock`, check it
+against the new versions first. For separate approval, use `--upload` for
+the main handle and repeat `--also-upload <handle>` for each handle in
+the plan's `together` list, in order. Review each pending Content import
+listed in the receipt before publishing it.
+
+### Switch off, remove or customize a part
+
+Use `part disable` and `part enable` with the ID to switch a part off and
+on. Entries and progress stay in place. To remove the part, use
+`part remove <part-id> --keep-data`. Move or retire entries that still need
+it and remove dependent parts first. Use the same scope and review options
+for each change.
+
+To replace a step, use `part replace <part-id> <recipe> <step> --with <inner>`.
+The choice follows those IDs through updates. If the new version no longer
+fits, choose another inner recipe or use `--reset` in place of `--with <inner>`
+before updating.
+
 ## See what runs
 
 On the computer running Atoll, use

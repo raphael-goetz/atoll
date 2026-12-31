@@ -126,7 +126,8 @@
   - [Licensing](adr/0012-licensing.md)
   - [Security and privacy](adr/0013-security-and-privacy.md)
   - [Observability](adr/0014-observability.md)
-  - [Native Bedrock connections](adr/0015-native-bedrock.md)
+  - [Parts and recipes](adr/0015-parts-and-recipes.md)
+  - [Native Bedrock connections](adr/0016-native-bedrock.md)
 
 # Requirements
 

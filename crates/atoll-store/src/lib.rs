@@ -36,13 +36,16 @@ mod error;
 pub mod insights;
 mod migrations;
 mod outbox;
+pub mod parts;
 
 use std::{marker::PhantomData, ops::ControlFlow};
 
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
-pub use blob::{BlobError, BlobId, BlobStore, DEFAULT_BLOB_MAX_BYTES, RUNTIME_ARTIFACT_MAX_BYTES};
+pub use blob::{
+    BlobError, BlobHold, BlobId, BlobStore, DEFAULT_BLOB_MAX_BYTES, RUNTIME_ARTIFACT_MAX_BYTES,
+};
 pub use dump::DumpSummary;
 pub use embedded::{DATABASE, FORMAT, Snapshot, Store, View, WriteTx};
 pub use error::{Error, Result};

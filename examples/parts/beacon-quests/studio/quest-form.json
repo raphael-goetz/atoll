@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "address": "quest_form",
+  "title": "Edit quest",
+  "reads": {
+    "draft": {"operation": "kraken.draft.entry", "arguments": {"draft_id": "selection.draft_id", "id": "selection.id"}}
+  },
+  "blocks": [
+    {"id": "quest", "label": "What should the player do?", "widget": {
+      "kind": "form", "definition": "trail.quest", "source": "draft.payload",
+      "fields": [
+        {"path": "/title", "label": "Quest title"},
+        {"path": "/steps", "label": "Steps", "reorder_by": "id"},
+        {"path": "/steps/*/condition", "label": "What counts"},
+        {"path": "/steps/*/map", "label": "Map", "picker": "atoll.map"},
+        {"path": "/steps/*/place", "label": "Where to return", "picker": "trail.place"},
+        {"path": "/reward", "label": "Reward", "picker": "atoll.reward"}
+      ]
+    }},
+    {"id": "preview", "label": "Player preview", "widget": {"kind": "preview", "form": "quest"}},
+    {"id": "save", "label": "Save draft", "widget": {
+      "kind": "action", "primary": true,
+      "call": {"operation": "kraken.draft.patch", "arguments": {
+        "draft_id": "selection.draft_id", "expected": "selection.edit_version", "id": "selection.id", "edits": "quest.changes"
+      }}
+    }}
+  ]
+}

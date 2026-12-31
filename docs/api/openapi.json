@@ -46652,7 +46652,7 @@
             "type": "object"
           }
         },
-        "description": "One immutable save. The default type includes the canonical JSON payload.",
+        "description": "One immutable save and its authoring restrictions.",
         "properties": {
           "dependencies": {
             "description": "References extracted from declared fields in deterministic order.",
@@ -46672,6 +46672,13 @@
           "key": {
             "$ref": "#/components/schemas/kraken.draft.entry.Output/$defs/ContentKey",
             "description": "The key at the time of this save."
+          },
+          "missing_part": {
+            "description": "Absent provider that keeps this entry read-only.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "parent": {
             "description": "Previous revision of this identity, absent only on creation.",
@@ -46716,9 +46723,10 @@
           "payload",
           "dependencies",
           "digest",
-          "tombstone"
+          "tombstone",
+          "missing_part"
         ],
-        "title": "ContentRevision",
+        "title": "EntryView",
         "type": "object"
       },
       "kraken.draft.get.Input": {
@@ -46862,6 +46870,13 @@
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "pack_files": {
+                "description": "Part files added, replaced or removed by this release.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               },
               "parent": {
                 "anyOf": [
@@ -48262,6 +48277,13 @@
             "minimum": 0,
             "type": "integer"
           },
+          "pack_files": {
+            "description": "Part files added, replaced or removed by this release.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "parent": {
             "anyOf": [
               {
@@ -48359,7 +48381,7 @@
             "type": "object"
           }
         },
-        "description": "One immutable save. The default type includes the canonical JSON payload.",
+        "description": "One immutable save and its authoring restrictions.",
         "properties": {
           "dependencies": {
             "description": "References extracted from declared fields in deterministic order.",
@@ -48379,6 +48401,13 @@
           "key": {
             "$ref": "#/components/schemas/kraken.entry.get.Output/$defs/ContentKey",
             "description": "The key at the time of this save."
+          },
+          "missing_part": {
+            "description": "Absent provider that keeps this entry read-only.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "parent": {
             "description": "Previous revision of this identity, absent only on creation.",
@@ -48423,9 +48452,10 @@
           "payload",
           "dependencies",
           "digest",
-          "tombstone"
+          "tombstone",
+          "missing_part"
         ],
-        "title": "ContentRevision",
+        "title": "EntryView",
         "type": "object"
       },
       "kraken.entry.history.Input": {
@@ -82123,6 +82153,569 @@
         "title": "Recent",
         "type": "object"
       },
+      "part.disable.Input": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "Permanent dotted ID of the installed part.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "Target",
+        "type": "object"
+      },
+      "part.disable.Output": {
+        "properties": {
+          "draft_id": {
+            "description": "Development draft awaiting review, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "generation": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "installed": {
+            "type": "boolean"
+          },
+          "publication": {
+            "description": "What still needs to be published.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "generation",
+          "installed",
+          "enabled",
+          "draft_id",
+          "publication"
+        ],
+        "title": "Switched",
+        "type": "object"
+      },
+      "part.enable.Input": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "Permanent dotted ID of the installed part.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "Target",
+        "type": "object"
+      },
+      "part.enable.Output": {
+        "properties": {
+          "draft_id": {
+            "description": "Development draft awaiting review, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "generation": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "installed": {
+            "type": "boolean"
+          },
+          "publication": {
+            "description": "What still needs to be published.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "generation",
+          "installed",
+          "enabled",
+          "draft_id",
+          "publication"
+        ],
+        "title": "Switched",
+        "type": "object"
+      },
+      "part.fetch.Input": {
+        "additionalProperties": false,
+        "properties": {
+          "commit": {
+            "description": "Full lowercase commit ID, not a tag or branch.",
+            "type": "string"
+          },
+          "url": {
+            "description": "Public HTTPS Git repository, with part.toml at its root.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "commit"
+        ],
+        "title": "Repository",
+        "type": "object"
+      },
+      "part.fetch.Output": {
+        "$defs": {
+          "FileUploadId": {
+            "pattern": "^fup_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "properties": {
+          "upload": {
+            "$ref": "#/components/schemas/part.fetch.Output/$defs/FileUploadId",
+            "description": "Pass this handle unchanged to part.install or part.update."
+          }
+        },
+        "required": [
+          "upload"
+        ],
+        "title": "Staged",
+        "type": "object"
+      },
+      "part.inspect.Input": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "Permanent dotted ID of the installed part.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "Target",
+        "type": "object"
+      },
+      "part.inspect.Output": {
+        "$defs": {
+          "Choice": {
+            "properties": {
+              "recipe": {
+                "type": "string"
+              },
+              "step": {
+                "type": "string"
+              },
+              "with": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "recipe",
+              "step",
+              "with"
+            ],
+            "type": "object"
+          },
+          "Contribution": {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "kind"
+            ],
+            "type": "object"
+          }
+        },
+        "properties": {
+          "contributions": {
+            "items": {
+              "$ref": "#/components/schemas/part.inspect.Output/$defs/Contribution"
+            },
+            "type": "array"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "replacements": {
+            "items": {
+              "$ref": "#/components/schemas/part.inspect.Output/$defs/Choice"
+            },
+            "type": "array"
+          },
+          "requires": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "rights": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "version",
+          "enabled",
+          "summary",
+          "rights",
+          "contributions",
+          "replacements",
+          "requires"
+        ],
+        "title": "Detail",
+        "type": "object"
+      },
+      "part.install.Input": {
+        "$defs": {
+          "FileUploadId": {
+            "pattern": "^fup_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "upload": {
+            "$ref": "#/components/schemas/part.install.Input/$defs/FileUploadId",
+            "description": "Completed part folder upload or handle from part.fetch."
+          }
+        },
+        "required": [
+          "upload"
+        ],
+        "title": "InstallInput",
+        "type": "object"
+      },
+      "part.install.Output": {
+        "properties": {
+          "draft_id": {
+            "description": "Development draft awaiting review, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "generation": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "installed": {
+            "type": "boolean"
+          },
+          "publication": {
+            "description": "What still needs to be published.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "generation",
+          "installed",
+          "enabled",
+          "draft_id",
+          "publication"
+        ],
+        "title": "Switched",
+        "type": "object"
+      },
+      "part.list.Input": {
+        "additionalProperties": false,
+        "title": "Empty",
+        "type": "object"
+      },
+      "part.list.Output": {
+        "$defs": {
+          "Summary": {
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "id": {
+                "type": "string"
+              },
+              "summary": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "version",
+              "enabled",
+              "summary"
+            ],
+            "type": "object"
+          }
+        },
+        "properties": {
+          "generation": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/part.list.Output/$defs/Summary"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "generation",
+          "items"
+        ],
+        "title": "ListOutput",
+        "type": "object"
+      },
+      "part.remove.Input": {
+        "$defs": {
+          "Data": {
+            "oneOf": [
+              {
+                "const": "keep",
+                "description": "Keep entries and progress. Erasing records is a separate privacy decision.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/part.remove.Input/$defs/Data"
+          },
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "data"
+        ],
+        "title": "RemoveInput",
+        "type": "object"
+      },
+      "part.remove.Output": {
+        "properties": {
+          "draft_id": {
+            "description": "Development draft awaiting review, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "generation": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "installed": {
+            "type": "boolean"
+          },
+          "publication": {
+            "description": "What still needs to be published.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "generation",
+          "installed",
+          "enabled",
+          "draft_id",
+          "publication"
+        ],
+        "title": "Switched",
+        "type": "object"
+      },
+      "part.replace.Input": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "Part that owns the outer recipe.",
+            "type": "string"
+          },
+          "recipe": {
+            "type": "string"
+          },
+          "step": {
+            "type": "string"
+          },
+          "with": {
+            "description": "Inner recipe ID. Omit to reset this step to the folder's choice.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "recipe",
+          "step"
+        ],
+        "title": "ReplaceInput",
+        "type": "object"
+      },
+      "part.replace.Output": {
+        "properties": {
+          "draft_id": {
+            "description": "Development draft awaiting review, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "generation": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "installed": {
+            "type": "boolean"
+          },
+          "publication": {
+            "description": "What still needs to be published.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "generation",
+          "installed",
+          "enabled",
+          "draft_id",
+          "publication"
+        ],
+        "title": "Switched",
+        "type": "object"
+      },
+      "part.update.Input": {
+        "$defs": {
+          "FileUploadId": {
+            "pattern": "^fup_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "Installed part ID. The new folder must have the same ID.",
+            "type": "string"
+          },
+          "together": {
+            "default": [],
+            "description": "Optional uploads for installed consumers that need new folders in this switch.",
+            "items": {
+              "$ref": "#/components/schemas/part.update.Input/$defs/FileUploadId"
+            },
+            "type": "array"
+          },
+          "upload": {
+            "$ref": "#/components/schemas/part.update.Input/$defs/FileUploadId",
+            "description": "Completed part folder upload or handle from part.fetch."
+          }
+        },
+        "required": [
+          "id",
+          "upload"
+        ],
+        "title": "UpdateInput",
+        "type": "object"
+      },
+      "part.update.Output": {
+        "properties": {
+          "draft_id": {
+            "description": "Development draft awaiting review, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "generation": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "installed": {
+            "type": "boolean"
+          },
+          "publication": {
+            "description": "What still needs to be published.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "generation",
+          "installed",
+          "enabled",
+          "draft_id",
+          "publication"
+        ],
+        "title": "Switched",
+        "type": "object"
+      },
       "plan.approve.Input": {
         "$defs": {
           "PlanId": {
@@ -97132,6 +97725,11 @@
             "description": "What the bytes will become.",
             "oneOf": [
               {
+                "const": "part",
+                "description": "A bounded part folder staged for installation or update.",
+                "type": "string"
+              },
+              {
                 "const": "asset",
                 "description": "A texture, model, Blockbench project, sound or font for the asset library.",
                 "type": "string"
@@ -97215,6 +97813,11 @@
             "description": "What the bytes will become.",
             "oneOf": [
               {
+                "const": "part",
+                "description": "A bounded part folder staged for installation or update.",
+                "type": "string"
+              },
+              {
                 "const": "asset",
                 "description": "A texture, model, Blockbench project, sound or font for the asset library.",
                 "type": "string"
@@ -97232,7 +97835,7 @@
         "properties": {
           "kind": {
             "$ref": "#/components/schemas/upload.begin.Input/$defs/UploadKind",
-            "description": "`asset` for the asset library, `world` for a world ZIP."
+            "description": "`asset` for the asset library, `world` for a world ZIP, `part` for a part folder."
           },
           "name": {
             "default": null,
@@ -97270,6 +97873,11 @@
           "UploadKind": {
             "description": "What the bytes will become.",
             "oneOf": [
+              {
+                "const": "part",
+                "description": "A bounded part folder staged for installation or update.",
+                "type": "string"
+              },
               {
                 "const": "asset",
                 "description": "A texture, model, Blockbench project, sound or font for the asset library.",
@@ -97406,6 +98014,11 @@
             "description": "What the bytes will become.",
             "oneOf": [
               {
+                "const": "part",
+                "description": "A bounded part folder staged for installation or update.",
+                "type": "string"
+              },
+              {
                 "const": "asset",
                 "description": "A texture, model, Blockbench project, sound or font for the asset library.",
                 "type": "string"
@@ -97523,6 +98136,11 @@
           "UploadKind": {
             "description": "What the bytes will become.",
             "oneOf": [
+              {
+                "const": "part",
+                "description": "A bounded part folder staged for installation or update.",
+                "type": "string"
+              },
               {
                 "const": "asset",
                 "description": "A texture, model, Blockbench project, sound or font for the asset library.",
@@ -130581,6 +131199,1106 @@
         "x-version": 1
       }
     },
+    "/v1/operations/part.disable": {
+      "post": {
+        "description": "Switch off a part and keep its data in the selected network. Review contributions, rights and dependencies. A staff member must confirm this exact plan.",
+        "operationId": "part.disable",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/part.disable.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/part.disable.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Switch off a part and keep its data",
+        "x-capability": "parts.manage",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/part.enable": {
+      "post": {
+        "description": "Switch on an installed part in the selected network. Review contributions, rights and dependencies. A staff member must confirm this exact plan.",
+        "operationId": "part.enable",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/part.enable.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/part.enable.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Switch on an installed part",
+        "x-capability": "parts.manage",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/part.fetch": {
+      "post": {
+        "description": "In the selected network, fetch a public HTTPS repository by full commit. The resulting upload expires and does not install or run the part.",
+        "operationId": "part.fetch",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/part.fetch.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/part.fetch.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Stage a part from an exact Git commit",
+        "x-capability": "parts.manage",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/part.inspect": {
+      "post": {
+        "description": "See the part's contributions, requested rights, dependencies and local recipe choices in the selected network.",
+        "operationId": "part.inspect",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/part.inspect.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/part.inspect.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Inspect an installed part",
+        "x-capability": "parts.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/part.install": {
+      "post": {
+        "description": "Install a checked part in the selected network. Review contributions, rights and dependencies. A staff member must confirm this exact plan.",
+        "operationId": "part.install",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/part.install.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/part.install.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Install a checked part",
+        "x-capability": "parts.manage",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/part.list": {
+      "post": {
+        "description": "See each part's version, contributions and on or off state in the selected network.",
+        "operationId": "part.list",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/part.list.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/part.list.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "List installed parts",
+        "x-capability": "parts.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/part.remove": {
+      "post": {
+        "description": "Remove a part and retain its data in the selected network. Review contributions, rights and dependencies. A staff member must confirm this exact plan.",
+        "operationId": "part.remove",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/part.remove.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/part.remove.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Remove a part and retain its data",
+        "x-capability": "parts.manage",
+        "x-idempotent": false,
+        "x-risk": "destructive",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/part.replace": {
+      "post": {
+        "description": "Replace or reset one recipe step in the selected network. Review contributions, rights and dependencies. A staff member must confirm this exact plan.",
+        "operationId": "part.replace",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/part.replace.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/part.replace.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Replace or reset one recipe step",
+        "x-capability": "parts.manage",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/part.update": {
+      "post": {
+        "description": "Update a part and keep local recipe choices in the selected network. Review contributions, rights and dependencies. A staff member must confirm this exact plan.",
+        "operationId": "part.update",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/part.update.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/part.update.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Update a part and keep local recipe choices",
+        "x-capability": "parts.manage",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
     "/v1/operations/plan.approve": {
       "post": {
         "description": "Review the original target and effects interactively. Only the original requester can apply the confirmed plan.",
@@ -139558,7 +141276,7 @@
     },
     "/v1/operations/upload.begin": {
       "post": {
-        "description": "Declare the exact size, then send chunks with upload.append and complete with upload.finish. Assets need content.write and a network scope, worlds need maps.write. By default an upload expires after an hour of inactivity or 24 hours after opening, whichever comes first.",
+        "description": "Declare the exact size, then send chunks with upload.append and complete with upload.finish. Assets need content.write, worlds need maps.write and part folders need parts.manage. Select a network for assets and parts. By default an upload expires after an hour of inactivity or 24 hours after opening, whichever comes first.",
         "operationId": "upload.begin",
         "parameters": [
           {
@@ -139681,7 +141399,7 @@
             "session": []
           }
         ],
-        "summary": "Open a chunked upload of an asset file or a world ZIP",
+        "summary": "Open a chunked upload for an asset, world or part",
         "x-capability": "content.read",
         "x-idempotent": false,
         "x-risk": "write",
@@ -139691,7 +141409,7 @@
     },
     "/v1/operations/upload.finish": {
       "post": {
-        "description": "An asset upload stays pinned for asset.register. A world ZIP is checked and staged at once; pass the returned map_upload to map.import.",
+        "description": "Use an asset upload with asset.register and a part folder with part.install or part.update. For a world ZIP, pass the returned map_upload to map.import.",
         "operationId": "upload.finish",
         "parameters": [
           {
@@ -141410,7 +143128,8 @@
             "schema": {
               "enum": [
                 "asset",
-                "world"
+                "world",
+                "part"
               ],
               "type": "string"
             }
@@ -141463,7 +143182,7 @@
           }
         ],
         "summary": "Stream one file and return its upload handle, size and BLAKE3 digest",
-        "x-capability": "content.write or maps.write by kind"
+        "x-capability": "content.write, maps.write or parts.manage by kind"
       }
     },
     "/v1/uploads/{upload}/parts": {
@@ -141530,7 +143249,7 @@
           }
         ],
         "summary": "Append one raw part of up to 4 MiB to an open upload",
-        "x-capability": "content.write or maps.write by kind"
+        "x-capability": "content.write, maps.write or parts.manage by kind"
       }
     }
   },

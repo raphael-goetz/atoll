@@ -1,6 +1,22 @@
 # Atoll’s vision
 
-**Make Minecraft servers and networks affordable again.**
+**Build the network you want. Keep the pieces that work when you outgrow the rest.**
+
+Atoll should be a library of concepts that people can put together. Start
+with a working network. Change a setting, open a recipe to see how it works,
+replace one rule or take a library into a project of your own.
+
+Suppose your team invents a quest. You should be able to bring its content
+type, the rules that advance it and the page where staff work on it in one
+folder, called a **part**. Later you might change what counts as a win while
+keeping the editor, rewards and everyone's progress. Neither change should
+require rebuilding Atoll. Our own parts must work the same way.
+
+[Parts and recipes](adr/0015-parts-and-recipes.md) records that direction.
+Today you can [check an example folder](../examples/parts/beacon-quests/README.md)
+and see which pieces still need host support.
+
+## Make Minecraft servers and networks affordable again
 
 Atoll is a free, Rust-only game maker for Minecraft Java Edition. A small team should be able to run a lobby and several games on one inexpensive machine. When it fills up, they should know what ran out and what another node would buy them.
 
@@ -20,7 +36,7 @@ Atoll aims to cut those costs by removing unused simulation, sharing processes a
 | Moderator | Claim a case, inspect delivered messages, record a decision and answer a private support request. |
 | AI agent | Use delegated access to draft a change, run bots and submit the change and results for review. |
 
-## One game maker, nine parts
+## What comes with Atoll
 
 The [roadmap](ROADMAP.md) gives acceptance checks for each step. The [glossary](glossary.md) explains the terms.
 
@@ -33,7 +49,7 @@ The [roadmap](ROADMAP.md) gives acceptance checks for each step. The [glossary](
 | 5. Kraken CMS | Version content and configuration, review changes, publish to an environment and track activation across servers in real time. | 61–70 |
 | 6. Building and maps | Make reversible edits in game, explore a 3D map without joining, compare snapshots and release a reviewed map to server groups. | 75–80 |
 | 7. Moderation and live support | Handle reports, evidence, sanctions, appeals and private conversations across server switches. | 81–90 |
-| 8. AI and automation | Expose the same operations through an API, command line and Model Context Protocol (MCP) server. Studio’s optional assistant, Tern, can use them too. | 10–13, 70, 94–96 |
+| 8. AI and automation | Share an operation registry across the API, command line, Model Context Protocol (MCP) server and Tern, Studio’s optional assistant. Reserve protected decisions for people. | 10–13, 70, 94–96 |
 | 9. Atoll Studio | Bring live operations, editors, previews and staff tools into one Dioxus web app, with a [shared design guide](style-guide/README.md). | 2, 19, 69, 71–74, 79, 86 |
 
 ## Principles we can test
@@ -48,7 +64,7 @@ The [roadmap](ROADMAP.md) gives acceptance checks for each step. The [glossary](
 
 ## Non-goals for v0.1
 
-- **Universal compatibility.** Target the latest Java Edition release supported by the Pumpkin pin. Exclude Bedrock bridging, drop-in JVM plugins and a guarantee of full vanilla parity.
+- **Universal compatibility.** Target the latest Java Edition release supported by the Pumpkin pin. Exclude Bedrock bridging, loading JVM code and a guarantee of full vanilla parity.
 - **A general hosting service.** Teams run their own networks. The node starts native processes. Container examples package Atoll, but there are no container or Kubernetes/Agones drivers. One machine carries no high-availability guarantee.
 - **Mandatory mods or AI.** The reference games must work with a standard Java client and their packs. Authors must be able to work with AI disabled.
 

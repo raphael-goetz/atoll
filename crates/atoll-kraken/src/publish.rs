@@ -184,6 +184,9 @@ pub(crate) fn check_pending(
         {
             return Err(conflict("staged revision changed, refresh the draft"));
         }
+        if row.tombstone {
+            storage::check_retirement(tx, network, id, pending)?;
+        }
     }
     Ok(())
 }
@@ -203,6 +206,9 @@ fn inputs(
         && check_target(&candidate(tx, network, digest)?, &env).is_ok()
     {
         return Err(conflict("resolve requested changes before resubmitting"));
+    }
+    if item.part_files.is_some() && provider != Provider::Check {
+        return Err(invalid("Part files require a release check"));
     }
     check_pending(tx, network, item, &env, pending)?;
     let inputs = match item.kind {
@@ -243,6 +249,11 @@ fn inputs(
             Inputs::Retained(Box::new(source))
         }
     };
+    let rows = match &inputs {
+        Inputs::Changes { content, .. } => content,
+        Inputs::Retained(source) => &source.content,
+    };
+    crate::parts::check_versions(tx, network, rows)?;
     Ok((env, inputs))
 }
 
@@ -299,6 +310,7 @@ fn build_candidate(
     let (content, artifacts, bound, compatibility, digest) = match inputs {
         Inputs::Changes { content, restores } => {
             let Built { output, bound } = build(&ProposedRelease {
+                part_files: item.part_files.as_ref(),
                 content: &content,
                 parent: env.active,
                 restores,
@@ -373,6 +385,9 @@ struct Built {
 
 fn checked(check: Option<&ReleaseCheck>, proposed: &ProposedRelease<'_>) -> Result<Built> {
     let files = check.map(|check| check(proposed)).transpose()?.flatten();
+    if proposed.part_files.is_some() && files.is_none() {
+        return Err(invalid("Part files require checked file bindings"));
+    }
     Ok(Built {
         bound: files.is_some(),
         output: BuildOutput {
@@ -391,6 +406,7 @@ pub(crate) fn check_submission(
 ) -> Result<()> {
     item.check_version(proposal.edit_version)?;
     check_target(proposal, env)?;
+    crate::parts::check_versions(tx, network, &proposal.manifest.content)?;
     // Stored candidates may predate the check during resolution.
     if item.kind == ReleaseKind::Changes
         && let Some(id) = env.active
@@ -413,6 +429,7 @@ pub(crate) fn submit(
     proposal: &Candidate,
 ) -> Result<Draft> {
     let mut item = draft(tx, network, original.id)?;
+    crate::parts::ownership::check_import_change(tx, network, &item)?;
     if item.author != original.author
         || item.agent != original.agent
         || item.candidate != original.candidate
@@ -831,17 +848,52 @@ impl<S: Storage> Kraken<S> {
                     .map_err(atoll_store::Error::from)?;
             }
         }
+        graph::validate_graph(&manifest.content)?;
+        // A retained pin may predate wildcard expansion. Rebuild declared
+        // edges from the immutable payload before accepting its metadata.
+        // Compile at most one validator per referenced schema version.
         let mut schemas = BTreeMap::new();
+        for row in manifest.content.values() {
+            let key = (row.schema.as_str(), row.schema_version);
+            let (schema, validator) = match schemas.entry(key) {
+                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    let schema = self.require_schema(&row.schema, row.schema_version)?;
+                    let validator = (!schema.references.is_empty())
+                        .then(|| schema.validator())
+                        .transpose()?;
+                    entry.insert((schema, validator))
+                }
+            };
+            if let Some(validator) = validator {
+                let edges = schema.validate_with(
+                    validator,
+                    row.id,
+                    &self.payload(row.digest)?,
+                    &|cap| allows(row, cap),
+                    |_, _| Ok(()),
+                )?;
+                if edges != row.dependencies {
+                    let path = edges
+                        .iter()
+                        .zip(&row.dependencies)
+                        .find(|(a, b)| a != b)
+                        .map(|(edge, _)| edge)
+                        .or_else(|| edges.get(row.dependencies.len()))
+                        .or_else(|| row.dependencies.get(edges.len()))
+                        .map_or("/schema", |edge| edge.path.as_str());
+                    return Err(crate::schema::field_error(
+                        row.id,
+                        path,
+                        "save this revision with the current dependency checks",
+                    ));
+                }
+            }
+        }
         crate::builtin::validation::check_graph(&manifest.content, |row| {
             let payload = self.payload(row.digest)?;
             if crate::builtin::validation::supported(&row.schema, row.schema_version) {
-                let key = (row.schema.clone(), row.schema_version);
-                let schema = match schemas.entry(key) {
-                    std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-                    std::collections::btree_map::Entry::Vacant(entry) => {
-                        entry.insert(self.require_schema(&row.schema, row.schema_version)?)
-                    }
-                };
+                let schema = &schemas[&(row.schema.as_str(), row.schema_version)].0;
                 // Raw pins and promotions skip the authoring update path.
                 // Compare them with the deployed guest contract as well.
                 if row.schema == crate::builtin::GAME

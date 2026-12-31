@@ -1,0 +1,201 @@
+/// A network service handles one delivery. No host calls, clock or persistent
+/// guest instance. All JSON strings use the schemas pinned for this delivery.
+package atoll:service@0.1.0;
+
+interface handler {
+    /// Only the host can supply verified evidence. Its named, versioned
+    /// schema determines how the guest reads the JSON body.
+    record evidence {
+        kind: string,
+        version: u32,
+        body: string,
+    }
+
+    /// The authenticated caller is distinct from the affected subject.
+    enum caller-kind { player, staff, part, clock }
+
+    record caller {
+        kind: caller-kind,
+        id: string,
+    }
+
+    /// The host authenticates the source and supplies an opaque subject.
+    /// Retries retain the delivery ID. The body alone never proves a result.
+    record event {
+        id: string,
+        kind: string,
+        version: u32,
+        source: string,
+        subject: string,
+        /// Trusted occurrence time in UTC milliseconds, preserved on retry.
+        /// Round evidence includes game, match, instance, generation, round
+        /// and release. Enforce a declared entry cutoff against this time.
+        occurred-at: u64,
+        proof: option<evidence>,
+        body: string,
+    }
+
+    /// Definitions and referenced rewards stay pinned for an enrolment.
+    record definition {
+        kind: string,
+        id: string,
+        /// Select the reader by schema version, independently of revision.
+        schema: u32,
+        revision: string,
+        digest: string,
+        value: string,
+    }
+
+    /// A handle selects one permitted record, including its scope and owner.
+    /// Only a never-created record has version zero. Versions increase on
+    /// every change including deletion and recreation. Never reuse a version
+    /// for the same key even while its value is absent.
+    record snapshot {
+        handle: string,
+        /// Name of the declared read and its resolved key as a JSON object.
+        read: string,
+        key: string,
+        /// Every record of a paged read belongs to the selected entry.
+        entry: option<string>,
+        /// Opaque host identity for this enrolment, if any. Several records
+        /// may refer to the same enrolment. A record handle is not a payee.
+        enrolment: option<string>,
+        kind: string,
+        schema: u32,
+        version: u64,
+        value: option<string>,
+    }
+
+    /// A named, host-evaluated value. The caller cannot see the backing
+    /// record. The host checks the right and membership again at commit.
+    record fact {
+        name: string,
+        value: string,
+    }
+
+    /// The host freezes all reads for the entire recipe, including nested
+    /// steps. Each invocation sees the same versions. Only the records and
+    /// private facts declared by this function may be supplied.
+    record delivery {
+        /// Local function selected by the step or operation's uses name.
+        /// Arguments are named inputs, separate from the authenticated event.
+        /// The host resolves event.entry from the addressed entry or the
+        /// enrolment being processed. A round can address several enrolments
+        /// of its subject, each with a separate delivery receipt.
+        function: string,
+        arguments: string,
+        trigger: event,
+        caller: caller,
+        accounts: list<account>,
+        facts: list<fact>,
+        definitions: list<definition>,
+        /// Only declared records, up to the page limit (at most 256).
+        state: list<snapshot>,
+        /// Host cursor for a subsequent read on the same permitted snapshot.
+        /// Absent on the last page and for an ordinary event delivery.
+        next-cursor: option<string>,
+    }
+
+    /// Conditional create, update or deletion of one supplied record.
+    record change {
+        handle: string,
+        expected: u64,
+        value: option<string>,
+    }
+
+    /// The host accepts only an enrolment supplied in this delivery. It
+    /// derives the beneficiary from the enrolment and the amount from its
+    /// approved, pinned reward. Reject any other reward for this slot.
+    /// The unique receipt key is (network, enrolment, slot) across revisions.
+    record payment {
+        enrolment: string,
+        reward: string,
+        slot: string,
+    }
+
+    /// A balance is controlled by the host. A record account belongs to an
+    /// authorized state handle. Player accounts use opaque player identities.
+    variant account-owner { player(string), record-handle(string) }
+
+    record account {
+        /// The declared account alias, valid only in this invocation. The host
+        /// maps it to the granted owner and currency. Transfer endpoints use
+        /// these handles, never player IDs or account numbers.
+        handle: string,
+        owner: account-owner,
+        currency: string,
+        balance: u64,
+    }
+
+    /// The host accepts only supplied accounts of the same currency. Commit
+    /// once per part and immutable movement name, together with all changes.
+    /// Never go below zero or exceed the ceiling granted to the part. Debit
+    /// a player only against that player's fresh approval of this exact order
+    /// and recipient, up to the displayed price. Guests cannot mint approval.
+    record transfer {
+        name: string,
+        %from: string,
+        to: string,
+        amount: u64,
+    }
+
+    /// Reverse a permitted movement once by its receipt. The host resolves
+    /// the original accounts and amount and enforces the same balance floor.
+    record reversal {
+        name: string,
+        receipt: string,
+    }
+
+    /// One durable alarm per part and name. Setting a new time replaces it,
+    /// omitting the time cancels it. Deliver atoll.clock.wake once at or
+    /// after the UTC millisecond deadline, even with no players online.
+    /// The alarm is changed in the same transaction as the other effects.
+    record wake {
+        name: string,
+        at: option<u64>,
+        body: string,
+    }
+
+    record action {
+        operation: string,
+        input: string,
+    }
+
+    /// Only fields in the approved public schema may leave the service.
+    /// The host supplies source, ID and replay cursor after commit.
+    record publication {
+        kind: string,
+        version: u32,
+        body: string,
+    }
+
+    variant effect {
+        pay(payment),
+        transfer(transfer),
+        reverse(reversal),
+        wake(wake),
+        notify(string),
+        request(action),
+        publish(publication),
+    }
+
+    /// The host validates the whole proposal and rechecks rights, evidence
+    /// and versions before committing changes, receipts, audit and outbox.
+    /// Recheck every version read by every step, including facts, absent
+    /// records and membership of page results. Reject the entire proposal
+    /// on any change. Atomically record a receipt per network, delivery ID,
+    /// consuming recipe and affected record or enrolment. A retry returns
+    /// the first outcome without applying the delivery again, even against
+    /// newer state. A read returns output only. An error commits nothing.
+    record proposal {
+        output: string,
+        changes: list<change>,
+        effects: list<effect>,
+    }
+
+    handle: func(input: delivery) -> result<proposal, string>;
+}
+
+world service {
+    export handler;
+}

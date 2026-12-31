@@ -3,7 +3,7 @@
 
 use super::*;
 use atoll_content::rich_text::{Kind, Template, Value as Binding};
-use atoll_ui::{ComboBox, DropdownMenu, ReadState, Toolbar, ToolbarAction, ToolbarPriority};
+use atoll_ui::{DropdownMenu, Toolbar, ToolbarAction, ToolbarPriority};
 use std::rc::Rc;
 
 #[derive(Clone, Default, PartialEq)]
@@ -34,11 +34,69 @@ pub(super) struct Body {
     pub payload: Value,
     pub tick: u64,
     pub undo: undo::Stack,
-    // Empty controls stay in the form until the author supplies a value.
-    // Remember only Add actions, never infer an omission from stored data.
+    pub(super) form: FormState,
+}
+
+// Nothing here is written to Kraken. Keep these paths together with the
+// document in undo history, even if a move exchanges two equal JSON values.
+#[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(super) struct FormState {
+    next: u64,
+    keys: BTreeMap<String, u64>,
     pub(super) empty: BTreeMap<String, Value>,
-    /// Places that somebody changed. Only they can show a problem in red.
     pub(super) touched: BTreeSet<String>,
+}
+
+fn under<'a>(path: &'a str, parent: &str) -> Option<&'a str> {
+    path.strip_prefix(parent)
+        .filter(|tail| tail.is_empty() || tail.starts_with('/'))
+}
+
+impl FormState {
+    // IDs belong to list members, never to the entry a member points at.
+    fn index(&mut self, path: &str, value: &Value) {
+        match value {
+            Value::Array(rows) => {
+                for (i, row) in rows.iter().enumerate() {
+                    let at = format!("{path}/{i}");
+                    self.keys.entry(at.clone()).or_insert_with(|| {
+                        self.next += 1;
+                        self.next
+                    });
+                    self.index(&at, row);
+                }
+            }
+            Value::Object(map) => {
+                for (name, field) in map {
+                    self.index(&child(path, name), field);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn relocate(&mut self, list: &str, from: usize, to: Option<usize>) {
+        let shift = |path: String| {
+            let Some(tail) = under(&path, list).and_then(|s| s.strip_prefix('/')) else {
+                return Some(path);
+            };
+            let (index, rest) = tail.split_at(tail.find('/').unwrap_or(tail.len()));
+            let index = super::controls::list::after_move(index.parse().ok()?, from, to)?;
+            Some(format!("{list}/{index}{rest}"))
+        };
+        self.keys = std::mem::take(&mut self.keys)
+            .into_iter()
+            .filter_map(|(path, key)| Some((shift(path)?, key)))
+            .collect();
+        self.empty = std::mem::take(&mut self.empty)
+            .into_iter()
+            .filter_map(|(path, value)| Some((shift(path)?, value)))
+            .collect();
+        self.touched = std::mem::take(&mut self.touched)
+            .into_iter()
+            .filter_map(shift)
+            .collect();
+    }
 }
 
 fn needs_input(value: &Value) -> bool {
@@ -53,19 +111,20 @@ fn needs_input(value: &Value) -> bool {
 
 impl Body {
     pub(super) fn new(payload: Value) -> Self {
+        let mut form = FormState::default();
+        form.index("", &payload);
         Self {
             payload,
             tick: 0,
             undo: undo::Stack::default(),
-            empty: BTreeMap::new(),
-            touched: BTreeSet::new(),
+            form,
         }
     }
 
     /// Whether a problem at this place comes from what somebody did there.
     /// A place that was only just opened is still missing, not wrong.
     pub(super) fn wrong(&self, path: &str) -> bool {
-        self.touched.iter().any(|touched| {
+        self.form.touched.iter().any(|touched| {
             touched
                 .strip_prefix(path)
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
@@ -76,12 +135,15 @@ impl Body {
     /// This is no change of its own.
     pub(super) fn settle(&mut self, made: &super::settle::Made) {
         made.fill(&mut self.payload);
-        self.empty.values_mut().for_each(|value| made.fill(value));
+        self.form
+            .empty
+            .values_mut()
+            .for_each(|value| made.fill(value));
         self.undo.change(&|value| made.fill(value));
     }
 
     pub(super) fn step(&mut self, redo: bool) {
-        if self.undo.step(&mut self.payload, redo) {
+        if self.undo.step(&mut self.payload, &mut self.form, redo) {
             self.tick += 1;
         }
     }
@@ -90,9 +152,9 @@ impl Body {
         if self.payload.pointer(path) == Some(&value) {
             return;
         }
-        self.undo.remember(&self.payload);
+        self.undo.remember(&self.payload, &self.form);
         if !path.is_empty() {
-            self.touched.insert(path.to_owned());
+            self.form.touched.insert(path.to_owned());
         }
         if let Some((parent, name)) = path.rsplit_once('/')
             && let Some(map) = self
@@ -104,7 +166,75 @@ impl Body {
         } else if let Some(field) = self.payload.pointer_mut(path) {
             *field = value;
         }
+        if let Some(value) = self.payload.pointer(path) {
+            self.form.index(path, value);
+        }
+        self.form
+            .keys
+            .retain(|p, _| self.payload.pointer(p).is_some());
+        self.form
+            .empty
+            .retain(|p, _| self.payload.pointer(p).is_some());
         self.tick += 1;
+    }
+
+    pub(super) fn row_key(&self, list: &str, index: usize) -> u64 {
+        self.form
+            .keys
+            .get(&format!("{list}/{index}"))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    pub(super) fn move_row(&mut self, list: &str, from: usize, to: Option<usize>) {
+        let Some(Value::Array(rows)) = self.payload.pointer(list) else {
+            return;
+        };
+        if from >= rows.len() || to.is_some_and(|i| i >= rows.len() || i == from) {
+            return;
+        }
+        self.undo.remember(&self.payload, &self.form);
+        if let Some(Value::Array(rows)) = self.payload.pointer_mut(list) {
+            let row = rows.remove(from);
+            if let Some(to) = to {
+                rows.insert(to, row);
+            }
+            self.form.relocate(list, from, to);
+            self.form.touched.insert(list.into());
+            self.tick += 1;
+        }
+    }
+
+    fn copy_row(&mut self, path: &str, from: usize, definition: &Value, schema: &Value) {
+        let Some(Value::Array(mut rows)) = self.payload.pointer(path).cloned() else {
+            return;
+        };
+        let Some(mut row) = rows.get(from).cloned() else {
+            return;
+        };
+        let source = format!("{path}/{from}");
+        let at = format!("{path}/{}", rows.len());
+        let node = resolve(&definition["json_schema"], item(schema, rows.len()), &row).0;
+        if row.is_object() && row_identity(definition, node, &at) {
+            row["id"] = Value::String(super::kinds::fresh_id("row").to_ascii_lowercase());
+        }
+        let pending = self
+            .form
+            .empty
+            .iter()
+            .filter_map(|(name, initial)| {
+                let tail = under(name, &source)?;
+                let initial = if tail.is_empty() && initial == &rows[from] {
+                    &row
+                } else {
+                    initial
+                };
+                Some((format!("{at}{tail}"), initial.clone()))
+            })
+            .collect::<Vec<_>>();
+        rows.push(row);
+        self.set(path, Value::Array(rows));
+        self.form.empty.extend(pending);
     }
 
     /// The same as `set`. The name says that the place is a row of a list.
@@ -116,8 +246,8 @@ impl Body {
     // An untouched picker must not hold up an unrelated change.
     pub(super) fn document(&self) -> Value {
         let mut doc = self.payload.clone();
-        let mut arrays = BTreeMap::<&str, Vec<usize>>::new();
-        for (path, initial) in &self.empty {
+        let mut arrays = BTreeMap::<String, Vec<usize>>::new();
+        for (path, initial) in &self.form.empty {
             if self.payload.pointer(path) != Some(initial) {
                 continue;
             }
@@ -136,15 +266,16 @@ impl Body {
                 }
                 Some(Value::Array(_)) => {
                     if let Ok(index) = name.parse() {
-                        arrays.entry(parent).or_default().push(index);
+                        arrays.entry(parent.to_owned()).or_default().push(index);
                     }
                 }
                 _ => {}
             }
         }
         for (parent, mut indices) in arrays.into_iter().rev() {
-            if let Some(Value::Array(items)) = doc.pointer_mut(parent) {
+            if let Some(Value::Array(items)) = doc.pointer_mut(&parent) {
                 indices.sort_unstable();
+                indices.dedup();
                 for index in indices.into_iter().rev() {
                     items.remove(index);
                 }
@@ -155,13 +286,13 @@ impl Body {
 
     pub(super) fn remember_empty(&mut self, path: &str, value: &Value) {
         if needs_input(value) {
-            self.empty.insert(path.to_owned(), value.clone());
+            self.form.empty.insert(path.to_owned(), value.clone());
         }
     }
 
     // The first item property creates its container in the same undo step.
     pub(super) fn add(&mut self, path: &str, value: Value) {
-        self.remember_empty(path, &value);
+        let initial = value.clone();
         if let Some(name) = path.strip_prefix("/components/")
             && !name.contains('/')
             && self.payload["components"].is_null()
@@ -170,16 +301,20 @@ impl Body {
         } else {
             self.set(path, value);
         }
+        self.remember_empty(path, &initial);
     }
 
     pub(super) fn remove(&mut self, parent: &str, name: &str) {
-        self.undo.remember(&self.payload);
+        self.undo.remember(&self.payload, &self.form);
         if let Some(map) = self
             .payload
             .pointer_mut(parent)
             .and_then(Value::as_object_mut)
         {
             map.remove(name);
+            let field = child(parent, name);
+            self.form.empty.retain(|p, _| under(p, &field).is_none());
+            self.form.keys.retain(|p, _| under(p, &field).is_none());
             self.tick += 1;
         }
     }
@@ -311,12 +446,18 @@ fn property<'a>(schema: &'a Value, name: &str) -> &'a Value {
         .unwrap_or(&schema["additionalProperties"])
 }
 
-fn initial(root: &Value, node: &Value, depth: usize, budget: &mut usize) -> Value {
+fn initial(
+    definition: &Value,
+    node: &Value,
+    path: &str,
+    depth: usize,
+    budget: &mut usize,
+) -> Value {
     if depth >= 16 || *budget == 0 {
         return Value::Null;
     }
     *budget -= 1;
-    let schema = resolve(root, node, &Value::Null).0;
+    let schema = resolve(&definition["json_schema"], node, &Value::Null).0;
     if let Some(v) = schema
         .get("default")
         .filter(|v| !v.is_null())
@@ -358,7 +499,13 @@ fn initial(root: &Value, node: &Value, depth: usize, budget: &mut usize) -> Valu
                 }
                 fields.insert(
                     key.into(),
-                    initial(root, property(schema, key), depth + 1, budget),
+                    initial(
+                        definition,
+                        property(schema, key),
+                        &child(path, key),
+                        depth + 1,
+                        budget,
+                    ),
                 );
             }
             Value::Object(fields)
@@ -367,7 +514,15 @@ fn initial(root: &Value, node: &Value, depth: usize, budget: &mut usize) -> Valu
             let count = schema["minItems"].as_u64().unwrap_or_default().min(64) as usize;
             Value::Array(
                 (0..count)
-                    .map(|i| initial(root, item(schema, i), depth + 1, budget))
+                    .map(|i| {
+                        initial_row(
+                            definition,
+                            item(schema, i),
+                            &format!("{path}/{i}"),
+                            depth + 1,
+                            budget,
+                        )
+                    })
                     .collect(),
             )
         }
@@ -377,8 +532,50 @@ fn initial(root: &Value, node: &Value, depth: usize, budget: &mut usize) -> Valu
     }
 }
 
-pub(super) fn seed(root: &Value, node: &Value) -> Value {
-    initial(root, node, 0, &mut 1024)
+/// Only assign a row identity when the type declares one. In particular a
+/// closed object cannot acquire an extra field, and an ID that points to
+/// another entry must stay empty until the author chooses the entry.
+fn row_identity(definition: &Value, schema: &Value, path: &str) -> bool {
+    let id = &schema["properties"]["id"];
+    if !required(schema, "id")
+        || id["type"] != "string"
+        || definition["id"]
+            .as_str()
+            .and_then(super::kinds::find)
+            .is_some()
+    {
+        return false;
+    }
+    let field = child(path, "id");
+    !definition["references"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .any(|(pattern, _)| super::references::matches(pattern, &field))
+}
+
+fn initial_row(
+    definition: &Value,
+    node: &Value,
+    path: &str,
+    depth: usize,
+    budget: &mut usize,
+) -> Value {
+    let mut row = initial(definition, node, path, depth, budget);
+    if row["id"] == ""
+        && row_identity(
+            definition,
+            resolve(&definition["json_schema"], node, &row).0,
+            path,
+        )
+    {
+        row["id"] = Value::String(super::kinds::fresh_id("row").to_ascii_lowercase());
+    }
+    row
+}
+
+pub(super) fn seed(definition: &Value, node: &Value, path: &str) -> Value {
+    initial(definition, node, path, 0, &mut 1024)
 }
 
 fn rich(schema: &Value, path: &str) -> bool {
@@ -390,15 +587,36 @@ fn rich(schema: &Value, path: &str) -> bool {
 /// The family that an ID at this place belongs to, if the page knows which
 /// entries there are.
 fn reference(def: &Definition, payload: &Value, path: &str) -> Option<String> {
-    let refs = &def.schema["references"];
-    super::references::family(def.id(), path, payload)
-        .or_else(|| refs[path].as_str().map(str::to_owned))
+    super::references::declared(&def.schema["references"], path, payload)
+        .map(str::to_owned)
         .or_else(|| {
-            let (parent, index) = path.rsplit_once('/')?;
-            index.parse::<usize>().ok()?;
-            refs[parent].as_str().map(str::to_owned)
+            super::references::family(def.id(), path, payload)
+                .filter(|family| def.targets.contains_key(family))
         })
-        .filter(|family| def.targets.contains_key(family))
+}
+
+/// Keep every offending position visible, including two fields in one row.
+pub(super) fn reference_summary(
+    def: &Definition,
+    errors: &Errors,
+    payload: &Value,
+) -> Option<String> {
+    let issues = errors
+        .keys()
+        .filter_map(|path| {
+            let family = super::references::declared(&def.schema["references"], path, payload)?;
+            let target = super::controls::picker::article(family);
+            let location = place(def.id(), path, payload);
+            let label = match location.rsplit_once(", ") {
+                Some((row, field)) if !field.ends_with(|c: char| c.is_ascii_digit()) => {
+                    format!("{row}, the {field}")
+                }
+                _ => location,
+            };
+            Some(format!("{label} needs {target}."))
+        })
+        .collect::<Vec<_>>();
+    (!issues.is_empty()).then(|| issues.join(" "))
 }
 
 /// Whether the value names an entry of this family, or one that the next save
@@ -443,15 +661,17 @@ fn inspect(
     }
     let error = match value {
         Value::Array(items) => {
+            let mut ids = BTreeSet::new();
             for (i, row) in items.iter().enumerate() {
-                inspect(
-                    def,
-                    whole,
-                    item(schema, i),
-                    row,
-                    &format!("{path}/{i}"),
-                    errors,
-                );
+                let at = format!("{path}/{i}");
+                let node = item(schema, i);
+                inspect(def, whole, node, row, &at, errors);
+                if let Some(id) = row["id"].as_str()
+                    && row_identity(&def.schema, resolve(root, node, row).0, &at)
+                    && (id.is_empty() || !ids.insert(id))
+                {
+                    errors.insert(child(&at, "id"), "Give each row a different ID.".into());
+                }
             }
             if schema["minItems"]
                 .as_u64()
@@ -723,6 +943,8 @@ pub(super) struct Form {
     pub def: Rc<Definition>,
     pub body: Signal<Body>,
     pub errors: Rc<Errors>,
+    /// Drag handles are not disabled by a surrounding fieldset.
+    pub writable: bool,
     /// The form behind the technical details of a kind with an editor. Its
     /// controls stand beside those of the editor, so they need other IDs.
     pub raw: bool,
@@ -759,7 +981,7 @@ fn MapAdd(form: Form, path: String, id: String, node: Value) -> Element {
             div { class: "ui-row",
                 Button { label: if locale { "Add translation" } else { "Add" }, size: ControlSize::Small,
                     disabled: name().trim().is_empty() || duplicate, on_press: move |_| {
-                        let value = seed(&form.def.schema["json_schema"], &node);
+                        let value = seed(&form.def.schema, &node, &child(&path, &name()));
                         body.write().add(&child(&path, &name()), value);
                         name.set(String::new());
                     }
@@ -882,12 +1104,6 @@ fn caption_or_empty(name: &str) -> String {
     } else {
         caption(name)
     }
-}
-
-fn row_key(index: usize, row: &Value) -> String {
-    row["id"]
-        .as_str()
-        .map_or_else(|| format!("item-{index}"), |id| format!("id-{id}"))
 }
 
 /// Keep the data and the schema intact. Group only controls a person sees.
@@ -1013,7 +1229,7 @@ fn property_control(form: &Form, node: &Value, path: &str, value: &Value, name: 
                 div { class: "ui-row",
                     Button { id: format!("{}-add", form.id(&key)), label: "Add {action}", size: ControlSize::Small,
                         on_press: {
-                            let initial = seed(&form.def.schema["json_schema"],schema);
+                            let initial = seed(&form.def.schema,schema,&key);
                             let key = key.clone();
                             move |_| body.write().add(&key,initial.clone())
                         }
@@ -1077,10 +1293,7 @@ fn add_fields(form: &Form, path: &str, mut fields: Vec<Property<'_>>) -> Element
         let key = field.key();
         let value = match key.as_str() {
             "/lore" => json!([[{"text":""}]]),
-            _ => seed(
-                &form.def.schema["json_schema"],
-                property(field.node, field.name),
-            ),
+            _ => seed(&form.def.schema, property(field.node, field.name), &key),
         };
         choices.push(MenuItem::new(&key, field_label(field.path, field.name)));
         initial.insert(key, value);
@@ -1126,6 +1339,12 @@ fn ObjectFields(form: Form, node: Value, path: String, value: Value, tagged: boo
                 .flatten(),
         );
     for field in fields {
+        if field.name == "id"
+            && property(field.node, field.name)["x-atoll-editor"] == "row-id"
+            && !form.errors.contains_key(&field.key())
+        {
+            continue;
+        }
         let present = !field.value[field.name].is_null();
         let required = required(field.node, field.name);
         if item && !present && !required && !form.errors.contains_key(&field.key()) {
@@ -1252,46 +1471,48 @@ fn ListFields(form: Form, node: Value, path: String, items: Vec<Value>) -> Eleme
     let full = node["maxItems"]
         .as_u64()
         .is_some_and(|n| items.len() as u64 >= n);
-    let minimum = node["minItems"].as_u64().unwrap_or_default();
-    let removable = items.len() as u64 > minimum;
-    let count = items.len();
-    let next = if path == "/lore" && form.def.schema["id"] == "atoll.item" {
-        json!([{"text":""}])
-    } else {
-        seed(&form.def.schema["json_schema"], item(&node, items.len()))
+    let minimum = node["minItems"].as_u64().unwrap_or_default() as usize;
+    let names = items
+        .iter()
+        .enumerate()
+        .map(|(i, row)| row_label(&path, i, row))
+        .collect::<Vec<_>>();
+    let row = {
+        let form = form.clone();
+        let names = names.clone();
+        let path = path.clone();
+        let node = node.clone();
+        use_callback(move |index: usize| {
+            rsx! {
+                Node { form:form.clone(), node:item(&node,index).clone(), path:"{path}/{index}",
+                    label:names.get(index).cloned().unwrap_or_default(), required:true }
+            }
+        })
+    };
+    let copy = {
+        let path = path.clone();
+        let node = node.clone();
+        let def = form.def.clone();
+        use_callback(move |index| body.write().copy_row(&path, index, &def.schema, &node))
     };
     rsx! {
-        for (index, row) in items.iter().enumerate() {
-            div { class: "k-stack", key: "{row_key(index,row)}",
-                Node { form: form.clone(), node: item(&node,index).clone(), path: "{path}/{index}", label: row_label(&path,index,row), required: true }
-                if count > 1 || removable {
-                    div { class: "ui-row",
-                        for (title, offset, _) in [("Move up",-1,index>0), ("Move down",1,index+1<count), ("Remove",0,removable)].into_iter().filter(|(_,_,enabled)| *enabled) {
-                            Button { key: "{title}", label: title, variant: ButtonVariant::Quiet, size: ControlSize::Small,
-                                on_press: {
-                                    let path = path.clone();
-                                    let items = items.clone();
-                                    move |_| {
-                                        let mut list = items.clone();
-                                        if offset == 0 { list.remove(index); } else { list.swap(index, index.saturating_add_signed(offset)); }
-                                        body.write().set(&path, Value::Array(list));
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        super::controls::Rows { form:form.clone(), path:path.clone(), names, row, least:minimum,
+            on_copy: (!full && form.writable && super::kinds::find(form.def.id()).is_none()).then_some(copy) }
         if !full {
             div { class: "ui-row",
-                Button { label: "Add {singular(&path)}", size: ControlSize::Small,
+                Button { id:format!("{}-add-row",form.id(&path)), label: "Add {singular(&path)}", size: ControlSize::Small,
                     on_press: move |_| {
                         let mut list = items.clone();
+                        let at = format!("{path}/{}", list.len());
+                        let next = if path == "/lore" && form.def.schema["id"] == "atoll.item" {
+                            json!([{"text":""}])
+                        } else {
+                            initial_row(&form.def.schema, item(&node, list.len()), &at, 0, &mut 1024)
+                        };
                         let mut body = body.write();
-                        body.remember_empty(&format!("{path}/{}", list.len()), &next);
                         list.push(next.clone());
                         body.set(&path,Value::Array(list));
+                        body.remember_empty(&at, &next);
                     }
                 }
             }
@@ -1485,9 +1706,17 @@ pub(super) fn Node(
                             let mut set = set;
                             let def = form.def.clone();
                             let choices = branches.to_vec();
+                            let path = path.clone();
+                            let previous = value["id"].clone();
                             move |name: String| {
                                 if let Some(branch) = choices.iter().find(|branch| tag(branch) == Some(name.as_str())) {
-                                    set(seed(&def.schema["json_schema"], branch));
+                                    let mut next = seed(&def.schema, branch, &path);
+                                    if next["id"] == "" && previous.is_string()
+                                        && row_identity(&def.schema, branch, &path)
+                                    {
+                                        next["id"] = previous.clone();
+                                    }
+                                    set(next);
                                 }
                             }
                         }
@@ -1495,6 +1724,11 @@ pub(super) fn Node(
                 }
                 ObjectFields { form: form.clone(), node: node.clone(), path, value, tagged: branches.is_some() }
             }
+        };
+    }
+    if let Some(target) = reference(&form.def, &body.read().payload, &path) {
+        return rsx! {
+            super::controls::picker::EntryPicker { form:form.clone(), path, family:target, label, hint:help }
         };
     }
     if variants.len() > 1 {
@@ -1527,31 +1761,6 @@ pub(super) fn Node(
                 }
                 Node { form:form.clone(), node:json!({"type":selected,"description":description}), path, label, required }
             }
-        };
-    }
-    if let Some(target) = reference(&form.def, &body.read().payload, &path) {
-        let options = form.def.targets.get(&target).cloned().unwrap_or_default();
-        let selected = options
-            .iter()
-            .find(|item| value == item.id)
-            .cloned()
-            .or_else(|| {
-                value
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .map(|s| match super::settle::wished_entry(s) {
-                        Some((_, name)) => Choice::new(s, name),
-                        None if super::settle::wished_server(&value).is_some() => {
-                            Choice::new(s, "Made with the next save")
-                        }
-                        None => Choice::new(s, "Gone"),
-                    })
-            });
-        let target = super::controls::picker::article(&target);
-        return rsx! {
-            ComboBox { id, label,
-                options: ReadState::Ready(options), selected, hint: help.unwrap_or_else(|| format!("Choose {target}.")), error,
-                on_retry: |_| {}, on_select: { let mut set = set; move |id| set(Value::String(id)) } }
         };
     }
     if let Some(items) = node["enum"].as_array() {
@@ -1614,6 +1823,202 @@ pub(super) fn Node(
 mod tests {
     use super::*;
 
+    fn use_picker_data() {
+        use super::super::controls::{Changes, Faces};
+        let faces = use_signal(BTreeMap::new);
+        let draft = use_signal(String::new);
+        use_context_provider(|| Faces(faces, Signal::new(Default::default())));
+        use_context_provider(|| Changes(draft));
+    }
+
+    fn repeated() -> Definition {
+        Definition {
+            schema: json!({"id":"game.trail", "json_schema":{
+                "type":"object","required":["steps"],
+                "properties":{"steps":{"type":"array","minItems":2,"maxItems":3,
+                    "items":{"type":"object","additionalProperties":false,
+                        "required":["id","map"],"properties":{
+                            "id":{"type":"string","pattern":"^[a-z][a-z0-9_]{0,47}$"},
+                            "map":{"type":"string"}, "place":{"type":"string"}
+                        }}
+                }}
+            },"references":{"/steps/*/map":"atoll.map","/steps/*/place":"game.place"}}),
+            targets: BTreeMap::from([
+                (
+                    "atoll.map".into(),
+                    vec![Choice::new("one", "Cove"), Choice::new("two", "Harbor")],
+                ),
+                ("game.place".into(), vec![Choice::new("marker", "Gate")]),
+            ]),
+            ..Definition::default()
+        }
+    }
+
+    #[test]
+    fn rows_keep_their_own_ids_and_report_every_bad_choice_after_reordering() {
+        let def = repeated();
+        let mut payload = seed(&def.schema, &def.schema["json_schema"], "");
+        let first = payload["steps"][0]["id"].clone();
+        assert_ne!(first, payload["steps"][1]["id"]);
+        let id = first.as_str().unwrap();
+        assert!(id.starts_with("row_") && id.len() <= 48);
+        assert!(
+            id.chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        );
+        payload["steps"][0]["map"] = json!("one");
+        payload["steps"][0]["place"] = json!("marker");
+        payload["steps"][1]["map"] = json!("two");
+        let mut body = Body::new(payload.clone());
+        body.move_row("/steps", 0, Some(1));
+        assert_eq!(body.document()["steps"][1]["id"], first);
+        assert!(validate(&def, &body.document()).is_empty());
+        body.step(false);
+        assert_eq!(body.document(), payload);
+        body.step(true);
+        body.set("/steps/0/map", json!("marker"));
+        body.set("/steps/1/place", json!("two"));
+        let errors = validate(&def, &body.document());
+        assert_eq!(errors.len(), 2);
+        let message = reference_summary(&def, &errors, &body.document()).unwrap();
+        assert!(
+            message.contains("Step 1, the map") && message.contains("Step 2, the place"),
+            "{message}"
+        );
+        body.set("/steps/0/id", first);
+        assert!(validate(&def, &body.document()).contains_key("/steps/1/id"));
+    }
+
+    #[test]
+    fn untouched_pickers_stay_with_their_row_through_move_and_undo() {
+        let payload = json!({"steps":[{"id":"a/b","map":"one"},{"id":"~","map":"two","place":""}]});
+        let mut body = Body::new(payload.clone());
+        body.add("/steps/0/place", json!(""));
+        assert_eq!(body.document(), payload);
+        body.move_row("/steps", 0, Some(1));
+        assert_eq!(
+            body.document(),
+            json!({"steps":[payload["steps"][1],payload["steps"][0]]})
+        );
+        body.step(false);
+        assert_eq!(body.document(), payload);
+        body.step(true);
+        body.set("/steps/1/place", json!("gate"));
+        assert_eq!(body.document()["steps"][1]["place"], "gate");
+    }
+
+    #[test]
+    fn copied_rows_get_fresh_keys_and_keep_nested_pending_fields() {
+        let def = repeated();
+        let list = &def.schema["json_schema"]["properties"]["steps"];
+        let mut body = Body::new(json!({"steps":[{"id":"one","map":"two","nested":[{}]}]}));
+        body.add("/steps/0/nested/0/optional", json!(""));
+        body.copy_row("/steps", 0, &def.schema, list);
+        let copy = body.row_key("/steps/1/nested", 0);
+        assert_ne!(body.row_key("/steps/0/nested", 0), copy);
+        assert_ne!(body.document()["steps"][1]["id"], "one");
+        body.move_row("/steps", 0, None);
+        assert_eq!(body.row_key("/steps/0/nested", 0), copy);
+        assert_eq!(body.document()["steps"][0]["nested"], json!([{}]));
+    }
+
+    #[test]
+    fn equal_reference_rows_keep_explicit_empty_fields_on_copy_move_remove_and_undo() {
+        let mut def = repeated();
+        def.schema["references"]["/steps/*/id"] = json!("game.place");
+        let list = &def.schema["json_schema"]["properties"]["steps"];
+        let saved =
+            json!({"steps":[{"id":"marker","map":"one","place":""},{"id":"marker","map":"one"}]});
+        let mut body = Body::new(saved.clone());
+        let first = body.row_key("/steps", 0);
+        let second = body.row_key("/steps", 1);
+        assert_ne!(first, second);
+        body.add("/steps/1/place", json!(""));
+        assert_eq!(body.payload["steps"][0], body.payload["steps"][1]);
+        assert_eq!(body.document(), saved);
+        body.move_row("/steps", 1, Some(0));
+        assert_eq!(body.row_key("/steps", 0), second);
+        assert_eq!(body.document()["steps"][1], saved["steps"][0]);
+        body.copy_row("/steps", 0, &def.schema, list);
+        let copy = body.row_key("/steps", 2);
+        assert!(copy != first && copy != second);
+        assert_eq!(body.document()["steps"][2], saved["steps"][1]);
+        body.set("/steps/2/id", json!("elsewhere"));
+        body.move_row("/steps", 0, None);
+        assert_eq!(body.row_key("/steps", 1), copy);
+        assert_eq!(body.document()["steps"][0], saved["steps"][0]);
+        body.step(false);
+        assert_eq!(body.row_key("/steps", 2), copy);
+        body.step(false);
+        body.step(false);
+        body.step(false);
+        assert_eq!(body.document(), saved);
+        assert_eq!(body.row_key("/steps", 0), first);
+        body.step(true);
+        assert_eq!(body.row_key("/steps", 0), second);
+        assert!(body.document()["steps"][0].get("place").is_none());
+    }
+
+    #[test]
+    fn a_referenced_id_is_a_choice_and_closed_rows_do_not_gain_properties() {
+        let mut def = repeated();
+        def.schema["references"]["/steps/*/id"] = json!("game.place");
+        let seed_rows = |def: &Definition| seed(&def.schema, &def.schema["json_schema"], "");
+        let value = seed_rows(&def);
+        assert_eq!(value["steps"][0]["id"], "");
+        assert_eq!(
+            reference(&def, &value, "/steps/0/id").as_deref(),
+            Some("game.place")
+        );
+        let row = &mut def.schema["json_schema"]["properties"]["steps"]["items"];
+        row["properties"].as_object_mut().unwrap().remove("id");
+        row["required"] = json!(["map"]);
+        assert_eq!(seed_rows(&def)["steps"][0], json!({"map":""}));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[component]
+    fn RepeatedFixture() -> Element {
+        use_picker_data();
+        let def = Rc::new(repeated());
+        let schema = def.schema["json_schema"].clone();
+        let body = use_signal(|| {
+            Body::new(json!({"steps":[
+                {"id":"start","map":"one"}, {"id":"finish","map":"two","place":"marker"}
+            ]}))
+        });
+        let errors = Rc::new(validate(&def, &body.read().payload));
+        rsx! { Node { form:Form{def,body,errors,writable:true,raw:false}, node:schema, path:"", label:"Entry", required:true } }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn generated_form_picks_by_family_moves_adds_and_removes_rows() {
+        use crate::route_tests::interact;
+        let mut dom = VirtualDom::new(RepeatedFixture);
+        dom.rebuild_in_place();
+        let list = field_id("/steps");
+        let html = dioxus::ssr::render(&dom);
+        assert!(html.contains("draggable=\"true\"") && html.contains("ce-look"));
+        assert!(html.contains("Move Step 1 down"));
+        assert!(html.find("Cove").unwrap() < html.find("Harbor").unwrap());
+        interact(&mut dom, &format!("{list}-down-0"), None);
+        let html = dioxus::ssr::render(&dom);
+        assert!(html.find("Harbor").unwrap() < html.find("Cove").unwrap());
+        assert!(html.find("Gate").unwrap() < html.find("Cove").unwrap());
+        interact(&mut dom, &format!("{list}-add-row"), None);
+        let html = dioxus::ssr::render(&dom);
+        assert!(html.contains("Step 3") && !html.contains("Add step"));
+        let map = field_id("/steps/2/map");
+        interact(&mut dom, &map, None);
+        interact(&mut dom, &format!("{map}-pick-1"), None);
+        assert_eq!(dioxus::ssr::render(&dom).matches("Harbor").count(), 2);
+        interact(&mut dom, &format!("{list}-remove-2"), None);
+        let html = dioxus::ssr::render(&dom);
+        assert!(!html.contains("Step 3") && html.contains("Add step"));
+        assert!(!html.contains(&format!("{list}-remove-1")));
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn a_hud_with_a_named_number_keeps_the_whole_form_and_checks_the_right_branch() {
@@ -1669,8 +2074,8 @@ mod tests {
         body.add("/model", picker.clone());
         body.add("/components/food", json!({"target":""}));
         body.add("/friend", json!(""));
-        body.remember_empty("/notes/0", &json!(""));
         body.set("/notes", json!([""]));
+        body.remember_empty("/notes/0", &json!(""));
         assert_eq!(body.document(), saved);
         assert_eq!(body.payload["model"], picker);
         body.set("/name", json!("Lucky coin"));
@@ -1739,9 +2144,10 @@ mod tests {
     fn Fixture() -> Element {
         let def = Rc::new(fixture());
         let schema = def.schema["json_schema"].clone();
-        let body = use_signal(|| Body::new(seed(&schema, &schema)));
+        let body = use_signal(|| Body::new(seed(&def.schema, &schema, "")));
+        use_picker_data();
         let errors = Rc::new(validate(&def, &body.read().payload));
-        rsx! { Node { form:Form{def,body,errors,raw:false}, node:schema, path:"", label:"Entry", required:true } }
+        rsx! { Node { form:Form{def,body,errors,writable:true,raw:false}, node:schema, path:"", label:"Entry", required:true } }
     }
 
     #[test]
@@ -1765,7 +2171,7 @@ mod tests {
         };
         let root = &def.schema["json_schema"];
         let track = &root["properties"]["tracks"]["items"];
-        let mut body = Body::new(seed(root, root));
+        let mut body = Body::new(seed(&def.schema, root, ""));
         for (index, row) in payload["tracks"]
             .as_array()
             .ok_or("tracks")?
@@ -1777,7 +2183,7 @@ mod tests {
                 body.payload["tracks"]
                     .as_array_mut()
                     .ok_or("list")?
-                    .push(seed(root, track));
+                    .push(seed(&def.schema, track, &path));
             }
             let (_, choices) = resolve(root, track, &body.payload["tracks"][index]);
             let selected = choices
@@ -1785,7 +2191,7 @@ mod tests {
                 .iter()
                 .find(|branch| tag(branch) == row["kind"].as_str())
                 .ok_or("track kind")?;
-            body.set(&path, seed(root, selected));
+            body.set(&path, seed(&def.schema, selected, &path));
             let (active, _) = resolve(root, track, &body.payload["tracks"][index]);
             assert_eq!(tag(active), row["kind"].as_str());
             assert_eq!(body.payload["tracks"][index]["kind"], row["kind"]);
@@ -1855,7 +2261,7 @@ mod tests {
         for part in [
             "Day",
             "Night",
-            "combobox",
+            "aria-haspopup=\"dialog\"",
             "Choose a ",
             "Add translation",
             "Bold",
@@ -1865,7 +2271,7 @@ mod tests {
         }
         let def = fixture();
         let schema = &def.schema["json_schema"];
-        let mut value = seed(schema, schema);
+        let mut value = seed(&def.schema, schema, "");
         assert_eq!(value["count"], 2);
         value["target"] = json!("quest");
         value["text"]["packaged"] = json!("<bold>Missing end");

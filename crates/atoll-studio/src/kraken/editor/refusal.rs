@@ -1,5 +1,5 @@
-//! Words for everything the host can refuse. Its own sentences name fields of
-//! the type and are written for programs, so none of them reaches the page.
+//! Turn technical errors into words for the page. Kraken already supplies
+//! one safe, human-readable sentence for each unresolved reference.
 
 use atoll_types::{ApiError, ErrorCode};
 use serde_json::Value;
@@ -238,6 +238,7 @@ pub(super) fn places(error: &ApiError, schema: &str, payload: &Value) -> Vec<(St
 /// The sentence at the head of the page.
 pub(super) fn sentence(error: &ApiError, schema: &str, payload: &Value) -> String {
     match error.code {
+        ErrorCode::InvalidInput if error.details["keyword"] == "reference" => error.message.clone(),
         ErrorCode::Forbidden => {
             "You are not allowed to save this. Ask an Owner for the right to edit content.".into()
         }
@@ -258,14 +259,18 @@ pub(super) fn sentence(error: &ApiError, schema: &str, payload: &Value) -> Strin
             [] => known(&error.message)
                 .unwrap_or("This could not be saved. Your changes are kept. Try again.")
                 .into(),
-            [(path, words), ..] => {
-                let label = fields::place(schema, path, payload);
-                if label.is_empty() {
-                    words.clone()
-                } else {
-                    format!("{label}: {words}")
-                }
-            }
+            issues => issues
+                .iter()
+                .map(|(path, words)| {
+                    let label = fields::place(schema, path, payload);
+                    if label.is_empty() {
+                        words.clone()
+                    } else {
+                        format!("{label}: {words}")
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" "),
         },
     }
 }
@@ -281,6 +286,18 @@ mod tests {
         let mut error = ApiError::new(ErrorCode::InvalidInput, message);
         error.details = json!({"field_paths":[path]});
         error
+    }
+
+    #[test]
+    fn a_rejected_save_reports_every_affected_row_in_words() {
+        let mut error = ApiError::new(ErrorCode::InvalidInput, "Select a live target.");
+        error.details = json!({"field_paths":["/payload/steps/2/map","/payload/steps/4/place"]});
+        let explanation = sentence(&error, "game.path", &json!({}));
+        assert!(explanation.contains("Step 3, map") && explanation.contains("Step 5, place"));
+        assert!(!explanation.contains('/'));
+        error.details["keyword"] = json!("reference");
+        error.message = "Step 3, the map needs a live entry of type atoll.map. Step 5, the place needs a live entry of type game.place.".into();
+        assert_eq!(sentence(&error, "game.path", &json!({})), error.message);
     }
 
     #[test]

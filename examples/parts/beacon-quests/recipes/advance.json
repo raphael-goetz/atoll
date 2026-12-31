@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "on": {"event": "atoll.round.confirmed", "version": 1},
+  "inputs": {"event": "atoll.delivery"},
+  "outputs": {"result": "atoll.proposal"},
+  "steps": [
+    {"id": "win", "uses": "trail.qualify"},
+    {"id": "advance", "uses": "trail.quests.advance"}
+  ],
+  "connections": [
+    {"id": "round", "from": "input.event", "to": "win.event"},
+    {"id": "context", "from": "input.event", "to": "advance.event"},
+    {"id": "qualification", "from": "win.eligible", "to": "advance.eligible"},
+    {"id": "progress", "from": "advance.result", "to": "output.result"}
+  ]
+}

@@ -101,15 +101,17 @@ impl Query for ListSchemas {
         authoring(grant)?;
         let catalog = tx.get(CATALOG, &cms.network)?;
         let version = catalog.as_ref().map(|r| r.version);
+        let managed = crate::parts::versions(tx, cms.network)?;
         let rows = catalog
             .into_iter()
             .flat_map(|r| r.value)
+            .filter(|(id, version)| managed.get(id).is_none_or(|v| *v == Some(*version)))
             .map(|(schema, version)| GetSchema { schema, version });
         page(
             rows,
             self.limit,
             self.cursor.as_ref(),
-            (cms.network, version),
+            (cms.network, version, &managed),
         )
     }
 }
@@ -267,29 +269,25 @@ impl Query for Search {
         let key = binding((filter, version, catalog.as_ref().map(|r| r.version)))?;
         let (mut family, mut position): (usize, Option<Cursor>) =
             decode(self.cursor.as_ref(), key)?;
-        let families = match &self.schema {
-            Some(schema) => vec![schema.clone()],
-            None => catalog
+        let scopes = match (self.references, &self.schema) {
+            (Some(id), _) => vec![ListFilter::References(id)],
+            (None, Some(schema)) => vec![ListFilter::Schema(schema.clone())],
+            (None, None) => catalog
                 .into_iter()
                 .flat_map(|r| r.value)
                 .map(|(s, _)| s)
                 .collect::<BTreeSet<_>>()
                 .into_iter()
+                .map(ListFilter::Schema)
                 .collect(),
         };
         let mut items = Vec::new();
         // Sparse filters still have a bounded scan. An empty page can continue.
         for _ in 0..128 {
-            let Some(schema) = families.get(family) else {
+            let Some(scope) = scopes.get(family) else {
                 break;
             };
-            let chunk = index::page(
-                tx,
-                n,
-                &ListFilter::Schema(schema.clone()),
-                1,
-                position.as_ref(),
-            )?;
+            let chunk = index::page(tx, n, scope, 1, position.as_ref())?;
             position = chunk.next_cursor;
             if position.is_none() {
                 family += 1;
@@ -310,7 +308,7 @@ impl Query for Search {
                 }
             }
         }
-        let next_cursor = (family < families.len())
+        let next_cursor = (family < scopes.len())
             .then(|| encode(key, (family, position)))
             .transpose()?;
         Ok(Page { items, next_cursor })

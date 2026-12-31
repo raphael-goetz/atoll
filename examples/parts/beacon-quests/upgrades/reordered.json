@@ -1,0 +1,6 @@
+{
+  "before": ["lighthouse", "harbour", "beacon"],
+  "after": ["harbour", "lighthouse", "beacon"],
+  "current_step": "harbour",
+  "expected_step": "harbour"
+}

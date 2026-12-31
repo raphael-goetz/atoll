@@ -38,16 +38,17 @@ const OTHER: &str = "
     control.seat_receipt_log control.seat_receipts control.transitions
     up.followed_lobbies up.local_resources up.local_ports
 
-    assets.index
+    assets.index parts.files
     import.octopus.latest import.octopus.owners import.octopus.reports
     import.octopus.runs import.octopus.versions
     kraken.audit_tail kraken.blobs kraken.cache.active kraken.candidates
     kraken.collected_releases kraken.consumer_index kraken.consumers
     kraken.draft_edits kraken.environments kraken.generations kraken.heads
     kraken.inventory kraken.inventory_count kraken.keys kraken.members
+    kraken.part_providers kraken.part_texts kraken.part_types
     kraken.proposals kraken.releases kraken.revisions kraken.schema_index
     kraken.schemas kraken.search_version
-    packs.archives packs.builds packs.index packs.scopes
+    packs.archives packs.builds packs.index packs.part_files packs.scopes
     mapgen.cache mapgen.observed mapgen.vanilla_clients
     ops.map_picture_settings ops.map_build_generation ops.map_attempt_generation
     ops.games ops.lobby_drafts ops.lobby_worlds ops.map_builds ops.map_preview_attempts ops.map_render_roots uploads.staged_worlds
@@ -158,7 +159,7 @@ const KINDS: &str = "
     .backup-erasures.key erasures.json erasures.pending
     secrets.key webhook-urls.key webhooks.key forwarding.secret sessions.json
     atoll.toml node.toml proxy.toml pumpkin.toml capacity.toml lobby.toml
-    Cargo.toml Cargo.lock rust-toolchain.toml {name}.toml {value}.toml
+    Cargo.toml Cargo.lock rust-toolchain.toml {name}.toml {value}.toml part.toml
     pictures icon.svg banner.gif banner-slogan.png
     Roaming .minecraft versions {GAME_VERSION}.jar version.json
     up.json identity.json status.json launch.json diagnostics.log
@@ -185,6 +186,7 @@ const KINDS: &str = "
     atoll-proxy atoll-server crates docs game-guests src target release
     player-data.zip game.wasm test_game.wasm test_game_next.wasm legacy.wasm play.wasm examples completions
     upload offline .atoll-privacy privacy-nodes
+    beacon-quests lighthouse.json
     arena.json space.json new.toml unifont.hex
     picture.json cube.json base published capture.wasm skirmish.wasm parkour.wasm ring.wasm
     {number}.batch {batches}.batch {}.batch {id}.0 {id}.{} {name}.1 {name}.base

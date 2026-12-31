@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "json_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["map", "marker"],
+    "properties": {
+      "map": {"type": "string"},
+      "marker": {"type": "string", "minLength": 1, "maxLength": 64}
+    }
+  },
+  "references": {"/map": "atoll.map"}
+}

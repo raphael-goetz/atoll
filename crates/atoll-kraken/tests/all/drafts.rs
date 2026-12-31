@@ -228,7 +228,10 @@ fn concurrent_removal_cannot_be_undone_by_an_implicit_dependency() -> TestResult
     let error = cms
         .submit_draft(branch.id, branch.edit_version)
         .unwrap_err();
-    assert_eq!(error.details, json!({"id":link.id, "path":"/link"}));
+    assert_eq!(
+        error.details,
+        json!({"id":link.id, "path":"/link", "keyword":"reference"})
+    );
     assert_eq!(cms.active_release("dev")?, Some(live));
     Ok(())
 }

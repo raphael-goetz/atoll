@@ -4,6 +4,7 @@ mod assistant;
 mod console;
 mod control;
 mod duties;
+mod parts;
 mod passwords;
 mod privacy;
 mod registry;

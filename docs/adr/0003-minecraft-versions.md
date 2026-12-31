@@ -2,7 +2,7 @@
 
 **Status** Accepted · **Date** 2026-12-20
 
-Point 3 is superseded by [ADR-0015](0015-native-bedrock.md).
+Point 3 is superseded by [ADR-0016](0016-native-bedrock.md).
 
 ## Context
 

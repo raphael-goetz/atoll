@@ -548,6 +548,10 @@ impl Publication {
 /// in-flight builds when coordinating collection with the store owner.
 pub fn retained_blobs(tx: &impl ReadTransaction) -> atoll_store::Result<HashSet<BlobId>> {
     let mut roots = HashSet::new();
+    tx.visit(crate::parts::PART_FILES, |_, row| {
+        roots.extend(row.value.into_values());
+        Ok(())
+    })?;
     if let Some(scopes) = tx.get(SCOPES, &())? {
         for scope in scopes.value {
             let index = tx.get(INDEX, &scope)?.ok_or(BlobError::Corrupt)?;

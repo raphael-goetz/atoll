@@ -24,6 +24,9 @@ pub struct Validation {
     digest: String,
     entries: usize,
     artifacts: usize,
+    /// Part files added, replaced or removed by this release.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pack_files: Vec<String>,
     /// Effects outside the draft that a reviewer should know, such as files
     /// with other contents than in the running release.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -41,6 +44,7 @@ impl From<&Candidate> for Validation {
             digest: m.digest.to_string(),
             entries: m.content.len(),
             artifacts: m.artifacts.len(),
+            pack_files: Vec::new(),
             warnings: Vec::new(),
         }
     }
@@ -105,6 +109,38 @@ fn selected_references(
         .collect())
 }
 
+// Compare release pins rather than the mutable installation. A vote on a
+// frozen candidate must always show the same files, even after another update.
+fn pack_changes(
+    tx: &impl ReadTransaction,
+    n: NetworkId,
+    manifest: &crate::ReleaseManifest,
+) -> Result<Vec<String>> {
+    let before = manifest
+        .parent
+        .map(|id| release::release(tx, n, id))
+        .transpose()?
+        .map(|m| m.artifacts)
+        .unwrap_or_default();
+    let after = &manifest.artifacts;
+    let names = before.keys().chain(after.keys()).collect::<BTreeSet<_>>();
+    let mut changes = Vec::new();
+    for name in names {
+        let Some(file) = release::library_file(name).and_then(|path| path.strip_prefix("part/"))
+        else {
+            continue;
+        };
+        let action = match (before.get(name), after.get(name)) {
+            (None, Some(_)) => "Add",
+            (Some(_), None) => "Remove",
+            (Some(old), Some(new)) if old != new => "Replace",
+            _ => continue,
+        };
+        changes.push(format!("{action} {file}"));
+    }
+    Ok(changes)
+}
+
 /// Files that the running release has with other contents. A model names its
 /// textures by path, so entries outside the draft can change with them.
 fn replaced_files(
@@ -121,6 +157,7 @@ fn replaced_files(
         .iter()
         .filter(|(name, digest)| before.get(*name).is_some_and(|old| old != *digest))
         .filter_map(|(name, _)| release::library_file(name))
+        .filter(|name| !name.starts_with("part/"))
         .collect();
     if changed.is_empty() {
         return Ok(None);
@@ -268,6 +305,7 @@ impl Query for Submission {
         let proposal = self.candidate(tx, cms)?;
         let item = draft::draft(tx, cms.network, self.draft_id)?;
         let mut report = Validation::from(&proposal);
+        report.pack_files = pack_changes(tx, cms.network, &proposal.manifest)?;
         report.warnings = side_effects(tx, cms, &item, &proposal.manifest)?;
         Ok(report)
     }
@@ -284,9 +322,6 @@ impl Change for Submission {
         let item = draft::draft(tx, cms.network, self.draft_id)?;
         actor.owns(&item)?;
         item.check_version(self.expected)?;
-        if item.kind == ReleaseKind::Changes && item.changes.is_empty() {
-            return Err(invalid("add a draft change before requesting review"));
-        }
         prepare_submission(tx, cms, item, false)
     }
 }
@@ -328,6 +363,7 @@ pub(super) fn prepare_submission(
     promotion: bool,
 ) -> Result<Prepared<DraftSummary>> {
     let n = cms.network;
+    crate::parts::ownership::check_import_change(tx, n, &item)?;
     let env = release::environment(tx, n, &item.environment)?;
     let rows = pending(tx, n, item.id)?;
     let proposal = publish::submission(
@@ -342,6 +378,11 @@ pub(super) fn prepare_submission(
     // The new deployment and promotion draft IDs are minted on apply. Bind
     // their complete deterministic inputs, including the verified snapshot.
     let mut summary = Validation::from(&proposal);
+    summary.pack_files = pack_changes(tx, n, &proposal.manifest)?;
+    if item.kind == ReleaseKind::Changes && item.changes.is_empty() && summary.pack_files.is_empty()
+    {
+        return Err(invalid("add a draft change before requesting review"));
+    }
     summary.warnings = side_effects(tx, cms, &item, &proposal.manifest)?;
     let observed = json!((
         &env,
@@ -487,10 +528,12 @@ impl Change for Publish {
             .filter(|r| r.tombstone)
             .map(|r| r.id)
             .collect::<Vec<_>>();
+        let mut published = Validation::from(&proposal);
+        published.pack_files = pack_changes(tx, n, &proposal.manifest)?;
         let mut impact = impact(
             &item.environment,
             json!({
-                "draft_id":item.id, "candidate":self.candidate, "publish":Validation::from(&proposal),
+                "draft_id":item.id, "candidate":self.candidate, "publish":published,
                 "release_id": proposal.manifest.release, "retirements":retirements,
                 "entries": effects(tx, n, &proposal)?,
             }),

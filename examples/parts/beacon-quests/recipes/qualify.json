@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "inputs": {"event": "atoll.delivery"},
+  "outputs": {"eligible": "atoll.boolean"},
+  "steps": [{"id": "map_win", "uses": "trail.quests.qualify"}],
+  "connections": [
+    {"id": "proof", "from": "input.event", "to": "map_win.event"},
+    {"id": "decision", "from": "map_win.eligible", "to": "output.eligible"}
+  ]
+}

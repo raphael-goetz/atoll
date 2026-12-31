@@ -295,6 +295,7 @@ fn ScopedWorkspace(
         Route::AppearanceSettings { .. } => "Appearance",
         Route::JoiningSettings { .. } => "Joining",
         Route::TeamSettings { .. } => "Team",
+        Route::PartsSettings { .. } => "Parts",
         Route::NetworkSettings { .. } => "This installation",
         Route::Players { .. } => "Players",
         Route::Chat { .. } => "Chat",

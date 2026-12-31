@@ -73,8 +73,28 @@ pub struct GetEntry {
     revision: Option<u64>,
 }
 
+/// One immutable save and its authoring restrictions.
+#[derive(Serialize, JsonSchema)]
+pub struct EntryView {
+    #[serde(flatten)]
+    entry: ContentRevision,
+    /// Absent provider that keeps this entry read-only.
+    missing_part: Option<String>,
+}
+
+impl EntryView {
+    fn authored(tx: &impl ReadTransaction, cms: &Kraken, entry: ContentRevision) -> Result<Self> {
+        let missing_part =
+            crate::parts::ownership::missing_provider(tx, cms.network, &entry.schema, entry.id)?;
+        Ok(Self {
+            entry,
+            missing_part,
+        })
+    }
+}
+
 impl Query for GetEntry {
-    type Output = ContentRevision;
+    type Output = EntryView;
     fn query(
         &self,
         tx: &impl ReadTransaction,
@@ -85,10 +105,16 @@ impl Query for GetEntry {
             return projected(tx, cms, grant, None)?
                 .and_then(|(_, mut s)| s.entries.remove(&self.id))
                 .filter(|r| self.revision.is_none_or(|v| v == r.revision))
+                .map(|entry| EntryView {
+                    entry,
+                    missing_part: None,
+                })
                 .ok_or_else(missing);
         }
-        cms.hydrate(storage::lookup(tx, cms.network, self.id, self.revision)?)?
-            .ok_or_else(missing)
+        let entry = cms
+            .hydrate(storage::lookup(tx, cms.network, self.id, self.revision)?)?
+            .ok_or_else(missing)?;
+        EntryView::authored(tx, cms, entry)
     }
 }
 
@@ -145,7 +171,7 @@ fn entry(
 }
 
 impl Query for DraftEntry {
-    type Output = ContentRevision;
+    type Output = EntryView;
     fn query(
         &self,
         tx: &impl ReadTransaction,
@@ -153,7 +179,7 @@ impl Query for DraftEntry {
         grant: Option<&Grant>,
     ) -> Result<Self::Output> {
         authoring(grant)?;
-        entry(tx, cms, self.draft_id, self.id)
+        EntryView::authored(tx, cms, entry(tx, cms, self.draft_id, self.id)?)
     }
 }
 

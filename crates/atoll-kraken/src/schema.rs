@@ -11,6 +11,11 @@ use serde_json::{Value, json};
 use crate::Dependency;
 use crate::Result;
 
+#[cfg(not(target_arch = "wasm32"))]
+mod references;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use references::ReferenceProblems;
+
 /// Editor guidance for one field, separate from validation constraints.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(default)]
@@ -60,6 +65,9 @@ pub struct Schema {
 
 impl Schema {
     /// Define a type without migration, reference or editor annotations.
+    /// Add entries to [Self::references] to bind IDs to families. A `*`
+    /// component crosses one array, as in `/steps/*/map`. Saved revisions
+    /// contain exact paths such as `/steps/2/map` for every occurrence.
     pub fn new(id: impl Into<String>, version: u32, json_schema: Value) -> Self {
         Self {
             id: id.into(),
@@ -152,7 +160,7 @@ impl Schema {
         Ok(())
     }
 
-    fn validator(&self) -> Result<Validator> {
+    pub(crate) fn validator(&self) -> Result<Validator> {
         jsonschema::options()
             .with_retriever(Offline)
             .build(&self.json_schema)
@@ -240,7 +248,7 @@ impl Schema {
         payload: &Value,
         allows: &dyn Fn(&str) -> bool,
     ) -> Result<Vec<Dependency>> {
-        self.validate_with(&self.validator()?, id, payload, allows)
+        self.validate_with(&self.validator()?, id, payload, allows, |_, _| Ok(()))
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -250,36 +258,21 @@ impl Schema {
         id: ContentId,
         payload: &Value,
         allows: &dyn Fn(&str) -> bool,
+        check_remaining: impl FnOnce(&[Dependency], &mut ReferenceProblems) -> Result<()>,
     ) -> Result<Vec<Dependency>> {
-        Self::validate_payload(validator, payload).map_err(|mut error| {
+        let shape = Self::validate_payload(validator, payload);
+        let declared = self.declared_references(
+            id,
+            payload,
+            shape.is_err().then_some(validator),
+            check_remaining,
+        )?;
+        shape.map_err(|mut error| {
             error.details["id"] = json!(id);
             error
         })?;
         let mut edges = crate::builtin::validate(self, id, payload, allows)?;
-        for (pointer, schema) in &self.references {
-            let Some(field) = payload.pointer(pointer) else {
-                continue;
-            };
-            let mut add = |value: &Value, path: String| -> Result<()> {
-                let target = value
-                    .as_str()
-                    .and_then(|s| s.parse().ok())
-                    .ok_or_else(|| field_error(id, &path, "provide a canonical content ID"))?;
-                edges.push(Dependency {
-                    id: target,
-                    path,
-                    schema: schema.clone(),
-                });
-                Ok(())
-            };
-            if let Value::Array(values) = field {
-                for (i, value) in values.iter().enumerate() {
-                    add(value, format!("{pointer}/{i}"))?;
-                }
-            } else {
-                add(field, pointer.clone())?;
-            }
-        }
+        edges.extend(declared);
         Ok(edges)
     }
 }
@@ -296,7 +289,6 @@ impl Retrieve for Offline {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn valid_id(id: &str) -> bool {
     !id.is_empty() && !id.chars().any(|c| c.is_whitespace() || c.is_control())
 }

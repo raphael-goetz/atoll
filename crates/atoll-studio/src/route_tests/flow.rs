@@ -424,7 +424,7 @@ async fn a_revoked_player_directory_does_not_return_after_an_offline_retry() {
 }
 
 #[tokio::test]
-async fn settings_keeps_all_five_rows_and_their_detail_lines_from_the_first_paint() {
+async fn settings_keeps_all_six_rows_and_their_detail_lines_from_the_first_paint() {
     let tmp = tempfile::tempdir().unwrap();
     let store = Store::open(tmp.path()).unwrap();
     let (client, host) = serve(&store, Limits::default()).await;
@@ -438,8 +438,9 @@ async fn settings_keeps_all_five_rows_and_their_detail_lines_from_the_first_pain
             return false;
         };
         let rows = nav.split_once("</nav>").unwrap().0;
-        assert_eq!(rows.matches("class=\"ui-page-row\"").count(), 5);
-        assert_eq!(rows.matches("class=\"ui-page-detail\"").count(), 5);
+        assert_eq!(rows.matches("class=\"ui-page-row\"").count(), 6);
+        assert_eq!(rows.matches("class=\"ui-page-detail\"").count(), 6);
+        assert!(rows.contains("Parts") && rows.contains("What this network uses"));
         assert!(!rows.contains("Sign-ins and rights"));
         rows.contains("Just you") && rows.contains("Tern is off")
     })

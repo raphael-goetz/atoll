@@ -20,7 +20,10 @@ const SHOWN: usize = 48;
 /// Name of the entry behind an ID, also of one that the next save makes.
 pub(in crate::kraken::editor) fn name_of(form: &Form, family: &str, id: &str) -> Option<String> {
     if let Some((kind, name)) = settle::wished_entry(id) {
-        return Some(settle::label(kind, name).to_owned());
+        return (kind == family).then(|| settle::label(kind, name).to_owned());
+    }
+    if family == super::SETTINGS && settle::wished_server(&Value::String(id.to_owned())).is_some() {
+        return Some("Made with the next save".to_owned());
     }
     let choice = form.def.targets.get(family)?.iter().find(|c| c.id == id)?;
     if let Some(faces) = try_consume_context::<Faces>() {
@@ -65,7 +68,7 @@ pub(in crate::kraken) fn file_label(value: &Value) -> Option<String> {
 
 /// Read names and pictures of these entries for the page.
 pub(in crate::kraken::editor) fn use_names(form: &Form, ids: Vec<String>) {
-    let cms = use_context::<Cms>();
+    let cms = try_use_context::<Cms>();
     let faces = use_context::<Faces>();
     let changes = use_context::<Changes>().0;
     let def = form.def.clone();
@@ -74,6 +77,7 @@ pub(in crate::kraken::editor) fn use_names(form: &Form, ids: Vec<String>) {
         .filter(|id| id.starts_with("cnt_"))
         .collect::<Vec<_>>();
     use_effect(use_reactive((&ids,), move |(ids,)| {
+        let Some(cms) = cms else { return };
         let def = def.clone();
         spawn(async move {
             let draft = changes.peek().clone();
@@ -84,15 +88,33 @@ pub(in crate::kraken::editor) fn use_names(form: &Form, ids: Vec<String>) {
 
 #[component]
 fn Look(family: String, face: Option<Face>) -> Element {
+    let fallback = rsx! { Icon { glyph:kinds::glyph(&family), size:20 } };
     rsx! {
         span { class:"ce-look", aria_hidden:"true",
-            if let Some(Face { picture:Some(picture), schema, .. }) = face {
+            if family == "atoll.map"
+                && let Some(map) = &face
+                && let (Some(world), Some(revision)) = (map.payload["world"].as_str(), map.payload["manifest"].as_str())
+            {
+                crate::map_picture::MapPicture { map:world.to_owned(), revision:revision.to_owned(), fallback:fallback.clone() }
+            } else if let Some(Face { picture:Some(picture), schema, .. }) = face {
                 Picture { schema, payload:picture }
             } else {
-                Icon { glyph:kinds::glyph(&family), size:20 }
+                {fallback}
             }
         }
     }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn map_choices_mount_the_picture_of_the_projected_world() {
+    let face = Face {
+        schema: "atoll.map".into(),
+        payload: serde_json::json!({"world":"harbor","manifest":"frozen"}),
+        ..Face::default()
+    };
+    let html = dioxus::ssr::render_element(rsx! { Look { family:"atoll.map",face } });
+    assert!(html.contains("map-thumb-harbor-"), "{html}");
 }
 
 /// `path` leads to the ID of an entry of `family`.
@@ -110,9 +132,16 @@ pub(in crate::kraken::editor) fn EntryPicker(
     let mut body = form.body;
     let mut open = use_signal(|| false);
     let value = super::super::text(&at(&form, &path));
-    use_names(&form, vec![value.clone()]);
+    // Never start a lookup for an ID outside the visible family, or show
+    // a picture that a different picker cached for it.
+    let visible = name_of(&form, &family, &value).is_some();
+    use_names(&form, visible.then(|| value.clone()).into_iter().collect());
     let faces = use_context::<Faces>();
+    // The lookup marks what it waits for, so read the name after it.
     let known = name_of(&form, &family, &value);
+    let face = known
+        .as_ref()
+        .and_then(|_| faces.0.read().get(&value).cloned());
     let title = match known {
         Some(_) if faces.pending(&value) => "\u{a0}".into(),
         Some(name) => name,
@@ -126,14 +155,14 @@ pub(in crate::kraken::editor) fn EntryPicker(
             span { id:"{id}-label", class:"ui-field-label", "{label}" }
             button { id:"{id}", class:"ce-choice", r#type:"button", aria_labelledby:"{id}-label {id}", aria_haspopup:"dialog",
                 onclick:move |_| open.set(true),
-                Look { family:family.clone(), face:faces.0.read().get(&value).cloned() }
+                Look { family:family.clone(), face }
                 span { "{title}" }
                 Icon { glyph:Glyph::ChevronDown }
             }
             if let Some(words) = &error { span { class:"ui-field-error", "{words}" } }
             else if let Some(hint) = &hint { span { class:"ui-field-help", "{hint}" } }
         }
-        if open() {
+        if open() && form.writable {
             Choosing { form:form.clone(), id:id.clone(), family:family.clone(), selected:value,
                 on_close:move |_| open.set(false),
                 on_choose:move |next:String| {
