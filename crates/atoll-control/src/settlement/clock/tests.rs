@@ -1,5 +1,41 @@
 use super::*;
 
+/// Like the public function, but without the pause before the first try.
+fn set(
+    tx: &mut WriteTx,
+    network: NetworkId,
+    part: &str,
+    name: &str,
+    at: Option<u64>,
+    body: &str,
+) -> Result<()> {
+    schedule(tx, network, part, name, at.map(|at| (at, at)), body, None)
+}
+
+#[test]
+fn an_alarm_that_sets_the_next_one_cannot_ring_without_a_pause() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let network = NetworkId::generate();
+    store.write(|tx| set(tx, network, "team.one", "again", Some(1), ""))?;
+    for _ in 0..2 {
+        let before = now_ms();
+        let due = first(&store, network)?.unwrap();
+        store.write(|tx| {
+            ack(tx, &due.alarm)?;
+            super::set(tx, network, "team.one", "again", Some(1), "")
+        })?;
+        let next = first(&store, network)?.unwrap();
+        // The part still sees the time that it chose.
+        assert_eq!(next.alarm.at, 1);
+        assert!(next.next >= before + 30_000);
+    }
+    let later = now_ms() + 3_600_000;
+    store.write(|tx| super::set(tx, network, "team.one", "again", Some(later), ""))?;
+    assert_eq!(first(&store, network)?.unwrap().next, later);
+    Ok(())
+}
+
 fn first(store: &Store, network: NetworkId) -> Result<Option<Scheduled>> {
     store.read(|tx| next(tx, network, &BTreeSet::new()))
 }

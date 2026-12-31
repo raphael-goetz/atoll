@@ -153,7 +153,7 @@ pub(super) fn replace(
     check(expected, previous.as_ref().map_or(0, |row| row.version))?;
     let old = previous.and_then(|row| row.value);
     let address = next.as_ref().and_then(|index| index.address.as_ref());
-    let mut retained = false;
+    let mut before = None;
     if let Some(old) = &old {
         for &player in &old.subjects {
             tx.delete(SUBJECTS, &((old.network, player), id), None)?;
@@ -172,10 +172,10 @@ pub(super) fn replace(
                     )
                     .into());
                 }
-                retained = true;
+                before = Some(previous.value);
             } else {
                 enrol(tx, old.network, &previous.value, false)?;
-                usage::remove(tx, key)?;
+                usage::count(tx, key, Some(&previous.value), None)?;
                 tx.delete(RECORDS, key, Some(previous.version))?;
                 touch_prefixes(tx, key)?;
             }
@@ -194,10 +194,10 @@ pub(super) fn replace(
             if digest(key)? != id {
                 return Err(Error::Corrupt("wrong part record key"));
             }
-            if !retained {
+            if before.is_none() {
                 enrol(tx, index.network, value, true)?;
-                usage::add(tx, key)?;
             }
+            usage::count(tx, key, before.as_ref(), Some(value))?;
             value.version = version;
             tx.put(RECORDS, key, value, None)?;
             touch_prefixes(tx, key)?;

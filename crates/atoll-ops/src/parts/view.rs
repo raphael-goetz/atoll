@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use atoll_control::settlement::failures;
+use atoll_control::settlement::{failures, records};
 use atoll_part::Kind;
 use atoll_store::{ReadTransaction, Storage, parts::InstalledPart};
 use atoll_types::{ApiError, ErrorCode, NetworkId};
@@ -129,6 +129,8 @@ fn summary(id: &str, part: &InstalledPart) -> Summary {
 #[derive(Default)]
 pub(crate) struct Problems(pub(crate) BTreeMap<String, String>);
 
+const FULL: &str = "This part has saved 10 million records or 4 GiB in this network. It can change and delete them, but not add more. Ask its author to keep less.";
+
 fn problem(health: failures::Health) -> Option<String> {
     let text = match health {
         failures::Health { stuck: true, .. } => {
@@ -162,6 +164,7 @@ impl Summary {
         if self.enabled {
             self.problem = match known {
                 Some(text) => Some(text.clone()),
+                None if records::full(tx, network, &self.id)? => Some(FULL.into()),
                 None => problem(failures::health(tx, network, &self.id)?),
             };
         }

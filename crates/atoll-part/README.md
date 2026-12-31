@@ -165,6 +165,8 @@ the publisher.
 | Eight key fields, 96 bytes per text key, one page of at most 256 records | Bound index width and the host's read set. |
 | 128 functions per component, 128 inputs and 128 outputs per signature | Keep function lookup and argument review manageable. |
 | 128 steps, 512 connections and 1,024 total ports or constants per recipe | Bound planning, graph traversal and review. Execution needs its own host budgets. |
+| 10 million records or 4 GiB of saved data per part and network | Stop a part that saves without end. A hundred records for each of 100,000 players fit. Changing and deleting records stays possible. |
+| 64 alarms per part, each 30 seconds after it was set at the earliest | Stop a part that sets its next alarm from the last one without a pause. |
 | 32 local schema jumps per lookup | Stop cycles and repeated expansion of shared fields. |
 | 256 problems, 1 KiB per field and 64 KiB of diagnostic text | Preserve space for a notice when a folder has too many errors to show at once. |
 
