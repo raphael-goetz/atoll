@@ -121,10 +121,12 @@ impl GameRecord {
     // Both preview and commit apply privacy fences. Decide whether this
     // start was empty before either can discard evidence of play.
     fn for_storage(&self, network: NetworkId, fences: &privacy::Fences) -> (Self, bool) {
+        // The SDK reserves this exact committed draw for Outcome::failed_start.
+        // Legacy guests legitimately finish without committing a result.
         let empty_start = self.outcome == RoundEnd::Finished
-            && self.result_at.is_none()
+            && self.result_at.is_some()
             && self.winner.is_none()
-            && self.summary.is_empty()
+            && self.summary == "Could not start. Return players to the queue."
             && self.placements.is_empty()
             && self.stats.is_empty();
         let mut record = self.clone();
@@ -1075,11 +1077,14 @@ mod tests {
             let (mut blank, empty_start) = played.for_storage(network, &fences);
             assert!(blank.stats.is_empty());
             assert!(!empty_start);
-            // The very same fields on an originally empty finish allow a retry.
-            assert!(blank.for_storage(network, &fences).1);
+            assert!(!blank.for_storage(network, &fences).1);
             blank.result_at = Some(now);
             assert!(!blank.for_storage(network, &fences).1);
-            blank.result_at = None;
+            blank.summary = "Could not start. Return players to the queue.".into();
+            assert!(blank.for_storage(network, &fences).1);
+            played.result_at = Some(now);
+            played.summary.clone_from(&blank.summary);
+            assert!(!played.for_storage(network, &fences).1);
             blank.outcome = RoundEnd::Aborted;
             assert!(!blank.for_storage(network, &fences).1);
             Ok(())

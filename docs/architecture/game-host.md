@@ -432,6 +432,13 @@ queues an engine effect:
   round, with at most 256 placements of current players. The first binds a
   winning name to a unique matching player. The second requires a team
   label and never assigns the victory to a player by name.
+- When a game cannot start, it can commit `Outcome::failed_start()` and
+  finish the round. The SDK reserves the exact draw summary
+  `Could not start. Return players to the queue.` with no placements or
+  statistics for this request. If the roster has fallen below the room
+  minimum, Control tries to requeue the remaining players under current
+  admission and capacity limits. Finishing without a result ends the
+  round normally.
 
 When a round ends (finished, aborted by the host, at close, or by a trap)
 the host seals one immutable `RoundRecord` with the match, game, build

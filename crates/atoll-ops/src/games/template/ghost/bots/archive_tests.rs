@@ -88,9 +88,8 @@ fn imported_house_walks() {
     maps.prepare_game_arena(&blocks.snapshot, runtime).unwrap();
     let read = |at| blocks.get(&at);
     let mut grid = Grid::new(read).within(map.dimensions["minecraft:overworld"].bounds);
-    for &at in locks.keys() {
-        grid.possible_vault(at);
-    }
+    // Check the saved approaches here. Generation below verifies the
+    // layouts for the actual hand size before planning each bot walk.
     let start = tile(map.spawns["haunted_1"].position.xyz);
     let reachable = locks
         .values()

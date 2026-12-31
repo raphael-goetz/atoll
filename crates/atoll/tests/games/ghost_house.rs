@@ -132,6 +132,85 @@ fn a_dropped_vault_write_is_retried_until_the_world_confirms_it() {
 }
 
 #[test]
+fn dropped_turn_cancel_and_open_writes_catch_up_without_spending_another_key() {
+    let mut guest = manor();
+    guest.settings.insert(
+        "lock".into(),
+        (0..12)
+            .map(|x| format!("{x} 65 2 N"))
+            .collect::<Vec<_>>()
+            .join(";"),
+    );
+    for (key, value) in [("keys", "2"), ("quota", "100"), ("turn_seconds", "1")] {
+        guest.settings.insert(key.into(), value.into());
+    }
+    let name = guest.game.clone();
+    let host = host();
+    host.activate(guest, &ghost_guest::bytes().unwrap())
+        .unwrap();
+    let mut game = host.create_match(1, 1, &name).unwrap();
+    let players = roster(&mut game, 2);
+    let catalog = Arc::new(Catalog::default());
+    game.set_world(catalog.clone());
+    let opening = advance(&mut game, 400, |batch| catalog.apply(batch));
+    let vault = |state: &str, ominous| {
+        game_block_state(&format!(
+            "minecraft:vault[facing=north,ominous={ominous},vault_state={state}]"
+        ))
+        .unwrap()
+    };
+    let closed = vault("inactive", true);
+    let turning = vault("unlocking", true);
+    let open = vault("ejecting", false);
+    let sites = writes(&opening, closed);
+    assert_eq!(sites.len(), 2);
+    let player = players
+        .into_iter()
+        .find(|&id| game.loadout(id).unwrap().slots.iter().any(|e| e.slot == 8))
+        .unwrap();
+    let click = |game: &mut GameMatch, pos: [i32; 3]| {
+        game.set_position(player, [f64::from(pos[0]) + 0.5, 64., 0.5]);
+        assert!(game.input(MatchInput::BlockUsed { player, pos }));
+        assert!(game.input(MatchInput::ItemUsed {
+            player,
+            item: "minecraft:tripwire_hook".into(),
+            slot: 8,
+        }));
+        frame(game)
+    };
+    // Drop the first delivery. During the next half second the guest must
+    // repair just this site and stop sending once the world reflects it.
+    let repair = |game: &mut GameMatch, dropped: &[Effect], pos, state| {
+        let expected = BTreeSet::from([pos]);
+        assert_eq!(writes(dropped, state), expected);
+        let start = game.tick_count();
+        let retry = advance(game, start + 5, |batch| catalog.apply(batch));
+        assert_eq!(writes(&retry, state), expected);
+        assert!(writes(&through(game, start + 10), state).is_empty());
+    };
+    let first = *sites.first().unwrap();
+    let attempt = click(&mut game, first);
+    repair(&mut game, &attempt, first, turning);
+    game.set_position(player, [f64::from(first[0]) + 0.5, 64., -1.5]);
+    game.tick();
+    let cancel = frame(&mut game);
+    repair(&mut game, &cancel, first, closed);
+    for (index, pos) in sites.into_iter().enumerate() {
+        catalog.apply(&click(&mut game, pos));
+        // The last opening follows the lights announcement by one tick.
+        let due = game.tick_count() + 20 + index as u64;
+        let completion = through(&mut game, due);
+        repair(&mut game, &completion, pos, open);
+        let kit = game.loadout(player).unwrap();
+        if index == 0 {
+            assert!(kit.slots.iter().any(|e| e.slot == 8 && e.count == 1));
+        } else {
+            assert!(kit.slots.iter().any(|e| e.item == "minecraft:iron_sword"));
+        }
+    }
+}
+
+#[test]
 fn a_vault_behind_a_wall_ticks_but_the_nearest_visible_keyhole_sparkles() {
     let mut guest = manor();
     // Five players draw all twelve vaults. Two keyholes are close, but
@@ -283,7 +362,7 @@ fn eight_last_second_hides_and_the_light_fit_a_single_delivery_batch() {
             slot: 8,
         }));
     }
-    through(&mut game, 419);
+    advance(&mut game, 419, |batch| catalog.apply(batch));
     // Do not drain effects between the inputs and the decisive guest tick.
     assert_eq!(game.inputs(vanish(0)).len(), 8);
     game.tick();
@@ -385,11 +464,12 @@ fn crowded_round(cooperative: bool) {
         }));
         night.extend(frame(&mut game));
     }
-    night.extend(through(&mut game, 421));
+    catalog.apply(&night);
+    night.extend(advance(&mut game, 421, |batch| catalog.apply(batch)));
     assert_eq!(writes(&night, vault("unlocking", true)), closed);
     // A view with no safe footing forces a fresh floor check per player.
     // They must still leave room to read and light three lamps each tick.
-    let light = through(&mut game, 481);
+    let light = advance(&mut game, 481, |batch| catalog.apply(batch));
     let lamps = writes(
         &light,
         game_block_state("minecraft:redstone_lamp[lit=true]").unwrap(),

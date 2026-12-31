@@ -14,7 +14,8 @@ pub(super) struct Vault {
     confirmed: bool,
     // Closed, turning, open. Keep the IDs after resolving the map's facing.
     states: [u32; 3],
-    shown: usize,
+    requested: usize,
+    verify_at: Option<u64>,
     pub(super) open: bool,
 }
 
@@ -49,7 +50,8 @@ impl Vault {
             original: None,
             confirmed: false,
             states: [0; 3],
-            shown: 0,
+            requested: 0,
+            verify_at: None,
             open: false,
         }
     }
@@ -95,9 +97,12 @@ impl Vault {
         }
         true
     }
-    fn show(&mut self, state: usize) {
-        if self.shown != state && write(self.block(), self.states[state]) {
-            self.shown = state;
+    fn request(&mut self, ctx: &Ctx, state: usize) {
+        if write(self.block(), self.states[state]) {
+            self.requested = state;
+            // An input and the next tick can share one delivery batch.
+            // The native mock has no block writer. Host tests exercise delivery.
+            self.verify_at = cfg!(target_arch = "wasm32").then(|| ctx.tick() + 2);
         }
     }
     fn surface(&self) -> Vec3 {
@@ -216,7 +221,9 @@ pub(super) fn click(ctx: &Ctx, r: &mut Round, used: &ItemUse, gear: &Gear) {
         from: s.pos,
         due: now + r.settings.turn,
     });
-    v.show(1);
+    if v.requested != 1 {
+        v.request(ctx, 1);
+    }
     for ghost in r.seats.iter_mut().filter(|s| s.ghost && s.active()) {
         let distance = distance2(v.at, ghost.pos).sqrt().round();
         let dy = v.at.y - eye(ghost.pos).y;
@@ -247,7 +254,7 @@ pub(super) fn click(ctx: &Ctx, r: &mut Round, used: &ItemUse, gear: &Gear) {
 
 // Cancellations (including a departing player) leave no reservation behind.
 // Simultaneous completions count together before the phase decision.
-pub(super) fn progress(ctx: &Ctx, r: &mut Round) -> bool {
+pub(super) fn progress(ctx: &Ctx, r: &mut Round, spare: &mut u8) -> bool {
     let now = ctx.tick();
     let mut turning = 0_u32;
     let mut changed = false;
@@ -273,13 +280,7 @@ pub(super) fn progress(ctx: &Ctx, r: &mut Round) -> bool {
         }
     }
     if r.turned() < r.target {
-        for (i, v) in r.vaults.iter_mut().enumerate() {
-            v.show(if v.open {
-                2
-            } else {
-                usize::from(turning & (1 << i) != 0)
-            });
-        }
+        sync(ctx, r, turning, spare);
     }
     if changed {
         check(ctx, ctx.broadcast("Key turned"));
@@ -289,14 +290,50 @@ pub(super) fn progress(ctx: &Ctx, r: &mut Round) -> bool {
 
 // Leave space for every player's weapon, health and vision on the last
 // turn. Finish any simultaneous vault changes on subsequent ticks.
-pub(super) fn show_open(r: &mut Round) {
-    for v in r
-        .vaults
-        .iter_mut()
-        .filter(|v| v.shown != 2 * usize::from(v.open))
-        .take(4)
-    {
-        v.show(2 * usize::from(v.open));
+pub(super) fn show_open(ctx: &Ctx, r: &mut Round, spare: &mut u8) {
+    sync(ctx, r, 0, spare);
+}
+
+// Rotate past unavailable chunks. A new turn or cancellation supersedes
+// any unconfirmed write, even if the old block still looks right for now.
+fn sync(ctx: &Ctx, r: &mut Round, turning: u32, spare: &mut u8) {
+    let now = ctx.tick();
+    let count = r.vaults.len();
+    // Leave room to resolve and read three lamps per tick during the wave.
+    let reserve = if r.lights && now <= r.since + 3 * SECOND {
+        6
+    } else {
+        0
+    };
+    let mut reads = spare.saturating_sub(reserve).min(4);
+    let mut writes = 4;
+    for offset in 0..count {
+        let i = (now as usize + offset) % count;
+        let v = &mut r.vaults[i];
+        let state = if v.open {
+            2
+        } else {
+            usize::from(turning & (1 << i) != 0)
+        };
+        if v.requested == state {
+            if reads == 0 || v.verify_at.is_none_or(|due| now < due) {
+                continue;
+            }
+            reads -= 1;
+            *spare -= 1;
+            let Ok(current) = ctx.block(v.block()) else {
+                continue;
+            };
+            if current == v.states[state] {
+                v.verify_at = None;
+                continue;
+            }
+        }
+        v.request(ctx, state);
+        writes -= 1;
+        if writes == 0 {
+            break;
+        }
     }
 }
 

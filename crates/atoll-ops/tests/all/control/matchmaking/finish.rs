@@ -39,7 +39,7 @@ impl Room {
 
 #[tokio::test]
 async fn a_short_start_returns_only_the_connected_player_to_the_same_room() {
-    for menu in [false, true] {
+    for (menu, failed_start) in [(false, false), (false, true), (true, true)] {
         let dir = tempfile::tempdir().unwrap();
         let room = Room::start(&dir, "arena", Some(b"component"), 2, menu).await;
         let (assignment, mut record) = room.start_game().await;
@@ -55,6 +55,12 @@ async fn a_short_start_returns_only_the_connected_player_to_the_same_room() {
         record["winner"] = Value::Null;
         record["stats"] = json!([]);
         record["placements"] = json!([]);
+        if failed_start {
+            let now = Timestamp::now();
+            record["result_at"] = json!(now);
+            record["sealed_at"] = json!(now);
+            record["summary"] = json!("Could not start. Return players to the queue.");
+        }
         let report = json!({
             "network_id":room.f.network, "node_id":room.f.node.id, "instance_id":assignment["id"],
             "generation":assignment["generation"], "records":[record]
@@ -66,6 +72,10 @@ async fn a_short_start_returns_only_the_connected_player_to_the_same_room() {
         );
         let view = room.seats.inspect_queues().unwrap();
         assert_eq!(view.matches[0].phase, MatchPhase::Closing);
+        if !failed_start {
+            assert!(view.tickets.is_empty(), "a blank finish is a normal end");
+            continue;
+        }
         assert_eq!(view.retained, 1);
         room.advance();
         room.report(Some(4), None).await;

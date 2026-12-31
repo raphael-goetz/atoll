@@ -410,6 +410,7 @@ pub(super) fn use_item(
         {
             seat.kind = Some(kind);
             seat.equipped = gear.equip(ctx, seat, r.phase);
+            seat.alert_until = ctx.tick() + 2 * SECOND;
             check(ctx, ctx.action_bar(Some(seat.id), kind.name()));
         }
         return;
@@ -440,34 +441,39 @@ pub(super) fn use_item(
 }
 
 pub(super) fn tick(ctx: &Ctx, r: &mut Round) {
-    for s in &mut r.seats {
-        if !s.active() {
-            s.power.glide = None;
-            continue;
-        }
+    glides(ctx, r);
+    for s in r.seats.iter_mut().filter(|s| s.active()) {
         if s.power.delayed && after_hit(ctx, s) {
             s.power.delayed = false;
         }
         if ctx.tick() >= s.power.until {
             reveal(ctx, s);
-            if s.power.glide.is_some()
-                && ctx
-                    .push(
-                        s.id,
-                        Vec3 {
-                            x: 0.,
-                            y: 0.,
-                            z: 0.,
-                        },
-                    )
-                    .is_ok()
-            {
+        }
+    }
+}
+
+// Keep moving on the lights transition too. Combat handles concealment
+// separately on that tick, within its own budget for reveals.
+pub(super) fn glides(ctx: &Ctx, r: &mut Round) {
+    for s in &mut r.seats {
+        let Some(velocity) = s.power.glide else {
+            continue;
+        };
+        if !s.active() {
+            s.power.glide = None;
+        } else if ctx.tick() >= s.power.until {
+            let stop = Vec3 {
+                x: 0.,
+                y: 0.,
+                z: 0.,
+            };
+            if ctx.push(s.id, stop).is_ok() {
                 s.power.glide = None;
             }
-        } else if let Some(velocity) = s.power.glide
-            && s.power
-                .checked_at
-                .is_some_and(|start| ctx.tick() > start + 1)
+        } else if s
+            .power
+            .checked_at
+            .is_some_and(|start| ctx.tick() > start + 1)
         {
             check(ctx, ctx.push(s.id, velocity));
         }

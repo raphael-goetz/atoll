@@ -26,9 +26,11 @@ countdown.
 
 Once the queue picks the group, only those players can join the draw.
 If you arrive alone, the game waits three more seconds before the house
-hunts you. With `house` set to 0, it waits up to 30 seconds for a second
-player, then ends the start without a score. A connected player returns to
-the same queue if the room still has space and admission allows it.
+hunts you. To turn off the house with `house` set to 0, set **Players
+needed** to at least two. If only one player reaches the arena, the game
+waits up to 30 seconds for a second player, then ends the start without a
+score. A connected player returns to the same queue if the room still has
+space and admission allows it.
 
 For the models, sounds and catch picture, choose **Publish only** first,
 then build and publish the Java pack for that release with `pack.build` and
@@ -102,9 +104,17 @@ player. Everyone on that side gets the same number of keys. Fewer places
 can mean fewer keys per player.
 
 The [bot walk](../../crates/atoll-ops/src/games/template/ghost/bots.rs)
-uses the saved floors, stairs and doors. Studio checks that a player can
-walk from `haunted_1` to every key block marker even with all vaults in
-place. Leave a path around vaults and avoid relying on one as a step.
+uses the saved floors, stairs and doors. The map picker checks the path
+from `haunted_1` to each key block marker on the saved map. Once you
+choose the game settings, Atoll checks routes from every haunted start
+the room can use.
+
+If vaults can block one another, Atoll stores up to ten playable layouts
+for the largest deal. The game draws again from those layouts if its
+first draw falls outside them. Smaller groups can use part of a layout.
+The search is limited and can miss a valid combination. Leave a path
+around vaults and avoid relying on one as a step.
+
 The bots then play one draw. When the house never hunts, a second bot
 plays the ghost. A custom [bot script](game-rules.md#write-a-bot-script)
 replaces that walk. The map still has to pass the route check.

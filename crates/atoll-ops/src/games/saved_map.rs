@@ -219,7 +219,7 @@ pub(crate) fn preview_places(
     store.read(|tx| Ok(check(ctx, &atoll_store::View::Snapshot(tx))?))?;
     let problem = match checked_blocks(ctx, template, revision, metadata) {
         Ok(blocks) if template == Template::GhostHouse => {
-            super::template::check_vaults(metadata, |at| blocks.get(&at))
+            super::template::check_vaults(metadata, |at| blocks.get(&at), None)
                 .err()
                 .map(|issue| refuse(&[issue]).message)
         }

@@ -145,8 +145,11 @@ impl Game for House {
                 return;
             }
             if needs_ghost || ctx.player_count() == 0 {
-                // No result or statistics. A managed room can offer the
-                // remaining player a fresh ticket for this failed start.
+                // Only an explicit failed start requests a fresh ticket.
+                check(
+                    ctx,
+                    ctx.commit(atoll_game_sdk::progress::Outcome::failed_start()),
+                );
                 match ctx.finish_round() {
                     Ok(()) => self.waiting_until = None,
                     Err(error) => check(ctx, Err(error)),
@@ -308,7 +311,7 @@ impl Game for House {
         if hunting {
             pursuit::tick(ctx, r, &self.manor, &self.gear, &mut self.signals);
         }
-        let changed = r.phase == Phase::Night && objectives::progress(ctx, r);
+        let changed = r.phase == Phase::Night && objectives::progress(ctx, r, &mut spare);
         if r.advance(now) {
             match r.phase {
                 Phase::Night => {
@@ -319,6 +322,7 @@ impl Game for House {
                     );
                 }
                 Phase::Lights => {
+                    abilities::glides(ctx, r);
                     haunting.lights_on(ctx);
                     combat::lights(ctx, r, &self.gear);
                 }
@@ -372,7 +376,7 @@ impl Game for House {
             objectives::pickup(ctx, r, &self.gear);
         }
         if r.lights {
-            objectives::show_open(r);
+            objectives::show_open(ctx, r, &mut spare);
             combat::outlines(ctx, r, 14);
         }
         objectives::drops(ctx, r, &self.gear);

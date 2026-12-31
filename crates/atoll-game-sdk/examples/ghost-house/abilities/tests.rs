@@ -37,6 +37,39 @@ fn start(ghost: Kind, haunted: Kind, distance: f64) -> (Game, u64) {
 }
 
 #[test]
+fn kit_confirmation_survives_the_next_two_status_updates() {
+    for (i, kind, reminder) in [
+        (0, Kind::Dash, "Wait for the door slam"),
+        (1, Kind::Sprint, "Hide before the night begins"),
+    ] {
+        let mut g = with_options(2, &[]);
+        let player = state(&g).seats[i].id;
+        let status_at = SECOND + i as u64;
+        g.tick(status_at - 1);
+        g.mock().take();
+        click(&mut g, i, kind.item(), 0);
+        g.tick(status_at);
+        g.tick(status_at + SECOND);
+        let lines: Vec<_> = g
+            .mock()
+            .take()
+            .into_iter()
+            .filter_map(|action| match action {
+                Action::ActionBar(Some(id), text) if id == player => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lines, [kind.name()]);
+        g.tick(status_at + 2 * SECOND);
+        assert!(
+            g.mock()
+                .take()
+                .contains(&Action::ActionBar(Some(player), reminder.into()))
+        );
+    }
+}
+
+#[test]
 fn the_hand_and_the_clock_both_have_to_match() {
     for (ghost, haunted, ghost_rest, haunted_rest) in [
         (Kind::Rush, Kind::Sprint, 28, 20),
@@ -163,6 +196,48 @@ fn a_dash_moves_for_each_interval_before_the_stop_reaches_the_engine() {
             assert_eq!(pushes, [Action::Push(ghost, Vec3 { x, ..EAST })]);
         }
         assert_eq!(state(&g).seats[0].power.ready, now + 14 * SECOND);
+    }
+}
+
+#[test]
+fn the_last_key_neither_extends_nor_interrupts_a_dash() {
+    for (distance, expected) in [(2., 0.), (4., 2.)] {
+        let mut g = with_options(2, &[("keys", "1")]);
+        let ghost = state(&g).seats[0].id;
+        click(&mut g, 0, Kind::Dash.item(), 0);
+        begin_hunt(&mut g);
+        crate::tests::turn(&mut g, 1, 0);
+        let lights = state(&g).since + state(&g).settings.turn;
+        g.tick(lights - 2);
+        move_to(&mut g, 0, HALL);
+        g.mock().look.insert(ghost, EAST);
+        g.mock().destination = Some(Vec3 {
+            x: HALL.x + distance,
+            ..HALL
+        });
+        click(&mut g, 0, Kind::Dash.item(), 1);
+        g.tick(lights - 1);
+        assert!(
+            g.mock()
+                .take()
+                .contains(&Action::Push(ghost, Vec3 { x: 2., ..EAST }))
+        );
+        g.tick(lights);
+        assert_eq!(state(&g).phase, Phase::Lights);
+        assert!(g.mock().take().contains(&Action::Push(
+            ghost,
+            Vec3 {
+                x: expected,
+                ..EAST
+            }
+        )));
+        g.tick(lights + 1);
+        assert_eq!(
+            g.mock()
+                .take()
+                .contains(&Action::Push(ghost, Vec3 { x: 0., ..EAST })),
+            distance == 4.
+        );
     }
 }
 
