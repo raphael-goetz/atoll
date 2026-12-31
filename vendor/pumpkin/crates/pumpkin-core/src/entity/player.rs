@@ -3268,7 +3268,7 @@ impl Player {
         );
         // Vanilla `connection.teleport` in `ServerPlayer.startSleeping`.
         self.send_position_correction();
-        self.sync_position_to_trackers(self.get_entity().on_ground.load(Ordering::SeqCst));
+        self.sync_position_to_viewers();
 
         let world = self.world();
         if !world.can_sleep_through_nights() {
@@ -3496,10 +3496,19 @@ impl Player {
             None::<BlockPos>,
         );
         self.sleeping_bed_pos.store(None);
-        self.sync_position_to_trackers(self.get_entity().on_ground.load(Ordering::SeqCst));
+        self.sync_position_to_viewers();
     }
 
-    /// Sends observers the absolute position, so their following relative moves start from it.
+    /// P336: lying down and waking up move the player without a teleport for viewers.
+    /// Never call this with the sender locked: Bedrock viewers are served inline
+    /// and may teleport the player.
+    fn sync_position_to_viewers(&self) {
+        let on_ground = self.get_entity().on_ground.load(Ordering::SeqCst);
+        self.sync_position_to_trackers(on_ground);
+        self.broadcast_bedrock_move(true, on_ground);
+    }
+
+    /// Sends Java viewers the absolute position, so their following relative moves start from it.
     fn sync_position_to_trackers(&self, on_ground: bool) {
         let entity = self.get_entity();
         self.world().send_to_tracking_players(
