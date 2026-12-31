@@ -1,0 +1,452 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Page",
+  "description": "A reusable description rendered by Studio on demand.",
+  "type": "object",
+  "properties": {
+    "address": {
+      "description": "One slug under the protected parts route.",
+      "type": "string"
+    },
+    "area": {
+      "description": "Where navigation shows the page.",
+      "$ref": "#/$defs/Area",
+      "default": "content"
+    },
+    "blocks": {
+      "description": "Reading order.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Block"
+      }
+    },
+    "reads": {
+      "description": "Named, individually authorized data sources.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/Call"
+      }
+    },
+    "states": {
+      "description": "Omit to use Studio's loading and recovery text.",
+      "$ref": "#/$defs/States"
+    },
+    "title": {
+      "description": "Heading and navigation label.",
+      "type": "string"
+    },
+    "version": {
+      "description": "Positive revision of this view.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 1
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "title",
+    "address",
+    "reads",
+    "blocks"
+  ],
+  "$defs": {
+    "Area": {
+      "description": "Existing Studio destinations. A part cannot create a new top-level area.",
+      "oneOf": [
+        {
+          "description": "Network overview.",
+          "type": "string",
+          "const": "home"
+        },
+        {
+          "description": "Games and their trials.",
+          "type": "string",
+          "const": "games"
+        },
+        {
+          "description": "Running servers.",
+          "type": "string",
+          "const": "servers"
+        },
+        {
+          "description": "Player and staff work.",
+          "type": "string",
+          "const": "players"
+        },
+        {
+          "description": "Authoring and review.",
+          "type": "string",
+          "const": "content"
+        },
+        {
+          "description": "Places and builds.",
+          "type": "string",
+          "const": "maps"
+        },
+        {
+          "description": "Network configuration.",
+          "type": "string",
+          "const": "settings"
+        }
+      ]
+    },
+    "Block": {
+      "description": "A stable, independently replaceable control.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "Permanent within the page.",
+          "type": "string"
+        },
+        "label": {
+          "description": "Accessible name.",
+          "type": "string"
+        },
+        "widget": {
+          "description": "Built-in renderer and its data.",
+          "$ref": "#/$defs/Widget"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "label",
+        "widget"
+      ]
+    },
+    "Call": {
+      "description": "One call described by named inputs. The host resolves these bindings and\nenforces the registered schema, grants, plans and confirmation rules.",
+      "type": "object",
+      "properties": {
+        "arguments": {
+          "description": "Argument name to field path, e.g. `draft_id` to `selection.id`.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {}
+        },
+        "constants": {
+          "description": "Literal string arguments, such as a filter on the schema ID.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {}
+        },
+        "operation": {
+          "description": "Registered operation.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "operation"
+      ]
+    },
+    "Column": {
+      "description": "A table column survives reordering and local changes.",
+      "type": "object",
+      "properties": {
+        "field": {
+          "description": "Field of the current row.",
+          "type": "string"
+        },
+        "id": {
+          "description": "Permanent within this table.",
+          "type": "string"
+        },
+        "label": {
+          "description": "Visible heading.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "label",
+        "field"
+      ]
+    },
+    "Field": {
+      "description": "Editor control for a JSON Pointer pattern in a value or operation input.",
+      "type": "object",
+      "properties": {
+        "label": {
+          "description": "Accessible field label.",
+          "type": "string"
+        },
+        "path": {
+          "description": "Use * to descend through each member of a repeated object.",
+          "type": "string"
+        },
+        "picker": {
+          "description": "Reference family of a picker. Must agree with the type.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reorder_by": {
+          "description": "Stable member key of a reorderable list.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "label"
+      ]
+    },
+    "States": {
+      "description": "Optional text overrides. Studio supplies each omitted label and keeps\nstale data visibly marked even when a page supplies its own text.",
+      "type": "object",
+      "properties": {
+        "empty": {
+          "description": "No rows.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error": {
+          "description": "Failure with recovery advice.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "loading": {
+          "description": "Read in progress.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stale": {
+          "description": "Last known result.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Widget": {
+      "description": "Closed set of controls. Actions go through the trusted operation client.",
+      "oneOf": [
+        {
+          "description": "Group related controls.",
+          "type": "object",
+          "properties": {
+            "children": {
+              "description": "Ordered controls.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Block"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "section"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "children"
+          ]
+        },
+        {
+          "description": "Disclose detail on request.",
+          "type": "object",
+          "properties": {
+            "children": {
+              "description": "Ordered controls.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Block"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "details"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "children"
+          ]
+        },
+        {
+          "description": "Rows from a single batched read.",
+          "type": "object",
+          "properties": {
+            "columns": {
+              "description": "Visible columns in order.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Column"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "table"
+            },
+            "read": {
+              "description": "Name in the page's reads.",
+              "type": "string"
+            },
+            "rows": {
+              "description": "Collection within the result, defaulting to the whole result.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "read",
+            "columns"
+          ]
+        },
+        {
+          "description": "A single reading.",
+          "type": "object",
+          "properties": {
+            "field": {
+              "description": "Result field.",
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "figure"
+            },
+            "read": {
+              "description": "Name in the page's reads.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "read",
+            "field"
+          ]
+        },
+        {
+          "description": "A section of a type's generated editor.",
+          "type": "object",
+          "properties": {
+            "definition": {
+              "description": "Type to edit.",
+              "type": "string"
+            },
+            "fields": {
+              "description": "Ordered field paths, including nested list controls.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Field"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "form"
+            },
+            "source": {
+              "description": "Read and field to edit, e.g. `draft.payload`. Omit for a new value.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "definition",
+            "fields"
+          ]
+        },
+        {
+          "description": "Collect typed arguments for a registered operation. A separate action\nbinds each argument to `form_id.argument`. The host handles approval.",
+          "type": "object",
+          "properties": {
+            "fields": {
+              "description": "Editable paths within the operation input.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Field"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "operation_form"
+            },
+            "operation": {
+              "description": "Operation whose input schema describes these fields.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "operation",
+            "fields"
+          ]
+        },
+        {
+          "description": "Preview unsaved changes in this form.",
+          "type": "object",
+          "properties": {
+            "form": {
+              "description": "Form block ID.",
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "preview"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "form"
+          ]
+        },
+        {
+          "description": "Open an authorized action. A part never renders confirmation itself.",
+          "type": "object",
+          "properties": {
+            "call": {
+              "description": "Operation and arguments.",
+              "$ref": "#/$defs/Call"
+            },
+            "kind": {
+              "type": "string",
+              "const": "action"
+            },
+            "primary": {
+              "description": "At most one primary button on a page.",
+              "type": "boolean",
+              "default": false
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "call"
+          ]
+        }
+      ]
+    }
+  }
+}

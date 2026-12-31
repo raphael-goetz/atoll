@@ -18,7 +18,7 @@ pub(crate) struct Change {
     pub destructive: bool,
 }
 
-/// Why the host refused installation settings, in its own words. Only a request
+/// Why the host refused a change, in its own words. Only a request
 /// that got no answer is about a machine that may be offline.
 pub(crate) fn refusal(error: &ApiError) -> String {
     if error.code == ErrorCode::InvalidInput
@@ -28,6 +28,13 @@ pub(crate) fn refusal(error: &ApiError) -> String {
     } else {
         failure(error)
     }
+}
+
+fn change_refusal(op: &str, error: &ApiError) -> String {
+    if op.starts_with("part.") && error.code == ErrorCode::Conflict {
+        return error.message.clone();
+    }
+    refusal(error)
 }
 
 /// What to say when other backup settings are in force than the review
@@ -98,7 +105,7 @@ pub(crate) fn Save(
                 Modal { id: "settings-planning", title: "Checking the change", on_dismiss: dismiss,
                     if let Some(Err(error)) = other {
                         p { role: "alert",
-                            if matches!(change.op, "backup.configure" | super::pictures::CONFIGURE) { {refusal(error)} }
+                            if matches!(change.op, "backup.configure" | super::pictures::CONFIGURE) || change.op.starts_with("part.") { {change_refusal(change.op,error)} }
                             else if error.details["reason"] == "password_known" {
                                 "Somebody who doesn’t have this role still knows the password of this person, and could use it. Give the person a new password yourself first, then the role."
                             } else { {failure(error)} }
@@ -130,7 +137,11 @@ pub(crate) fn Save(
                 on_review: move |_| uncertain.set(None), on_cancel: dismiss }
         };
     }
-    let mut sentences = vec![change.summary];
+    let mut sentences = if change.op.starts_with("part.") {
+        super::parts::review(change.op, &plan.impact.changes)
+    } else {
+        vec![change.summary]
+    };
     if change.op == "backup.configure" && !plan.impact.changes["before"].is_null() {
         sentences.push("Saving cancels any queued backup or cleanup request.".into());
     }
@@ -171,7 +182,7 @@ pub(crate) fn Save(
                     match result {
                         Ok(receipt) => {
                             if let Some(feedback) = feedback {
-                                feedback.saved(match change.op {
+                                let summary = match change.op {
                                     "account.create" => "Created a sign-in.",
                                     "account.disable" => "Disabled the sign-in.",
                                     "role.assign" => "Updated access.",
@@ -192,9 +203,24 @@ pub(crate) fn Save(
                                     "map.create" => "Created a map.",
                                     "map.clone" => "Copied the map.",
                                     "map.candidate.submit" => "Submitted the map for review.",
+                                    "part.install" => "Installed the part.",
+                                    "part.update" => "Updated the part.",
+                                    "part.enable" => "Turned on the part.",
+                                    "part.disable" => "Turned off the part.",
+                                    "part.remove" => "Removed the part and kept its data.",
                                     crate::retention::CHANGE => "Updated data retention.",
                                     _ => "Saved settings.",
-                                }, destination);
+                                };
+                                if change.op.starts_with("part.")
+                                    && let Some(publication) = receipt.output["publication"].as_str()
+                                {
+                                    let follow = receipt.output["draft_id"].as_str()
+                                        .map(|id| crate::Route::content_review(session.network, "dev", id))
+                                        .unwrap_or(destination);
+                                    feedback.saved(format!("{summary} {publication}"), follow);
+                                } else {
+                                    feedback.saved(summary, destination);
+                                }
                             }
                             request.set(None);
                             on_saved.call(receipt.output);
@@ -204,7 +230,7 @@ pub(crate) fn Save(
                             if let Some(mut unsure) = unsure { unsure.set(true); }
                             uncertain.set(Some(failure(&e)));
                         }
-                        Err(e) => refused.set(Some(if matches!(change.op, "backup.configure" | super::pictures::CONFIGURE) { refusal(&e) } else { failure(&e) })),
+                        Err(e) => refused.set(Some(if matches!(change.op, "backup.configure" | super::pictures::CONFIGURE) || change.op.starts_with("part.") { change_refusal(change.op,&e) } else { failure(&e) })),
                     }
                 });
             }

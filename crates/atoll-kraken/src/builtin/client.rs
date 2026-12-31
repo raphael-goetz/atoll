@@ -16,12 +16,12 @@ use crate::{
 };
 
 impl Compiler {
-    /// The compiler of a game server on a managed network: the built-in
-    /// families it reads, with packs delivered by the proxy. The node, the
-    /// server and the server's grant all start from this one profile.
+    /// Managed servers read the complete granted graph. Native readers
+    /// additionally compile the values they use. The proxy delivers packs.
     pub fn server(catalog: &BindingCatalog) -> Result<Self> {
         let mut compiler = Self::default();
         compiler.register_builtins(catalog)?;
+        compiler.accept_projected_types();
         compiler.external_packs();
         Ok(compiler)
     }
@@ -32,9 +32,10 @@ impl Compiler {
     /// reject revisions that refer to unavailable or differently typed data.
     pub fn register_builtins(&mut self, catalog: &BindingCatalog) -> Result<()> {
         let schemas = catalog.schemas();
-        if schemas
-            .iter()
-            .any(|schema| self.registered(&schema.id, schema.version))
+        if self.registered(GAME, VERSION)
+            || schemas
+                .iter()
+                .any(|schema| self.registered(&schema.id, schema.version))
         {
             return Err(conflict("built-in schema version already registered"));
         }
@@ -61,7 +62,16 @@ impl Compiler {
             move |entry: ServerList| entry.compile(&public).map_err(Problem::error),
         )?;
         self.register::<NetworkSettings>(NETWORK_SETTINGS, VERSION, Boundary::Live)?;
-        self.register::<Game>(GAME, VERSION, Boundary::NextMatch)?;
+        self.register_with(
+            GAME,
+            VERSION,
+            Boundary::NextMatch,
+            |payload: serde_json::Value| {
+                super::validation::decode::<Game>(&super::game_payload(VERSION, &payload))
+                    .map_err(Problem::error)
+            },
+        )?;
+        self.register::<Game>(GAME, super::GAME_VERSION, Boundary::NextMatch)?;
         self.register::<Map>(MAP, VERSION, Boundary::NextMatch)?;
         self.register::<Kit>(KIT, VERSION, Boundary::NextMatch)?;
         self.register::<Reward>(REWARD, VERSION, Boundary::NextMatch)?;

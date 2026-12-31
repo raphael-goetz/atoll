@@ -1,0 +1,3 @@
+# A checked-out part must match its lock on every host.
+examples/parts/** text=auto eol=lf
+examples/parts/**/*.wasm binary

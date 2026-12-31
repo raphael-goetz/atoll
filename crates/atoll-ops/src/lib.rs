@@ -42,6 +42,7 @@ pub mod moderation_staff;
 mod mutation;
 mod octopus;
 mod packs;
+pub mod parts;
 pub(crate) mod plans;
 mod player_console;
 mod previews;
@@ -64,6 +65,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 pub use context::{Authority, Context, Principal, PrincipalKind};
+#[cfg(unix)]
+pub use kraken::PartContent;
 pub use mutation::{
     Applied, AuditEvent, AuditSink, Mutation, Preview, RecentReads, ReviewRules, WriteServices,
     is_stale_plan,
@@ -356,6 +359,7 @@ impl Registry {
         backups::register(&mut registry)?;
         secrets::register(&mut registry)?;
         uploads::register(&mut registry)?;
+        parts::register(&mut registry)?;
         assets::register(&mut registry)?;
         build::register(&mut registry)?;
         assist::register(&mut registry)?;
@@ -593,7 +597,9 @@ impl Registry {
             resolve(&entry.descriptor, &mut call.input)?;
             repeat = mutation::repeated_input(name, &call.input);
             let mut request = ctx.clone();
-            if name.starts_with("upload.") && request.service::<uploads::Uploads>().is_err() {
+            if (name.starts_with("upload.") || name == "part.fetch")
+                && request.service::<uploads::Uploads>().is_err()
+            {
                 request = request.with_service(self.uploads.clone());
             }
             if let Some(budget) = entry.budget {
@@ -726,7 +732,7 @@ fn scope_advice(error: ApiError, principal: &Principal, op: &Descriptor) -> ApiE
             "This operation covers the whole installation and is refused while a scope is selected. Repeat it without X-Atoll-Scope (CLI: without --scope). Your role also needs its capability.",
         )
     } else if !principal.scope.starts_with("network:")
-        && grant(&["players.", "privacy.", "insights."])
+        && grant(&["players.", "privacy.", "insights.", "parts."])
     {
         error.with_guidance(context::NETWORK_ADVICE)
     } else {

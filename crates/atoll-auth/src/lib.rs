@@ -49,6 +49,7 @@ pub const STORE_MIGRATIONS: &[StoreMigration] = &[
     players::visits::FILL,
     accounts::passwords::FENCE,
     accounts::recipients::FILL,
+    atoll_kraken::REFERENCE_INDEX,
 ];
 
 /// The installation catalog with control-plane and identity operations.
@@ -144,6 +145,7 @@ impl Authenticator {
         Context::new(principal)
             .with_service(Service(self.clone()))
             .with_service(Arc::new(self.clone()) as Arc<dyn atoll_ops::ReviewerAuthority>)
+            .with_service(Arc::new(self.clone()) as Arc<dyn auth::PartAuthority>)
             .with_service(Arc::new(self.clone()) as Arc<dyn atoll_ops::social::PlayerReferences>)
             .with_service(
                 Arc::new(self.clone()) as Arc<dyn atoll_ops::moderation_staff::StaffAccounts>
@@ -380,6 +382,7 @@ mod tests {
                 "players.recent-visits-v1",
                 "auth.temporary-passwords-v1",
                 "auth.staff-recipients-v1",
+                "kraken.reverse-references-v1",
             ]
         );
     }

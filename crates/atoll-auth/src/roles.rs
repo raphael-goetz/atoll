@@ -7,7 +7,7 @@ use std::{
 };
 
 use atoll_ops::{
-    auth::{Assignment, Role, Scope},
+    auth::{Assignment, Role, Scope, private_target},
     build::MAPS_AUDIT,
     control::{NODE_ASSIGNMENTS, NODE_REPORT},
 };
@@ -154,6 +154,14 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
             "cms.write",
             "cms.review",
             "cms.audit",
+            "parts.read",
+            "parts.manage",
+            // Verified results also need the separate players.read duty.
+            // The host still checks each delivery and payment.
+            "interactions.read",
+            "messages.send",
+            "events.publish",
+            "rewards.settle",
             "assistant.use",
             "assistant.manage",
             "maps.read",
@@ -211,12 +219,6 @@ static BUILTINS: LazyLock<BTreeMap<&str, Role>> = LazyLock::new(|| {
     );
     roles
 });
-
-/// Grants to reach loopback and private addresses from this host. Only an
-/// owner of the whole installation holds them, never a custom or scoped role.
-pub(crate) fn private_target(grant: &str) -> bool {
-    matches!(grant, "webhooks.private" | "assistant.private")
-}
 
 pub(crate) fn roles(state: &impl ReadTransaction) -> Result<Vec<Role>, ApiError> {
     let mut all: Vec<_> = BUILTINS.values().cloned().collect();

@@ -21,6 +21,8 @@ mod live;
 mod live_games;
 #[path = "up/map_picture.rs"]
 mod map_picture;
+#[path = "up/parts.rs"]
+mod parts;
 #[path = "up/recovery.rs"]
 mod recovery;
 #[path = "up/redaction.rs"]
@@ -5630,4 +5632,38 @@ async fn the_bundled_lobby_has_a_platform_under_the_spawn() -> Result<()> {
     }
     bot.disconnect().await?;
     network.shutdown().await
+}
+
+#[tokio::test]
+#[ignore = "Needs managed types, services, settlement and Studio pages"]
+async fn beacon_quests_survives_transfer_restart_and_a_lost_receipt() -> Result<()> {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/parts/beacon-quests");
+    let output = atoll()
+        .args(["--json", "part", "check"])
+        .arg(&folder)
+        .output()
+        .await?;
+    ensure!(
+        output.status.success(),
+        "The outside folder must pass the offline check"
+    );
+    let report: Value = serde_json::from_slice(&output.stdout)?;
+    ensure!(
+        report["pending"] == json!([]),
+        "Required host paths are still missing"
+    );
+
+    // 1. Start the unchanged distribution. Install the locked folder, grant
+    //    its rights and prove that an unauthorized staff account sees no page.
+    // 2. Author Light the beacon, reorder steps, review the exact candidate
+    //    and approve it. Wait for both servers to acknowledge the release.
+    // 3. Accept in the lobby. Pin the quest and ten-token reward. Win on the
+    //    specified arena map. Reject invented wins and a wrong map.
+    // 4. Restart the arena, return to the lobby and submit the same beacon
+    //    interaction concurrently. Drop the first acknowledgement and retry.
+    // 5. Require one completion, one credit, one receipt and one public event
+    //    on replay. Restore content and verify the same receipt still wins.
+    // 6. Revoke the grant in flight. No further writes. Retire the part,
+    //    preserve history and check export, erasure and retention.
+    anyhow::bail!("Replace these steps with the two-server proof before enabling this test")
 }

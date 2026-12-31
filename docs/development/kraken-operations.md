@@ -166,6 +166,54 @@ outbox event and receipt commit together. Schema registration has no draft
 stage. Entry edits still go through draft review and publication. Registration
 does not migrate existing entries or move an environment head.
 
+## Use a list of references
+
+In Studio, add a list of objects under **Own types**. Inside each object
+add a reference and select its target type. Move a row by dragging it or
+by focusing its move buttons and pressing Enter. Each row keeps its ID.
+
+In a schema, set `references` to a map such as
+`{"/steps/*/map":"atoll.map","/steps/*/place":"game.place"}`.
+Each `*` crosses one array. Require the fields in the item's JSON Schema
+when every row must have them. Use a required string `id` in the item
+schema for a permanent row identity. Give each row a distinct ID.
+Kraken saves the actual paths, such as `/steps/2/map`, and checks the
+target families again in the proposed release. Renames keep the same
+content ID. Check **Used by** and remove references before retiring a target.
+
+For a type supplied by a part, the part selects the active version.
+After a version change, migrate and save the old entries before release.
+The error names the migration declared for the old version when available.
+Kraken never rewrites entries on installation. Older releases keep their pins.
+Part texts from files such as `texts/en.json` enter a development draft
+as messages named `<part ID>:<message ID>`. Edited translations require
+review. A switch supersedes an untouched import draft. If staff edited
+that draft, it stays available for review. A part can propose changes or
+retirement only for the exact message revisions it published. Pack files
+keep the part ID and file digest in the release bindings.
+
+## Request types on a server
+
+Use the pinned server template to request additional families.
+
+```toml
+[content]
+types = ["game.quest"]
+```
+
+The server receives all released entries of each requested type and the
+individual entries they reference, including indirect references. The
+server's native readers also request their own types. Other entries stay
+out of the snapshot. Each explicit type must have at least one entry.
+If a followed release fails this check, the group keeps its current
+release and reports the missing type. Use `required_entry` and `schema`
+together to require a particular ID.
+
+On a lobby that supports live updates, a change to a custom entry can
+go live if the server requested its type or reached it through a reference
+in the old or new release. Unrecognized changes require a replacement
+server. A change to an entry's schema version also requires replacement.
+
 ## Draft a translation
 
 1. Inspect `kraken_schema_get` with `{"schema":"atoll.message","version":1}`.

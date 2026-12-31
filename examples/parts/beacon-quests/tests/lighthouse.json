@@ -1,0 +1,13 @@
+{
+  "quest": {
+    "title": "Light the beacon",
+    "steps": [
+      {"id": "lighthouse", "condition": "win", "map": "cnt_01J00000000000000000000001"},
+      {"id": "beacon", "condition": "return", "map": "cnt_01J00000000000000000000002", "place": "cnt_01J00000000000000000000003"}
+    ],
+    "reward": "cnt_01J00000000000000000000004"
+  },
+  "place": {"map": "cnt_01J00000000000000000000002", "marker": "beacon"},
+  "reward": {"grants": [{"kind": "currency", "currency": "trail:tokens", "amount": 10}]},
+  "expected": {"completions": 1, "credits": 1, "tokens": 10}
+}

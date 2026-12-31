@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 atoll-content.workspace = true
 atoll-model = { path = "../atoll-model" }
+atoll-part.workspace = true
 atoll-store.workspace = true
 atoll-types.workspace = true
 flate2.workspace = true

@@ -460,8 +460,9 @@ interface callbacks {
     round-ended: func(round: u32, outcome: round-outcome);
 }
 
-/// A game: imports host capabilities, exports lifecycle callbacks.
-world game {
+/// Imports shared by match steps and complete games. The host grants
+/// only the capabilities declared and approved for this match.
+world match-capabilities {
     import host;
     import messages;
     import teleport;
@@ -485,6 +486,25 @@ world game {
     import items;
     import props;
     import rules;
+}
+
+/// One instance per match step. The host invokes the declared start and
+/// end functions exactly once, in order, around the named step calls.
+/// Settings, named arguments and outputs are JSON with checked signatures.
+interface steps {
+    start: func(name: string, settings: string) -> result<_, string>;
+    invoke: func(name: string, arguments: string) -> result<string, string>;
+    finish: func(name: string) -> result<_, string>;
+}
+
+world match-steps {
+    include match-capabilities;
+    export steps;
+}
+
+/// A complete game imports the same capabilities and exports callbacks.
+world game {
+    include match-capabilities;
     export callbacks;
 }
 

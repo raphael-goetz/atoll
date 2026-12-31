@@ -19,6 +19,7 @@ use atoll_kraken::{
 use atoll_pack::{
     compiler::{AssetSource, CompileOptions, CompiledPack, PackLayer, PackManifest, compile},
     host::PreparedBuild,
+    parts::{is_part_file, overlay},
 };
 use atoll_store::{BlobError, BlobId, BlobStore, Storage, Store};
 use atoll_types::{NetworkId, OperationId, Timestamp};
@@ -295,6 +296,8 @@ impl AssetSource for Assets<'_> {
 
 struct Inputs {
     snapshot: PackSnapshot,
+    /// Origin and target of each pack file, pinned like the other inputs.
+    parts: Files,
     /// The files of the asset library when the snapshot was read.
     library: Files,
     parent: Option<(ReleaseId, PackManifest)>,
@@ -459,8 +462,12 @@ fn read_inputs(
     source: DiffTarget,
     target: Target,
 ) -> Result<Inputs, ApiError> {
-    let (snapshot, library, base, reserved, staged, reusable) = store.read(|tx| {
+    let (snapshot, parts, library, base, reserved, staged, reusable) = store.read(|tx| {
         let snapshot = cms.pack_snapshot(tx, source)?;
+        let mut parts = part_files(&snapshot.artifacts);
+        if let Some(change) = &snapshot.part_files {
+            change.overlay(&mut parts)?;
+        }
         let library = crate::assets::bindings(tx, scope)?.into_iter().collect();
         let base = predecessor(tx, cms, scope, snapshot.base, target, false)?;
         let reserved = predecessor(tx, cms, scope, snapshot.base, target, true)?;
@@ -480,7 +487,7 @@ fn read_inputs(
             .map(|id| PackHost::inspect(tx, scope, id, target).map(|(info, _)| info))
             .transpose()
             .map_err(ApiError::from)?;
-        Ok((snapshot, library, base, reserved, staged, earlier))
+        Ok((snapshot, parts, library, base, reserved, staged, earlier))
     })?;
     let parent = base
         .map(|(id, digest)| manifest(store, digest).map(|m| (id, m)))
@@ -490,6 +497,7 @@ fn read_inputs(
         .transpose()?;
     Ok(Inputs {
         snapshot,
+        parts,
         library,
         parent,
         reserved,
@@ -607,10 +615,14 @@ pub(crate) fn review(
     proposed: &ProposedRelease<'_>,
     reviewed: Option<&Reviewed>,
 ) -> Result<Option<Files>, ApiError> {
-    if !proposed
+    let packed = proposed
         .content
         .values()
-        .any(|row| in_pack(&row.schema, row.schema_version))
+        .any(|row| in_pack(&row.schema, row.schema_version));
+    if !packed
+        && proposed.part_files.is_none()
+        && proposed.parent.is_none()
+        && proposed.restores.is_none()
     {
         return Ok(Some(Files::new()));
     }
@@ -632,9 +644,23 @@ pub(crate) fn review(
             library.into_iter().collect::<Files>(),
         ))
     })?;
+    let prior_parts = parent
+        .as_ref()
+        .map(|release| part_files(&release.artifacts))
+        .unwrap_or_default();
+    // An ordinary content edit inherits exactly the published pack. Only
+    // a part's own import may replace that origin's contribution.
+    let mut parts = prior_parts.clone();
+    if let Some(change) = proposed.part_files {
+        change.overlay(&mut parts)?;
+    }
+    if !packed && parts.is_empty() {
+        return Ok(Some(Files::new()));
+    }
     // A draft without a change to the pack takes over what players have. A
     // file that somebody replaced or a stricter compiler is not its concern.
     let unchanged = restores.is_none()
+        && parts == prior_parts
         && parent
             .as_ref()
             .is_some_and(|release| pack_rows(&release.entries).eq(pack_rows(proposed.content)));
@@ -651,6 +677,7 @@ pub(crate) fn review(
         &site.scope,
         proposed.parent,
         proposed.content,
+        parts,
         &artifacts,
         &restores,
         reserved
@@ -680,7 +707,9 @@ pub(crate) fn review(
         return keep(known);
     }
     let inputs = Inputs {
+        parts,
         snapshot: PackSnapshot {
+            part_files: None,
             entries: proposed.content.clone(),
             artifacts,
             frozen: false,
@@ -728,6 +757,16 @@ fn bound(artifacts: &BTreeMap<String, BlobId>) -> Files {
     artifacts
         .iter()
         .filter_map(|(name, digest)| Some((library_file(name)?.to_owned(), *digest)))
+        .collect()
+}
+
+fn part_files(artifacts: &Files) -> Files {
+    artifacts
+        .iter()
+        .filter_map(|(name, digest)| {
+            let path = library_file(name)?;
+            is_part_file(path).then(|| (path.to_owned(), *digest))
+        })
         .collect()
 }
 
@@ -877,6 +916,10 @@ fn compile_inputs(site: &Site, inputs: &Inputs, target: Target) -> Result<Compil
     };
     let mut options = CompileOptions::new(target);
     options.previous = inputs.reserved.as_ref().map(|m| &m.allocations);
+    let layer = overlay(site.store.blobs(), target, &inputs.parts)?;
+    if !layer.files.is_empty() {
+        options.overlays = std::slice::from_ref(&layer);
+    }
     let (pack, findings) = match compile(&content, &assets, options) {
         Ok(mut pack) => {
             let issues = std::mem::take(&mut pack.warnings);
@@ -915,15 +958,16 @@ fn compile_inputs(site: &Site, inputs: &Inputs, target: Target) -> Result<Compil
         .flat_map(|pack| &pack.consulted)
         .map(|path| (path.to_string(), inputs.library.get(path.as_str()).copied()))
         .collect();
-    let files = pack
-        .iter()
-        .flat_map(|pack| &pack.used)
-        .filter_map(|path| Some((path.to_string(), *files.get(path)?)))
-        .collect();
+    let mut used = inputs.parts.clone();
+    used.extend(
+        pack.iter()
+            .flat_map(|pack| &pack.used)
+            .filter_map(|path| Some((path.to_string(), *files.get(path)?))),
+    );
     Ok(Compiled {
         pack,
         issues,
-        files,
+        files: used,
         consulted,
     })
 }
@@ -1224,6 +1268,76 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(3));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_parts_texts_and_pack_survive_removal_in_the_release_that_used_them()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::PartContent;
+        use atoll_kraken::{builtin::BindingCatalog, history::Attribution};
+        let f = Fixture::new();
+        f.cms.install_missing_builtins(&BindingCatalog::default())?;
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/parts/beacon-quests");
+        let set = atoll_part::ActiveSet::from_folders(1, &[folder]).unwrap();
+        let content = PartContent::prepare(
+            f.network,
+            "trail.beacon_quests",
+            Some(f.store.blobs()),
+            &set,
+        )?;
+        let author = AccountId::generate();
+        let aborted: atoll_store::Result<()> = f.store.write(|tx| {
+            content.install(tx, &f.cms, Attribution::account(author))?;
+            Err(ApiError::new(ErrorCode::Conflict, "The installation changed").into())
+        });
+        assert!(aborted.is_err());
+        assert!(f.cms.schema("trail.quest", 1)?.is_none());
+        assert!(
+            f.store
+                .read(|tx| atoll_pack::parts::PartAssets::active(tx, f.network))?
+                .is_empty()
+        );
+        let draft = f.store.write(|tx| {
+            Ok(content
+                .install(tx, &f.cms, Attribution::account(author))?
+                .unwrap())
+        })?;
+        assert!(f.cms.schema("trail.quest", 1)?.is_some());
+        let site = Site::of(&f.ctx)?;
+        let preview = check(&site, DiffTarget::Draft(draft.id), pinned())?;
+        assert!(preview.summary.is_some() && preview.diagnostics.is_empty());
+        let first = f.publish(draft);
+        assert!(crate::follow::needs_pack(&f.store, f.network, first)?);
+        let release = f.cms.release(first)?;
+        assert_eq!(release.content.len(), 4);
+        let bindings = part_files(&release.artifacts);
+        assert_eq!(bindings.len(), 1);
+        let original = bindings["part/trail.beacon_quests/trail/lang/en_us.json"];
+        assert!(f.cms.retained_blobs()?.contains(&original));
+
+        // The first actual build happens *after* the installer removed this part.
+        let set = atoll_part::ActiveSet::from_folders(2, &[]).unwrap();
+        let empty = PartContent::prepare(
+            f.network,
+            "trail.beacon_quests",
+            Some(f.store.blobs()),
+            &set,
+        )?;
+        let removal = f
+            .store
+            .write(|tx| Ok(empty.install(tx, &f.cms, Attribution::account(author))?))?
+            .unwrap();
+        let second = f.publish(removal);
+        assert!(f.cms.release(second)?.content.is_empty());
+        assert!(!crate::follow::needs_pack(&f.store, f.network, second)?);
+        let built = manifest(&f.store, f.follow(first).manifest)?;
+        assert!(built.files.contains_key("assets/trail/lang/en_us.json"));
+        let restored = f.restore(first);
+        assert_eq!(f.cms.release(restored)?.artifacts, release.artifacts);
+        assert_eq!(f.follow(restored).manifest, f.follow(first).manifest);
+        Ok(())
+    }
+
     #[test]
     fn a_first_build_uses_the_texture_selected_at_submission() {
         let f = Fixture::new();
@@ -1462,6 +1576,7 @@ mod tests {
         let first = f.release(&[DraftEdit::Pin(f.item("coin").reference())]);
         let content = f.cms.release(first).unwrap().content;
         let proposed = ProposedRelease {
+            part_files: None,
             content: &content,
             parent: None,
             restores: None,
@@ -1504,6 +1619,7 @@ mod tests {
         let content = f.cms.release(first).unwrap().content;
         let review = || {
             let proposed = ProposedRelease {
+                part_files: None,
                 content: &content,
                 parent: None,
                 restores: None,
@@ -1598,6 +1714,7 @@ mod tests {
 
         let review = |content, parent| {
             let proposed = ProposedRelease {
+                part_files: None,
                 content,
                 parent,
                 restores: None,

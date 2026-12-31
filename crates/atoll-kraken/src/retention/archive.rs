@@ -27,6 +27,8 @@ pub struct HistoryArchive {
 
 #[derive(Serialize, Deserialize)]
 struct Records {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parts: Option<crate::parts::ownership::Contributions>,
     schemas: Vec<Schema>,
     environments: release::Environments,
     revisions: Vec<Vec<RevisionMetadata>>,
@@ -53,7 +55,7 @@ fn editorial_digest(
     records: &Records,
     blobs: &BTreeMap<String, String>,
 ) -> atoll_store::Result<BlobId> {
-    publish::hash((
+    let base = publish::hash((
         "kraken.history.v1",
         network,
         &records.schemas,
@@ -63,7 +65,11 @@ fn editorial_digest(
         &records.candidates,
         &records.deployments,
         blobs.keys().collect::<Vec<_>>(),
-    ))
+    ))?;
+    match &records.parts {
+        None => Ok(base), // Preserve the digest of pre-parts archives.
+        Some(parts) => publish::hash(("kraken.history.parts.v1", base, parts)),
+    }
 }
 
 fn export<S: Storage>(tx: &impl ReadTransaction, cms: &Kraken<S>) -> Result<HistoryArchive> {
@@ -135,6 +141,7 @@ fn export<S: Storage>(tx: &impl ReadTransaction, cms: &Kraken<S>) -> Result<Hist
         }
     }
     let records = Records {
+        parts: crate::parts::ownership::Contributions::export(tx, n)?,
         schemas,
         environments,
         revisions,
@@ -182,6 +189,10 @@ impl HistoryArchive {
         let records = &self.records;
         if self.format != 1
             || self.network != n
+            || records
+                .parts
+                .as_ref()
+                .is_some_and(|parts| !parts.valid(&records.schemas))
             || self.digest != editorial_digest(n, records, &self.blobs)?
             || self.checksum
                 != publish::hash(("kraken.archive.v1", self.digest, &records.mutations))?
@@ -235,6 +246,19 @@ impl HistoryArchive {
             }
         }
         for item in &records.drafts {
+            if let Some(change) = &item.draft.part_files {
+                change.overlay(&mut BTreeMap::new())?;
+                if !matches!(
+                    item.draft.status,
+                    crate::DraftStatus::Discarded | crate::DraftStatus::Published(_)
+                ) && change
+                    .files
+                    .values()
+                    .any(|id| !self.blobs.contains_key(&id.to_string()))
+                {
+                    return Err(bad_archive());
+                }
+            }
             if item.edits.len() as u64 != item.draft.edit_version {
                 return Err(bad_archive());
             }
@@ -350,6 +374,7 @@ impl HistoryArchive {
             tx.put(storage::HEADS, &(n, id), &head.revision, Some(0))?;
             tx.put(storage::KEYS, &(n, head.key.clone()), &id, Some(0))?;
             if !head.tombstone {
+                storage::index_references(tx, n, None, head)?;
                 index::insert(tx, n, &ListFilter::Schema(head.schema.clone()), id)?;
                 index::insert(
                     tx,
@@ -358,6 +383,9 @@ impl HistoryArchive {
                     id,
                 )?;
             }
+        }
+        if let Some(parts) = &records.parts {
+            parts.restore(tx, n)?;
         }
         tx.put(operations::SEARCH_VERSION, &n, &(), Some(0))?;
         for item in &records.drafts {
@@ -410,6 +438,9 @@ impl HistoryArchive {
 fn fresh(tx: &impl ReadTransaction) -> atoll_store::Result<()> {
     for table in [
         COUNT.name,
+        crate::parts::VERSIONS.name,
+        crate::parts::ownership::PROVIDERS.name,
+        crate::parts::ownership::IMPORTS.name,
         storage::SCHEMAS.name,
         draft::DRAFTS.name,
         storage::HEADS.name,

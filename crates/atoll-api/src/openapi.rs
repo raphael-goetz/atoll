@@ -120,14 +120,14 @@ fn upload_route(part: bool) -> Value {
             .push(json!({"name":"upload","in":"path","required":true,"schema":{"type":"string"}}));
         params.push(json!({"name":"offset","in":"query","required":true,"schema":{"type":"integer","minimum":0}}));
     } else {
-        params.push(json!({"name":"kind","in":"query","required":true,"schema":{"type":"string","enum":["asset","world"]}}));
+        params.push(json!({"name":"kind","in":"query","required":true,"schema":{"type":"string","enum":["asset","world","part"]}}));
         params.push(json!({"name":"name","in":"query","schema":{"type":"string","maxLength":255}}));
     }
     let ok = if part { "200" } else { "201" };
     json!({"post":{
         "operationId": if part { "appendUploadPart" } else { "uploadFile" },
         "summary": if part { "Append one raw part of up to 4 MiB to an open upload" } else { "Stream one file and return its upload handle, size and BLAKE3 digest" },
-        "x-capability": "content.write or maps.write by kind",
+        "x-capability": "content.write, maps.write or parts.manage by kind",
         "security": [{"bearer": []}, {"session": [], "csrf": []}],
         "parameters": params,
         "requestBody": {"required": true, "content": {"application/octet-stream": {}}},

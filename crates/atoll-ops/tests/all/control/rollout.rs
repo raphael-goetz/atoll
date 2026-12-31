@@ -173,7 +173,7 @@ async fn minimum_local_budget_keeps_two_games_running_through_a_lobby_release() 
         "steady": {"cpu_millis": 500, "memory_mib": 512},
         "startup": {"cpu_millis": 1000, "memory_mib": 1024}
     });
-    let from = publish(&host, &f.template, b"local-lobby").await;
+    let from = publish(&host, &f.template, b"[server]\n# local lobby").await;
     op.change(BEGIN, begin(&f.group, 1, from, settings(1, 1)))
         .await;
     let mut follow = f.group.clone();
@@ -184,7 +184,7 @@ async fn minimum_local_budget_keeps_two_games_running_through_a_lobby_release() 
 
     let mut game = f.template.clone();
     game["manifest"]["distro"] = json!("game");
-    let revision = publish(&host, &game, b"local-game").await;
+    let revision = publish(&host, &game, b"[server]\n# local game").await;
     let mut games = Vec::new();
     for name in ["race", "tag"] {
         let created = op.change("group.create", json!({

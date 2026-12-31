@@ -1,0 +1,219 @@
+use std::collections::BTreeMap;
+
+use atoll_part::Kind;
+use atoll_store::{Storage, parts::InstalledPart};
+use atoll_types::{ApiError, ErrorCode};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::active::{choices, load};
+use crate::{Context, Operation, ReadOperation, Risk, WriteServices};
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Target {
+    /// Permanent dotted ID of the installed part.
+    pub id: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Empty {}
+
+#[derive(Serialize, JsonSchema)]
+pub(super) struct ListOutput {
+    generation: u64,
+    items: Vec<Summary>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct Summary {
+    id: String,
+    version: String,
+    enabled: bool,
+    summary: String,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub(super) struct Detail {
+    #[serde(flatten)]
+    part: Summary,
+    rights: Vec<String>,
+    contributions: Vec<Contribution>,
+    replacements: Vec<Choice>,
+    requires: Vec<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct Contribution {
+    id: String,
+    kind: String,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct Choice {
+    recipe: String,
+    step: String,
+    with: String,
+}
+
+pub(super) fn kind(kind: &Kind) -> &'static str {
+    match kind {
+        Kind::Type {} => "type",
+        Kind::Texts {} => "texts",
+        Kind::Pack { .. } => "pack",
+        Kind::State { .. } => "state",
+        Kind::Event { .. } => "event",
+        Kind::Service { .. } => "service",
+        Kind::Game { .. } => "game",
+        Kind::Fact {} => "fact",
+        Kind::Operation {} => "operation",
+        Kind::Page {} => "page",
+        Kind::Recipe {} => "recipe",
+    }
+}
+
+fn describes<'a>(kinds: impl Iterator<Item = &'a str>) -> String {
+    let mut counts = BTreeMap::new();
+    for kind in kinds {
+        *counts.entry(kind).or_insert(0usize) += 1;
+    }
+    if counts.is_empty() {
+        return "No contributions".into();
+    }
+    // Keep the list short. Inspect and the review always give every name.
+    let mut labels = Vec::new();
+    let mut groups = counts.into_iter().collect::<Vec<_>>();
+    groups.sort_by_key(|(kind, _)| match *kind {
+        "type" => 0,
+        "page" => 1,
+        "service" | "game" => 2,
+        _ => 3,
+    });
+    for &(kind, n) in groups.iter().take(3) {
+        let name = match kind {
+            "texts" => "text file",
+            "state" => "record type",
+            other => other,
+        };
+        let suffix = if n == 1 { "" } else { "s" };
+        labels.push(format!("{n} {name}{suffix}"));
+    }
+    if groups.len() > 3 {
+        let rest = groups[3..].iter().map(|(_, n)| n).sum::<usize>();
+        labels.push(format!("{rest} more"));
+    }
+    labels.join(", ")
+}
+
+fn summary(id: &str, part: &InstalledPart) -> Summary {
+    Summary {
+        id: id.to_owned(),
+        version: part.version.clone(),
+        enabled: part.enabled,
+        summary: describes(part.exports.values().map(|(kind, _)| kind.as_str())),
+    }
+}
+
+#[test]
+fn list_summarizes_the_main_contributions_without_losing_the_total() {
+    assert_eq!(
+        describes(["state", "texts"].into_iter()),
+        "1 record type, 1 text file"
+    );
+    assert_eq!(
+        describes(["type", "type", "operation", "service", "page", "recipe"].into_iter()),
+        "2 types, 1 page, 1 service, 2 more"
+    );
+}
+
+pub(super) fn detail(id: &str, part: &InstalledPart) -> Detail {
+    Detail {
+        part: summary(id, part),
+        rights: part.grants.iter().cloned().collect(),
+        requires: part.requires.keys().cloned().collect(),
+        contributions: part
+            .exports
+            .iter()
+            .map(|(name, (kind, _))| Contribution {
+                id: name.clone(),
+                kind: kind.clone(),
+            })
+            .collect(),
+        replacements: choices(part)
+            .into_iter()
+            .map(|choice| Choice {
+                recipe: choice.recipe,
+                step: choice.step,
+                with: choice.with,
+            })
+            .collect(),
+    }
+}
+
+pub(super) fn missing() -> ApiError {
+    ApiError::new(
+        ErrorCode::NotFound,
+        "This part is not installed in the selected network",
+    )
+}
+
+pub(super) struct List;
+pub(super) struct Inspect;
+
+impl Operation for List {
+    type Input = Empty;
+    type Output = ListOutput;
+    const NAME: &'static str = "part.list";
+    const SUMMARY: &'static str = "List installed parts";
+    const DESCRIPTION: &'static str =
+        "See each part's version, contributions and on or off state in the selected network.";
+    const CAPABILITY: &'static str = "parts.read";
+    const RISK: Risk = Risk::Read;
+    const IDEMPOTENT: bool = true;
+}
+
+impl ReadOperation for List {
+    async fn execute(&self, ctx: &Context, _: Empty) -> Result<ListOutput, ApiError> {
+        let n = super::network(ctx)?;
+        let store = ctx.service::<WriteServices>()?.store.clone();
+        Ok(tokio::task::spawn_blocking(move || {
+            store.read(|tx| {
+                let (_, set) = load(tx, n)?;
+                Ok(ListOutput {
+                    generation: set.generation,
+                    items: set.parts.iter().map(|(id, p)| summary(id, p)).collect(),
+                })
+            })
+        })
+        .await
+        .map_err(atoll_store::Error::from)??)
+    }
+}
+
+impl Operation for Inspect {
+    type Input = Target;
+    type Output = Detail;
+    const NAME: &'static str = "part.inspect";
+    const SUMMARY: &'static str = "Inspect an installed part";
+    const DESCRIPTION: &'static str = "See the part's contributions, requested rights, dependencies and local recipe choices in the selected network.";
+    const CAPABILITY: &'static str = "parts.read";
+    const RISK: Risk = Risk::Read;
+    const IDEMPOTENT: bool = true;
+}
+
+impl ReadOperation for Inspect {
+    async fn execute(&self, ctx: &Context, input: Target) -> Result<Detail, ApiError> {
+        let n = super::network(ctx)?;
+        let store = ctx.service::<WriteServices>()?.store.clone();
+        Ok(tokio::task::spawn_blocking(move || {
+            store.read(|tx| {
+                let (_, set) = load(tx, n)?;
+                let part = set.parts.get(&input.id).ok_or_else(missing)?;
+                Ok(detail(&input.id, part))
+            })
+        })
+        .await
+        .map_err(atoll_store::Error::from)??)
+    }
+}

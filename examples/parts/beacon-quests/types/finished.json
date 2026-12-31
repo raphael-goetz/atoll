@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "state": "trail.progress",
+  "field": "/status",
+  "equals": "completed",
+  "right": "trail.completed.read"
+}

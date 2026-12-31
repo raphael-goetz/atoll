@@ -271,7 +271,7 @@ impl BindingCatalog {
             sound_emitter_schema(),
             scene_schema(),
             furniture_schema(&self.actions),
-            definition::<Game>(GAME, "Game"),
+            game_schema(),
             definition::<Map>(MAP, "Released map"),
             definition::<Kit>(KIT, "Kit"),
             definition::<Reward>(REWARD, "Reward"),
@@ -381,6 +381,15 @@ fn sound_emitter_schema() -> Schema {
     let mut schema = definition::<atoll_content::SoundEmitter>(SOUND_EMITTER, "Placed sound");
     schema.version = SOUND_EMITTER_VERSION;
     schema.migrations.insert(VERSION, "unchanged".into());
+    schema
+}
+
+fn game_schema() -> Schema {
+    let mut schema = definition::<Game>(GAME, "Game");
+    schema.version = GAME_VERSION;
+    schema
+        .migrations
+        .insert(VERSION, "qualify-game-references".into());
     schema
 }
 

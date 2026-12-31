@@ -1,0 +1,24 @@
+[package]
+name = "beacon-quests"
+version = "1.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+name = "quests"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+atoll-game-sdk = "0.0.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[workspace]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"

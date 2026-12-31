@@ -1,0 +1,89 @@
+# ADR-0015 · Parts and recipes
+
+**Status** Accepted · **Date** 2026-12-30
+
+## Context
+
+A team can register a quest type and publish entries today. Managed servers
+still select a fixed set of types. A match can report a result, but cannot
+carry a player's quest between servers. Staff need a working page as well as
+an editor. If any one of these changes requires rebuilding Atoll, a growing
+team may have to write a second content system.
+
+## Decision
+
+Make Atoll a library of concepts with a ready-to-play default assembly.
+A **part** is one installable folder. A **recipe** connects concepts using
+named, typed inputs and outputs. The nine concepts are **definition, subject,
+place, state, event, condition, action, right and view**. Steps and connections
+have permanent IDs. A team can use a part, set its inputs, change one inner
+recipe, replace the whole part or take a library into another program.
+
+The following is the target contract. Atoll's own parts use the same public
+interfaces. Add a missing capability publicly or do without it.
+
+- Accept a folder or a Git address pinned to a full commit. Lock exact versions
+  and file digests for offline use. Resolve ownership, dependencies, references,
+  replacements and rights before activation. A substitute must supply every
+  contract in use. A failed check keeps the last working set.
+- Ship types, texts, pack files, tests, recipes and pages alongside Rust
+  WebAssembly components. A game is a match recipe of one or more callable
+  steps. Declare each function's ports once. A service runs on demand
+  for a network event or operation, receives pinned definitions and permitted
+  state, and returns proposals. Inactive services keep only an index entry and
+  do no tick work. Bound the work of the entire assembly. Keep 20 ticks per
+  second and idle management memory below 256 MiB.
+- Keep keyed records outside Kraken. The host supplies only declared reads
+  and authorized facts. Freeze the entire recipe's reads. Check every version
+  and commit changes, receipts, audit and pending notifications together.
+  Apply a delivery once per recipe and record. Pay once per enrolment and
+  slot, even across restores. Only the host moves money, within approved
+  prices and limits. It handles export, erasure and retention. Public events
+  carry only reviewed fields and a replay cursor.
+- Give each operation its own name, schemas, risk and right in the shared
+  registry. Check the intersection of caller, installation policy and part
+  grants at execution. Dependencies confer no authority. Render descriptions
+  with trusted Studio controls, with no supplied HTML or scripts. Keep the
+  seven areas. Manage parts under **Settings → Parts**. Pages default to **Content**.
+
+The host owns sign-in, rights, human confirmation, audit, privacy, moderation
+guarantees, seats, payments, transactions, the sandbox and the engine. A part
+can replace a ranking policy or an appeal page. It cannot grant an occupied
+seat or let the issuer decide an appeal.
+
+A part is a separate work that talks to Atoll through data and the permissive
+SDK. Its author chooses its license. Atoll libraries and third-party material
+retain their own terms ([ADR-0012](0012-licensing.md)).
+
+## Consequences
+
+We take on versioned public interfaces, validation and failure isolation.
+Arbitrary Rust cannot round-trip through a visual editor. A genuinely new
+engine observation or control can still require a host release. Before release
+we change formats directly. When games move out, remove the template list and
+the first Ghost House design together.
+
+## Alternatives considered
+
+- **Custom schemas alone** leave behavior and the staff workflow closed.
+- **Native code or browser scripts** would give authors access outside the
+  sandbox and the trusted confirmation path.
+
+## Verification
+
+Today, run `atoll part check examples/parts/beacon-quests`. It checks files
+offline and lists missing host support. Install the folder from
+**Settings → Parts** and confirm the reviewed set. Play is still planned.
+First prove the quest on an unchanged distribution, including transfer,
+restart, duplicate completion, lost acknowledgement, revocation and retirement.
+Then move Ghost House, Parkour, Ring and Capture out together. Reuse the same
+key block in an escape room without changing Atoll.
+
+## Evidence
+
+- [Managed content selection](../../crates/atoll-ops/src/follow.rs), `grant`,
+  and [the guest contract](../../crates/atoll-game-sdk/wit/game.wit).
+- [Kraken](../requirements/cms.md), KR-001–008, and
+  [durable progress](../requirements/gameplay.md), GM-028–032.
+- [Operations](0005-operation-registry.md), [game isolation](0009-game-authoring.md),
+  [human approval](0011-ai-clients.md) and [privacy](0013-security-and-privacy.md).

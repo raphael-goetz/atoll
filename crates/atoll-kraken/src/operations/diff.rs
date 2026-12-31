@@ -220,6 +220,8 @@ fn draft_snapshot(tx: &impl ReadTransaction, n: NetworkId, item: &Draft) -> Resu
 /// Immutable authoring inputs for a pack build. Resolve these in the
 /// authenticated network, never from a caller-supplied digest or payload.
 pub struct PackSnapshot {
+    /// Pending edit of one origin. Frozen snapshots use their artifacts.
+    pub part_files: Option<crate::parts::FileChange>,
     /// Complete revision graph, including pending edits for a draft.
     pub entries: BTreeMap<ContentId, RevisionMetadata>,
     /// Artifact bindings of the selected snapshot, or of the release under a
@@ -253,6 +255,7 @@ impl<S: Storage> Kraken<S> {
     ) -> Result<PackSnapshot> {
         let n = self.network;
         let mut restores = None;
+        let mut part_files = None;
         let (snapshot, edit_version, digest) = match source {
             DiffTarget::Release(id) => {
                 let release = release::release(tx, n, id)?;
@@ -262,6 +265,9 @@ impl<S: Storage> Kraken<S> {
             DiffTarget::Draft(id) => {
                 let item = draft::draft(tx, n, id)?;
                 let snapshot = draft_snapshot(tx, n, &item)?;
+                if snapshot.build.is_none() {
+                    part_files = item.part_files;
+                }
                 if let (ReleaseKind::Rollback(source), None) = (item.kind, &snapshot.build) {
                     restores = Some(release::release(tx, n, source)?.artifacts);
                 }
@@ -278,6 +284,7 @@ impl<S: Storage> Kraken<S> {
                 .unwrap_or_default(),
         };
         Ok(PackSnapshot {
+            part_files,
             entries: snapshot.entries,
             artifacts,
             frozen,
@@ -698,7 +705,9 @@ fn activation(schema: &mut Schema) -> Option<Value> {
         (MENU, builtin::VERSION..=builtin::INTERACTION_VERSION)
         | (HOLOGRAM, builtin::VERSION..=builtin::HOLOGRAM_VERSION)
         | (NPC, builtin::VERSION..=builtin::NPC_VERSION) => Some(json!("live")),
-        (GAME | MAP | KIT | REWARD, builtin::VERSION) => Some(json!("next_match")),
+        (GAME, builtin::GAME_VERSION) | (GAME | MAP | KIT | REWARD, builtin::VERSION) => {
+            Some(json!("next_match"))
+        }
         (ITEM | BLOCK | FONT | HUD | RIG | MOB | SOUND, atoll_content::SCHEMA_VERSION) => {
             Some(json!("pack_ready"))
         }

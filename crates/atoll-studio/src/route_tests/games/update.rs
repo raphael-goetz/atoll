@@ -871,7 +871,7 @@ async fn a_question_on_the_way_says_that_its_yes_opens_the_version() {
         owner,
         "kraken.draft.patch",
         json!({"draft_id":written["draft_id"],"expected":current["edit_version"],"id":game["id"],
-            "edits":[{"path":"/dependencies","value":[{"id":greeting,"kind":"message"}]}]}),
+            "edits":[{"path":"/dependencies","value":[{"id":greeting,"kind":"atoll.message"}]}]}),
     )
     .await;
     let draft = change(owner, "kraken.draft.create", create).await["draft_id"].clone();

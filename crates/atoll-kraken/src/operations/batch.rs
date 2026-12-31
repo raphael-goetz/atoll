@@ -113,6 +113,7 @@ impl DraftBatch {
         schema: &Schema,
         payload: &Value,
     ) -> Result<RevisionMetadata> {
+        crate::parts::ownership::writable(tx, self.network, &schema.id, id)?;
         let registered = self.schema(tx, &schema.id, schema.version)?;
         if registered != *schema {
             return Err(conflict("schema does not match the registered version"));
@@ -132,6 +133,7 @@ impl DraftBatch {
         (name, version): (&str, u32),
         payload: &Value,
     ) -> Result<RevisionMetadata> {
+        crate::parts::ownership::writable(tx, self.network, name, id)?;
         if cms.network != self.network {
             return Err(denied());
         }
@@ -155,6 +157,28 @@ impl DraftBatch {
             .0)
     }
 
+    // A provider returning after an editorial import may preview its own
+    // missing messages. Saving still requires it to be installed in this writer.
+    #[cfg(unix)]
+    pub(crate) fn preview_import(
+        &self,
+        tx: &impl ReadTransaction,
+        id: ContentId,
+        key: ContentKey,
+        schema: &Schema,
+        payload: &Value,
+    ) -> Result<RevisionMetadata> {
+        if let Some(origin) =
+            crate::parts::ownership::missing_provider(tx, self.network, &schema.id, id)?
+            && origin != key.namespace()
+        {
+            return Err(denied());
+        }
+        Ok(self
+            .prepare(tx, id, key, schema.clone(), payload, &|_| true)?
+            .0)
+    }
+
     fn prepare(
         &self,
         tx: &impl ReadTransaction,
@@ -164,6 +188,9 @@ impl DraftBatch {
         payload: &Value,
         allows: &dyn Fn(&str) -> bool,
     ) -> Result<(RevisionMetadata, Vec<u8>)> {
+        if schema.id == crate::builtin::GAME && schema.version == 1 {
+            return Err(invalid("save games with schema version 2"));
+        }
         if key.as_str().len() > 256 {
             return Err(invalid("limit the content key to 256 bytes"));
         }
@@ -177,6 +204,13 @@ impl DraftBatch {
         let head = storage::lookup(tx, self.network, id, None)?;
         let parent = head.as_ref().map(|row| row.revision);
         let pending = self.pending.get(&id);
+        if parent.is_none()
+            || pending
+                .or(head.as_ref())
+                .is_some_and(|old| old.schema_version != schema.version)
+        {
+            crate::parts::check_active(tx, self.network, &schema.id, schema.version)?;
+        }
         if pending.is_some_and(|row| row.parent != parent) {
             return Err(conflict("entry changed since the proposal was opened"));
         }
@@ -236,7 +270,7 @@ impl DraftBatch {
         who: Attribution,
         changes: BTreeMap<ContentId, (RevisionMetadata, Value)>,
     ) -> Result<Draft> {
-        self.save_changes(tx, cms, who, changes, false)
+        self.save_changes(tx, cms, who, changes, false, Default::default())
     }
 
     /// Like [Self::save], but leave the author an editable draft even if
@@ -248,16 +282,17 @@ impl DraftBatch {
         who: Attribution,
         changes: BTreeMap<ContentId, (RevisionMetadata, Value)>,
     ) -> Result<Draft> {
-        self.save_changes(tx, cms, who, changes, true)
+        self.save_changes(tx, cms, who, changes, true, Default::default())
     }
 
-    fn save_changes(
+    pub(crate) fn save_changes(
         self,
         tx: &mut WriteTx,
         cms: &Kraken,
         who: Attribution,
         changes: BTreeMap<ContentId, (RevisionMetadata, Value)>,
         open_empty: bool,
+        import: crate::parts::Import,
     ) -> Result<Draft> {
         let Subject::Account(author) = who.actor else {
             return Err(denied());
@@ -275,8 +310,19 @@ impl DraftBatch {
         }
         let n = self.network;
         let mut rows = self.pending.clone();
+        let crate::parts::Import {
+            withdraw,
+            retire,
+            files,
+            content_author,
+        } = import;
+        let retiring = !retire.is_empty();
+        for row in retire {
+            rows.insert(row.id, row);
+        }
         let mut blobs = Vec::new();
         for (id, (expected, payload)) in changes {
+            crate::parts::ownership::writable(tx, self.network, &expected.schema, id)?;
             let schema = self.schema(tx, &expected.schema, expected.schema_version)?;
             let (row, bytes) =
                 self.prepare(tx, id, expected.key.clone(), schema, &payload, &|cap| {
@@ -290,7 +336,7 @@ impl DraftBatch {
                 rows.insert(id, row);
             }
         }
-        if blobs.is_empty() && (!open_empty || self.draft.is_some()) {
+        if !retiring && blobs.is_empty() && (!open_empty || self.draft.is_some()) {
             return self
                 .draft
                 .ok_or_else(|| invalid("provide at least one proposal"));
@@ -307,7 +353,7 @@ impl DraftBatch {
         let before = match &self.draft {
             Some(item) => item.clone(),
             None => {
-                let item = draft::open(
+                let mut item = draft::open(
                     tx,
                     n,
                     "dev",
@@ -316,6 +362,15 @@ impl DraftBatch {
                     who.delegation,
                     ReleaseKind::Changes,
                 )?;
+                if let Some(change) = &files {
+                    for &digest in change.files.values() {
+                        storage::retain(tx, n, digest)?;
+                    }
+                }
+                if let Some(requester) = content_author {
+                    item.content_author = requester;
+                }
+                item.part_files = files;
                 draft::insert(tx, n, &item)?;
                 if rows.is_empty() {
                     crate::history::record(
@@ -334,6 +389,11 @@ impl DraftBatch {
         };
         let mut after = before.clone();
         draft::advance(&mut after, before.edit_version)?;
+        // Rollback can put a retired message back in the release. Its
+        // authored identity stays retired. Remove only the deployment pin.
+        for id in withdraw {
+            after.changes.insert(id, None);
+        }
         for row in rows.values() {
             after
                 .changes

@@ -106,6 +106,10 @@ pub struct Draft {
     pub base: Option<ReleaseId>,
     /// Incremented on each changeset edit, independent of votes.
     pub edit_version: u64,
+    // An ordinary draft inherits the released files. Only the installer
+    // can attach an origin's checked replacement to an import.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) part_files: Option<crate::parts::FileChange>,
     /// Explicit pins by ID. A null value is an environment tombstone.
     pub changes: BTreeMap<ContentId, Option<RevisionRef>>,
     /// Changeset, promotion, or restoration of a retained manifest.
@@ -331,6 +335,7 @@ pub(crate) fn open(
         base: env.active,
         edit_version: 0,
         changes: BTreeMap::new(),
+        part_files: None,
         kind,
         candidate: None,
         status: DraftStatus::Editing,
@@ -380,6 +385,7 @@ pub(crate) fn save(
     if draft(tx, network, before.id)? != *before {
         return Err(conflict("draft changed before save"));
     }
+    crate::parts::ownership::check_import_change(tx, network, before)?;
     let previous = EditSnapshot {
         base: before.base,
         changes: before.changes.clone(),

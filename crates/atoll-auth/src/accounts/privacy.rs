@@ -6,8 +6,8 @@ use crate::{
     credentials::privacy::{BY_HASH_TABLE, CREDENTIAL_TABLE, Class::Sessions},
     forbidden,
 };
-use atoll_store::{ReadTransaction, WriteTransaction, WriteTx};
-use atoll_types::{AccountId, ApiError, Timestamp};
+use atoll_store::{ReadTransaction, WriteTransaction, WriteTx, parts};
+use atoll_types::{AccountId, ApiError, NetworkId, Timestamp};
 use serde_json::{Value, json};
 
 pub(crate) const TABLES: &[&str] = &[
@@ -19,7 +19,51 @@ pub(crate) const TABLES: &[&str] = &[
     OWNER.name,
     CREDENTIAL_TABLE,
     BY_HASH_TABLE,
+    parts::SETS.name,
 ];
+
+/// Installation approvals are tied to the account, even after sign-out.
+/// Pin their IDs and generations during review. Never expose other networks'
+/// part names or their checked files to someone requesting an archive.
+pub(crate) fn installations(
+    tx: &impl ReadTransaction,
+    id: AccountId,
+) -> Result<Vec<(NetworkId, u64, String)>, ApiError> {
+    let subject = id.to_string();
+    let mut found = Vec::new();
+    tx.visit(parts::SETS, |network, row| {
+        for (name, part) in row.value.parts {
+            if part.issuer == subject {
+                found.push((network, row.value.generation, name));
+            }
+        }
+        Ok(())
+    })?;
+    Ok(found)
+}
+
+fn revoke_installations(tx: &mut WriteTx, id: AccountId) -> Result<(), ApiError> {
+    let mut networks = std::collections::BTreeSet::new();
+    for (network, _, _) in installations(tx, id)? {
+        networks.insert(network);
+    }
+    let subject = id.to_string();
+    for network in networks {
+        let mut row = tx.get(parts::SETS, &network)?.ok_or_else(forbidden)?;
+        for part in row.value.parts.values_mut() {
+            if part.issuer == subject {
+                part.issuer.clear();
+            }
+        }
+        row.value.generation = row
+            .value
+            .generation
+            .checked_add(1)
+            .ok_or(atoll_store::Error::Exhausted)?;
+        parts::save(tx, network, &row.value, row.version)?;
+    }
+    Ok(())
+}
 
 pub(crate) fn export(
     tx: &impl ReadTransaction,
@@ -40,6 +84,7 @@ pub(crate) fn export(
         "last_login": account.last_login,
         "password_expires_at": account.password_expires_at,
         "sessions": Sessions.export(tx, id, now)?,
+        "part_approvals": installations(tx, id)?.len(),
     })))
 }
 
@@ -65,6 +110,7 @@ pub(crate) fn erase(tx: &mut WriteTx, id: AccountId, replay: bool) -> Result<(),
         erasable(tx, id)?;
     }
     Sessions.erase(tx, id)?;
+    revoke_installations(tx, id)?;
     crate::players::privacy::erase_account_challenges(tx, id)?;
     tx.delete(PASSWORDS, &id, None)?;
     if let Some(row) = tx.get(ACCOUNTS, &id)? {
@@ -105,6 +151,62 @@ pub(crate) fn preview(tx: &impl ReadTransaction, now: Timestamp) -> Result<usize
 
 pub(crate) fn retain(tx: &mut WriteTx, now: Timestamp) -> Result<usize, ApiError> {
     Sessions.retain(tx, now)
+}
+
+#[test]
+fn erasure_revokes_only_the_installers_approvals_across_networks() -> atoll_store::Result<()> {
+    use atoll_store::{BlobId, Storage, Store};
+
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let networks = [NetworkId::generate(), NetworkId::generate()];
+    let release = BlobId::digest(b"release");
+    let part = |id: AccountId| parts::InstalledPart {
+        version: "1.0.0".into(),
+        enabled: true,
+        release,
+        git: None,
+        issuer: id.to_string(),
+        grants: Default::default(),
+        exports: Default::default(),
+        requires: Default::default(),
+        choices: Default::default(),
+    };
+    store.write(|tx| {
+        let id = super::create(tx, "installer", "Installer", "", vec![], None)?;
+        let other = super::create(tx, "second", "Second", "", vec![], None)?;
+        for network in networks {
+            let mut off = part(id);
+            off.enabled = false;
+            let set = parts::InstalledSet {
+                generation: 1,
+                parts: [
+                    ("test.first".into(), part(id)),
+                    ("test.second".into(), off),
+                    ("test.third".into(), part(other)),
+                ]
+                .into(),
+            };
+            parts::save(tx, network, &set, 0)?;
+        }
+        let exported = export(tx, id, Timestamp::now())?.unwrap();
+        assert_eq!(exported["part_approvals"], 4);
+        assert!(!exported.to_string().contains("test.first"));
+        erase(tx, id, false)?;
+        assert!(installations(tx, id)?.is_empty());
+        // Replaying the same erasure cannot revoke someone else's work.
+        erase(tx, id, true)?;
+        for network in networks {
+            let set = tx.get(parts::SETS, &network)?.unwrap().value;
+            assert_eq!(set.generation, 2);
+            assert!(set.parts["test.first"].issuer.is_empty());
+            assert!(set.parts["test.second"].issuer.is_empty());
+            assert!(!set.parts["test.second"].enabled);
+            assert_eq!(set.parts["test.first"].release, release);
+            assert_eq!(set.parts["test.third"].issuer, other.to_string());
+        }
+        Ok(())
+    })
 }
 
 #[test]

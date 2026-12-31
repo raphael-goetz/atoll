@@ -228,6 +228,9 @@ impl Roots {
                 }
                 continue;
             }
+            if let Some(change) = &item.part_files {
+                self.blobs.extend(change.files.values().copied());
+            }
             self.blobs.extend(overlay.values().map(|row| row.digest));
             self.releases.extend(item.base);
             if let ReleaseKind::Promotion(source) | ReleaseKind::Rollback(source) = item.kind {

@@ -1217,9 +1217,16 @@ impl BeginRollout {
         before.validate_runtime(store, self.network_id)?;
         after.validate_runtime(store, self.network_id)?;
         let comparison = match (before.content_release, after.content_release) {
-            (Some(old), Some(new)) if old != new && self.following.is_some() => Some(
-                reload::compare(store, self.network_id, old, new, same_blocks),
-            ),
+            (Some(old), Some(new)) if old != new && self.following.is_some() => {
+                Some(reload::compare(
+                    store,
+                    self.network_id,
+                    old,
+                    new,
+                    after.configuration,
+                    same_blocks,
+                ))
+            }
             _ => None,
         };
         Ok(VerifiedRollout {

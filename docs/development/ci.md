@@ -83,10 +83,10 @@ cargo deny --locked --all-features --manifest-path crates/atoll-types/Cargo.toml
 cargo deny --locked --all-features --manifest-path crates/atoll-client/Cargo.toml --config deny-permissive.toml check licenses
 cargo deny --locked --all-features --manifest-path crates/atoll-game-sdk/Cargo.toml --config deny-permissive.toml check licenses
 
-cargo clippy --locked --workspace \
+CARGO_BUILD_WARNINGS=deny cargo clippy --locked --keep-going --workspace \
   --exclude atoll-wire --exclude atoll-pumpkin --exclude atoll-server --exclude atoll-build \
   --exclude atoll-testkit --exclude atoll-proxy --exclude atoll \
-  --all-targets -- -D warnings
+  --all-targets
 cargo test --locked --no-fail-fast --workspace \
   --exclude atoll-wire --exclude atoll-pumpkin --exclude atoll-server --exclude atoll-build \
   --exclude atoll-testkit --exclude atoll-proxy --exclude atoll
@@ -102,9 +102,9 @@ RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace \
 ### Engine
 
 ```sh
-cargo clippy --locked \
+CARGO_BUILD_WARNINGS=deny cargo clippy --locked --keep-going \
   -p atoll-wire -p atoll-pumpkin -p atoll-server -p atoll-build -p atoll-testkit -p atoll-proxy -p atoll \
-  --all-targets -- -D warnings
+  --all-targets
 cargo build --locked \
   -p atoll-wire -p atoll-pumpkin -p atoll-server -p atoll-build -p atoll-testkit -p atoll-proxy -p atoll
 cargo test --locked --no-fail-fast \

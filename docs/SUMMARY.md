@@ -124,6 +124,7 @@
   - [Licensing](adr/0012-licensing.md)
   - [Security and privacy](adr/0013-security-and-privacy.md)
   - [Observability](adr/0014-observability.md)
+  - [Parts and recipes](adr/0015-parts-and-recipes.md)
 
 # Requirements
 

@@ -8,7 +8,7 @@ use serde_json::Value;
 use super::at;
 use crate::kraken::editor::fields::Form;
 
-pub(in crate::kraken::editor) fn moved(rows: &[Value], from: usize, to: usize) -> Vec<Value> {
+pub(in crate::kraken::editor) fn moved<T: Clone>(rows: &[T], from: usize, to: usize) -> Vec<T> {
     let mut rows = rows.to_vec();
     if from < rows.len() && to < rows.len() {
         let row = rows.remove(from);
@@ -19,7 +19,11 @@ pub(in crate::kraken::editor) fn moved(rows: &[Value], from: usize, to: usize) -
 
 /// Where the selection lands when one row is taken out and optionally
 /// put back. Equal rows can still represent different moments or sounds.
-fn after_move(selected: usize, from: usize, to: Option<usize>) -> Option<usize> {
+pub(in crate::kraken::editor) fn after_move(
+    selected: usize,
+    from: usize,
+    to: Option<usize>,
+) -> Option<usize> {
     if selected == from {
         return to;
     }
@@ -48,12 +52,17 @@ pub(in crate::kraken::editor) fn Rows(
     #[props(default)] fresh: Value,
     /// Removes a thing when more has to go than its row.
     on_remove: Option<Callback<usize>>,
+    on_copy: Option<Callback<usize>>,
     follow: Option<Follow>,
 ) -> Element {
     let mut body = form.body;
+    let writable = form.writable;
     let mut lifted = use_signal(|| None::<usize>);
     let rows = at(&form, &path).as_array().cloned().unwrap_or_default();
     let count = rows.len();
+    let keys = (0..count)
+        .map(|i| body.read().row_key(&path, i))
+        .collect::<Vec<_>>();
     let id = form.id(&path);
     let change = {
         let path = path.clone();
@@ -62,20 +71,37 @@ pub(in crate::kraken::editor) fn Rows(
         })
     };
     let shift = {
-        let rows = rows.clone();
+        let path = path.clone();
         use_callback(move |(from, to): (usize, usize)| {
-            if from < rows.len() && to < rows.len() {
+            if writable && from < count && to < count {
                 if let Some((selected, choose)) = follow {
                     choose.call(after_move(selected, from, Some(to)));
                 }
-                change.call(moved(&rows, from, to));
+                body.write().move_row(&path, from, Some(to));
+            }
+        })
+    };
+    let remove = {
+        let path = path.clone();
+        use_callback(move |index: usize| {
+            if !writable || index >= count || count <= least {
+                return;
+            }
+            if let Some(remove) = on_remove {
+                remove.call(index);
+            } else {
+                if let Some((selected, choose)) = follow {
+                    choose.call(after_move(selected, index, None));
+                }
+                body.write().move_row(&path, index, None);
             }
         })
     };
     rsx! {
-        div { id:"{id}", class:"k-stack ce-rows",
+        // A compact text field can own the path ID beside its formatting rows.
+        div { id:"{id}-rows", class:"k-stack ce-rows",
             for index in 0..count {
-                div { key:"{index}", class:"ce-row", role:"group", aria_label:names.get(index).cloned().unwrap_or_default(),
+                div { key:"{keys[index]}", class:"ce-row", role:"group", aria_label:names.get(index).cloned().unwrap_or_default(),
                     "data-lifted":(lifted()==Some(index)).to_string(),
                     ondragover:move |event| if lifted().is_some() { event.prevent_default() },
                     ondrop:move |event| {
@@ -85,7 +111,7 @@ pub(in crate::kraken::editor) fn Rows(
                             if from != index { shift.call((from,index)); }
                         }
                     },
-                    if count > 1 {
+                    if writable && count > 1 {
                         span { class:"ce-grip", draggable:"true", aria_hidden:"true", title:"Drag to move",
                             ondragstart:move |_| lifted.set(Some(index)), ondragend:move |_| lifted.set(None), "⠿" }
                     }
@@ -99,21 +125,14 @@ pub(in crate::kraken::editor) fn Rows(
                             Button { id:"{id}-down-{index}", label:"Move {names.get(index).cloned().unwrap_or_default()} down", icon:Glyph::ArrowDown, icon_only:true,
                                 variant:ButtonVariant::Quiet, size:ControlSize::Small, on_press:move |_|shift.call((index,index+1)) }
                         }
+                        if let Some(copy) = on_copy {
+                            Button { id:"{id}-copy-{index}", label:"Copy {names.get(index).cloned().unwrap_or_default()}", icon:Glyph::Copy, icon_only:true,
+                                variant:ButtonVariant::Quiet, size:ControlSize::Small, on_press:move |_| copy.call(index) }
+                        }
                         if count > least {
                             Button { id:"{id}-remove-{index}", label:"Remove {names.get(index).cloned().unwrap_or_default()}", icon:Glyph::Close, icon_only:true,
                                 variant:ButtonVariant::Quiet, size:ControlSize::Small,
-                                on_press:{
-                                    let mut rows = rows.clone();
-                                    move |_| if let Some(remove) = on_remove {
-                                        remove.call(index);
-                                    } else if index < rows.len() {
-                                        if let Some((selected, choose)) = follow {
-                                            choose.call(after_move(selected, index, None));
-                                        }
-                                        rows.remove(index);
-                                        change.call(rows.clone());
-                                    }
-                                } }
+                                on_press:move |_| remove.call(index) }
                         }
                     }
                 }
@@ -133,6 +152,19 @@ pub(in crate::kraken::editor) fn Rows(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn unkeyed_rows_keep_separate_local_keys_while_they_move() {
+        use crate::kraken::editor::fields::Body;
+        let mut body = Body::new(json!([{"id":"first"}, {}, {}]));
+        let keys = |body: &Body| (0..3).map(|i| body.row_key("", i)).collect::<Vec<_>>();
+        let before = keys(&body);
+        assert_ne!(before[1], before[2]);
+        body.move_row("", 2, Some(0));
+        assert_eq!(keys(&body), moved(&before, 2, 0));
+        body.step(false);
+        assert_eq!(keys(&body), before);
+    }
 
     #[test]
     fn the_selection_follows_the_row_even_when_another_moves_across_it() {

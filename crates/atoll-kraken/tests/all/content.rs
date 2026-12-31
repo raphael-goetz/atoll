@@ -220,6 +220,10 @@ fn rename_and_retirement_preserve_typed_edges_and_pinned_bytes() -> TestResult {
     assert_eq!(edge.path, "/items/0");
     let renamed = cms.rename(item.id, 1, "game:stone".parse()?)?;
     assert_eq!(cms.get(edge.id, None)?, Some(renamed.clone()));
+    let blocked = cms.delete(renamed.id, 2).unwrap_err();
+    assert_eq!(blocked.code, ErrorCode::Conflict);
+    assert_eq!(blocked.details["path"], "/items/0");
+    cms.update(menu.id, 1, 1, json!({"items":[]}))?;
     let retired = cms.delete(renamed.id, 2)?;
     assert!(retired.tombstone);
     assert_eq!(retired.digest, item.digest);
@@ -227,7 +231,7 @@ fn rename_and_retirement_preserve_typed_edges_and_pinned_bytes() -> TestResult {
     assert_eq!(cms.get_by_key(&renamed.key, None)?, Some(retired));
     let pin = item.reference();
     assert_eq!(cms.get(pin.id, Some(pin.revision))?, Some(item));
-    assert_eq!(cms.get(menu.id, None)?, Some(menu));
+    assert_eq!(cms.get(menu.id, Some(1))?, Some(menu));
     for rejected in [
         cms.update(pin.id, 3, 1, json!({})),
         cms.rename(pin.id, 3, "hub:new".parse()?),

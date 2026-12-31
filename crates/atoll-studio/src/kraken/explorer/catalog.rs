@@ -254,6 +254,7 @@ pub(super) struct Catalog {
     pub drafts: Vec<Choice>,
     pub generation: u64,
     pub pending: usize,
+    pub has_open_drafts: bool,
     pub(super) used_by: BTreeMap<String, String>,
     pub(super) games: BTreeMap<String, String>,
     /// Games that exist. Content can outlive the game it was made for.
@@ -453,6 +454,7 @@ impl Catalog {
                 }
                 _ => continue,
             };
+            catalog.has_open_drafts = true;
             if proposal.agent.is_none()
                 && proposal.source_release.is_none()
                 && proposal.status == "editing"
@@ -656,6 +658,12 @@ impl Catalog {
         }
     }
 
+    // The list counts entry pins. A draft can also carry only pack files,
+    // which the host checks when opening its review.
+    pub(super) fn review_label(&self) -> Option<String> {
+        (self.has_open_drafts || self.pending > 0).then(|| super::publish_label(self.pending))
+    }
+
     pub(super) fn kinds(&self) -> Vec<Kind> {
         self.kinds_for("")
     }
@@ -668,13 +676,28 @@ impl Catalog {
                 .is_some_and(|ids| ids.contains(game))
     }
 
+    pub(super) fn creatable(&self, kinds: &[Kind]) -> Vec<Kind> {
+        kinds
+            .iter()
+            .filter(|kind| self.versions.contains_key(&kind.schema))
+            .cloned()
+            .collect()
+    }
+
     pub(super) fn kinds_for(&self, game: &str) -> Vec<Kind> {
         let mut counts = BTreeMap::<&str, BTreeSet<&str>>::new();
+        // Keep existing pins reachable after an editorial restore. Their
+        // schemas are readable even while the provider is unavailable.
+        let mut absent = BTreeMap::new();
         for row in self
             .entries
             .iter()
             .filter(|row| self.in_game(row, game) && !self.nested.contains(&row.selection()))
         {
+            if !self.versions.contains_key(&row.pin.schema) && !row.pin.schema.starts_with("atoll.")
+            {
+                absent.insert(row.pin.schema.clone(), row.pin.schema_version);
+            }
             counts
                 .entry(row.shelf(self))
                 .or_default()
@@ -691,6 +714,11 @@ impl Catalog {
                 })
             })
             .collect();
+        kinds.extend(absent.into_iter().map(|(schema, version)| Kind {
+            count: counts.get(schema.as_str()).map_or(0, BTreeSet::len),
+            schema,
+            version,
+        }));
         kinds.sort_by_key(|k| {
             (
                 group(&k.schema).unwrap_or(usize::MAX),

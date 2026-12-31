@@ -357,6 +357,7 @@ dependencies = [
  "atoll-observe",
  "atoll-ops",
  "atoll-pack",
+ "atoll-part",
  "atoll-proxy",
  "atoll-pumpkin",
  "atoll-server",
@@ -573,6 +574,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "toml",
  "tracing",
  "ulid",
  "uuid",
@@ -636,6 +638,7 @@ name = "atoll-kraken"
 version = "0.0.0"
 dependencies = [
  "atoll-content",
+ "atoll-part",
  "atoll-store",
  "atoll-types",
  "atoll-world",
@@ -803,12 +806,14 @@ dependencies = [
  "atoll-chat",
  "atoll-content",
  "atoll-control",
+ "atoll-game-sdk",
  "atoll-import",
  "atoll-kraken",
  "atoll-mapgen",
  "atoll-model",
  "atoll-moderation",
  "atoll-pack",
+ "atoll-part",
  "atoll-routing",
  "atoll-social",
  "atoll-store",
@@ -840,6 +845,7 @@ version = "0.0.0"
 dependencies = [
  "atoll-content",
  "atoll-model",
+ "atoll-part",
  "atoll-store",
  "atoll-types",
  "base64 0.22.1",
@@ -855,6 +861,24 @@ dependencies = [
  "url",
  "uuid",
  "zip",
+]
+
+[[package]]
+name = "atoll-part"
+version = "0.0.0"
+dependencies = [
+ "atoll-types",
+ "blake3",
+ "jsonschema",
+ "rustix",
+ "schemars",
+ "semver",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "toml",
+ "wasmparser 0.263.0",
 ]
 
 [[package]]
@@ -1062,6 +1086,7 @@ dependencies = [
  "atoll-model",
  "atoll-moderation",
  "atoll-ops",
+ "atoll-part",
  "atoll-routing",
  "atoll-store",
  "atoll-types",

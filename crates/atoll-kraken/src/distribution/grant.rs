@@ -40,6 +40,7 @@ pub struct Grant {
     capabilities: BTreeSet<String>,
     pub(super) groups: BTreeSet<String>,
     entries: Vec<EntryRule>,
+    graphs: BTreeSet<String>,
     artifacts: BTreeSet<String>,
     allocation: bool,
     #[serde(skip)]
@@ -60,6 +61,7 @@ impl Grant {
             capabilities: BTreeSet::new(),
             groups: BTreeSet::new(),
             entries: Vec::new(),
+            graphs: BTreeSet::new(),
             artifacts: BTreeSet::new(),
             allocation: false,
             revoked: watch::channel(false).0,
@@ -84,6 +86,37 @@ impl Grant {
             schema: schema.to_owned(),
             ..EntryRule::default()
         })
+    }
+
+    /// Permit all entries of a family and the exact definitions they use.
+    /// This grants full transitive reads. Use only for trusted hosts whose
+    /// policy includes dependencies, never to widen a scoped reader's grant.
+    pub fn allow_graph(mut self, schema: &str) -> Self {
+        self.graphs.insert(schema.to_owned());
+        self
+    }
+
+    /// IDs reached from this grant's whole-graph rules, before projection.
+    /// Use for compatibility comparisons of already authorized manifests.
+    pub fn graph_entries(&self, manifest: &ReleaseManifest) -> HashSet<ContentId> {
+        if self.graphs.is_empty() {
+            return HashSet::new();
+        }
+        let mut pending: Vec<_> = manifest
+            .content
+            .values()
+            .filter(|row| self.graphs.contains(&row.schema))
+            .map(|row| row.id)
+            .collect();
+        let mut seen = HashSet::new();
+        while let Some(id) = pending.pop() {
+            if seen.insert(id)
+                && let Some(row) = manifest.content.get(&id)
+            {
+                pending.extend(row.dependencies.iter().map(|edge| edge.id));
+            }
+        }
+        seen
     }
 
     /// Add one rule. Matching fields from multiple rules are unioned.
@@ -182,7 +215,7 @@ impl Grant {
         Ok(snapshot)
     }
 
-    fn matching<'a>(
+    pub(super) fn matching<'a>(
         &'a self,
         row: &'a RevisionMetadata,
         hello: &'a Hello,
@@ -216,8 +249,17 @@ impl Grant {
             snapshot.compatibility.allocation = None;
         }
         let mut partial = Vec::new();
+        let graph = self.graph_entries(manifest);
         for row in manifest.content.values() {
-            if let Some(old) = previous.and_then(|s| s.entries.get(&row.id))
+            let mut matching = self.matching(row, hello).peekable();
+            let whole = graph.contains(&row.id);
+            if !whole && matching.peek().is_none() {
+                continue;
+            }
+            // Reachability can change while a dependency's revision stays
+            // fixed. Never reuse yesterday's full row for a partial grant.
+            if self.graphs.is_empty()
+                && let Some(old) = previous.and_then(|s| s.entries.get(&row.id))
                 && old.revision == row.revision
             {
                 if old.digest != row.digest {
@@ -226,13 +268,9 @@ impl Grant {
                 snapshot.entries.insert(row.id, old.clone());
                 continue;
             }
-            let mut matching = self.matching(row, hello).peekable();
-            if matching.peek().is_none() {
-                continue;
-            }
             let payload = cms.payload(row.digest)?;
             let mut projected = row.clone().attach(payload);
-            if !self.matching(row, hello).any(|rule| rule.fields.is_empty()) {
+            if !whole && !self.matching(row, hello).any(|rule| rule.fields.is_empty()) {
                 let mut filtered = Value::Object(Default::default());
                 for path in matching.flat_map(|r| &r.fields) {
                     copy_path(&projected.payload, &mut filtered, path);
@@ -436,7 +474,37 @@ mod tests {
         assert!(visible.contains_key(&map_id));
         let mut permitted = fields(&map);
         assert!(permitted.remove("/regions"));
-        assert!(project(fields(&game), permitted)?.is_empty());
+        assert!(project(fields(&game), permitted.clone())?.is_empty());
+
+        // A map read in full as a dependency is no longer available once
+        // the game is removed, even though its own revision did not change.
+        let grant = Grant::new("arena", ConsumerKind::Server, "dev")
+            .allow_graph(GAME)
+            .allow(EntryRule {
+                schema: MAP.into(),
+                fields: permitted,
+                ..EntryRule::default()
+            });
+        let hello = grant.hello();
+        let mut old = Snapshot {
+            cursor: Cursor {
+                generation: 1,
+                projection: grant.projection(network, &hello)?,
+                digest: BlobId::digest(&[]),
+            },
+            release: Some(manifest.release),
+            published_at: Timestamp::now(),
+            entries: BTreeMap::new(),
+            artifacts: BTreeMap::new(),
+            compatibility: Compatibility::default(),
+        };
+        let mut new = old.clone();
+        grant.project(&cms, &hello, &manifest, None, &mut old)?;
+        assert_eq!(old.entries[&map_id].payload, map);
+        let mut next = manifest;
+        next.content.remove(&game_id);
+        grant.project(&cms, &hello, &next, Some(&old), &mut new)?;
+        assert!(new.entries.is_empty());
         Ok(())
     }
 }

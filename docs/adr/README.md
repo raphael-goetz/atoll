@@ -20,6 +20,7 @@ The [architecture overview](../architecture/overview.md) shows how the decisions
 | [0012](0012-licensing.md) | Licensing for the platform and public libraries | Accepted |
 | [0013](0013-security-and-privacy.md) | Capabilities, audit, privacy and stored secrets | Accepted |
 | [0014](0014-observability.md) | Built-in tracing and metrics | Accepted |
+| [0015](0015-parts-and-recipes.md) | Parts and recipes for content, behavior and Studio | Accepted |
 
 ## How to record a change
 

@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "on": {"event": "atoll.interaction.accepted", "version": 1},
+  "inputs": {"event": "atoll.delivery"},
+  "outputs": {"result": "atoll.proposal"},
+  "steps": [{"id": "leave", "uses": "trail.quests.abandon"}],
+  "connections": [
+    {"id": "interaction", "from": "input.event", "to": "leave.event"},
+    {"id": "progress", "from": "leave.result", "to": "output.result"}
+  ]
+}

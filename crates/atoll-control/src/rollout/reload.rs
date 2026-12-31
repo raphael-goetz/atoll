@@ -6,8 +6,8 @@ use super::*;
 use atoll_kraken::{
     Kraken, ReleaseManifest, RevisionMetadata,
     builtin::{
-        BLOCK, FONT, FURNITURE, FURNITURE_VERSION, GAME, HOLOGRAM, HOLOGRAM_VERSION, HUD, ITEM,
-        KIT, MAP, MENU, MESSAGE, MOB, NPC, REWARD, RIG, SOUND, SOUND_EMITTER, VERSION,
+        BLOCK, FONT, FURNITURE, FURNITURE_VERSION, GAME, GAME_VERSION, HOLOGRAM, HOLOGRAM_VERSION,
+        HUD, ITEM, KIT, MAP, MENU, MESSAGE, MOB, NPC, REWARD, RIG, SOUND, SOUND_EMITTER, VERSION,
     },
     library_file,
 };
@@ -28,11 +28,13 @@ pub(super) fn compare(
     network: NetworkId,
     source: ReleaseId,
     target: ReleaseId,
+    configuration: atoll_store::BlobId,
     same_blocks: impl FnOnce(ReleaseId, ReleaseId) -> Result<bool, ApiError>,
 ) -> Result<Comparison, ApiError> {
     let cms = Kraken::new(store.clone(), network);
     let (old, next) = (cms.release(source)?, cms.release(target)?);
-    let mut reason = incompatible(&cms, &old, &next)?;
+    let requests = crate::ContentRequests::load(store, configuration)?;
+    let mut reason = incompatible(&cms, &old, &next, &requests)?;
     // Identical definitions may have different predecessor reservations.
     if reason.is_none()
         && next.content.values().any(|entry| entry.schema == BLOCK)
@@ -48,8 +50,7 @@ pub(super) fn compare(
     })
 }
 
-/// Decide once, against both complete, retained inputs. Unknown schema
-/// changes are deliberately conservative. A failed read is an error, never
+/// Decide once, against both complete, retained inputs. A failed read is an error, never
 /// permission to retire a working server.
 pub(super) fn replacement_reason(
     env: &Env<'_, impl ReadTransaction>,
@@ -128,6 +129,7 @@ fn incompatible(
     cms: &Kraken,
     old: &ReleaseManifest,
     next: &ReleaseManifest,
+    requests: &crate::ContentRequests,
 ) -> Result<Option<String>, ApiError> {
     if old.compatibility.allocation != next.compatibility.allocation {
         return Ok(Some(
@@ -151,6 +153,12 @@ fn incompatible(
     }
     // Visit additions, removals and revisions. The server compiles the sealed
     // graph, so a change to even one unsupported family concerns the whole set.
+    // A definition can enter or leave the selected graph in this rollout.
+    // Unknown changes outside both graphs have no proven live reader.
+    let compiler = requests.compiler()?;
+    let grant = requests.grant(&compiler, "rollout", next);
+    let mut selected = grant.graph_entries(old);
+    selected.extend(grant.graph_entries(next));
     let ids = old
         .content
         .keys()
@@ -184,6 +192,7 @@ fn incompatible(
             // Any other server reads a game's name, kits and settings for its
             // menus and figures, which the switch compiles as a start does.
             // Nobody but the match host reads a game's program, map or rewards.
+            GAME if row.schema_version == GAME_VERSION => continue,
             GAME | MAP | KIT | REWARD if row.schema_version == VERSION => continue,
             ITEM => {
                 if let (Some(a), Some(b)) = (a, b)
@@ -209,6 +218,14 @@ fn incompatible(
                     RIG => "Only texture bindings can change on an existing rig.",
                     _ => "Only seat heights can change on existing furniture.",
                 }
+            }
+            // JSON definitions have no engine-owned state. A schema change
+            // still hits the version check above, like any native reader.
+            family
+                if selected.contains(id)
+                    && atoll_kraken::builtin::validation::native_version(family).is_none() =>
+            {
+                continue;
             }
             _ => "This content type needs a new server.",
         };
@@ -656,9 +673,17 @@ mod tests {
         };
         let red = publish("hub:first", true, "hub:textures/coin.png", b"red");
         let blue = publish("hub:second", true, "hub:textures/coin.png", b"blue");
-        assert!(incompatible(&cms, &red, &blue).unwrap().is_none());
+        assert!(
+            incompatible(&cms, &red, &blue, &Default::default())
+                .unwrap()
+                .is_none()
+        );
         let map = publish("hub:third", false, "map", b"map");
-        assert!(incompatible(&cms, &blue, &map).unwrap().is_some());
+        assert!(
+            incompatible(&cms, &blue, &map, &Default::default())
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[test]
@@ -730,11 +755,21 @@ mod tests {
         let old = release("hub:pop", b"first");
         let changed = release("hub:pop", b"edited");
         let renamed = release("hub:puff", b"first");
-        assert!(incompatible(&cms, &old, &changed).unwrap().is_none());
-        assert!(incompatible(&cms, &old, &renamed).unwrap().is_some());
+        assert!(
+            incompatible(&cms, &old, &changed, &Default::default())
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            incompatible(&cms, &old, &renamed, &Default::default())
+                .unwrap()
+                .is_some()
+        );
         let mut reallocated = changed;
         reallocated.compatibility.allocation = Some(BlobId::digest(b"states"));
-        let reason = incompatible(&cms, &old, &reallocated).unwrap().unwrap();
+        let reason = incompatible(&cms, &old, &reallocated, &Default::default())
+            .unwrap()
+            .unwrap();
         assert!(reason.contains("block state allocation"));
     }
 
@@ -742,7 +777,13 @@ mod tests {
     fn games_change_live_and_what_a_game_brings_for_the_world_does_not() {
         use atoll_kraken::builtin::{NETWORK_SETTINGS, SCENE};
         let dir = tempfile::tempdir().unwrap();
-        let cms = Kraken::new(Store::open(dir.path()).unwrap(), NetworkId::generate());
+        let store = Store::open(dir.path()).unwrap();
+        let config = store
+            .blobs()
+            .put(b"[server]\n[content]\ntypes = ['test.steps']")
+            .unwrap();
+        let requests = crate::ContentRequests::load(&store, config).unwrap();
+        let cms = Kraken::new(store, NetworkId::generate());
         let id = ContentId::generate();
         let release = |schema: &str, version: u32, revision: Option<u64>| {
             let digest = BlobId::digest(format!("{revision:?}").as_bytes());
@@ -777,15 +818,44 @@ mod tests {
                     release(schema, version, old),
                     release(schema, version, next),
                 );
-                incompatible(&cms, &old, &next).unwrap()
+                incompatible(&cms, &old, &next, &requests).unwrap()
             })
         };
+        assert_eq!(reasons(GAME, GAME_VERSION), [None, None, None]);
         for schema in [GAME, MAP, KIT, REWARD] {
             assert_eq!(reasons(schema, VERSION), [None, None, None], "{schema}");
         }
+        assert_eq!(reasons("test.steps", 4), [None, None, None]);
+        // A selected row can refer to one place without subscribing to all
+        // places. Only that place may follow the live path.
+        let root = ContentId::generate();
+        let route = |revision| {
+            let mut manifest = release("test.place", 1, Some(revision));
+            let mut steps = manifest.content[&id].clone();
+            steps.id = root;
+            steps.key = "hub:route".parse().unwrap();
+            steps.schema = "test.steps".into();
+            steps.dependencies.push(atoll_kraken::Dependency {
+                path: "/steps/0/place".into(),
+                id,
+                schema: "test.place".into(),
+            });
+            manifest.content.insert(root, steps);
+            manifest
+        };
+        let (old, next) = (route(1), route(2));
+        assert!(
+            incompatible(&cms, &old, &next, &requests)
+                .unwrap()
+                .is_none()
+        );
+        for reason in reasons("test.place", 1) {
+            assert!(reason.unwrap().contains("hub:hill"));
+        }
         // Nobody has checked what a server does with a later version.
         for (schema, version) in [
-            (GAME, VERSION + 1),
+            ("test.unknown", 4),
+            (GAME, GAME_VERSION + 1),
             (SCENE, 2),
             (NETWORK_SETTINGS, VERSION),
             (BLOCK, VERSION),

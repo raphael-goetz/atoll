@@ -410,3 +410,40 @@ fn the_game_filter_follows_shared_content_and_keeps_the_kit_without_repeating_th
         assert_eq!(shared.rules_of(&data), None);
     }
 }
+
+#[test]
+fn restored_entries_are_visible_even_when_their_provider_is_missing() {
+    let mut data = catalog();
+    data.versions.remove("game.quest");
+    for (id, draft) in [("one", ""), ("two", "pending")] {
+        let mut quest = entry(id, &format!("hub:{id}"), draft);
+        quest.pin.schema = "game.quest".into();
+        data.entries.push(quest);
+    }
+    let kinds = data.kinds();
+    let target = first_kind(&kinds, "game.quest", "").unwrap();
+    assert_eq!(target.schema, "game.quest");
+    assert_eq!(target.count, 2);
+    assert!(
+        !data
+            .creatable(&kinds)
+            .iter()
+            .any(|k| k.schema == target.schema)
+    );
+    assert_eq!(
+        data.visible("game.quest", &Filters::default(), &Faces::new())
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn a_file_only_draft_stays_reachable_without_any_entry_or_type() {
+    let mut data = Catalog::default();
+    assert!(data.review_label().is_none());
+    data.has_open_drafts = true;
+    assert!(data.kinds().is_empty());
+    assert_eq!(data.review_label().as_deref(), Some("Review drafts"));
+    data.pending = 2;
+    assert_eq!(data.review_label().as_deref(), Some("Publish 2 changes"));
+}

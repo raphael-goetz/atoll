@@ -285,6 +285,14 @@ fn remote_options_are_listed_exactly_where_they_work() {
             "atoll ops import-world: server token scope",
             "atoll ops list: server token scope",
             "atoll ops upload: server token scope",
+            "atoll part disable: server token scope",
+            "atoll part enable: server token scope",
+            "atoll part inspect: server token scope",
+            "atoll part install: server token scope",
+            "atoll part list: server token scope",
+            "atoll part remove: server token scope",
+            "atoll part replace: server token scope",
+            "atoll part update: server token scope",
             "atoll system info: server token scope",
         ]
     );

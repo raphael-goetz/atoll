@@ -25,6 +25,7 @@ out of the three permissive libraries, including transitive dependencies.
 | `atoll-content` | lib | Content definitions (items, blocks, furniture, mobs, sounds, fonts and HUD, menus, scenes), stable logical IDs, validation, carrier allocation | GPL | no | yes |
 | `atoll-model` | lib | Blockbench `.bbmodel` and Java model JSON import, model IR, animation sampler, scene timelines and baking, shared by server and Studio | GPL | no | yes |
 | `atoll-pack` | lib | Deterministic multi-target resource pack compiler and the embedded pack host | GPL | no | no |
+| [`atoll-part`](../../crates/atoll-part/README.md) | lib | Offline catalogue, manifest, provider, record and file checks, locks, typed page and recipe descriptions and their JSON Schemas. No engine, Kraken, guest execution or network access | GPL | no | descriptions only |
 | `atoll-kraken` | lib | Kraken CMS: schemas, revisions, drafts, reviews, immutable releases, environments, distribution; `client` feature for servers and proxies | GPL | no | no |
 | `atoll-import` | lib | Read-only Octopus sources and reviewed imports into Kraken development drafts | GPL | no | no |
 | `atoll-world` | lib | World formats (Anvil, Pumpkin storage), immutable map snapshots, schematics, map metadata. Its build script reads the block list in `vendor/pumpkin/assets` as data, without a dependency on the engine | GPL | no | no |
@@ -33,7 +34,7 @@ out of the three permissive libraries, including transitive dependencies.
 | `atoll-mapview` | lib | 3D map renderer for Studio (wgpu on WebGPU with WebGL2 fallback) | GPL | no | yes |
 | `atoll-moderation` | lib | Cases, sanctions, appeals, reports, chat filtering and evidence, live support conversations, privacy export and erasure registry | GPL | no | no |
 | `atoll-chat` | lib | Channel policy, message filtering, rate limits, delivery decisions and evidence buffers | GPL | no | no |
-| `atoll-game-sdk` | lib | Guest SDK for games compiled to WASM components: WIT bindings, macros, standard game primitives | permissive | no | yes (wasip2) |
+| `atoll-game-sdk` | lib | Guest SDK for games, match steps and network services compiled to WASM components, WIT bindings, macros and standard game primitives | permissive | no | yes (wasip2) |
 | `atoll-game-host` | lib | Wasmtime component host: matches as the unit of execution, capabilities, budgets, hot reload | GPL | no | no |
 | `atoll-testkit` | lib | Headless bot clients, virtual clock, scenario runner, load tests | GPL | via `atoll-wire` | no |
 | `atoll-mcp` | lib | MCP server (rmcp) generated from `atoll-ops`: tools, resources, prompts | GPL | no | no |
@@ -51,7 +52,7 @@ out of the three permissive libraries, including transitive dependencies.
 
 - `vendor/pumpkin` is a squashed git subtree of upstream Pumpkin at a pinned revision. It is excluded from the workspace; crates use it through path dependencies. Only `atoll-wire` and `atoll-pumpkin` may depend on Pumpkin crates directly (plus the Pumpkin plugin SDK crates, which are permissive). Every change inside `vendor/pumpkin` is one concern per commit and is logged in `vendor/PATCHES.md`.
 - Everything is Rust. The only non-Rust files allowed are Markdown, TOML/JSON/YAML config, CSS generated from design tokens, WIT interface files, and static assets.
-- The game WIT contract lives in `crates/atoll-game-sdk/wit`; the host generates its bindings from the same files. Example and reference games live in `crates/atoll-game-sdk/examples` and build only against the SDK.
+- The game and service WIT contracts live in `crates/atoll-game-sdk/wit`. Hosts and guests share the same files. Current reference games live in `crates/atoll-game-sdk/examples`. [Example parts](../../examples/parts/beacon-quests/README.md) live outside the workspace in `examples/parts` and use the public SDK. See [ADR-0015](../adr/0015-parts-and-recipes.md).
 - `packaging/` holds release configuration and assets only: systemd units, sysusers and environment templates, container build files (Dockerfiles, compose), archive documentation and license texts. No scripts; install steps are documented in `docs/guide/installation.md`, and archives are built by `cargo xtask dist`. `run:` steps inside `.github/workflows` YAML are the only shell allowed.
 - Domain crates are transport-agnostic: they expose Rust APIs; `atoll-ops` registers operations; `atoll-api`, `atoll-mcp` and the CLI only translate.
 - The default deployment needs no external database, broker, container runtime or paid service.

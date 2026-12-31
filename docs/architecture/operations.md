@@ -38,6 +38,10 @@ commands from the local context, which grants only `system.read`. Use
 `atoll ops call` for operations discovered on a host. Studio's
 [console](../../crates/atoll-studio/src/console.rs) and
 [MCP](ai.md#what-a-client-can-see) also filter which operations they offer.
+The registry excludes `plan.approve`, mutations with sensitive inputs or
+one-time outputs, and selected reads from MCP. The MCP server enforces
+that restriction for discovery and calls.
+
 MCP places plain object fields beside `mode`. For maps, unions, scalar
 inputs or a field named `mode`, `plan_id`, `approval_token` or `cursor`,
 the [tool schema](../../crates/atoll-mcp/src/lib.rs) uses an `input` wrapper.

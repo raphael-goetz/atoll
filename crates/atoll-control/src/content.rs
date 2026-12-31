@@ -26,6 +26,9 @@ use crate::{
     repository::Snapshot,
 };
 
+mod requests;
+pub use requests::ContentRequests;
+
 /// Follow the current release of one Kraken environment.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -285,19 +288,19 @@ pub struct ProvisionContent {
 }
 
 impl ProvisionContent {
-    /// Authorize the lifetime and return its pinned release, if any.
-    pub fn release(
+    /// Resolve the pinned inputs after checking the calling node and lifetime.
+    /// Content selection must use this configuration, never a caller-supplied list.
+    pub fn manifest(
         &self,
         tx: &impl ReadTransaction,
         scope: Boundary,
-    ) -> Result<Option<ReleaseId>, ApiError> {
-        Ok(assigned(
+    ) -> Result<Manifest, ApiError> {
+        assigned(
             tx,
             scope,
             (self.network_id, self.node_id),
             (self.instance_id, self.generation),
-        )?
-        .content_release)
+        )
     }
 }
 
