@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "json_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["following", "finished"],
+    "properties": {
+      "following": {"type": "integer", "minimum": 0},
+      "finished": {"type": "integer", "minimum": 0}
+    }
+  }
+}

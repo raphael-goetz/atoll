@@ -2,6 +2,7 @@
 //! Game events enter at the private adapter boundary, with no socket required.
 
 mod fixture;
+mod quests;
 mod reset;
 
 use std::{

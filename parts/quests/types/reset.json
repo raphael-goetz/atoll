@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "summary": "Let one player start a quest over. What was paid stays paid.",
+  "about": {"player": "player", "entry": "quest"},
+  "uses": "reef.quest_rules.reset",
+  "right": "reef.quests.manage",
+  "risk": "write",
+  "input": {
+    "type": "object", "additionalProperties": false,
+    "required": ["player", "quest"],
+    "properties": {
+      "player": {"type": "string", "x-atoll-type": "atoll.player"},
+      "quest": {"type": "string", "x-atoll-type": "reef.quest"}
+    }
+  },
+  "output": {
+    "type": "object", "additionalProperties": false,
+    "required": ["reset", "title"],
+    "properties": {"reset": {"type": "boolean"}, "title": {"type": "string"}}
+  }
+}

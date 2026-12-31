@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "address": "quest_board",
+  "title": "Quests",
+  "area": "content",
+  "reads": {
+    "numbers": {"operation": "reef.quest_overview", "arguments": {"cursor": "selection.numbers_cursor"}}
+  },
+  "states": {
+    "empty": "A new quest works as it is: play one round of any game. Give it a name, publish it, and players find it with /quests."
+  },
+  "blocks": [
+    {"id": "quests", "label": "All quests", "widget": {
+      "kind": "table", "read": "numbers", "rows": "quests", "entries": "reef.quest",
+      "columns": [
+        {"id": "quest", "field": "quest", "label": "Quest"},
+        {"id": "following", "field": "following", "label": "Players on it"},
+        {"id": "finished", "field": "finished", "label": "Finished by"}
+      ]
+    }}
+  ]
+}

@@ -1,0 +1,103 @@
+format = 1
+id = "reef.quests"
+version = "1.0.0"
+host = "^1"
+rights = [
+    "content.read", "players.read", "interactions.read", "rewards.settle", "messages.send",
+    "reef.quests.read", "reef.quests.manage"
+]
+
+words = [
+    { name="accept", label="Accept a quest", entry="reef.quest" },
+    { name="collect", label="Collect the reward of a quest", entry="reef.quest" }
+]
+
+provide = [
+    { kind="type", id="reef.quest", file="types/quest.json" },
+    { kind="state", id="reef.quest_progress", file="types/progress.json", retention_days=730,
+      key=[{name="player", kind="player"}, {name="quest", kind="entry", definition="reef.quest"}] },
+    { kind="state", id="reef.quest_numbers", file="types/numbers.json", retention_days=730,
+      key=[{name="quest", kind="entry", definition="reef.quest"}] },
+    { kind="fact", id="reef.quest_runs", file="types/runs.json" },
+    { kind="fact", id="reef.quest_waits", file="types/waits.json" },
+    { kind="fact", id="reef.quest_finished", file="types/finished.json" },
+
+    { kind="service", id="reef.quest_rules", file="components/quests.wasm",
+      definitions=["reef.quest", "atoll.reward"],
+      functions={
+        accept={
+            inputs={event="atoll.delivery"}, outputs={
+                result="atoll.proposal", title="atoll.text",
+                step="atoll.number", steps="atoll.number", most="atoll.number"
+            },
+            reads={
+                progress={state="reef.quest_progress", key={player="subject", quest="event.entry"}},
+                numbers={state="reef.quest_numbers", key={quest="event.entry"}}
+            },
+            facts={
+                runs={fact="reef.quest_runs", key={player="subject"}},
+                before={fact="reef.quest_finished", key={player="subject", quest="event.entry/after"}}
+            },
+            effects=["atoll.change", "atoll.notify"]
+        },
+        advance={
+            inputs={event="atoll.delivery"}, outputs={
+                result="atoll.proposal", title="atoll.text",
+                step="atoll.number", steps="atoll.number", most="atoll.number"
+            },
+            reads={
+                progress={state="reef.quest_progress", key={player="subject", quest="event.entry"}},
+                numbers={state="reef.quest_numbers", key={quest="event.entry"}}
+            },
+            effects=["atoll.change", "atoll.notify"]
+        },
+        collect={
+            inputs={event="atoll.delivery"}, outputs={
+                result="atoll.proposal", title="atoll.text",
+                step="atoll.number", steps="atoll.number", most="atoll.number"
+            },
+            reads={progress={state="reef.quest_progress", key={player="subject", quest="event.entry"}}},
+            effects=["atoll.change", "atoll.notify", "atoll.pay"]
+        },
+        row={
+            outputs={
+                look="atoll.text", name="atoll.text", picture="atoll.item", about="atoll.text",
+                done="atoll.number", of="atoll.number", step="atoll.number", steps="atoll.number"
+            },
+            reads={progress={state="reef.quest_progress", key={player="caller", quest="list.entry"}}},
+            facts={before={fact="reef.quest_finished", key={player="caller", quest="list.entry/after"}}}
+        },
+        numbers={
+            outputs={quests="atoll.list", next_cursor="atoll.text"},
+            reads={numbers={state="reef.quest_numbers", key={}, limit=256}}
+        },
+        of_player={
+            inputs={player="atoll.player"}, outputs={quests="atoll.list", next_cursor="atoll.text"},
+            reads={progress={state="reef.quest_progress", key={player="player"}, limit=256}}
+        },
+        reset={
+            inputs={player="atoll.player", quest="reef.quest"}, outputs={reset="atoll.boolean", title="atoll.text"},
+            reads={
+                progress={state="reef.quest_progress", key={player="player", quest="quest"}},
+                numbers={state="reef.quest_numbers", key={quest="quest"}}
+            },
+            effects=["atoll.change", "atoll.notify"]
+        }
+      }
+    },
+    { kind="list", id="reef.quest_list", file="lists/quests.json", command="quests" },
+
+    { kind="recipe", id="reef.quest_accept", file="recipes/accept.json" },
+    { kind="recipe", id="reef.quest_round", file="recipes/round.json" },
+    { kind="recipe", id="reef.quest_figure", file="recipes/figure.json" },
+    { kind="recipe", id="reef.quest_collect", file="recipes/collect.json" },
+
+    { kind="operation", id="reef.quest_overview", file="types/overview.json" },
+    { kind="operation", id="reef.quests_of_player", file="types/of-player.json" },
+    { kind="operation", id="reef.quest_reset", file="types/reset.json" },
+    { kind="page", id="reef.quests_page", file="studio/quests.json" },
+    { kind="page", id="reef.player_page", file="studio/player.json" },
+
+    { kind="texts", id="reef.quest_texts_en", file="texts/en.json" },
+    { kind="texts", id="reef.quest_texts_de", file="texts/de.json" }
+]

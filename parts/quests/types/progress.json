@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "json_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["phase", "step", "count"],
+    "properties": {
+      "phase": {"type": "string", "enum": ["running", "waiting", "finished"]},
+      "step": {"type": "integer", "minimum": 0, "maximum": 10},
+      "count": {"type": "integer", "minimum": 0, "maximum": 1000}
+    }
+  }
+}
