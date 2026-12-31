@@ -91,8 +91,9 @@ impl Waiters {
     }
 }
 
-// A worker can commit after the player's relay has gone away. Keep ownership
-// in the result itself until Waiting installs the attachment synchronously.
+// A worker can commit after the player's relay has gone away. A fresh
+// attachment owns its cleanup until Waiting takes it. A renewal borrows
+// the same attachment, whose only cleanup owner is already Waiting.
 pub(super) struct Place(Attachment, Position, Unclaimed);
 
 struct Unclaimed(Option<(crate::seats::Seats, Attachment, OwnedSemaphorePermit)>);
@@ -109,9 +110,13 @@ impl Place {
     fn new(
         seats: crate::seats::Seats,
         (key, position): (Attachment, Position),
-        slot: OwnedSemaphorePermit,
+        slot: Option<OwnedSemaphorePermit>,
     ) -> Self {
-        Self(key, position, Unclaimed(Some((seats, key, slot))))
+        Self(
+            key,
+            position,
+            Unclaimed(slot.map(|slot| (seats, key, slot))),
+        )
     }
 }
 
@@ -135,7 +140,10 @@ pub(super) async fn enqueue(
         .map(|read| read(id))
         .unwrap_or_default();
     let seats = proxy.seats.clone();
-    let slot = seats.release_slot()?;
+    let slot = match entrance {
+        Entrance::Resume { .. } => None,
+        _ => Some(seats.release_slot()?),
+    };
     if let Some(network) = seats.network.clone() {
         // Finish a sent request even on cancellation so a late reply can
         // release its ticket. Bound the outstanding requests before spawning.
@@ -277,7 +285,15 @@ impl<'a> Waiting<'a> {
     }
 
     /// Attach the place that the authority gave.
-    pub(super) fn attach(&mut self, Place(key, position, mut unclaimed): Place) {
+    pub(super) fn attach(
+        &mut self,
+        Place(key, position, mut unclaimed): Place,
+    ) -> Result<(), ProxyError> {
+        if let Some((_, key, slot)) = unclaimed.0.take() {
+            self.ticket = Some((key, slot));
+        } else if self.attachment() != Some(key) {
+            return Err(ProxyError::Backend);
+        }
         // A reconnect through a lobby address can recover a menu ticket.
         if self.line == Line::Address && position.menu_host.is_some() {
             self.line = Line::Menu;
@@ -293,8 +309,8 @@ impl<'a> Waiting<'a> {
                 ready: self.answered,
             },
         );
-        self.ticket = unclaimed.0.take().map(|(_, key, slot)| (key, slot));
         self.retry = Some(Instant::now() + Duration::from_secs(1));
+        Ok(())
     }
 
     /// Tell the player the place, and start the keep-alives unless one is
@@ -771,16 +787,14 @@ mod tests {
         assert!(authority.inspect_queues()?.tickets.is_empty());
 
         let mut waiting = Waiting::new(&proxy, false);
-        waiting.attach(enqueue(&proxy, profile.id, session.member()?, &entrance).await?);
+        waiting.attach(enqueue(&proxy, profile.id, session.member()?, &entrance).await?)?;
         assert_eq!(authority.inspect_queues()?.queued, 1);
         waiting.cancel().await?;
         assert!(authority.inspect_queues()?.tickets.is_empty());
         Ok(())
     }
 
-    #[tokio::test]
-    async fn a_menu_selects_the_room_host_and_cancel_preserves_limbo_readiness()
-    -> anyhow::Result<()> {
+    async fn menu_proxy() -> anyhow::Result<(Authority, Proxy, GroupId, GroupId)> {
         let game = GroupId::generate();
         let lobby = GroupId::generate();
         let authority = Authority::standalone();
@@ -806,6 +820,53 @@ mod tests {
         )
         .await?
         .with_authority(authority.clone());
+        Ok((authority, proxy, game, lobby))
+    }
+
+    #[tokio::test]
+    async fn a_late_menu_renewal_cannot_take_away_reconnect_grace() -> anyhow::Result<()> {
+        let (authority, proxy, group, _) = menu_proxy().await?;
+        let profile = Profile::offline("Visitor");
+        let session = proxy.switches().register(&profile)?;
+        let member = session.member()?;
+        let mut waiting = Waiting::new(&proxy, true);
+        waiting.attach(enqueue(&proxy, profile.id, member, &Entrance::Menu { group }).await?)?;
+        let original = authority.inspect_queues()?.tickets.remove(0);
+        let ticket = waiting.attachment().unwrap();
+        let renew = Entrance::Resume { ticket };
+        waiting.attach(enqueue(&proxy, profile.id, member, &renew).await?)?;
+        assert_eq!(waiting.attachment(), Some(ticket));
+        let late = enqueue(&proxy, profile.id, member, &renew).await?;
+        drop(waiting);
+        assert_eq!(authority.inspect_queues()?.retained, 1);
+        drop(late);
+        assert_eq!(authority.inspect_queues()?.retained, 1);
+        // The inverse ordering must not turn a detached ticket live.
+        assert!(matches!(
+            enqueue(&proxy, profile.id, member, &renew).await,
+            Err(SeatError::Expired)
+        ));
+        assert_eq!(authority.inspect_queues()?.retained, 1);
+        let next = Member {
+            epoch: atoll_types::players::SessionEpoch::generate(),
+            ..member
+        };
+        let restored = authority.enqueue_with_position(next, "hub.example", &[])?;
+        assert_eq!(restored.1.menu_host.as_deref(), Some("game.example"));
+        let current = authority.inspect_queues()?.tickets.remove(0);
+        assert_eq!(
+            (original.ticket, original.sequence),
+            (current.ticket, current.sequence)
+        );
+        authority.leave_queue(restored.0, false)?;
+        assert!(authority.inspect_queues()?.tickets.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_menu_selects_the_room_host_and_cancel_preserves_limbo_readiness()
+    -> anyhow::Result<()> {
+        let (authority, proxy, game, lobby) = menu_proxy().await?;
         let profile = Profile::offline("Visitor");
         let session = proxy.switches().register(&profile)?;
         let member = session.member()?;
@@ -821,7 +882,7 @@ mod tests {
         let mut waiting = Waiting::new(&proxy, false);
         assert!(!waiting.request_return());
         waiting.position = Some(place.1.clone());
-        waiting.attach(place);
+        waiting.attach(place)?;
         assert!(waiting.menu());
         let route = || proxy.route_request(profile.id, "hub.example", Purpose::Join);
         let mut game_route = route();
@@ -847,7 +908,7 @@ mod tests {
         .await?;
         let key = lobby_place.0;
         waiting.position = Some(lobby_place.1.clone());
-        waiting.attach(lobby_place);
+        waiting.attach(lobby_place)?;
         assert!(waiting.echo_probe(43, false)?);
         assert!(!waiting.echo_probe(44, true)?);
         assert_eq!(waiting.challenge, Some(42));

@@ -1395,7 +1395,7 @@ impl Play<'_> {
             match self.relay(enqueue(proxy, id, member, &entrance)).await? {
                 Ok(place) => {
                     if let Some(waiting) = &mut self.waiting {
-                        waiting.attach(place);
+                        waiting.attach(place)?;
                     }
                     if let Some(line) = notice {
                         self.client.link.status(line).await?;

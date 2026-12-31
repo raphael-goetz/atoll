@@ -399,6 +399,12 @@ impl Book {
         retain: bool,
     ) {
         let Ok(ticket) = self.ticket(key) else { return };
+        // A late menu renewal can restore a missed heartbeat. Once the
+        // socket has explicitly detached, only a new login may reclaim
+        // its place. Fence the old attachment even during grace.
+        if retain && ticket.menu {
+            ticket.owner = SessionEpoch::generate();
+        }
         if retain && ticket.live_until <= now {
             return;
         }
