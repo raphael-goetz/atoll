@@ -221,7 +221,6 @@ impl BedrockClient {
     /// Returns true while still waiting.
     fn await_teleport(&self, player: &Arc<Player>, packet: &SPlayerAuthInput) -> bool {
         const TELEPORT_ERROR: f32 = 0.1;
-        const RESEND_INPUTS: u32 = 20;
 
         let mut awaiting = player
             .awaiting_teleport
@@ -250,14 +249,6 @@ impl BedrockClient {
             player.set_client_loaded(true);
             // Vanilla `handleAcceptTeleportPacket` -> `getChunkSource().move(player)`
             chunker::update_position(player);
-        } else if self
-            .teleport_unconfirmed_inputs
-            .fetch_add(1, Ordering::Relaxed)
-            + 1
-            >= RESEND_INPUTS
-        {
-            drop(awaiting);
-            player.send_bedrock_teleport(self);
         }
         true
     }

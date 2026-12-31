@@ -297,8 +297,6 @@ pub struct BedrockClient {
     pending_latencies: std::sync::Mutex<VecDeque<(u64, Instant)>>,
     next_latency_id: AtomicU64,
     last_latency_send: AtomicCell<Instant>,
-    /// Inputs since the last teleport without handling it. Resent past a threshold.
-    pub teleport_unconfirmed_inputs: AtomicU32,
     /// Separate from normal vitals caching so the first rejected use always gets corrected.
     last_food_rejection_tick: AtomicCell<Option<i32>>,
     /// Set only after initialization from this client, never on a spawn timeout.
@@ -369,7 +367,6 @@ impl BedrockClient {
             pending_latencies: std::sync::Mutex::new(VecDeque::new()),
             next_latency_id: AtomicU64::new(1),
             last_latency_send: AtomicCell::new(Instant::now()),
-            teleport_unconfirmed_inputs: AtomicU32::new(0),
             last_food_rejection_tick: AtomicCell::new(None),
             ever_loaded: AtomicBool::new(false),
             client_cache_supported: AtomicBool::new(false),
@@ -441,7 +438,6 @@ impl BedrockClient {
             pending_latencies: std::sync::Mutex::new(VecDeque::new()),
             next_latency_id: AtomicU64::new(1),
             last_latency_send: AtomicCell::new(Instant::now()),
-            teleport_unconfirmed_inputs: AtomicU32::new(0),
             last_food_rejection_tick: AtomicCell::new(None),
             ever_loaded: AtomicBool::new(false),
             client_cache_supported: AtomicBool::new(false),
