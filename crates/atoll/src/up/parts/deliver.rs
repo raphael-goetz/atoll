@@ -21,7 +21,7 @@ use atoll_control::{
     verify_round,
 };
 use atoll_part::{ActiveSet, KeyKind, Kind};
-use atoll_store::{BlobId, Error, Event, Result, Storage, WriteTx};
+use atoll_store::{BlobId, Error, Event, ReadTransaction, Result, Storage, WriteTx, parts::SETS};
 use atoll_types::{ApiError, ErrorCode, PlayerId, players::PlayerRef};
 use serde_json::json;
 
@@ -359,7 +359,7 @@ impl Host {
             }
         }
         if plans.is_empty() {
-            return Err(unavailable());
+            return self.unheard(&active, alarm);
         }
         self.store.write(|tx| {
             clock::ack(tx, alarm)?;
@@ -367,6 +367,22 @@ impl Host {
                 plan.commit(tx)?;
             }
             Ok(())
+        })
+    }
+
+    // A part that is off or broken can hear its alarm when it is back. One that
+    // runs has lost the recipe in an update, so nobody will ever hear it.
+    fn unheard(&self, active: &ActiveSet, alarm: &clock::Alarm) -> Result<()> {
+        if !active.parts().any(|part| part.manifest.id == alarm.part) {
+            return Err(unavailable());
+        }
+        self.store.write(|tx| {
+            let set = tx.get(SETS, &self.network)?;
+            if set.is_none_or(|set| set.value.generation != active.generation()) {
+                return Err(denied());
+            }
+            clock::ack(tx, alarm)?;
+            failures::lose(tx, &(self.network, alarm.part.clone()))
         })
     }
 

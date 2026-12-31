@@ -53,7 +53,9 @@ A round never counts for an entry that a player took up after it. An event is
 given up when it fails for three days or when 64 later ones wait. If an update
 renames or removes a recipe, the events that still waited for it are given up
 as well. The owner sees how many until the part is updated or somebody takes
-the note away. An alarm stays until it works or the part cancels it.
+the note away. An alarm stays until it works or the part cancels it. When it
+rings and an update has removed the recipe that hears it, it is given up and
+counted in the same way.
 
 All steps read records, facts and balances from one snapshot. The
 [settlement code](../../crates/atoll-control/src/settlement/) lives with the
