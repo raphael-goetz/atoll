@@ -83464,7 +83464,7 @@
                 "type": "string"
               },
               "picker": {
-                "description": "Reference family of a picker. Must agree with the type.",
+                "description": "Reference family of a picker, or `atoll.player` for an input of an\noperation that names a player. Must agree with the type.",
                 "type": [
                   "string",
                   "null"
