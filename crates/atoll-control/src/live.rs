@@ -42,7 +42,7 @@ pub const NAMED_CLICK: u8 = DIRECT_CLICK - 1;
 /// others follow with the next exchange.
 pub const LISTS_PER_EXCHANGE: usize = 512 * 1024;
 /// Longest list for one player, in bytes of its JSON. Later rows are left out.
-pub const LIST_BYTES: usize = 48 * 1024;
+pub const LIST_BYTES: usize = 96 * 1024;
 
 /// Rows that a player opened, or a click on one of them.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]

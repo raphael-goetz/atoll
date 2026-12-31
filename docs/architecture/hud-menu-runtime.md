@@ -325,9 +325,9 @@ else from the client's packet.
 
 | Limit | Value |
 | --- | --- |
-| Entries per list | 128 |
+| Entries per list, first those that the player has taken up | 256 |
 | Rows per page | 45 |
-| Size of a list for one player | 48 KiB |
+| Size of a list for one player | 96 KiB |
 | Reads per player in a minute | 40 |
 | Lists read at the same time | 4, at most 2 of one part |
 | Time of the part for one list | 2 seconds |

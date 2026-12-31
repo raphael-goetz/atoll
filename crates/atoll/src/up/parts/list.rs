@@ -137,7 +137,8 @@ impl Host {
     }
 
     /// Entries of the player's content, and those that this player started
-    /// with the graph from that time, in the order of their keys.
+    /// with the graph from that time. What somebody has started is never the
+    /// part that does not fit.
     fn entries(
         &self,
         tx: &impl ReadTransaction,
@@ -146,7 +147,7 @@ impl Host {
     ) -> Result<Vec<Pins>> {
         let cms = Kraken::new(self.store.clone(), self.network);
         let manifest = cms.release(reading.release)?;
-        let mut entries: BTreeMap<_, _> = manifest
+        let mut others: BTreeMap<_, _> = manifest
             .content
             .iter()
             .filter(|(_, row)| row.schema == family && !row.tombstone)
@@ -159,19 +160,16 @@ impl Host {
                 (*id, (row.key.to_string(), pins))
             })
             .collect();
-        for pins in records::enrolments(tx, self.network, reading.player)? {
-            if pins.family == family {
-                let id = pins.root.id;
-                let key = entries
-                    .remove(&id)
-                    .map_or_else(|| id.to_string(), |old| old.0);
-                entries.insert(id, (key, pins));
-            }
+        let mut entries = records::enrolments(tx, self.network, reading.player)?;
+        entries.retain(|pins| pins.family == family);
+        for pins in &entries {
+            others.remove(&pins.root.id);
         }
-        let mut entries: Vec<_> = entries.into_values().collect();
-        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut others: Vec<_> = others.into_values().collect();
+        others.sort_by(|a, b| a.0.cmp(&b.0));
+        entries.extend(others.into_iter().map(|(_, pins)| pins));
         entries.truncate(LIST_ENTRIES);
-        Ok(entries.into_iter().map(|(_, pins)| pins).collect())
+        Ok(entries)
     }
 
     fn rows(
