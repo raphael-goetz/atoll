@@ -1,5 +1,5 @@
-//! Labels for the types installed on this network. Custom families keep their
-//! own names, even if the last word also happens to be a built-in type.
+//! Labels for the types installed on this network. A type of a part goes by its
+//! last word, unless a built-in type has that name already.
 
 use serde_json::Value;
 
@@ -58,20 +58,42 @@ pub(super) fn incomplete(
         || menus.is_some_and(|newest| *newest < super::editor::kinds::menu::rows::VERSION)
 }
 
+/// The word of a part's type without the family in front of it.
+fn own(schema: &str) -> Option<String> {
+    let (_, name) = schema.split_once('.')?;
+    let taken = KINDS
+        .iter()
+        .any(|kind| kind.0.strip_prefix("atoll.") == Some(name));
+    (!taken).then(|| words(name))
+}
+
 pub(super) fn kind_name(schema: &str) -> String {
     let shared = crate::words::entry(schema);
     if shared != schema && built_in(schema) {
         return shared.to_lowercase();
     }
-    KINDS
-        .get(rank(schema))
-        .map_or_else(|| words(schema), |k| k.1.into())
+    match KINDS.get(rank(schema)) {
+        Some(kind) => kind.1.into(),
+        None => own(schema).map_or_else(|| words(schema), |name| name.to_lowercase()),
+    }
 }
 
 pub(super) fn plural(schema: &str) -> String {
-    KINDS
-        .get(rank(schema))
-        .map_or_else(|| words(schema), |k| k.2.into())
+    if let Some(kind) = KINDS.get(rank(schema)) {
+        return kind.2.into();
+    }
+    let Some(name) = own(schema) else {
+        return words(schema);
+    };
+    if let Some(stem) = name.strip_suffix('y')
+        && !stem.ends_with(['a', 'e', 'i', 'o', 'u'])
+    {
+        return format!("{stem}ies");
+    }
+    let hisses = ["s", "x", "z", "ch", "sh"]
+        .iter()
+        .any(|end| name.ends_with(end));
+    format!("{name}{}", if hisses { "es" } else { "s" })
 }
 
 /// Game scaffolds reserve `games:<game>/kit/<team>`. A kit has no separate
@@ -167,6 +189,14 @@ mod tests {
         );
         assert_eq!(plural("atoll.rig"), "Models");
         assert_eq!(plural("story.item"), "Story item");
+        assert_eq!(kind_name("reef.daily_quest"), "daily quest");
+        for (schema, many) in [
+            ("reef.quest", "Quests"),
+            ("reef.party", "Parties"),
+            ("reef.wish", "Wishes"),
+        ] {
+            assert_eq!(plural(schema), many);
+        }
     }
 
     #[test]
