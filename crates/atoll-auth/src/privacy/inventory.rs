@@ -178,7 +178,7 @@ const KINDS: &str = "
     atoll-proxy atoll-server crates docs game-guests src target release
     player-data.zip game.wasm test_game.wasm test_game_next.wasm legacy.wasm play.wasm examples completions
     upload offline .atoll-privacy privacy-nodes
-    beacon-quests lighthouse.json
+    beacon-quests lighthouse.json en.json
     arena.json space.json new.toml unifont.hex
     picture.json cube.json base published capture.wasm skirmish.wasm parkour.wasm ring.wasm
     {number}.batch {batches}.batch {}.batch {id}.0 {id}.{} {name}.1 {name}.base
