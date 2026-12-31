@@ -72,12 +72,20 @@ the first Ghost House design together.
 
 ## Verification
 
-Today, run `atoll part check examples/parts/beacon-quests`. It checks files
-offline and lists missing host support. Install the folder from
-**Settings → Parts** and confirm the reviewed set. Play is still planned.
-First prove the quest on an unchanged distribution, including transfer,
-restart, duplicate completion, lost acknowledgement, revocation and retirement.
-Then move Ghost House, Parkour, Ring and Capture out together. Reuse the same
+Run `atoll part check examples/parts/beacon-quests`. It checks the files
+offline and lists what the host still misses, which is nothing for this
+folder. Three tests take the same folder without a change:
+
+- `beacon_quests_reaches_a_server_from_an_empty_network_and_retires_safely`
+  installs it, publishes its content and removes it again.
+- `beacon_quests_retries_conflicting_rounds_and_replays_one_payment_after_restart`
+  covers rounds and clicks that arrive twice or at the same time, and a right
+  that is taken away in between.
+- `beacon_quests_survives_transfer_restart_and_a_lost_receipt` plays the quest
+  in a running network, from the lobby to an arena and back. The arena crashes,
+  the answer to the last click gets lost and the power fails.
+
+Next, move Ghost House, Parkour, Ring and Capture out together. Reuse the same
 key block in an escape room without changing Atoll.
 
 ## Evidence
