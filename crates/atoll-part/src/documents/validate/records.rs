@@ -12,7 +12,7 @@ use crate::{
 /// Bound by the host to each entry of a list in turn.
 const LIST_ENTRY: &str = "list.entry";
 
-fn state_key<'a>(owner: &'a Manifest, state: &str) -> Option<&'a [Key]> {
+pub(super) fn state_key<'a>(owner: &'a Manifest, state: &str) -> Option<&'a [Key]> {
     owner.provide.iter().find_map(|(_, item)| match &item.kind {
         Kind::State { key, .. } if item.id == state => Some(key.as_slice()),
         _ => None,

@@ -1,3 +1,4 @@
+mod about;
 mod bindings;
 mod events;
 mod lists;

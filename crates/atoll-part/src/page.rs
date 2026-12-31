@@ -13,6 +13,9 @@ use crate::{name, qualified};
 pub(crate) const LABEL: usize = 80;
 /// Characters of a message, which can also say what to do next.
 pub(crate) const SENTENCE: usize = 200;
+/// A picker of this type finds a player by name. Others offer the entries of
+/// their type.
+pub const PLAYER: &str = "atoll.player";
 
 /// Existing Studio destinations. A part cannot create a new top-level area.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, JsonSchema)]

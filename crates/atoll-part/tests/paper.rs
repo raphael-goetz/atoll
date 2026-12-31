@@ -405,6 +405,7 @@ fn a_guild_chest_reads_the_callers_leadership_even_when_the_page_selects_a_guild
         schema(&[("guild", "string"), ("amount", "integer")]),
         schema(&[]),
     );
+    transfer["about"] = json!({"entry":"guild"});
     let guild = folder(
         "team.guild",
         r#"

@@ -332,6 +332,8 @@ pub(super) fn check(
                         "uses",
                         "Match the named inputs and outputs of the operation to its function",
                     );
+                } else {
+                    ctx.about(op, f, &mut report);
                 }
                 if let Some(message) = ctx.refusal(&op.uses) {
                     report(&op.uses, &message);

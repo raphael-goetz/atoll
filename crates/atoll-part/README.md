@@ -56,7 +56,7 @@ recipes of a dependency and for recipes that an operator saves.
 | `event` | A versioned schema for reviewed public fields and a subscription `right`. Explicitly list and close each object. Omit private references and player fields. |
 | `service` | A [network component](../atoll-game-sdk/wit/service/service.wit), permitted `definitions` and declared `functions`. |
 | `game` | A [match component](../atoll-game-sdk/wit/game.wit) with typed `settings`, `functions`, separate `start` and `end` functions and named `capabilities`. |
-| `operation` | JSON with `version`, `summary`, the function it `uses`, `right`, `risk` and self-contained `input` and `output` schemas. A condition on the caller in `requires` is not available yet. |
+| `operation` | JSON with `version`, `summary`, the function it `uses`, `right`, `risk` and self-contained `input` and `output` schemas. It can be [`about`](#help-one-player) one player and one entry. A condition on the caller in `requires` is not available yet. |
 | `page` | [Page JSON Schema](schema/page.json). Bind named reads and actions to controls. Content and the standard loading, empty, stale and error messages are defaults. |
 | `list` | [List JSON Schema](schema/list.json) for rows that a player opens in the game, with an optional chat `command`. |
 | `recipe` | [Recipe JSON Schema](schema/recipe.json). Connect named ports of the same type. A recipe with `on` subscribes to an event of a part or of Atoll (`atoll.*`), from the installation or the update that adds it. Events that go to webhooks, such as `case.opened`, cannot start a recipe yet. Omit `on` on an inner recipe. |
@@ -177,6 +177,28 @@ characters, floating texts and items open it like any other menu. The
 optional `command` opens it from the chat. A command that Atoll, Minecraft
 or another part already uses is refused at installation. The owner of the
 network can switch it off.
+
+## Help one player
+
+Staff sometimes have to put right what one player has saved. An operation
+that opens a record, sends a message or pays a reward says whom and what it
+is `about`, with the names of two of its inputs.
+
+```json
+"about": {"player": "player", "entry": "quest"}
+```
+
+The input for the player has the type `atoll.player` and the one for the
+entry a content type. Bind the key of a record to these inputs. For the
+player you can also write `subject`. Leave out the one that you do not need.
+An overview with `limit` needs neither.
+
+The host looks for both before it calls the function, and again when it
+saves the change. Every player that an operation names has to belong to the
+network. The entry has to be in the current content, unless the player has
+started it. A started entry comes in the version from that time. The function
+receives the same definitions as after a click, and the player reads its
+messages while they are online. The audit log keeps who did this for whom.
 
 ## Replace and share
 
