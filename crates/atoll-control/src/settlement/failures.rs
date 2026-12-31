@@ -48,6 +48,9 @@ pub struct Lists {
     /// A picture that Minecraft does not have. They saw paper in its place.
     #[serde(default)]
     pub pictures: bool,
+    /// One entry that could not be read, or all of them.
+    #[serde(default)]
+    pub entries: bool,
 }
 
 impl Lists {
@@ -55,6 +58,7 @@ impl Lists {
     fn and(self, known: Self) -> Self {
         Self {
             pictures: self.pictures || known.pictures,
+            entries: self.entries || known.entries,
         }
     }
 }
@@ -224,8 +228,8 @@ pub fn listed(store: &Store, network: NetworkId, part: &str, lists: Lists) -> Re
     })
 }
 
-/// Keep whether the last click on each part worked. Usually it did, like the
-/// one before. Then nothing changes and the click costs no second commit.
+/// Keep whether the last click on each part worked. Most end like the one
+/// before. Then nothing changes and the click costs no second commit.
 pub fn clicked(
     store: &Store,
     network: NetworkId,
@@ -234,7 +238,12 @@ pub fn clicked(
 ) -> Result<()> {
     let news = store.read(|tx| {
         for (part, success) in outcomes {
-            if !success || load(tx, &(network, part.clone()))?.direct.is_some() {
+            let noted = load(tx, &(network, part.clone()))?.direct;
+            let same = match noted {
+                Some(last) => !success && last >= generation,
+                None => *success,
+            };
+            if !same {
                 return Ok(true);
             }
         }
@@ -299,22 +308,20 @@ mod tests {
     use atoll_store::Error;
 
     #[test]
-    fn a_click_that_works_after_another_one_costs_no_commit() -> Result<()> {
+    fn a_click_that_ends_like_the_one_before_costs_no_commit() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let store = Store::open(dir.path())?;
         let network = NetworkId::generate();
         let click = |success| clicked(&store, network, 1, &[("demo.first".into(), success)]);
         let failed = || store.read(|tx| failed(tx, network, "demo.first"));
         let on_disk = || std::fs::read(dir.path().join(atoll_store::DATABASE));
-        click(false)?;
-        assert!(failed()?);
-        click(true)?;
-        assert!(!failed()?);
-        let before = on_disk()?;
-        click(true)?;
-        assert!(on_disk()? == before, "nothing has changed");
-        click(false)?;
-        assert!(failed()?);
+        for success in [false, true, false] {
+            click(success)?;
+            assert_eq!(failed()?, !success);
+            let before = on_disk()?;
+            click(success)?;
+            assert!(on_disk()? == before, "nothing has changed");
+        }
         Ok(())
     }
 
@@ -326,7 +333,10 @@ mod tests {
         let on_disk = || std::fs::read(dir.path().join(atoll_store::DATABASE));
         let list = |lists| listed(&store, network, "demo.first", lists);
         let noted = || store.read(|tx| Ok(health(tx, network, "demo.first")?.lists));
-        let pictures = Lists { pictures: true };
+        let pictures = Lists {
+            pictures: true,
+            ..Default::default()
+        };
         let before = on_disk()?;
         list(Lists::default())?;
         assert!(on_disk()? == before, "there is nothing to say");
@@ -338,6 +348,12 @@ mod tests {
             assert_eq!(noted()?, pictures);
         }
         assert!(on_disk()? == before, "the owner knows that already");
+        let entries = Lists {
+            entries: true,
+            ..Default::default()
+        };
+        list(entries)?;
+        assert_eq!(noted()?, entries.and(pictures));
         store.write(|tx| {
             updated(tx, network, "demo.first")?;
             assert!(!failed(tx, network, "demo.first")?);

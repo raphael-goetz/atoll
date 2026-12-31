@@ -169,6 +169,11 @@ fn problem(health: failures::Health) -> Option<String> {
     if health.lists.pictures {
         lines.push("A list asked for a picture that Minecraft does not have, so players saw paper. The log of Atoll names it.".into());
     }
+    if health.lists.entries {
+        lines.push(
+            "A list left out entries that Atoll could not read. The log of Atoll says why.".into(),
+        );
+    }
     if health.click && lines.is_empty() {
         lines.push(
             "The last click on something of this part failed. The player can click again.".into(),

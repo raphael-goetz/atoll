@@ -238,10 +238,10 @@ impl Host {
         let (provider, service, function) = access::function(active, &list.uses)?;
         let bytes = provider.file(&service.file).map_err(|_| unavailable())?;
         let mut budget = self.sandbox()?.recipe();
+        // Each entry that could not be read, and why.
+        let mut lost = Vec::new();
         let mut rows = self.store.read(|tx| {
-            let mut rows = Vec::new();
-            // The player can have started another entry since the first look.
-            for mut request in entries(tx)?.into_iter().map(&request) {
+            let mut draw = |mut request: DeliveryRequest| -> Result<Option<Drawn>> {
                 let load = |request: &DeliveryRequest, reads: &mut Reads| {
                     let inputs = Inputs {
                         store: &self.store,
@@ -267,10 +267,23 @@ impl Host {
                 let answer = serde_json::from_str(&proposal.output)?;
                 recipe::check_ports(&function.outputs, &answer)?;
                 let pins = request.pins.as_ref().ok_or_else(invalid)?;
-                rows.extend(row(list, texts, pins, &answer)?);
+                row(list, texts, pins, &answer)
+            };
+            let mut rows = Vec::new();
+            // The player can have started another entry since the first look.
+            for pins in entries(tx)? {
+                let entry = pins.root.id;
+                match draw(request(pins)) {
+                    Ok(row) => rows.extend(row),
+                    // It must not cost the player the others.
+                    Err(error) => lost.push((entry, error)),
+                }
             }
             Ok(rows)
         })?;
+        if let Some((entry, error)) = lost.first() {
+            tracing::warn!(list = %reading.list, count = lost.len(), %entry, %error, "Entries of a list were not read, so players do not see them");
+        }
         rows.sort_by_cached_key(|drawn| {
             let row = &drawn.row;
             (drawn.order, row.name.to_lowercase(), row.entry)
@@ -283,6 +296,7 @@ impl Host {
         }
         let short = Lists {
             pictures: unknown.is_some(),
+            entries: !lost.is_empty(),
         };
         let mut left = LIST_BYTES;
         let mut fitting = Vec::with_capacity(rows.len());
@@ -323,7 +337,8 @@ impl Host {
             Ok((rows, short)) => {
                 failures::listed(&self.store, self.network, &owner.manifest.id, short)?;
                 if rows.is_empty() {
-                    view.note = say(&list.empty);
+                    let lost = short.entries;
+                    view.note = say(if lost { &list.failed } else { &list.empty });
                 }
                 view.rows = rows;
             }

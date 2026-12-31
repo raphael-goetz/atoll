@@ -29,7 +29,8 @@ use atoll_ops::{
 };
 use atoll_store::{Error, Event, EventStream, ReadTransaction, Result, Storage, Store, WriteTx};
 use atoll_types::{
-    AccountId, ApiError, ErrorCode, InstanceId, NetworkId, OperationId, PlayerId, TokenId,
+    AccountId, ApiError, ContentId, ErrorCode, InstanceId, NetworkId, OperationId, PlayerId,
+    Timestamp, TokenId,
     players::{Destination, PlayerRef, Profile},
 };
 use serde_json::{Value, json};
@@ -103,15 +104,16 @@ fn race(store: &Store, jobs: [Job; 2]) -> [Result<Answer>; 2] {
     })
 }
 
-fn progress(host: &Host, quest: &Quest) -> Result<Value> {
+/// The records of the quests.
+fn state(host: &Host) -> Result<records::State> {
     let active = host.active()?;
     let (owner, item) = active.contribution("trail.progress").unwrap();
-    let state = records::State::new(
-        quest.network,
-        &owner.manifest.id,
-        item,
-        &owner.documents.definitions["trail.progress"],
-    )?;
+    let schema = &owner.documents.definitions["trail.progress"];
+    records::State::new(host.network, &owner.manifest.id, item, schema)
+}
+
+fn progress(host: &Host, quest: &Quest) -> Result<Value> {
+    let state = state(host)?;
     let key = json!({"quest":quest.pins.root.id,"player":quest.player});
     let row = host.store.read(|tx| state.get(tx, &key))?;
     assert_eq!(row.pins.as_ref(), Some(&quest.pins));
@@ -494,10 +496,7 @@ async fn a_list_shows_every_player_their_own_rows_in_their_language() -> anyhow:
 
     // A crowd waits for its turn. Without one the player reads that, and
     // nobody takes it for a fault of the part.
-    let place = || {
-        let turn = gate::Turn::of(&Caller::Player(quest.player));
-        host.gate.enter("trail.beacon_quests", turn)
-    };
+    let place = || host.gate.enter("trail.beacon_quests", gate::Turn::list());
     let crowd = [place()?, place()?];
     assert_eq!(host.read(&own).unwrap_err().code, ErrorCode::RateLimited);
     assert!(!failed()?);
@@ -506,6 +505,47 @@ async fn a_list_shows_every_player_their_own_rows_in_their_language() -> anyhow:
     let mut unknown = own.clone();
     unknown.list = "trail.places".into();
     assert!(host.read(&unknown).is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_entry_that_cannot_be_read_costs_the_player_only_its_own_row() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let network = NetworkId::generate();
+    let player = PlayerRef::generate();
+    let quest = Quest::install(&store, network, player, fixture::folder()).await?;
+    let (host, _) = worker(&store, network);
+    // The player has started another quest, but its release does not have it.
+    let mut gone = quest.pins.clone();
+    gone.root.id = ContentId::generate();
+    let state = state(&host)?;
+    store.write(|tx| {
+        let row = state.get(tx, &json!({"quest":gone.root.id,"player":player}))?;
+        let started = json!({"step":"lighthouse","status":"active"});
+        state.change(tx, &row, Some(started), Some(&gone), Timestamp::now())
+    })?;
+    let mut reading = Reading {
+        network,
+        player,
+        release: quest.pins.release,
+        list: "trail.quest_list".into(),
+        locale: "en".into(),
+        at: 1,
+    };
+    let view = host.read(&reading)?;
+    let shown: Vec<_> = view.rows.iter().map(|row| row.entry).collect();
+    assert_eq!((shown, view.note), (vec![quest.pins.root.id], None));
+    let health = store.read(|tx| failures::health(tx, network, "trail.beacon_quests"))?;
+    assert!(health.lists.entries);
+
+    // With nothing else to show, the player does not read that there are no
+    // quests.
+    let cms = atoll_kraken::Kraken::new(store.clone(), network);
+    reading.release = cms.release(quest.pins.release)?.parent.unwrap();
+    let view = host.read(&reading)?;
+    assert!(view.rows.is_empty());
+    assert!(view.note.unwrap().contains("cannot be shown right now"));
     Ok(())
 }
 

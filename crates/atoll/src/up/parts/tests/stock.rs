@@ -1,8 +1,6 @@
 //! A record that belongs to an entry and to no player, like the stock of a
 //! shop. It is there for longer than one publication of its entry.
 
-use atoll_types::Timestamp;
-
 use super::*;
 
 /// The quests with one record for all players. A click takes it away.
@@ -64,10 +62,7 @@ async fn a_record_of_an_entry_alone_outlives_the_next_publication() -> anyhow::R
     let player = fixture::visitor(&store, network)?;
     let quest = Quest::install(&store, network, player, shared(fixture::folder())?).await?;
     let (host, _) = worker(&store, network);
-    let active = host.active()?;
-    let (owner, item) = active.contribution("trail.progress").unwrap();
-    let schema = &owner.documents.definitions["trail.progress"];
-    let state = records::State::new(network, &owner.manifest.id, item, schema)?;
+    let state = state(&host)?;
     let key = json!({"quest":quest.pins.root.id});
     let saved = || store.read(|tx| state.get(tx, &key));
     store.write(|tx| {
