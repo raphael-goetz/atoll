@@ -48,10 +48,14 @@ pub(super) fn built_in(schema: &str) -> bool {
     rank(schema) < KINDS.len()
 }
 
+/// Whether Atoll brings a type that this network does not have. A menu that
+/// shows a list needs a newer version of a type that older networks have.
 pub(super) fn incomplete(
     families: &std::collections::BTreeMap<String, std::collections::BTreeSet<u32>>,
 ) -> bool {
+    let menus = families.get("atoll.menu").and_then(|all| all.last());
     KINDS.iter().any(|(id, _, _)| !families.contains_key(*id))
+        || menus.is_some_and(|newest| *newest < super::editor::kinds::menu::rows::VERSION)
 }
 
 pub(super) fn kind_name(schema: &str) -> String {

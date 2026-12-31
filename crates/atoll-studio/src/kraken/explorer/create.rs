@@ -384,6 +384,7 @@ pub(super) fn New(
     /// The library shows one kind only, so its button makes that one.
     direct: bool,
     faces: Signal<Faces>,
+    on_refresh: EventHandler<()>,
     on_close: EventHandler<()>,
 ) -> Element {
     let cms = use_context::<Cms>();
@@ -415,6 +416,19 @@ pub(super) fn New(
     let Kind {
         schema, version, ..
     } = starter();
+    let mut renewed = use_signal(|| None::<String>);
+    let newest = data
+        .versions
+        .get(&schema)
+        .and_then(|all| all.last().copied());
+    use_effect(use_reactive((&newest,), move |(newest,)| {
+        if renewed.read().is_some()
+            && let Some(newest) = newest
+            && newest > starter.peek().version
+        {
+            starter.write().version = newest;
+        }
+    }));
     let label = kind_name(&schema);
     let needs = kinds::needs(&schema);
     // What was left behind here before a save.
@@ -457,11 +471,18 @@ pub(super) fn New(
     if menu && games::available(&open_games) {
         methods.push(Choice::new("games", "Your open games"));
     }
-    let lists = if menu && version >= rows::VERSION {
+    let mut lists = if menu {
         crate::parts::rows()
     } else {
         Vec::new()
     };
+    // The network of `atoll up` gets new types at the next start. Any other
+    // one keeps what it has until somebody installs them.
+    let outdated = version < rows::VERSION && !lists.is_empty();
+    if outdated {
+        lists.clear();
+    }
+    let receipt = renewed().filter(|_| menu && !outdated);
     methods.extend(lists.iter().map(|row| {
         let words = format!("{} · for each player", row.title);
         Choice::new(format!("{LIST}{}", row.list), words)
@@ -663,6 +684,16 @@ pub(super) fn New(
                 if methods.len() > 1 {
                     RadioGroup { id:"kr-new-kind",label:"Start with",options:methods,value:chosen.clone(),disabled:pending(),
                         on_select:move |v| { method.set(v); error.set(None); } }
+                }
+                if outdated {
+                    p { class:"ui-field-help","A menu can also show the list of an installed part. This network needs the current built-in types for that." }
+                    options::Install { on_done:move |message| {
+                        renewed.set(Some(message));
+                        on_refresh.call(());
+                    } }
+                }
+                if let Some(message) = receipt {
+                    p { role:"status",class:"ui-field-help","{message}" }
                 }
                 if !choices.is_empty() {
                     Select { id:"kr-new-copy",label:"Copy of",options:choices,value:copy(),disabled:pending(),

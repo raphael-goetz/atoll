@@ -6,18 +6,15 @@ use dioxus::prelude::*;
 use serde_json::{Value, json};
 
 use super::{Fields, Languages, MoreOptions, Page, Problem, openers, title, words};
-use crate::{kraken::editor::fields::Definition, parts::Rows};
+use crate::kraken::editor::fields::Definition;
 
 /// First version of the type that can show a list.
 pub(in crate::kraken) const VERSION: u32 = 3;
 const OWN: &str = "own";
 
-/// The lists that this version of the type can show.
-fn offered(def: &Definition) -> Vec<Rows> {
-    if def.schema["json_schema"]["properties"]["list"].is_null() {
-        return Vec::new();
-    }
-    crate::parts::rows()
+/// Whether this version of the type can show a list.
+fn able(def: &Definition) -> bool {
+    !def.schema["json_schema"]["properties"]["list"].is_null()
 }
 
 pub(super) fn chosen(document: &Value) -> Option<&str> {
@@ -50,10 +47,13 @@ fn showing(document: &Value, list: Option<&str>, name: &str) -> Value {
 #[component]
 pub(super) fn Contents(page: Page) -> Element {
     let mut body = page.form.body;
-    let lists = offered(&page.form.def);
+    let lists = crate::parts::rows();
     let list = chosen(&page.payload).map(str::to_owned);
     if lists.is_empty() && list.is_none() {
         return rsx! {};
+    }
+    if !able(&page.form.def) {
+        return rsx! { p { class:"ui-field-help", "This menu is older than the lists of installed parts. Make a new menu to show one." } };
     }
     let mut options = vec![Choice::new(OWN, "Items that you place")];
     options.extend(lists.iter().map(|row| Choice::new(&row.list, &row.title)));
