@@ -23,11 +23,26 @@ pub(super) struct Patch {
     pub(super) tile: &'static Tile,
     u: i32,
     v: i32,
+    mirror_u: bool,
 }
 
 impl Tile {
     pub(super) const fn at(&'static self, u: i32, v: i32) -> Patch {
-        Patch { tile: self, u, v }
+        Patch {
+            tile: self,
+            u,
+            v,
+            mirror_u: false,
+        }
+    }
+}
+
+impl Patch {
+    pub(super) fn mirrored(self) -> Self {
+        Self {
+            mirror_u: true,
+            ..self
+        }
     }
 }
 
@@ -54,14 +69,24 @@ impl Cuboid {
     }
 
     pub(super) fn face(&self, side: Side) -> Option<(&'static Tile, [i32; 4])> {
-        let Patch { tile, u, v } = self.faces[side as usize]?;
+        let Patch {
+            tile,
+            u,
+            v,
+            mirror_u,
+        } = self.faces[side as usize]?;
         let [w, h, d] = std::array::from_fn(|i| (self.to[i] - self.from[i]).round() as i32);
         let (width, height) = match side {
             North | South => (w, h),
             West | East => (d, h),
             Up | Down => (w, d),
         };
-        Some((tile, [u, v, u + width, v + height]))
+        let (left, right) = if mirror_u {
+            (u + width, u)
+        } else {
+            (u, u + width)
+        };
+        Some((tile, [left, v, right, v + height]))
     }
 }
 

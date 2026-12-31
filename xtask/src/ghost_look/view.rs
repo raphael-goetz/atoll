@@ -81,10 +81,14 @@ impl View {
                 if *old >= distance {
                     continue;
                 }
-                let texel = texture.pixel(
-                    u0 + (u * f64::from(u1 - u0)) as i32,
-                    v0 + (v * f64::from(v1 - v0)) as i32,
-                );
+                // A mirrored face starts just inside the right edge.
+                let column = (u * f64::from((u1 - u0).abs())) as i32;
+                let tx = if u0 < u1 {
+                    u0 + column
+                } else {
+                    u0 - 1 - column
+                };
+                let texel = texture.pixel(tx, v0 + (v * f64::from(v1 - v0)) as i32);
                 if texel[3] != 0 {
                     *old = distance;
                     self.img.set(i, j, mix(rgb(0x040810), texel, light));
@@ -141,8 +145,16 @@ impl View {
     }
 }
 
-pub(super) fn item(model: &Model, size: i32, yaw: f64, pitch: f64, zoom: f64) -> Image {
-    Camera::new(size, yaw, pitch, [8.; 3], zoom).render(model, false)
+pub(super) fn item(model: &Model, key: &str, size: i32) -> Image {
+    let ([pitch, yaw, roll], [x, y, _], scale) = props::inventory(key);
+    let zoom = f64::from(size) / 16. * scale;
+    let mut camera = Camera::new(size, f64::from(yaw - 180), f64::from(pitch), [8.; 3], zoom);
+    camera.roll(roll);
+    // The GUI translation is in screen units, after scaling and rotation.
+    for i in 0..3 {
+        camera.centre[i] -= (x * camera.right[i] - y * camera.down[i]) / scale;
+    }
+    camera.render(model, false)
 }
 
 // Follow the head display transform. The origin of the item is its centre,
@@ -173,22 +185,35 @@ pub(super) fn distances(model: &Model) -> Image {
     })
 }
 
+// Leave space above the fist for the top of the sickle.
+pub(super) const HAND_ZOOM: i32 = 6;
+
 // Orthographic grip checks. First-person views include a 45-degree arm
 // turn. Third-person views look across the fist from either side.
 pub(super) fn held(model: &Model, key: &str, first: bool, left: bool) -> Image {
     let grip = props::grip(key, first, left);
     let sign = if left { -1. } else { 1. };
     let yaw = if first { 180. + 45. * sign } else { 55. * sign };
-    let mut camera = Camera::new(240, yaw + grip.yaw, 12., grip.pivot, 8. * grip.scale);
-    let (s, c) = grip.roll.to_radians().sin_cos();
-    for axis in [&mut camera.right, &mut camera.down, &mut camera.near] {
-        let [x, y, z] = *axis;
-        *axis = [c * x + s * y, c * y - s * x, z];
-    }
+    let mut camera = Camera::new(
+        240,
+        yaw + f64::from(grip.yaw),
+        12.,
+        grip.pivot,
+        f64::from(HAND_ZOOM) * grip.scale,
+    );
+    camera.roll(grip.roll);
     camera.render(model, false)
 }
 
 impl Camera {
+    fn roll(&mut self, angle: i32) {
+        let (s, c) = f64::from(angle).to_radians().sin_cos();
+        for axis in [&mut self.right, &mut self.down, &mut self.near] {
+            let [x, y, z] = *axis;
+            *axis = [c * x + s * y, c * y - s * x, z];
+        }
+    }
+
     fn new(size: i32, yaw: f64, pitch: f64, centre: V, zoom: f64) -> Self {
         let (sy, cy) = yaw.to_radians().sin_cos();
         let (sp, cp) = pitch.to_radians().sin_cos();
