@@ -42,6 +42,15 @@ impl PartAuthority for Issuer {
     fn grants(&self, _: &WriteTx, _: &str, _: NetworkId) -> Result<BTreeSet<String>, ApiError> {
         Ok(self.0.clone())
     }
+
+    fn withdraw(
+        &self,
+        _: &mut WriteTx,
+        _: NetworkId,
+        _: &BTreeSet<String>,
+    ) -> Result<(), ApiError> {
+        Ok(())
+    }
 }
 
 #[derive(Clone, Default)]

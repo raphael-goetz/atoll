@@ -40,6 +40,9 @@ pub(super) struct Detail {
     #[serde(flatten)]
     part: Summary,
     rights: Vec<String>,
+    /// Rights that this part defines itself. Owners and administrators hold
+    /// them in this network and can give them to others.
+    defines: Vec<String>,
     contributions: Vec<Contribution>,
     replacements: Vec<Choice>,
     requires: Vec<String>,
@@ -148,6 +151,7 @@ pub(super) fn detail(id: &str, part: &InstalledPart) -> Detail {
     Detail {
         part: summary(id, part),
         rights: part.grants.iter().cloned().collect(),
+        defines: part.defines.iter().cloned().collect(),
         requires: part.requires.keys().cloned().collect(),
         contributions: part
             .exports
@@ -217,7 +221,7 @@ impl Operation for Inspect {
     type Output = Detail;
     const NAME: &'static str = "part.inspect";
     const SUMMARY: &'static str = "Inspect an installed part";
-    const DESCRIPTION: &'static str = "See the part's contributions, requested rights, dependencies and local recipe choices in the selected network.";
+    const DESCRIPTION: &'static str = "See the part's contributions, the rights it asks for and defines, dependencies and local recipe choices in the selected network.";
     const CAPABILITY: &'static str = "parts.read";
     const RISK: Risk = Risk::Read;
     const IDEMPOTENT: bool = true;

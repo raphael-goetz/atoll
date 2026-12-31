@@ -47,6 +47,15 @@ impl PartAuthority for Reviewer {
         }
         Ok(grants)
     }
+
+    fn withdraw(
+        &self,
+        tx: &mut WriteTx,
+        network: NetworkId,
+        rights: &BTreeSet<String>,
+    ) -> Result<(), ApiError> {
+        self.auth.withdraw(tx, network, rights)
+    }
 }
 
 pub(super) type Files = BTreeMap<String, Vec<u8>>;

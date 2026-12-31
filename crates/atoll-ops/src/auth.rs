@@ -21,6 +21,12 @@ pub fn private_target(grant: &str) -> bool {
     matches!(grant, "webhooks.private" | "assistant.private")
 }
 
+/// Whether a right is one of Atoll. Any other one belongs to an installed
+/// part and exists only in the networks that have this part.
+pub fn builtin(grant: &str) -> bool {
+    atoll_part::reserved(grant)
+}
+
 /// Upper bound for an API or agent credential, before the audience, scope,
 /// issuer and policy checks. A credential cannot authorize another person.
 pub fn credential_delegable(grant: &str) -> bool {
@@ -66,6 +72,16 @@ pub trait PartAuthority: Send + Sync + 'static {
         reviewer: &str,
         network: NetworkId,
     ) -> Result<BTreeSet<String>, ApiError>;
+
+    /// Delete what was given under the names of rights that no longer exist
+    /// in this network. Their part is gone or stopped defining them. Another
+    /// part may use the same names from this transaction on.
+    fn withdraw(
+        &self,
+        tx: &mut WriteTx,
+        network: NetworkId,
+        rights: &BTreeSet<String>,
+    ) -> Result<(), ApiError>;
 }
 
 /// Named, immutable set of exact capabilities.

@@ -576,6 +576,15 @@ async fn a_provider_update_cannot_grant_or_revive_rights_for_a_consumer()
         fn grants(&self, _: &WriteTx, _: &str, _: NetworkId) -> Result<BTreeSet<String>, ApiError> {
             Ok(BTreeSet::new())
         }
+
+        fn withdraw(
+            &self,
+            _: &mut WriteTx,
+            _: NetworkId,
+            _: &BTreeSet<String>,
+        ) -> Result<(), ApiError> {
+            Ok(())
+        }
     }
 
     let n = Network::new();

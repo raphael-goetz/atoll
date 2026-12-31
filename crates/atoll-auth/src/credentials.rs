@@ -8,7 +8,9 @@ use std::{collections::BTreeSet, time::Duration};
 
 use atoll_ops::{
     Authority, Context, Preview, Principal, PrincipalKind,
-    auth::{Change, CreateToken, ListTokens, Login, Logout, Query, RevokeToken, RotateToken},
+    auth::{
+        Change, CreateToken, ListTokens, Login, Logout, Query, RevokeToken, RotateToken, builtin,
+    },
     control::{NODE_ASSIGNMENTS, NODE_REPORT},
 };
 use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
@@ -196,6 +198,7 @@ fn staff_grants(
                 && !grant.starts_with("privacy.")
                 && !grant.starts_with("insights.")
                 && !grant.starts_with("parts.")
+                && builtin(grant)
         });
     }
     // Only an explicitly scoped node credential can exercise these.
@@ -344,6 +347,11 @@ impl Credential {
         // even when a caller supplies a network scope on the current request.
         if !scoped_node(delegation.kind, delegation.scope.as_ref()) {
             grants.retain(|grant| !node_grant(grant));
+        }
+        // The rights of a part belong to one network, and so does a token
+        // that carries them.
+        if !matches!(delegation.scope, Some(Scope::Network(_))) {
+            grants.retain(|grant| builtin(grant));
         }
         // A local agent token cannot be presented as a scoped remote one.
         if (delegation.kind == TokenKind::Agent || delegation.scope.is_some())
@@ -500,6 +508,34 @@ impl atoll_ops::auth::PartAuthority for Authenticator {
         // This does not let a token or an agent read the player directory.
         grants.retain(|grant| atoll_ops::auth::delegable(grant));
         Ok(grants)
+    }
+
+    fn withdraw(
+        &self,
+        tx: &mut WriteTx,
+        network: NetworkId,
+        rights: &BTreeSet<String>,
+    ) -> Result<(), ApiError> {
+        roles::withdraw(tx, rights)?;
+        agent::withdraw(tx, network, rights)?;
+        let scope = Some(Scope::Network(network));
+        let mut tokens = Vec::new();
+        tx.visit(CREDENTIALS, |id, mut row| {
+            if let Some(delegation) = &mut row.value.delegation
+                && delegation.scope == scope
+                && !delegation.capabilities.is_disjoint(rights)
+            {
+                delegation
+                    .capabilities
+                    .retain(|grant| !rights.contains(grant));
+                tokens.push((id, row));
+            }
+            Ok(())
+        })?;
+        for (id, row) in tokens {
+            tx.put(CREDENTIALS, &id, &row.value, Some(row.version))?;
+        }
+        Ok(())
     }
 }
 
@@ -1149,6 +1185,13 @@ impl Change<CreateToken> for Service {
             })
         {
             return Err(forbidden());
+        }
+        if !matches!(input.scope, Some(Scope::Network(_)))
+            && !input.capabilities.iter().all(|grant| builtin(grant))
+        {
+            return Err(invalid(
+                "Choose one network for a token with the rights of a part",
+            ));
         }
         Ok(preview(
             issuer,

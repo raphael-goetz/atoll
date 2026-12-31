@@ -107,6 +107,8 @@ impl Folders {
             git: git.map(|g| (g.url, g.commit)),
             issuer: String::new(),
             grants: manifest.rights.clone(),
+            // Known once the set is checked. A dependency may own a name.
+            defines: BTreeSet::new(),
             exports,
             requires: manifest
                 .require
@@ -160,6 +162,7 @@ impl Folders {
         for found in &checked {
             let id = &found.lock.id;
             let part = next.parts.get_mut(id).ok_or_else(damaged)?;
+            part.defines.clone_from(&found.documents.rights);
             let release = digest(&found.lock)?;
             if !self.handles.contains_key(id) {
                 if part.release == release {

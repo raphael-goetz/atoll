@@ -2,7 +2,10 @@
 //! content references and live grants need checking in the exclusive writer.
 mod folders;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use atoll_kraken::{
     Kraken,
@@ -26,6 +29,7 @@ use super::{
 use crate::{
     Context, Impact, Mutation, Operation, PartContent, Preview, RegistrationError, Registry,
     ReviewRules, Risk, WriteServices,
+    auth::{self, PartAuthority},
     mutation::VerifiedReview,
     uploads::{self, FileUploadId},
 };
@@ -214,7 +218,10 @@ struct Changes {
     added: Vec<String>,
     changed: Vec<String>,
     removed: Vec<String>,
+    /// Asked for, by all parts in this change.
     rights: BTreeSet<String>,
+    /// Introduced by these parts. Owners and administrators hold them.
+    defines: BTreeSet<String>,
     denied: Vec<String>,
     affected: Vec<String>,
     blocked: Vec<String>,
@@ -301,11 +308,13 @@ fn companion(
     if !part.requires.is_empty() {
         line.push_str(&format!(" Needs {}.", dependencies(part, next).join(", ")));
     }
-    if !part.grants.is_empty() {
-        line.push_str(&format!(
-            " Requests {}.",
-            part.grants.iter().cloned().collect::<Vec<_>>().join(", ")
-        ));
+    for (verb, rights) in [("Requests", &part.grants), ("Defines", &part.defines)] {
+        if !rights.is_empty() {
+            line.push_str(&format!(
+                " {verb} {}.",
+                rights.iter().cloned().collect::<Vec<_>>().join(", ")
+            ));
+        }
     }
     line
 }
@@ -413,6 +422,18 @@ impl Proposal {
                 Err(error) => return Err(error),
             }
         }
+        // The check has compared the parts that are switched on. A part that
+        // is off keeps its rights as well.
+        let mut defined = BTreeMap::new();
+        for (name, part) in &next.parts {
+            for right in &part.defines {
+                if let Some(owner) = defined.insert(right, name) {
+                    changes.blocked.push(format!(
+                        "{owner} and {name} both define the right {right}. Remove one of them first"
+                    ));
+                }
+            }
+        }
         let mut members = BTreeSet::from([id.clone()]);
         members.extend(folders.pins.keys().cloned());
         let owners = atoll_kraken::parts::type_owners(tx, network)?;
@@ -421,9 +442,28 @@ impl Proposal {
             let old = previous.parts.get(name);
             let new = next.parts.get(name);
             let display = new.or(old).ok_or_else(missing)?;
+            for right in old.iter().flat_map(|part| &part.defines) {
+                if new.is_none_or(|part| !part.defines.contains(right)) {
+                    changes
+                        .affected
+                        .push(format!("Roles and tokens lose the right {right}"));
+                    for (other, part) in &next.parts {
+                        if part.grants.contains(right) && !part.defines.contains(right) {
+                            changes
+                                .affected
+                                .push(format!("{other} loses the right {right}"));
+                        }
+                    }
+                }
+            }
             if grant {
                 changes.rights.extend(display.grants.iter().cloned());
+                changes.defines.extend(display.defines.iter().cloned());
                 for right in &display.grants {
+                    // Only a complete check tells which rights a part defines.
+                    if providers.is_none() && !auth::builtin(right) {
+                        continue;
+                    }
                     if !active::permitted(ctx, display, right, None) {
                         changes.denied.push(right.clone());
                         changes
@@ -740,7 +780,11 @@ impl Proposal {
             None => "This change created no content draft and leaves published releases unchanged."
                 .to_owned(),
         };
-        parts::save(tx, self.network, &next, self.expected)?;
+        let ended = parts::save(tx, self.network, &next, self.expected)?;
+        if !ended.is_empty() {
+            ctx.service::<Arc<dyn PartAuthority>>()?
+                .withdraw(tx, self.network, &ended)?;
+        }
         Ok(Switched {
             id: self.id.clone(),
             generation: next.generation,

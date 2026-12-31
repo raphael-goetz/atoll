@@ -216,28 +216,16 @@ pub(super) fn assemble(
     .map_err(problems)
 }
 
-// A part may read its own state and its own public events. This cannot
-// shadow a host capability or grant access to another provider's records.
-fn own_read(part: &InstalledPart, right: &str) -> bool {
-    right
-        .strip_suffix(".read")
-        .and_then(|name| part.exports.get(name))
-        .is_some_and(|(kind, _)| matches!(kind.as_str(), "state" | "event"))
-        && atoll_part::catalogue().is_ok_and(|catalogue| {
-            !catalogue
-                .values()
-                .any(|entry| entry.right.as_deref() == Some(right))
-        })
-}
-
 pub(super) fn permitted(
     ctx: &Context,
     part: &InstalledPart,
     right: &str,
     tx: Option<&WriteTx>,
 ) -> bool {
+    // A part always holds the rights that it defines. The check has made
+    // sure that these are no names of Atoll or of another part.
     auth::delegable(right)
-        && (own_read(part, right)
+        && (part.defines.contains(right)
             || (right == "players.read"
                 && matches!(
                     ctx.principal.kind(),
@@ -267,7 +255,7 @@ fn live<'a>(
     for right in rights {
         if !part.grants.contains(right)
             || !auth::delegable(right)
-            || !(grants.contains(right) || own_read(part, right))
+            || !(grants.contains(right) || part.defines.contains(right))
         {
             return Err(denied(right));
         }

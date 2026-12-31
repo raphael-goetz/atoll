@@ -406,6 +406,18 @@ Each switch requires staff confirmation. An MCP client must keep its
 rights. A service that needs verified results requires a person with
 `players.read`. The agent gets no access to the player directory.
 
+`impact.changes.rights` names what a part asks for and `defines` what it
+introduces for its own operations, events and facts. Owners and
+administrators of the network hold these rights as long as the part is
+installed. No other role, agent or token gets them by itself. Give them to
+others with `role.create`, `role.assign` or `token.create`. A new role holds
+such a right in the networks that have the part at that time. A token needs
+exactly one network in `scope`.
+
+Removing the part, or an update without the right, takes it out of roles,
+tokens and agent policies in the same transaction. Another part that uses the
+same name later starts without anybody who holds it.
+
 ## Upload files and manage the asset library
 
 Files reach the host through one streaming route or through chunked
