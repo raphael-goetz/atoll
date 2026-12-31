@@ -41,6 +41,13 @@ part is removed or an update drops it. Choose a name outside `atoll` and the
 first words that Atoll uses for its own rights, such as `players`. It must
 not belong to another part or lie under that part's names.
 
+A function can have a `right` too. It opens the function to other parts.
+Without one, they can only use a function that decides or calculates. It
+has no `reads` and no effect other than `atoll.notify`. A part needs every
+right behind each step that it names in a recipe, a replacement or an
+operation, on top of the author of that step. This holds through the inner
+recipes of a dependency and for recipes that an operator saves.
+
 | Kind | File and extra fields |
 | --- | --- |
 | `type` | JSON with positive `version`, `json_schema`, optional `references`, `players` and `migrations` from earlier versions. A reference such as `/steps/*/map` crosses each array member. |
@@ -64,7 +71,8 @@ cannot be used as a checked installation.
 
 Declare a function once under its component with named `inputs` and
 `outputs`, `reads`, authorized `facts`, `accounts` and permitted `effects`.
-All six default to empty. A step names the function as
+All six default to empty. The optional `right` is described above. A step
+names the function as
 `component_id.local_name`, another recipe, a fact or a catalogue action.
 Give each step and connection a permanent ID. Supply inputs by wire or by
 typed constants. Never make a player, delivery or proposal from a constant.

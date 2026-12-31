@@ -15,7 +15,8 @@ use serde_json::Value;
 
 use super::{Definition, Documents, Operation};
 use crate::{
-    Contribution, Kind, Manifest, Problem, page::Page, qualified, recipe::Recipe, resolve::ordered,
+    Contribution, Kind, Manifest, Problem, authority::Names, page::Page, qualified, recipe::Recipe,
+    resolve::ordered,
 };
 
 type Files = BTreeMap<String, Vec<u8>>;
@@ -260,11 +261,13 @@ pub(crate) fn documents(
         }
     }
 
+    let set = dependencies.iter().map(|d| (&d.manifest, &d.documents));
     let scope = Scope {
         part,
         local: &local,
         direct: &direct,
         host,
+        names: Names::new(std::iter::once((part, &local)).chain(set)),
     };
     records::check(&scope, errors);
     bindings::check(&scope, dependencies, files, errors);
@@ -280,6 +283,8 @@ struct Scope<'a> {
     local: &'a Documents,
     direct: &'a [&'a crate::Draft],
     host: &'a crate::Catalogue,
+    /// The parts of the whole set, including indirect dependencies.
+    names: Names<'a>,
 }
 
 impl Scope<'_> {

@@ -116,6 +116,11 @@ impl Scope<'_> {
             .or_else(|| action(self.host_item(id)?))
     }
 
+    /// Why this part cannot use a step that exists.
+    fn refusal(&self, step: &str) -> Option<String> {
+        self.names.refusal(&self.part.id, &self.part.rights, step)
+    }
+
     fn event(&self, on: &Subscription) -> bool {
         self.host_item(&on.event).is_some_and(|h| h.kind==HostKind::Event && h.version==on.version) ||
         self.owners().any(|(m,docs)|{
@@ -183,6 +188,8 @@ impl Scope<'_> {
                         change.with, change.recipe, change.step
                     ),
                 ));
+            } else if let Some(message) = self.refusal(&change.with) {
+                errors.push(Problem::manifest(*line, message));
             }
         }
     }
@@ -281,7 +288,8 @@ pub(super) fn check(
                     && (!f.reads.is_empty()
                         || !f.accounts.is_empty()
                         || !f.effects.is_empty()
-                        || !f.facts.is_empty())
+                        || !f.facts.is_empty()
+                        || f.right.is_some())
                 {
                     problem(format!(
                         "Use match capabilities in {id}.{method}. Network records and proposals belong to a service"
@@ -318,6 +326,9 @@ pub(super) fn check(
                         "Match the named inputs and outputs of the operation to its function",
                     );
                 }
+                if let Some(message) = ctx.refusal(&op.uses) {
+                    report(&op.uses, &message);
+                }
             } else {
                 report(
                     "uses",
@@ -352,6 +363,12 @@ pub(super) fn check(
                 );
             }
             recipe.validate(|name| ctx.step(name), &mut report);
+            let steps: BTreeSet<_> = recipe.steps.iter().map(|step| &step.uses).collect();
+            for step in steps.into_iter().filter(|step| ctx.step(step).is_some()) {
+                if let Some(message) = ctx.refusal(step) {
+                    report(step, &message);
+                }
+            }
         }
     }
     ctx.replacements(dependencies, errors);

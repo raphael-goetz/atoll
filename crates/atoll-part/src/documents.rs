@@ -18,8 +18,9 @@ pub struct Documents {
     pub recipes: BTreeMap<String, crate::recipe::Recipe>,
     /// Pages and forms.
     pub pages: BTreeMap<String, crate::page::Page>,
-    /// Rights that this part defines for its own operations, events and
-    /// facts. Those of Atoll and of a direct dependency are not among them.
+    /// Rights that this part defines for its own operations, events, facts
+    /// and functions. Those of Atoll and of a direct dependency are not
+    /// among them.
     pub rights: BTreeSet<String>,
 }
 

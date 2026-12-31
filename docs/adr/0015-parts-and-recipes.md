@@ -43,9 +43,11 @@ interfaces. Add a missing capability publicly or do without it.
   carry only reviewed fields and a replay cursor.
 - Give each operation its own name, schemas, risk and right in the shared
   registry. Check the intersection of caller, installation policy and part
-  grants at execution. Dependencies confer no authority. Render descriptions
-  with trusted Studio controls, with no supplied HTML or scripts. Keep the
-  seven areas. Manage parts under **Settings → Parts**. Pages default to **Content**.
+  grants at execution. Dependencies confer no authority. A part that names a
+  step of another part needs every right behind it, and a function that
+  changes its own part's records stays closed until its author puts a right
+  on it. Render descriptions with trusted Studio controls, with no supplied
+  HTML or scripts. Keep the seven areas. Manage parts under **Settings → Parts**. Pages default to **Content**.
 
 The host owns sign-in, rights, human confirmation, audit, privacy, moderation
 guarantees, seats, payments, transactions, the sandbox and the engine. A part

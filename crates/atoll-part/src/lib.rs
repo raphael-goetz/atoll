@@ -9,6 +9,8 @@
 mod active;
 #[cfg(unix)]
 pub use active::{ActivePart, ActiveSet};
+#[cfg(unix)]
+mod authority;
 mod bundle;
 pub use bundle::{BUNDLE_LIMIT, decode_folder, encode_folder};
 mod catalogue;

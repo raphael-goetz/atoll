@@ -158,6 +158,11 @@ impl super::Scope<'_> {
     }
 
     fn selections(&self, id: &str, function: &Function, mut report: impl FnMut(&str, &str)) {
+        if let Some(right) = &function.right
+            && !self.part.rights.contains(right)
+        {
+            report("right", "Request the function's right in this part");
+        }
         let mut exact = BTreeSet::new();
         let mut pages = 0;
         for (alias, read) in &function.reads {
@@ -285,11 +290,6 @@ pub(super) fn check(ctx: &super::Scope<'_>, errors: &mut Problems) {
             for step in &recipe.steps {
                 if ctx.function(&step.uses).is_some_and(paged) {
                     report("Use a bounded page only in a read operation, outside recipes");
-                }
-                if let Some((_, _, fact)) = ctx.fact(&step.uses)
-                    && !part.rights.contains(&fact.right)
-                {
-                    report("Request the fact's read right in this part");
                 }
             }
         }

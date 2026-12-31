@@ -109,4 +109,19 @@ pub struct Function {
     /// accounts granted by the host for this delivery can be supplied.
     #[serde(default)]
     pub accounts: BTreeMap<String, String>,
+    /// Right that another part needs to use this function. Without one, a
+    /// function that works with records, events or payments of its own part
+    /// stays closed to the others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right: Option<String>,
+}
+
+impl Function {
+    /// Whether it works with something that belongs to its own part, such
+    /// as records, events, alarms or payments. Another part then needs the
+    /// right that the owner has put on it. A function that only decides,
+    /// calculates or sends a message is open to every part.
+    pub fn private(&self) -> bool {
+        !self.reads.is_empty() || self.effects.iter().any(|name| name != "atoll.notify")
+    }
 }

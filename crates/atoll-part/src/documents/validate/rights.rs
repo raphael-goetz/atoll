@@ -16,8 +16,8 @@ fn within(right: &str, owner: &Manifest) -> bool {
         })
 }
 
-/// The names that operations, events and facts of this part introduce. A
-/// right of Atoll or of a direct dependency stays with its owner.
+/// The names that operations, events, facts and functions of this part
+/// introduce. A right of Atoll or of a direct dependency stays with its owner.
 pub(super) fn check(
     scope: &super::Scope<'_>,
     set: &[&Draft],
@@ -30,14 +30,23 @@ pub(super) fn check(
         .collect();
     let part = scope.part;
     let mut defined = BTreeSet::new();
-    for (line, item) in &part.provide {
-        let right = match &item.kind {
+    let introduced = part.provide.iter().flat_map(|(line, item)| {
+        let own = match &item.kind {
             Kind::Event { right } => Some(right),
             Kind::Operation {} => scope.local.operations.get(&item.id).map(|op| &op.right),
             Kind::Fact {} => scope.local.facts.get(&item.id).map(|fact| &fact.right),
             _ => None,
         };
-        let Some(right) = right else { continue };
+        let functions = match &item.kind {
+            Kind::Service { functions, .. } => Some(functions),
+            _ => None,
+        };
+        let guards = functions.into_iter().flat_map(|map| map.values());
+        own.into_iter()
+            .chain(guards.filter_map(|function| function.right.as_ref()))
+            .map(move |right| (line, right))
+    });
+    for (line, right) in introduced {
         if host.contains(right.as_str())
             || scope
                 .direct
