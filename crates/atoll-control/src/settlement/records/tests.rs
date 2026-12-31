@@ -5,6 +5,8 @@ use serde_json::json;
 
 use super::*;
 
+mod rhythm;
+
 fn publish(store: &Store, network: NetworkId) -> Result<Pins> {
     let cms = Kraken::new(store.clone(), network);
     let family = "garden.plot";

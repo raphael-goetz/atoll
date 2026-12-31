@@ -106,7 +106,7 @@ fn purge(tx: &mut WriteTx, ids: &[BlobId], subject: Option<Subject>) -> Result<(
             .entry(index.network)
             .or_default()
             .insert(id.to_string());
-        replace(tx, id, record.version, None, None)?;
+        replace(tx, id, record.version, None, None, false)?;
     }
     for (network, ids) in accounts {
         ledger::privacy::erase_records(tx, network, &ids)?;

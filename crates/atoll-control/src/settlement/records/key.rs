@@ -2,8 +2,8 @@
 //! delimiter characters and numeric spelling must not select other records.
 
 use super::{
-    ApiError, BTreeSet, ErrorCode, KeyKind, Pins, PlayerRef, Result, Row, State, Value, digest,
-    invalid,
+    ApiError, BTreeSet, ErrorCode, KeyKind, Period, Pins, PlayerRef, Result, Row, State, Value,
+    digest, invalid,
 };
 use atoll_types::{
     ContentId,
@@ -87,7 +87,9 @@ impl State {
         }
     }
 
-    pub(super) fn enrolment(&self, key: &Value) -> Result<String> {
+    /// The identity under which a reward is paid once. Every day or week has
+    /// its own, and a player who starts over within it gets the same again.
+    pub(super) fn enrolment(&self, key: &Value, period: Option<&Period>) -> Result<String> {
         let Some(owner) = self.owner(key)? else {
             return Ok(String::new());
         };
@@ -97,7 +99,12 @@ impl State {
             .find(|c| c.kind == KeyKind::Entry)
             .ok_or_else(|| invalid("Select an entry for enrolment"))?;
         let root = entry(&key[&column.name])?;
-        Ok(digest(&("enrolment", self.group.0, owner, root))?.to_string())
+        let network = self.group.0;
+        let id = match period {
+            Some(period) => digest(&("enrolment", network, owner, root, &period.name)),
+            None => digest(&("enrolment", network, owner, root)),
+        };
+        Ok(id?.to_string())
     }
 
     pub(super) fn pins(&self, row: &Row, supplied: Option<&Pins>) -> Result<Option<Pins>> {

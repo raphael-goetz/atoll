@@ -192,7 +192,9 @@ impl<'a> Ledger<'a> {
     /// Settle the host-approved slot of a supplied enrolment. Each currency
     /// grant has its own receipt. Index zero always exists in a valid reward,
     /// so changing the part, player, entry revision or grant list cannot pay
-    /// the same enrolment and slot again.
+    /// the same enrolment and slot again. A player who starts over after a
+    /// reset comes to the same slot once more. What was paid stays paid, and
+    /// the slot is left out without a movement.
     pub fn pay(
         &mut self,
         tx: &mut WriteTx,
@@ -235,6 +237,11 @@ impl<'a> Ledger<'a> {
                 index,
             ))?);
             grants.push((receipt, currency, amount));
+        }
+        if let Some((first, ..)) = grants.first()
+            && tx.get(MOVEMENTS, &(self.network, *first))?.is_some()
+        {
+            return Ok(Vec::new());
         }
         grants
             .into_iter()

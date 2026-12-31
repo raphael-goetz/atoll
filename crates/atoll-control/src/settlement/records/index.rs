@@ -6,9 +6,9 @@ use std::collections::BTreeMap;
 use atoll_types::{ContentId, ReleaseId};
 
 use super::{
-    Address, ApiError, BTreeSet, BlobId, Deserialize, Error, ErrorCode, NetworkId, Pins, PlayerRef,
-    RECORDS, ReadTransaction, Result, Saved, Serialize, Table, Timestamp, WriteTransaction,
-    WriteTx, check, digest, touch_prefixes, usage,
+    Address, ApiError, BTreeSet, BlobId, Calendar, Deserialize, Error, ErrorCode, NetworkId,
+    Period, Pins, PlayerRef, RECORDS, ReadTransaction, Result, Saved, Serialize, Table, Timestamp,
+    WriteTransaction, WriteTx, check, digest, touch_prefixes, usage,
 };
 
 pub(super) type Subject = (NetworkId, PlayerRef);
@@ -40,20 +40,42 @@ pub(super) struct Enrolment {
     // earlier version count from the beginning.
     #[serde(default)]
     since: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    period: Option<Period>,
+    // The end of the period does not count while this is set.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    kept: bool,
+}
+
+impl Enrolment {
+    /// Compare with the end only, never with the name of today. A clock that
+    /// is a few seconds behind must not end anything, and one that goes back
+    /// must not start a day twice.
+    fn runs(&self, now: Timestamp) -> bool {
+        self.kept || self.period.as_ref().is_none_or(|period| now < period.ends)
+    }
+}
+
+fn current(tx: &impl ReadTransaction, subject: Subject) -> Result<BTreeMap<ContentId, Enrolment>> {
+    let entries = tx.get(ENROLMENTS, &subject)?;
+    let mut entries = entries.map(|row| row.value).unwrap_or_default();
+    if entries.values().any(|entry| entry.period.is_some()) {
+        let now = Calendar::read(tx, subject.0)?.now();
+        entries.retain(|_, entry| entry.runs(now));
+    }
+    Ok(entries)
 }
 
 /// All entries to consider for a player's round. There is one pin per
-/// enrolment even when several records track it, bounded on creation.
+/// enrolment even when several records track it, bounded on creation. What
+/// belongs to an earlier day or week is over.
 pub fn enrolments(
     tx: &impl ReadTransaction,
     network: NetworkId,
     player: PlayerRef,
 ) -> Result<Vec<Pins>> {
-    Ok(tx
-        .get(ENROLMENTS, &(network, player))?
-        .map_or_else(Vec::new, |row| {
-            row.value.into_values().map(|e| e.pins).collect()
-        }))
+    let entries = current(tx, (network, player))?;
+    Ok(entries.into_values().map(|entry| entry.pins).collect())
 }
 
 /// The entries that the player had taken up before an event. It can arrive
@@ -64,13 +86,49 @@ pub fn enrolled(
     player: PlayerRef,
     event: u64,
 ) -> Result<Vec<Pins>> {
-    let entries = tx.get(ENROLMENTS, &(network, player))?;
-    let entries = entries.map(|row| row.value).unwrap_or_default();
+    let entries = current(tx, (network, player))?;
     Ok(entries
         .into_values()
         .filter(|entry| entry.since < event)
         .map(|entry| entry.pins)
         .collect())
+}
+
+/// The period of an entry that the player has taken up and that is not over.
+pub(super) fn running(
+    tx: &impl ReadTransaction,
+    subject: Subject,
+    root: ContentId,
+    calendar: &Calendar,
+) -> Result<Option<Option<Period>>> {
+    let entries = tx.get(ENROLMENTS, &subject)?;
+    let entry = entries.and_then(|mut row| row.value.remove(&root));
+    let entry = entry.filter(|entry| entry.runs(calendar.now()));
+    Ok(entry.map(|entry| entry.period))
+}
+
+/// Whether an entry stays with the player although this period is over.
+pub(super) fn kept(
+    tx: &impl ReadTransaction,
+    subject: Subject,
+    root: ContentId,
+    period: &Period,
+) -> Result<bool> {
+    let entries = tx.get(ENROLMENTS, &subject)?;
+    let entry = entries.and_then(|mut row| row.value.remove(&root));
+    Ok(entry.is_some_and(|entry| entry.kept && entry.period.as_ref() == Some(period)))
+}
+
+/// Remember whether something is still to be collected.
+pub(super) fn keep(tx: &mut WriteTx, subject: Subject, root: ContentId, kept: bool) -> Result<()> {
+    let entries = tx.get(ENROLMENTS, &subject)?;
+    let mut entries = entries.map(|row| row.value).unwrap_or_default();
+    let Some(entry) = entries.get_mut(&root).filter(|entry| entry.kept != kept) else {
+        return Ok(());
+    };
+    entry.kept = kept;
+    tx.put(ENROLMENTS, &subject, &entries, None)?;
+    Ok(())
 }
 
 /// Include all pinned graphs, including those of disabled parts and records
@@ -127,12 +185,19 @@ fn enrol(tx: &mut WriteTx, network: NetworkId, row: &Saved, adding: bool) -> Res
         .unwrap_or_default();
     if adding {
         let since = tx.outbox_tail()?;
+        if entries.values().any(|entry| entry.period.is_some()) {
+            // What is over makes room, and for the next day of the same entry.
+            let now = Calendar::read(tx, network)?.now();
+            entries.retain(|_, entry| entry.runs(now));
+        }
         let enrolment = entries.entry(pins.root.id).or_insert_with(|| Enrolment {
             pins: pins.clone(),
             records: 0,
             since,
+            period: row.period.clone(),
+            kept: false,
         });
-        if &enrolment.pins != pins {
+        if &enrolment.pins != pins || enrolment.period != row.period {
             return Err(crate::conflict("Keep the original release for this enrolment").into());
         }
         enrolment.records = enrolment.records.checked_add(1).ok_or(Error::Exhausted)?;
@@ -148,7 +213,14 @@ fn enrol(tx: &mut WriteTx, network: NetworkId, row: &Saved, adding: bool) -> Res
     } else {
         let enrolment = entries
             .get_mut(&pins.root.id)
-            .ok_or(Error::Corrupt("missing part enrolment"))?;
+            .filter(|entry| entry.period == row.period);
+        let Some(enrolment) = enrolment else {
+            // The day is over, and its place can already belong to the next.
+            return match row.period {
+                Some(_) => Ok(()),
+                None => Err(Error::Corrupt("missing part enrolment")),
+            };
+        };
         enrolment.records = enrolment
             .records
             .checked_sub(1)
@@ -171,12 +243,15 @@ pub(super) fn replace(
     expected: u64,
     next: Option<Index>,
     mut saved: Option<Saved>,
+    // The record belongs to a day or a week that is over.
+    over: bool,
 ) -> Result<()> {
     let previous = tx.get(VERSIONS, &id)?;
     check(expected, previous.as_ref().map_or(0, |row| row.version))?;
     let old = previous.and_then(|row| row.value);
     let address = next.as_ref().and_then(|index| index.address.as_ref());
     let mut before = None;
+    let mut enrolled = false;
     if let Some(old) = &old {
         for &player in &old.subjects {
             tx.delete(SUBJECTS, &((old.network, player), id), None)?;
@@ -187,14 +262,19 @@ pub(super) fn replace(
                 .get(RECORDS, key)?
                 .ok_or(Error::Corrupt("missing part record"))?;
             if address == Some(key) {
-                if saved.as_ref().is_none_or(|s| {
-                    s.pins != previous.value.pins || s.owner != previous.value.owner
+                if over {
+                    enrol(tx, old.network, &previous.value, false)?;
+                } else if saved.as_ref().is_none_or(|s| {
+                    s.pins != previous.value.pins
+                        || s.owner != previous.value.owner
+                        || s.period != previous.value.period
                 }) {
                     return Err(crate::conflict(
                         "Keep the original owner and release for this record",
                     )
                     .into());
                 }
+                enrolled = !over;
                 before = Some(previous.value);
             } else {
                 enrol(tx, old.network, &previous.value, false)?;
@@ -217,7 +297,7 @@ pub(super) fn replace(
             if digest(key)? != id {
                 return Err(Error::Corrupt("wrong part record key"));
             }
-            if before.is_none() {
+            if !enrolled {
                 enrol(tx, index.network, value, true)?;
             }
             usage::count(tx, key, before.as_ref(), Some(value))?;
