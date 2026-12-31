@@ -143,6 +143,44 @@ async fn a_stopped_writers_port_is_never_a_spare_even_between_polls() {
 }
 
 #[tokio::test]
+async fn a_writer_tries_another_port_only_while_nothing_opened_its_world() {
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let (f, from) = writers(&host, 1).await;
+    let op = host.operator();
+    let to = publish(&host, &f.template, b"upgrade").await;
+    op.change(BEGIN, upgrade(&f, from, to, 1)).await;
+    checkpoint_drained(&host, &f.node).await;
+    let group = op.change(ADVANCE, f.group.clone()).await;
+    let save = &group["rollout"]["slots"][0]["checkpoint"];
+    let writer = async || {
+        let list = f.node.poll(&host).await["assignments"].clone();
+        assert_eq!(list.as_array().unwrap().len(), 1, "one writer at a time");
+        list[0].clone()
+    };
+    let first = writer().await;
+    port_taken(&host, &f.node, &first, false).await;
+    let next = writer().await;
+    assert_eq!(next["id"], first["id"]);
+    assert_eq!(next["node_id"], first["node_id"]);
+    let try_of = |a: &Value| (a["generation"].as_u64(), a["port"].as_u64());
+    assert_eq!(try_of(&first), (Some(2), Some(24581)));
+    assert_eq!(try_of(&next), (Some(3), Some(24582)));
+    // It has to find the same save as the first one.
+    assert_eq!(&next["world_change"]["verify"], save);
+
+    // This one has started. Now the rollback rules decide, whatever it says.
+    port_taken(&host, &f.node, &next, true).await;
+    let group = op.read("group.get", f.group.clone()).await;
+    let lifetime = json!({"instance":next["id"],"generation":3});
+    assert_eq!(group["rollout"]["status"], "rolled_back");
+    assert_eq!(
+        group["rollout"]["failure"],
+        json!({"gate":"exited","lifetime":lifetime})
+    );
+}
+
+#[tokio::test]
 async fn an_in_place_batch_must_fit_before_any_writer_drains() {
     let dir = TempDir::new().unwrap();
     let host = Host::open(&dir);

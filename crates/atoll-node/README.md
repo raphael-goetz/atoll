@@ -197,8 +197,10 @@ replacing failed children.
 - A crash report withdraws readiness and requests a fresh generation in the
   same transaction. Control rechecks startup capacity and cordoning.
   A retry normally keeps the port. If the monitor reported `port_busy`,
-  control can assign a spare on that node. A failed canary or rollout
-  candidate still follows its rollback rules. Retries wait one, two and
+  control can assign a spare on that node. The replacement server of a
+  rollout gets up to three more tries for this reason alone, and only while
+  it has not started. Every other failure of it still follows the rollback
+  rules, and so does every failure of a canary. Retries wait one, two and
   four seconds by default, doubling from `backoff_ms` up to one minute.
   Control allows at most eight retries.
   Exhaustion, a cordon, insufficient startup capacity or a bad pin

@@ -1347,9 +1347,11 @@ impl Change for Report {
         {
             return Err(conflict("Only a failed running assignment may restart"));
         }
-        let trial = s.desired.group(a.group_id)?.canary.clone();
+        let group = s.desired.group(a.group_id)?;
+        let trial = group.canary.clone();
+        let port_taken = self.reason == "port_busy" && self.failed_before_start(phase);
         let candidate = trial.as_ref().is_some_and(|c| c.matches(a))
-            || crate::rollout::blocks_restart(s.desired.group(a.group_id)?, a);
+            || crate::rollout::blocks_restart(group, a, port_taken);
         let canary_group = a.group_id;
         let reported = a.clone();
         let mut replacement = if self.restart
@@ -1363,7 +1365,7 @@ impl Change for Report {
                     .checked_add(1)
                     .ok_or_else(|| conflict("Instance generation exhausted"))?,
                 restarts: a.restarts + 1,
-                port: if self.reason == "port_busy" && self.failed_before_start(phase) {
+                port: if port_taken {
                     Self::spare_port(&s, a, None).unwrap_or(a.port)
                 } else {
                     a.port
@@ -1475,6 +1477,7 @@ impl Change for Report {
                     },
                 );
             }
+            crate::rollout::follow_retry(&mut s, &reported, &next);
             s.desired.assignments.insert(next.id, next);
             s.dirty = true;
         }
