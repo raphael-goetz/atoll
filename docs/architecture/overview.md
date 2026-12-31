@@ -48,10 +48,12 @@ never wait for each other.
 A delivery that fails is tried again after five seconds and then with growing
 pauses of up to five minutes, at most one for each new event. A player who
 cannot be served does not hold up the others. The host keeps the names of the
-missing deliveries, and the next try only reaches those. A round never counts
-for an entry that a player took up after it. An event is given up when it
-fails for three days, or when 64 later ones wait. The owner sees how many.
-An alarm stays until it works or the part cancels it.
+missing deliveries and of their recipes, and the next try only reaches those.
+A round never counts for an entry that a player took up after it. An event is
+given up when it fails for three days or when 64 later ones wait. If an update
+renames or removes a recipe, the events that still waited for it are given up
+as well. The owner sees how many until the part is updated or somebody takes
+the note away. An alarm stays until it works or the part cancels it.
 
 All steps read records, facts and balances from one snapshot. The
 [settlement code](../../crates/atoll-control/src/settlement/) lives with the
