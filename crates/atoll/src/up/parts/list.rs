@@ -322,32 +322,32 @@ impl Host {
         let list = list.ok_or_else(invalid)?;
         let texts = texts(owner, &reading.locale)?;
         let say = |id: &str| texts.get(id).map(|text| clean(text, LINE));
-        let rows = match self.rows(&active, owner, list, &texts, reading) {
+        let (rows, short) = match self.rows(&active, owner, list, &texts, reading) {
+            Ok(found) => found,
             // A crowd is no fault of the part. The player reads it and tries again.
             Err(error) if gate::busy(&error) => return Err(error),
-            rows => rows,
-        };
-        let outcome = [(owner.manifest.id.clone(), rows.is_ok())];
-        failures::clicked(&self.store, self.network, active.generation(), &outcome)?;
-        let mut view = ListView {
-            title: say(&list.title).unwrap_or_default(),
-            ..Default::default()
-        };
-        match rows {
-            Ok((rows, short)) => {
-                failures::listed(&self.store, self.network, &owner.manifest.id, short)?;
-                if rows.is_empty() {
-                    let lost = short.entries;
-                    view.note = say(if lost { &list.failed } else { &list.empty });
-                }
-                view.rows = rows;
-            }
             Err(error) => {
                 tracing::warn!(list = %reading.list, %error, "The rows of a list were not read");
-                view.note = say(&list.failed);
+                let short = Lists {
+                    entries: true,
+                    ..Default::default()
+                };
+                (Vec::new(), short)
             }
-        }
-        Ok(view)
+        };
+        // This says nothing about the clicks of the part. The note on the
+        // last one stays as it is.
+        failures::listed(&self.store, self.network, &owner.manifest.id, short)?;
+        let reason = if short.entries {
+            &list.failed
+        } else {
+            &list.empty
+        };
+        Ok(ListView {
+            title: say(&list.title).unwrap_or_default(),
+            note: say(reason).filter(|_| rows.is_empty()),
+            rows,
+        })
     }
 }
 

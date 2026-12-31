@@ -484,22 +484,33 @@ async fn a_list_shows_every_player_their_own_rows_in_their_language() -> anyhow:
     assert_eq!(show(&kept)?.1, lines);
 
     // The player reads a sentence and the owner of the network sees it too.
-    let failed = || store.read(|tx| failures::failed(tx, network, "trail.beacon_quests"));
+    // Another player who reads the list later does not take that away.
+    let part = "trail.beacon_quests";
+    let health = || store.read(|tx| failures::health(tx, network, part));
     let mut broken = own.clone();
     broken.release = atoll_types::ReleaseId::generate();
     let view = host.read(&broken)?;
     assert_eq!((view.title.as_str(), view.rows.len()), ("Quests", 0));
     assert!(view.note.unwrap().contains("cannot be shown right now"));
-    assert!(failed()?);
     show(&own)?;
-    assert!(!failed()?);
+    let noted = health()?;
+    assert!(noted.lists.entries && !noted.click);
+    store.write(|tx| failures::updated(tx, network, part))?;
+    show(&own)?;
+    assert_eq!(health()?, failures::Health::default());
+    // Lists and clicks are apart. One that opens repairs no click.
+    let click = |success| failures::clicked(&store, network, 1, &[(part.into(), success)]);
+    click(false)?;
+    show(&own)?;
+    assert!(health()?.click);
+    click(true)?;
 
     // A crowd waits for its turn. Without one the player reads that, and
     // nobody takes it for a fault of the part.
-    let place = || host.gate.enter("trail.beacon_quests", gate::Turn::list());
+    let place = || host.gate.enter(part, gate::Turn::list());
     let crowd = [place()?, place()?];
     assert_eq!(host.read(&own).unwrap_err().code, ErrorCode::RateLimited);
-    assert!(!failed()?);
+    assert_eq!(health()?, failures::Health::default());
     drop(crowd);
     show(&own)?;
     let mut unknown = own.clone();
