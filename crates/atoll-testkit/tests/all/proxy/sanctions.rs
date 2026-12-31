@@ -73,6 +73,7 @@ struct Control {
     partition: Arc<AtomicBool>,
     lost_logins: Arc<AtomicU64>,
     lose_hold: Arc<AtomicBool>,
+    lose_receipt: Arc<AtomicBool>,
     registry: Registry,
     staff: Context,
     shutdown: oneshot::Sender<()>,
@@ -176,10 +177,13 @@ impl Control {
         let losses = lost_logins.clone();
         let lose_hold = Arc::new(AtomicBool::new(false));
         let hold = lose_hold.clone();
+        let lose_receipt = Arc::new(AtomicBool::new(false));
+        let receipt = lose_receipt.clone();
         let router = router.layer(from_fn(move |request: Request, next: Next| {
             let cursor = cursor.clone();
             let losses = losses.clone();
             let hold = hold.clone();
+            let receipt = receipt.clone();
             let unavailable = lost.load(SeqCst);
             async move {
                 if unavailable {
@@ -187,7 +191,8 @@ impl Control {
                 }
                 if (cursor.load(SeqCst) != u64::MAX
                     && losses.load(SeqCst) == 0
-                    && !hold.load(SeqCst))
+                    && !hold.load(SeqCst)
+                    && !receipt.load(SeqCst))
                     || request.uri().path() != "/sanctions"
                 {
                     return next.run(request).await;
@@ -204,6 +209,9 @@ impl Control {
                     }
                     login = input["login"].is_object();
                     reserve = input["cluster"]["reserve"].is_object();
+                    if input["cluster"]["accept_queue"].is_object() && receipt.swap(false, SeqCst) {
+                        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                    }
                 }
                 let response = next
                     .run(Request::from_parts(parts, Body::from(bytes)))
@@ -238,6 +246,7 @@ impl Control {
                 partition,
                 lost_logins,
                 lose_hold,
+                lose_receipt,
                 registry,
                 staff,
                 shutdown,
@@ -1415,6 +1424,33 @@ async fn a_lost_remote_seat_reply_keeps_the_source_and_releases_the_destination(
     control.stop().await?;
     first.shutdown().await?;
     second.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_lost_queue_receipt_keeps_the_place_in_line() -> Result {
+    let waits = |event: &BotEvent| matches!(event, BotEvent::SystemMessage(text) if text.contains("Waiting for a lobby"));
+    let dir = tempfile::tempdir()?;
+    let nothing_open = Arc::new(StaticDirectory::new(Vec::new())?);
+    let ledger = atoll_control::admission::Authority::standalone();
+    let (control, [config]) =
+        Control::open_with::<1>(dir.path(), Some(nothing_open), |_, _| ledger.clone()).await?;
+    let edge = Gateway::open(config, &secret()?, vec![], None, true).await?;
+    let mut first = edge.connect("Visitor").await?;
+    first.wait_for(waits, WAIT).await?;
+    control.lose_receipt.store(true, SeqCst);
+    let mut second = edge.connect("Guest").await?;
+    second.wait_for(waits, WAIT).await?;
+    assert!(!control.lose_receipt.load(SeqCst));
+    // A second ticket for the same player would have a later arrival number.
+    let tickets = ledger.inspect_queues()?.tickets;
+    assert!(
+        matches!(&tickets[..], [a, b] if b.sequence == a.sequence + 1),
+        "{tickets:?}"
+    );
+    drop((first, second));
+    edge.stop().await;
+    control.stop().await?;
     Ok(())
 }
 

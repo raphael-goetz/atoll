@@ -168,12 +168,18 @@ pub(super) async fn enqueue(
             // Until this receipt the authority can reclaim a lost reply on
             // disconnect. A renewal already has a confirmed owner.
             if receipt {
-                network
+                let accepted = network
                     .call::<()>(Operation::AcceptQueue {
                         member,
                         key: place.0,
                     })
-                    .await?;
+                    .await;
+                match accepted {
+                    // Without the receipt only the reconnect grace is missing.
+                    // Giving up the place would send its owner to the end.
+                    Ok(()) | Err(SeatError::Unavailable) => {}
+                    Err(error) => return Err(error),
+                }
             }
             Ok(place)
         })
