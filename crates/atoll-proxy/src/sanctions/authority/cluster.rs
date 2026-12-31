@@ -499,8 +499,15 @@ impl Cluster {
         // delivered place earns reconnect grace. Leave can also arrive first.
         if let Some(queue) = &lease.attachment
             && queue.epoch == lease.epoch
+            && let Err(error) = self.seats.leave_queue(queue.key, queue.accepted)
         {
-            self.seats.leave_queue(queue.key, queue.accepted)?;
+            // The seat authority refuses this while it is closed, and an owner
+            // kept for it would run out and stop it from ever reopening. The
+            // ticket ends with its own lease.
+            tracing::warn!(
+                ?error,
+                "A departed player's queue ticket was left to expire"
+            );
         }
         Ok(())
     }

@@ -421,6 +421,67 @@ fn a_lost_reservation_reply_frees_only_its_hold_and_fences_a_late_request() {
 }
 
 #[test]
+fn a_waiting_player_can_leave_while_the_seat_authority_is_closed() {
+    use atoll_store::{ReadTransaction, Table, WriteTransaction};
+    use serde_json::Value;
+
+    const SEATS: Table<NetworkId, Value> = Table::new("control.seats", 1);
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let network = NetworkId::generate();
+    let edge = InstanceId::generate();
+    let seats = Authority::managed(store.clone(), network);
+    let handle = startup(
+        store.clone(),
+        network,
+        [edge],
+        seats.clone(),
+        Backend::ready("test", 1, (Ipv4Addr::LOCALHOST, 25565).into(), 2),
+    );
+    let host = &handle.0;
+    let player = PlayerId(Uuid::from_u128(42));
+    login(host, edge, player).unwrap();
+    let who = member(host, player);
+    let op = Operation::Enqueue {
+        receipt: false,
+        member: who,
+        entrance: Entrance::Address(String::new()),
+        permissions: Vec::new(),
+        facts: Facts::default(),
+    };
+    run(host, edge, op).unwrap();
+    assert_eq!(handle.counts().unwrap().queued, 1);
+
+    // One unreadable row closes the authority until the listeners report.
+    let before = store
+        .read(|tx| Ok(tx.get(SEATS, &network)?.map(|row| row.value)))
+        .unwrap();
+    store
+        .write(|tx| tx.put(SEATS, &network, &Value::Null, None))
+        .unwrap();
+    assert_eq!(seats.available(), Err(SeatError::Unavailable));
+    store
+        .write(|tx| match &before {
+            Some(row) => tx.put(SEATS, &network, row, None).map(|_| ()),
+            None => tx.delete(SEATS, &network, None).map(|_| ()),
+        })
+        .unwrap();
+    assert!(seats.needs_reconciliation());
+
+    let close = Request::Disconnect {
+        player,
+        epoch: who.epoch,
+    };
+    host.respond(Principal::new("fixture", [READ]), edge, close, None)
+        .unwrap();
+    // An owner left behind would soon count as fenced and block this.
+    assert_eq!(handle.counts().unwrap(), Counts::default());
+    run(host, edge, Operation::Renew { records: vec![] }).unwrap();
+    assert!(!seats.needs_reconciliation());
+    seats.available().unwrap();
+}
+
+#[test]
 fn a_restarted_coordinator_requires_the_exact_surviving_claim_and_epoch() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
