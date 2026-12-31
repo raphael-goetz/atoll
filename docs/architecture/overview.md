@@ -32,6 +32,14 @@ with a 32 MiB limit. Steps in one recipe share a two-second execution budget
 and at most 8 MiB of component code. Compilation runs outside the game tick
 and outside that execution budget. Compiled code expires with the recipe.
 
+A part runs two calls at a time and all parts together eight. Clicks and
+reads wait up to two seconds for a place, then the player or the page is
+told that the part is busy. Rounds, releases, public events and alarms have
+places of their own, one per part and four in total, and wait longer. A
+delivery that fails is tried again after five seconds and then with growing
+pauses of up to five minutes. A player who cannot be served does not hold up
+the others, and the next try only reaches those who are missing.
+
 All steps read records, facts and balances from one snapshot. The
 [settlement code](../../crates/atoll-control/src/settlement/) lives with the
 network's control data so the host can recheck grants and versions, then

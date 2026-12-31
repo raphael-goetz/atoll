@@ -134,20 +134,28 @@ Use `part disable` and `part enable` with the ID to switch a part off and
 on. Entries and progress stay in place. To remove the part, use
 `part remove <part-id> --keep-data`. Move or retire entries that still need
 it and remove dependent parts first. Use the same scope and review options
-for each change.
+for each change. If you install a part with the same ID later, it gets the
+progress and payments of the old one. The plan tells you how many there are.
 
 To replace a step, use `part replace <part-id> <recipe> <step> --with <inner>`.
 The choice follows those IDs through updates. If the new version no longer
 fits, choose another inner recipe or use `--reset` in place of `--with <inner>`
 before updating.
 
-If **Settings → Parts** says a part could not finish a delivery, inspect
-its rights and check the version you installed. After correcting the
-problem, try the interaction again. Atoll retries failed rounds, release
-changes and part events on startup or when the installed set changes.
-Each part can hold 64 failed events. When that list fills, delivery to
-that part stops at the next failure until it can resume. Alarms retry
-automatically. A saved receipt prevents a second payout.
+### If a part has a problem
+
+`part list` and **Settings → Parts** say what is wrong.
+
+If a part could not finish a delivery, such as a finished round, Atoll
+tries again by itself, at least every five minutes. Inspect the rights of
+the part and check the version you installed. Each part can hold 64 failed
+events. When that list is full, the next one that fails holds up the rest.
+Update the part or switch it off. A saved receipt prevents a second payout.
+
+If a part does not run, for example because one of its files is damaged,
+everything else keeps working except the parts that need it. Restore the
+file, update exactly this part or switch it off. You cannot add a part or
+update another one until then.
 
 ## See what runs
 
