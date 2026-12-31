@@ -15,6 +15,7 @@
 //! memory only: they are worthless after ten seconds, and a click from before
 //! this process started is refused, so a restart cannot run one twice.
 
+mod figures;
 mod lists;
 mod parts;
 mod rewards;
@@ -28,7 +29,8 @@ use std::{
 
 use atoll_control::{
     Boundary, CLICK_LIFETIME_MS, CLICKS_PER_EXCHANGE, ClickAnswer, ClickOutcome, DIRECT_CLICK,
-    LiveExchange, LiveValues, MenuClick, MenuTransfer, settlement::interaction::Interactions,
+    LiveExchange, LiveValues, MenuClick, MenuTransfer, NAMED_CLICK,
+    settlement::interaction::{FIGURE_CLICKED, Interactions},
 };
 use atoll_kraken::{
     Kraken,
@@ -99,6 +101,8 @@ enum Task {
     },
     FirstVisit(Box<Visit>),
     Interact(Arc<parts::Binding>),
+    /// A character or a floating text that entries of parts name.
+    Heard(Arc<figures::Heard>),
     /// Rows of the list that the click names, from this part.
     Read(String),
 }
@@ -229,6 +233,7 @@ pub(super) struct Players {
 /// The clicks in progress of every network of this process.
 pub struct Clicks {
     signs: signs::Destinations,
+    figures: figures::Figures,
     players: Mutex<BTreeMap<NetworkId, Arc<Players>>>,
     started: Timestamp,
     runs: Mutex<BTreeMap<(NetworkId, String), Runs>>,
@@ -248,6 +253,7 @@ impl Default for Clicks {
     fn default() -> Self {
         Self {
             signs: signs::Destinations::default(),
+            figures: figures::Figures::default(),
             players: Mutex::default(),
             started: Timestamp::now(),
             runs: Mutex::default(),
@@ -464,6 +470,9 @@ fn action(
     let manifest = cms.release(release)?;
     if click.list.is_some() {
         return lists::task(cms, source, offers, &manifest, click, visit);
+    }
+    if click.slot == NAMED_CLICK {
+        return Ok(figures::task(offers, &manifest, click, visit));
     }
     let entry = |id, schema: &str| released_entry(cms, &manifest, id, schema);
     let Some((place, row)) = click
@@ -717,6 +726,12 @@ impl Authenticator {
                 answers: self.clicks.answers(server.id, server.generation),
                 lists: self.clicks.lists(server.id, server.generation),
                 commands: offers.commands.clone(),
+                figures: self.clicks.figures.named(
+                    &self.store,
+                    network,
+                    server.release,
+                    &offers.installed,
+                ),
                 deferred: deferred
                     .remove(&(server.id, server.generation))
                     .unwrap_or_default(),
@@ -951,6 +966,8 @@ async fn run(registry: &Registry, auth: Authenticator, parts: Option<Arc<dyn Int
             let lane = match &task {
                 Task::Move(_) => continue,
                 Task::Interact(binding) => Lane::Click(network, binding.part.clone()),
+                // It can concern several parts, so it takes the place of none.
+                Task::Heard(_) => Lane::Click(network, FIGURE_CLICKED.into()),
                 Task::Read(part) => Lane::Read(network, part.clone()),
                 Task::Run { .. } | Task::FirstVisit(_) => Lane::Own(network),
             };
@@ -972,6 +989,20 @@ async fn run(registry: &Registry, auth: Authenticator, parts: Option<Arc<dyn Int
                             Ok(Ok(outcome)) => outcome,
                             Ok(Err(error)) => {
                                 tracing::warn!(code = ?error.code, "The interaction did not finish");
+                                unanswered(&error)
+                            }
+                            Err(_) => ClickOutcome::Failed,
+                        }
+                    }
+                    Task::Heard(heard) => {
+                        let host = auth.clone();
+                        let handled = tokio::task::spawn_blocking(move || {
+                            heard.handle(&host, network, &click, parts.as_deref())
+                        });
+                        match handled.await {
+                            Ok(Ok(outcome)) => outcome,
+                            Ok(Err(error)) => {
+                                tracing::warn!(code = ?error.code, "A click on a figure was not passed on");
                                 unanswered(&error)
                             }
                             Err(_) => ClickOutcome::Failed,

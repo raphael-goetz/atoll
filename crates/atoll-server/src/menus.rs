@@ -45,7 +45,10 @@ use serde_json::{Value as Json, json};
 use tokio::sync::mpsc;
 use tracing::warn;
 
-use crate::{games::MatchGames, network::Network};
+use crate::{
+    games::MatchGames,
+    network::{Network, Purpose},
+};
 use cast::Cast;
 pub(crate) use cast::Site;
 
@@ -691,10 +694,10 @@ impl State {
                 }));
             }
             Action::Interact { .. } => {
-                self.ask(menus, player, source, EMIT_PERMISSION)?;
+                self.ask(menus, player, source, EMIT_PERMISSION, Purpose::Word)?;
             }
             Action::RunOperation { .. } => {
-                self.ask(menus, player, source, OPERATION_PERMISSION)?;
+                self.ask(menus, player, source, OPERATION_PERMISSION, Purpose::Click)?;
             }
             Action::Transfer { network, route } => {
                 ensure!(
@@ -704,7 +707,7 @@ impl State {
                         .is_some_and(|settings| settings.has_route(&route)),
                     "route not in the active release"
                 );
-                self.ask(menus, player, source, TRANSFER_PERMISSION)?;
+                self.ask(menus, player, source, TRANSFER_PERMISSION, Purpose::Click)?;
             }
             Action::GiveKit { kit } => {
                 if !menus.allows(player, KIT_PERMISSION) {
@@ -716,7 +719,7 @@ impl State {
             Action::GiveReward { .. } => {
                 // Use the same game permission as a kit. The network host
                 // re-reads the reward and checks its publisher before paying.
-                self.ask(menus, player, source, KIT_PERMISSION)?;
+                self.ask(menus, player, source, KIT_PERMISSION, Purpose::Click)?;
             }
         }
         Ok(None)
@@ -745,6 +748,7 @@ impl State {
         player: PlayerId,
         source: Source,
         permission: &str,
+        purpose: Purpose,
     ) -> Result<()> {
         if !menus.allows(player, permission) {
             menus.tell(player, NOT_ALLOWED);
@@ -753,7 +757,7 @@ impl State {
         let place = (source.entry, source.page, source.slot);
         let asked = self
             .network
-            .click(player, source.arrival, self.release, place);
+            .click(player, source.arrival, self.release, place, purpose);
         if asked.is_err() {
             menus.tell(player, UNAVAILABLE);
         }
@@ -2456,6 +2460,7 @@ mod tests {
                 answers: answers.to_vec(),
                 lists: Vec::new(),
                 commands: Default::default(),
+                figures: Default::default(),
                 deferred: Vec::new(),
             },
         };
@@ -2599,7 +2604,7 @@ mod tests {
             Some(SessionEpoch::generate()),
         ];
         for arrival in visits {
-            network.click(player, arrival, None, slot)?;
+            network.click(player, arrival, None, slot, Purpose::Click)?;
         }
         let mut files = click_files(data.path())?;
         files.sort_by_key(|click| click.sequence);

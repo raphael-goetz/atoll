@@ -304,6 +304,7 @@ mod tests {
                 answers: Vec::new(),
                 lists: Vec::new(),
                 commands: Default::default(),
+                figures: Default::default(),
                 deferred: Vec::new(),
             },
         };

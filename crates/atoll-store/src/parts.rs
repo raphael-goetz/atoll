@@ -60,6 +60,10 @@ pub struct Offer {
     pub words: BTreeMap<String, BTreeMap<String, String>>,
     /// Lists by public name.
     pub lists: BTreeMap<String, PlayerList>,
+    /// A recipe waits for clicks on the characters and floating texts that
+    /// entries of this part name.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub figures: bool,
 }
 
 /// One list that a player can open.
@@ -131,6 +135,13 @@ impl InstalledSet {
         self.offers()
             .filter_map(|part| part.offers.words.get(entry))
             .any(|words| words.contains_key(word))
+    }
+
+    /// Parts that are switched on and wait for clicks on the characters and
+    /// floating texts that their entries name.
+    pub fn figures(&self) -> impl Iterator<Item = (&String, &InstalledPart)> {
+        let parts = self.parts.iter();
+        parts.filter(|(_, part)| part.enabled && part.offers.figures)
     }
 
     /// Find a list of a part that is switched on.
@@ -359,6 +370,7 @@ mod tests {
                 offers: Offer {
                     words: BTreeMap::from([("trail.quest".into(), words)]),
                     lists: BTreeMap::from([("trail.list".into(), list)]),
+                    figures: true,
                 },
                 muted: Default::default(),
                 requires: Default::default(),
@@ -368,6 +380,7 @@ mod tests {
         assert!(set.hears("trail.quest", "accept"));
         assert!(!set.hears("trail.place", "accept") && !set.hears("trail.quest", "acept"));
         assert_eq!(set.commands(), BTreeMap::from([("quests", "trail.list")]));
+        assert_eq!(set.figures().count(), 1);
         // Without its command a list still opens from a menu.
         let part = set.parts.get_mut("trail.quests").unwrap();
         part.muted.insert("trail.list".into());
@@ -375,6 +388,7 @@ mod tests {
         assert!(set.list("trail.list").is_some());
         set.parts.get_mut("trail.quests").unwrap().enabled = false;
         assert!(!set.hears("trail.quest", "accept") && set.list("trail.list").is_none());
+        assert_eq!(set.figures().count(), 0);
     }
 
     #[test]

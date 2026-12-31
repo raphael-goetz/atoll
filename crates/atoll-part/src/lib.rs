@@ -46,6 +46,10 @@ use serde::Serialize;
 /// Event of a click that carries a word and an entry.
 pub const CLICK: &str = "atoll.interaction.accepted";
 
+/// Event of a click on a character or a floating text, for the entries that
+/// the player has taken up and that name it.
+pub const FIGURE: &str = "atoll.figure.clicked";
+
 /// An author can fix independent problems together. Paths are relative to the
 /// part. Line one is used for a missing file or a binary.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, thiserror::Error)]

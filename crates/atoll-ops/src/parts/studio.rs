@@ -446,6 +446,7 @@ fn label(name: &str) -> Option<&'static str> {
         "atoll.clock.wake" => "When the time that this part set has come.",
         "atoll.entry.released" => "When an entry goes live.",
         "atoll.entry.retired" => "When an entry is taken down.",
+        "atoll.figure.clicked" => "When a player clicks a character or a floating text.",
         "atoll.interaction.accepted" => "When a player uses something in the world or in a menu.",
         "atoll.notify" => "Send the player a message.",
         "atoll.round.confirmed" => "When the result of a round is certain.",

@@ -491,6 +491,14 @@ After a [live switch](content-delivery.md#the-live-boundary) a click runs the
 action of the new release. An open dialogue continues only if its NPC did not
 change.
 
+An entry of an installed part can name a figure, such as a quest that asks a
+player to talk to somebody. The network tells the servers which ones with their
+live values (`crates/atoll-auth/src/players/menus/figures.rs`), and a hologram
+without an action gets a box to click then. A click on such a figure is
+reported with the slot 254 beside whatever the figure does itself. It reaches
+every entry that names the figure and that this player has taken up. Nobody
+waits for an answer to it.
+
 | Limit | Value |
 | --- | --- |
 | Places per entry | 16 |

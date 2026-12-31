@@ -34,6 +34,9 @@ pub const CLICK_LIFETIME_MS: u64 = 10_000;
 /// [`MenuClick::slot`] of a click on an NPC, a hologram or a placed piece of
 /// furniture itself.
 pub const DIRECT_CLICK: u8 = u8::MAX;
+/// [`MenuClick::slot`] of a click on an NPC or a hologram that an entry of a
+/// part names. The figure's own action or dialogue goes its usual way.
+pub const NAMED_CLICK: u8 = DIRECT_CLICK - 1;
 
 /// Rows that one server gets in one exchange, in bytes of their JSON. The
 /// others follow with the next exchange.
@@ -137,7 +140,8 @@ pub struct MenuClick {
     /// Zero-based page of a menu, or node of an NPC's dialogue.
     pub page: u8,
     /// Slot on that page, zero-based reply of that node, or 255 for the NPC,
-    /// the hologram or the piece of furniture itself.
+    /// the hologram or the piece of furniture itself. 254 stands for an NPC or
+    /// a hologram too, for entries of parts that name it.
     pub slot: u8,
     /// When the player clicked, by the clock of the server's host.
     pub at: Timestamp,
@@ -227,6 +231,10 @@ pub struct LiveValues {
     /// Chat commands of installed parts and the list that each one opens.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub commands: BTreeMap<String, String>,
+    /// NPCs and holograms of the server's release that entries of parts name.
+    /// Those parts want to hear about a click on them.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub figures: BTreeSet<ContentId>,
     /// Clicks to resend with their original timestamps after the next report.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deferred: Vec<u64>,

@@ -200,6 +200,7 @@ fn a_review_names_words_and_lists_that_no_part_knows() -> TestResult {
         offers: Offer {
             words: BTreeMap::from([("trail.quest".into(), words)]),
             lists: BTreeMap::from([("trail.quest_list".into(), list)]),
+            figures: false,
         },
         muted: Default::default(),
     };
