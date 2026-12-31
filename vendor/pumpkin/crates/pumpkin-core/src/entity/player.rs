@@ -3502,8 +3502,12 @@ impl Player {
     /// Sends observers the absolute position, so their following relative moves start from it.
     fn sync_position_to_trackers(&self) {
         let entity = self.get_entity();
-        self.world().send_to_tracking_players(
-            entity,
+        let world = self.world();
+        let Some(tracked) = world.entity_tracker.get_tracked_entity(entity.entity_id) else {
+            return;
+        };
+        let on_ground = entity.on_ground.load(Ordering::SeqCst);
+        tracked.send_to_tracking_players(
             &CEntityPositionSync::new(
                 entity.entity_id.into(),
                 entity.pos.load(),
@@ -3511,9 +3515,22 @@ impl Player {
                 entity.yaw.load(),
                 entity.pitch.load(),
                 entity.head_yaw.load(),
-                entity.on_ground.load(Ordering::SeqCst),
+                on_ground,
             ),
+            &world,
         );
+        if tracked.has_bedrock_watchers() {
+            // As for a large client move, follow the teleport with the head yaw.
+            for mode in [
+                CBedrockMovePlayer::MODE_TELEPORT,
+                CBedrockMovePlayer::MODE_NORMAL,
+            ] {
+                tracked.send_to_tracking_players_bedrock(
+                    &self.bedrock_move_packet(mode, on_ground, 0),
+                    &world,
+                );
+            }
+        }
     }
 
     /// Vanilla `LivingEntity.checkBedExists`.
@@ -4134,7 +4151,6 @@ impl Player {
         if let Some(player) = world.get_player_by_uuid(self.gameprofile.id) {
             crate::world::chunker::update_position(&player);
         }
-        self.sync_position_to_trackers();
     }
 
     /// Inbound packets go first, for all players, so every tick sees this tick's moves.
@@ -6895,6 +6911,9 @@ impl Player {
     /// Moves the player and sends the position packet, without firing an event.
     fn send_teleport(&self, position: Vector3<f64>, yaw: Option<f32>, pitch: Option<f32>) {
         self.commit_teleport(None, position, yaw, pitch);
+        // Players send relative moves directly, outside the entity tracker tick.
+        // Set their observers' origin before the next client move.
+        self.sync_position_to_trackers();
     }
 
     pub(crate) fn finish_destination(
@@ -10622,22 +10641,6 @@ impl EntityBase for Player {
             }
             self.send_teleport(position, yaw, pitch);
             let entity = self.get_entity();
-            let position = entity.pos.load();
-            let (yaw, pitch) = (entity.yaw.load(), entity.pitch.load());
-            let chunk_pos = entity.chunk_pos.load();
-            entity.world.load().broadcast_to_chunk_except(
-                chunk_pos,
-                &[self.living_entity.entity.entity_uuid],
-                &CEntityPositionSync::new(
-                    self.living_entity.entity.entity_id.into(),
-                    position,
-                    Vector3::new(0.0, 0.0, 0.0),
-                    yaw,
-                    pitch,
-                    entity.head_yaw.load(),
-                    entity.on_ground.load(Ordering::SeqCst),
-                ),
-            );
             Some(entity.pos.load())
         } else if cause == TeleportCause::EnderPearl && world.player_policy.get().is_some() {
             None
