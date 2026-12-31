@@ -1897,7 +1897,12 @@ impl TrackedEntity {
         })
     }
 
-    pub(crate) fn send_bedrock_player_move(&self, player: &Player, teleport: bool, on_ground: bool) {
+    pub(crate) fn send_bedrock_player_move(
+        &self,
+        player: &Player,
+        teleport: bool,
+        on_ground: bool,
+    ) {
         use pumpkin_protocol::bedrock::client::CMovePlayer;
 
         // Bedrock observers run inline and may teleport the player. Check the

@@ -561,7 +561,10 @@ impl Player {
     }
 
     pub(super) fn broadcast_bedrock_move(&self, teleport: bool, on_ground: bool) {
-        if let Some(tracked) = self.world().entity_tracker.get_tracked_entity(self.entity_id())
+        if let Some(tracked) = self
+            .world()
+            .entity_tracker
+            .get_tracked_entity(self.entity_id())
             && tracked.has_bedrock_watchers()
         {
             tracked.send_bedrock_player_move(self, teleport, on_ground);
