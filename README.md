@@ -1,6 +1,6 @@
 # Atoll
 
-Atoll is a free, open-source platform for making games and running a Minecraft Java Edition network.
+Atoll is a free, open-source platform for making games and running a Minecraft network.
 One Rust program starts a lobby, a proxy, game servers and Studio, the web app
 where you manage them. You can start with a parkour course, let bots try it,
 then open it to friends without writing code. [Visit the website](https://raphael-goetz.github.io/atoll/)
@@ -10,7 +10,7 @@ or [read the guide](https://raphael-goetz.github.io/atoll/docs/) there.
   <picture><source media="(prefers-reduced-motion: reduce)" srcset="design/banner.png"><img src="design/banner.gif" width="1280" alt="Atoll. Make Minecraft networks affordable again."></picture>
 </p>
 
-**Pre-alpha · Java Edition 26.4.1 only.**
+**Pre-alpha · Java Edition 26.4.1 · Bedrock 26.70 and 26.71.**
 The [load tests](docs/architecture/benchmarks.md#results) used bots on a
 desktop computer. Try a fresh world and keep backups of anything you care about.
 
