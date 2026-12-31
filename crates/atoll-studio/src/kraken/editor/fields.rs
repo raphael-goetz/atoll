@@ -320,13 +320,13 @@ impl Body {
     }
 }
 
-fn tag(branch: &Value) -> Option<&str> {
+pub(super) fn tag(branch: &Value) -> Option<&str> {
     branch["properties"]["kind"]["const"].as_str()
 }
 
 // Keep the branches for the selector. An unset value starts on the first
 // branch, while an existing entry keeps the fields of its own kind.
-fn resolve<'a>(
+pub(super) fn resolve<'a>(
     root: &'a Value,
     mut schema: &'a Value,
     value: &Value,
@@ -1181,10 +1181,16 @@ fn field_label(path: &str, name: &str) -> String {
     }
 }
 
+/// The type's own word for a field, or the editor's.
+fn label_in(form: &Form, node: &Value, path: &str, name: &str) -> String {
+    wording::title(&form.def.schema["json_schema"], property(node, name))
+        .unwrap_or_else(|| field_label(path, name))
+}
+
 fn property_control(form: &Form, node: &Value, path: &str, value: &Value, name: &str) -> Element {
     let mut body = form.body;
     let key = child(path, name);
-    let label = field_label(path, name);
+    let label = label_in(form, node, path, name);
     let required = required(node, name);
     let schema = property(node, name);
     let present = value.get(name).is_some_and(|v| !v.is_null());
@@ -1198,7 +1204,7 @@ fn property_control(form: &Form, node: &Value, path: &str, value: &Value, name: 
     let action = if path.ends_with("/translations") {
         name.to_owned()
     } else {
-        field_label(path, name).to_lowercase()
+        label_in(form, node, path, name).to_lowercase()
     };
     rsx! {
         div { class: if compact { "ce-removable" } else { "kr-stack" },
@@ -1295,7 +1301,8 @@ fn add_fields(form: &Form, path: &str, mut fields: Vec<Property<'_>>) -> Element
             "/lore" => json!([[{"text":""}]]),
             _ => seed(&form.def.schema, property(field.node, field.name), &key),
         };
-        choices.push(MenuItem::new(&key, field_label(field.path, field.name)));
+        let label = label_in(form, field.node, field.path, field.name);
+        choices.push(MenuItem::new(&key, label));
         initial.insert(key, value);
     }
     let id = if path.is_empty() {
@@ -1359,7 +1366,13 @@ fn ObjectFields(form: Form, node: Value, path: String, value: Value, tagged: boo
                 Group::Plain
             };
         }
+        if wording::place(field.node, field.name).is_some() {
+            group = Group::Plain;
+        }
         sections.entry(group).or_default().push(field);
+    }
+    for fields in sections.values_mut() {
+        fields.sort_by_key(|field| wording::place(field.node, field.name));
     }
     rsx! {
         if flatten && let Some(error) = form.errors.get("/components") {
@@ -1475,7 +1488,14 @@ fn ListFields(form: Form, node: Value, path: String, items: Vec<Value>) -> Eleme
     let names = items
         .iter()
         .enumerate()
-        .map(|(i, row)| row_label(&path, i, row))
+        .map(|(i, row)| {
+            let name = row_label(&path, i, row);
+            let root = &form.def.schema["json_schema"];
+            match wording::of_row(root, item(&node, i), row) {
+                Some(shape) if !name.contains(':') => format!("{name}: {shape}"),
+                _ => name,
+            }
+        })
         .collect::<Vec<_>>();
     let row = {
         let form = form.clone();
@@ -1698,9 +1718,12 @@ pub(super) fn Node(
                 if let Some(error) = error { span { class: "ui-field-error", "{error}" } }
                 if let Some(branches) = branches {
                     Select {
-                        id: form.id(&child(&path,"kind")), label: "Kind",
+                        id: form.id(&child(&path,"kind")), label: wording::question(branches).unwrap_or("Kind"),
                         value: value["kind"].as_str().unwrap_or_default().to_owned(),
-                        options: branches.iter().filter_map(tag).map(|name| Choice::new(name, caption(name))).collect::<Vec<_>>(),
+                        options: branches.iter().filter_map(|own| {
+                            let name = tag(own)?;
+                            Some(Choice::new(name, wording::shape(own).map_or_else(|| caption(name), str::to_owned)))
+                        }).collect::<Vec<_>>(),
                         error: form.errors.get(&child(&path,"kind")).cloned(),
                         on_select: {
                             let mut set = set;
@@ -1767,7 +1790,10 @@ pub(super) fn Node(
         let choices = items
             .iter()
             .enumerate()
-            .map(|(i, v)| Choice::new(i.to_string(), display(v)))
+            .map(|(i, v)| {
+                let name = wording::value(node, v).unwrap_or_else(|| display(v));
+                Choice::new(i.to_string(), name)
+            })
             .collect::<Vec<_>>();
         let current = items
             .iter()

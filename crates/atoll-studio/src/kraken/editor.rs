@@ -12,6 +12,7 @@ mod references;
 mod refusal;
 mod settle;
 mod undo;
+mod wording;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -1595,6 +1596,14 @@ fn Editor(doc: Document, history: bool) -> Element {
                             {kit_contents(cms,&form,&saved.draft)}
                         }
                         PreviewPane { family:family.clone(), version, saved:saved.clone(), payload:document.clone(), dirty }
+                        if let Some((name, lines)) = wording::row(&definition.schema["json_schema"], &document) {
+                            aside { class:"ce-preview-column k-stack", aria_label:"What players see",
+                                div { class:"ce-tooltip", "{name}"
+                                    for line in lines { div { "{line}" } }
+                                }
+                                p { class:"ui-field-help", "Players see this in their list." }
+                            }
+                        }
                         Fields { writable,
                             if family == "atoll.kit" && !new {
                                 details { class:"ui-disclosure", open:!form.errors.is_empty(),
