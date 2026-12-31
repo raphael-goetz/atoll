@@ -37,6 +37,68 @@ pub(crate) fn notices(changes: &Value) -> String {
         .join(" ")
 }
 
+/// What an operation of a part does, from the host's own list. The part has
+/// no word in it. The window shows only a few lines, so payments share the
+/// first one and everything else shares the second.
+pub(crate) fn effects(changes: &Value) -> Vec<String> {
+    let (mut money, mut rest) = (Vec::new(), Vec::new());
+    for effect in changes["effects"].as_array().into_iter().flatten() {
+        let name = |key: &str| effect[key].as_str().unwrap_or_default();
+        let part = name("part");
+        let holder = |key: &str| match name(key) {
+            "player" => "the player",
+            _ => "an account of this part",
+        };
+        match name("effect") {
+            "atoll.pay" => {
+                let grants = effect["reward"]["grants"].as_array().into_iter().flatten();
+                money.extend(grants.map(|grant| match grant["currency"].as_str() {
+                    Some(currency) => {
+                        let amount = &grant["amount"];
+                        format!("The part {part} pays {amount} {currency} to the player")
+                    }
+                    None => format!("The part {part} gives the player something else"),
+                }));
+            }
+            "atoll.transfer" => money.push(format!(
+                "The part {part} moves {} {} from {} to {}",
+                effect["amount"],
+                name("currency"),
+                holder("from"),
+                holder("to")
+            )),
+            "atoll.reverse" => money.push(format!("The part {part} takes back a payment")),
+            "atoll.change" if effect["removed"] == true => {
+                rest.push(format!("Deletes a record of {}", name("state")));
+            }
+            "atoll.change" => rest.push(format!("Changes a record of {}", name("state"))),
+            "atoll.wake" => rest.push(format!("Sets or cancels an alarm of {part}")),
+            "atoll.publish" => rest.push(format!("Publishes {}", name("event"))),
+            "atoll.notify" => rest.push(format!("Sends the message {}", name("message"))),
+            other => rest.push(format!("Uses {other}")),
+        }
+    }
+    let lines = [money, rest].into_iter().filter(|lines| !lines.is_empty());
+    lines.map(counted).collect()
+}
+
+/// A sentence for each different line. A round for many players says once
+/// what it does for all of them.
+fn counted(lines: Vec<String>) -> String {
+    let mut found = Vec::<(String, usize)>::new();
+    for line in lines {
+        match found.iter_mut().find(|(known, _)| *known == line) {
+            Some((_, times)) => *times += 1,
+            None => found.push((line, 1)),
+        }
+    }
+    let sentences = found.into_iter().map(|(line, times)| match times {
+        1 => format!("{line}."),
+        _ => format!("{line}, {times} times."),
+    });
+    sentences.collect::<Vec<_>>().join(" ")
+}
+
 /// Keep credential entry in the dedicated settings surface. All other
 /// writes must support the standard plan and explicit apply flow.
 pub(super) fn available(op: &OperationDescriptor) -> bool {
@@ -222,6 +284,7 @@ pub(super) fn Review(
             plan.impact.resources.join(", ")
         ));
     }
+    sentences.extend(effects(&plan.impact.changes));
     if change.operation == REPLACE {
         let recipe = change.input["recipe"].as_str().unwrap_or_default();
         let step = change.input["step"].as_str().unwrap_or_default();
@@ -320,6 +383,31 @@ mod tests {
         ops[0].supports_plan = true;
         index.generation += 1;
         assert!(!change.granted(&index, &route, &ops));
+    }
+
+    #[test]
+    fn the_host_says_in_sentences_what_an_operation_pays_to_whom() {
+        let lines = effects(&json!({"result":"Everything is free","effects":[
+            {"effect":"atoll.change","state":"garden.orders","removed":false},
+            {"effect":"atoll.change","state":"garden.orders","removed":false},
+            {"effect":"atoll.pay","part":"garden.fair","to":"player","slot":"prize",
+             "reward":{"grants":[{"kind":"currency","currency":"garden:coins","amount":50}]}},
+            {"effect":"atoll.transfer","part":"garden.shop","from":"player","to":"part",
+             "currency":"garden:coins","amount":7},
+            {"effect":"atoll.reverse","part":"garden.shop"},
+            {"effect":"atoll.notify","message":"garden.shop:thanks"}
+        ]}));
+        assert_eq!(
+            lines,
+            [
+                "The part garden.fair pays 50 garden:coins to the player. \
+                 The part garden.shop moves 7 garden:coins from the player to an account of this part. \
+                 The part garden.shop takes back a payment.",
+                "Changes a record of garden.orders, 2 times. \
+                 Sends the message garden.shop:thanks.",
+            ]
+        );
+        assert!(effects(&json!({"added":["page garden.shop"]})).is_empty());
     }
 
     #[test]

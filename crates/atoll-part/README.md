@@ -118,7 +118,9 @@ Page arguments use paths such as `selection.id` and `context.environment`.
 Use a read name or form ID for another binding. Constants are strings.
 An entry form can load a `source` such as `draft.payload`. An
 `operation_form` edits fields from the operation's input schema. Bind the
-values to a separate action. The host always controls confirmation.
+values to a separate action. The host always controls confirmation. Before
+a person agrees, Studio lists in the host's own sentences which part pays or
+moves how much to whom, and what else the operation changes.
 
 A field with a `picker` offers the published entries of that type. In an
 `operation_form` the picker `atoll.player` finds a player by name. Give the
