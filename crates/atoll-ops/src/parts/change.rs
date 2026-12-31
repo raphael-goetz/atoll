@@ -559,6 +559,7 @@ impl Proposal {
             let gains = grant.then_some(id.as_str());
             match folders.resolve(ctx, tx, network, &previous, &mut next, gains) {
                 Ok(checked) => {
+                    changes.blocked.extend(folders.compile(ctx, &checked)?);
                     providers = Some(checked);
                     let out = folders.broken.iter();
                     changes.notices.extend(out.map(|(id, why)| why.line(id)));

@@ -1,7 +1,7 @@
-//! Places for the guests of the installed parts. Every call compiles its
-//! component, so only a few can run at once. Deliveries have places of their
-//! own: a crowd of clicks and reads cannot take a confirmed round from its
-//! players.
+//! Places for the guests of the installed parts. A call can keep a processor
+//! busy, and the first one has to compile its component, so only a few run at
+//! once. Deliveries have places of their own: a crowd of clicks and reads
+//! cannot take a confirmed round from its players.
 use std::{
     collections::BTreeMap,
     sync::{Condvar, Mutex, MutexGuard, PoisonError},

@@ -30,7 +30,10 @@ The [service sandbox](../../crates/atoll-game-host/src/service/) opens a
 component only when a delivery calls it. Each call gets fresh guest memory
 with a 32 MiB limit. Steps in one recipe share a two-second execution budget
 and at most 8 MiB of component code. Compilation runs outside the game tick
-and outside that execution budget. Compiled code expires with the recipe.
+and outside that execution budget. Compiled code stays for five minutes
+after its last use, at most 128 MiB for all parts. The check before an
+installation or an update compiles each service of the folder and refuses one
+that takes longer than ten seconds.
 
 A part runs two calls at a time and all parts together eight. Clicks and
 reads wait up to two seconds for a place, then the player or the page is

@@ -14,7 +14,10 @@ mod worker;
 #[cfg(test)]
 mod tests;
 
-use std::sync::{Arc, OnceLock};
+use std::{
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
 use atoll_auth::Authenticator;
 use atoll_control::settlement::{DeliveryRequest, PreparedDelivery, Service};
@@ -55,6 +58,10 @@ fn unavailable() -> Error {
     )
     .into()
 }
+
+/// An owner waits this long for the code of a new part. Without a limit, a
+/// click would be the first to find out that it takes minutes.
+const COMPILE: Duration = Duration::from_secs(10);
 
 fn guest_error(error: ServiceError) -> Error {
     ApiError::new(ErrorCode::Unavailable, error.to_string()).into()
@@ -128,5 +135,10 @@ impl Service for Host {
             return Err(denied().into());
         }
         self.prepare_in(&active, request).map_err(Into::into)
+    }
+
+    fn compile(&self, component: &[u8]) -> std::result::Result<(), ApiError> {
+        let checked = self.sandbox()?.check(component, COMPILE);
+        Ok(checked.map_err(guest_error)?)
     }
 }

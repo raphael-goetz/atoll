@@ -953,10 +953,22 @@ fn version(files: &mut Files, version: &str) {
 async fn the_plan_says_when_this_server_does_not_run_the_code_of_a_part() {
     use atoll_control::settlement::{DeliveryRequest, PreparedDelivery, Service};
 
-    struct Host;
+    // Whether the code of a part compiles in time.
+    struct Host(bool);
     impl Service for Host {
         fn prepare(&self, _: &DeliveryRequest) -> Result<Box<dyn PreparedDelivery>, ApiError> {
             Err(ApiError::new(ErrorCode::Unavailable, "Nothing runs here"))
+        }
+
+        fn compile(&self, component: &[u8]) -> Result<(), ApiError> {
+            assert!(component.starts_with(b"\0asm"));
+            match self.0 {
+                true => Ok(()),
+                false => Err(ApiError::new(
+                    ErrorCode::Unavailable,
+                    "That takes too long.",
+                )),
+            }
         }
     }
 
@@ -970,9 +982,22 @@ async fn the_plan_says_when_this_server_does_not_run_the_code_of_a_part() {
     };
     assert!(says(&n, &quests).await);
     assert!(!says(&n, &words("first", "")).await);
-    let host: std::sync::Arc<dyn Service> = std::sync::Arc::new(Host);
-    n.ctx = n.ctx.clone().with_service(host);
+    let host = |quick| std::sync::Arc::new(Host(quick)) as std::sync::Arc<dyn Service>;
+    n.ctx = n.ctx.clone().with_service(host(true));
     assert!(!says(&n, &quests).await);
+
+    // The owner hears about slow code before anybody clicks.
+    n.ctx = n.ctx.clone().with_service(host(false));
+    let plan = n.plan("part.install", &n.upload(&quests)).await;
+    assert_eq!(
+        plan.impact.changes["blocked"],
+        json!(["trail.quests cannot run here. That takes too long"])
+    );
+    let error = n.change("part.install", n.upload(&quests)).await;
+    assert!(error.is_err());
+    n.change("part.install", n.upload(&words("first", "")))
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

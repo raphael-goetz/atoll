@@ -449,7 +449,16 @@ impl Host {
                 }
             }
         };
-        tokio::join!(events, alarms);
+        // Code that nobody uses any more goes without another call.
+        let code = async {
+            loop {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                if let Some(Ok(sandbox)) = self.sandbox.get() {
+                    sandbox.forget();
+                }
+            }
+        };
+        tokio::join!(events, alarms, code);
     }
 }
 

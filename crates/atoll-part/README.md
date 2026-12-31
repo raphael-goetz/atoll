@@ -248,6 +248,7 @@ the publisher.
 | 64 KiB of TOML and 1 MiB for the lock | Bound parsing and allow a path and digest per file. |
 | 256 parts, 32 direct dependencies, 64 rights, 64 words, 128 contributions and 64 replacements per part | Keep dependency resolution, permission review and the startup index bounded. |
 | 8 MiB per component and 256 KiB per JSON description | Match the game compilation guard and ordinary management request size. |
+| 10 seconds to compile a component | Find out at the installation, not at the first click, that a component takes too long. |
 | 32 KiB per page, 16 reads, 128 controls, eight levels and 32 columns per table | Keep on-demand loading, layout and keyboard traversal manageable. |
 | 32 KiB per list description, 16 looks, eight lines per look, 48 characters per title, 80 per line and 120 per other message | Fit the window of a player in both editions. |
 | 128 entries and 128 rows per opened list | Each entry costs one call of the function. A window shows 45 rows and turns pages without asking again. |

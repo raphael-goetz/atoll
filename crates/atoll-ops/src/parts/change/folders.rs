@@ -356,6 +356,34 @@ impl Folders {
         Ok(checked)
     }
 
+    /// Why the code of a new folder cannot run here, if it cannot. The host
+    /// tries it now, so that no click has to find out.
+    pub(super) fn compile(
+        &self,
+        ctx: &Context,
+        checked: &[atoll_part::Checked],
+    ) -> Result<Option<String>, ApiError> {
+        let Ok(host) = ctx.service::<Arc<dyn Service>>() else {
+            return Ok(None);
+        };
+        for found in checked {
+            let Some(files) = self.files.get(&found.lock.id) else {
+                continue;
+            };
+            for (_, item) in &found.manifest.provide {
+                if !matches!(item.kind, Kind::Service { .. }) {
+                    continue;
+                }
+                ctx.check_deadline()?;
+                if let Err(error) = host.compile(files.get(&item.file).ok_or_else(damaged)?) {
+                    let reason = error.message.trim_end_matches('.');
+                    return Ok(Some(format!("{} cannot run here. {reason}", item.id)));
+                }
+            }
+        }
+        Ok(None)
+    }
+
     pub(super) fn publish(&self, ctx: &Context) -> Result<BlobHold, ApiError> {
         let blobs = ctx.service::<WriteServices>()?.store.blobs();
         let hold = blobs

@@ -106,6 +106,12 @@ pub trait Service: Send + Sync {
     fn runs(&self) -> bool {
         true
     }
+
+    /// Compile a service before its part is installed. A host that runs no
+    /// parts has nothing against it.
+    fn compile(&self, _component: &[u8]) -> Result<(), ApiError> {
+        Ok(())
+    }
 }
 
 /// Use the same writer as the enclosing operation's audit and retry receipt.

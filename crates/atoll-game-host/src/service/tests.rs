@@ -72,6 +72,40 @@ fn the_checked_service_runs_with_only_the_supplied_page() -> Result<(), Box<dyn 
 }
 
 #[test]
+fn a_check_compiles_ahead_of_the_first_call_and_does_not_wait_forever()
+-> Result<(), Box<dyn std::error::Error>> {
+    let bytes = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/parts/beacon-quests/components/quests.wasm"),
+    )?;
+    let digest = *blake3::hash(&bytes).as_bytes();
+    let sandbox = Sandbox::new()?;
+    let long = Duration::from_secs(300);
+    let slow = sandbox.check(&bytes, Duration::ZERO);
+    assert_eq!(slow, Err(ServiceError::Slow));
+    let kept = || sandbox.recent().find(&digest, Instant::now());
+    assert!(kept().is_none());
+    let broken = sandbox.check(b"no component", long);
+    assert_eq!(broken, Err(ServiceError::Component));
+
+    // The calls after it take the same code, until nobody needs it.
+    sandbox.check(&bytes, long)?;
+    let code = kept().ok_or("nothing was kept")?;
+    for _ in 0..2 {
+        let mut budget = sandbox.recipe();
+        budget.handle(&bytes, &read())?;
+        assert!(Arc::ptr_eq(&budget.compiled[&digest], &code));
+    }
+    sandbox.forget();
+    assert!(kept().is_some());
+    sandbox
+        .recent()
+        .forget(Instant::now() + Duration::from_secs(600));
+    assert!(kept().is_none());
+    Ok(())
+}
+
+#[test]
 fn invalid_reads_fail_before_compilation() -> Result<(), ServiceError> {
     let sandbox = Sandbox::new()?;
     let mut input = read();
