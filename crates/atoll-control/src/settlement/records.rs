@@ -79,7 +79,8 @@ pub struct Row {
     pub version: u64,
     /// Shared across records of this player and entry. Empty if ambiguous.
     pub enrolment: String,
-    /// The original published graph for an existing entry-bound record.
+    /// The original published graph for an existing record about a player and
+    /// an entry.
     pub pins: Option<Pins>,
     term: Option<Term>,
 }
@@ -255,7 +256,7 @@ impl State {
             key: saved.key,
             value: Some(saved.value).filter(|_| !over),
             version: saved.version,
-            pins: saved.pins.filter(|_| !over),
+            pins: saved.pins.filter(|_| !over && self.personal()),
             term,
         })
     }
@@ -382,7 +383,7 @@ impl State {
                     self.period(tx, (self.group.0, owner), pins)?
                 }
                 // A stock or a count of the entry itself starts over with it.
-                (_, None, Some(_)) if row.value.is_none() && self.alone() => {
+                (_, None, _) if row.value.is_none() && self.alone() => {
                     Calendar::read(tx, self.group.0)?.period(self.pace)?
                 }
                 _ => None,
