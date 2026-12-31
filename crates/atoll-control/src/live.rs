@@ -196,8 +196,8 @@ pub struct LiveExchange {
     /// New clicks, at most [`CLICKS_PER_EXCHANGE`].
     #[serde(default)]
     pub clicks: Vec<MenuClick>,
-    /// This agent reads the chat commands of parts. An earlier version refuses
-    /// every answer that names them.
+    /// This agent reads what parts add to an answer, their chat commands and
+    /// the figures they listen to. An earlier version refuses such an answer.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub commands: bool,
 }
@@ -236,7 +236,8 @@ pub struct LiveValues {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub commands: BTreeMap<String, String>,
     /// NPCs and holograms of the server's release that entries of parts name.
-    /// Those parts want to hear about a click on them.
+    /// Those parts want to hear about a click on them. Only for an agent that
+    /// asks for the commands.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub figures: BTreeSet<ContentId>,
     /// Clicks to resend with their original timestamps after the next report.

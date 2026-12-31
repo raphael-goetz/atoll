@@ -703,6 +703,14 @@ impl Authenticator {
             self.clicks.changed.send_replace(());
         }
         self.clicks.sweep();
+        let figures = |release| {
+            if !input.commands {
+                return BTreeSet::new();
+            }
+            let installed = &offers.installed;
+            let known = &self.clicks.figures;
+            known.named(&self.store, network, release, installed)
+        };
         let commands = if input.commands {
             offers.commands
         } else {
@@ -731,12 +739,7 @@ impl Authenticator {
                 answers: self.clicks.answers(server.id, server.generation),
                 lists: self.clicks.lists(server.id, server.generation),
                 commands: commands.clone(),
-                figures: self.clicks.figures.named(
-                    &self.store,
-                    network,
-                    server.release,
-                    &offers.installed,
-                ),
+                figures: figures(server.release),
                 deferred: deferred
                     .remove(&(server.id, server.generation))
                     .unwrap_or_default(),
