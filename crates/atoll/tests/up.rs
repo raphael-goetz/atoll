@@ -27,6 +27,8 @@ mod map_picture;
 mod parts;
 #[path = "up/quest.rs"]
 mod quest;
+#[path = "up/quest_block.rs"]
+mod quest_block;
 #[path = "up/quest_lobby.rs"]
 mod quest_lobby;
 #[path = "up/recovery.rs"]
@@ -5322,6 +5324,16 @@ async fn game_network(
     ports: std::ops::Range<u16>,
     guests: &atoll_game_host::testing::Fixtures,
 ) -> Result<(Network, Ready, Option<tempfile::TempDir>)> {
+    game_network_with(data, home, ports, guests, &[]).await
+}
+
+async fn game_network_with(
+    data: &Path,
+    home: &Path,
+    ports: std::ops::Range<u16>,
+    guests: &atoll_game_host::testing::Fixtures,
+    args: &[&str],
+) -> Result<(Network, Ready, Option<tempfile::TempDir>)> {
     // A build from source reads its templates from the working directory.
     let games = home.join("target/games");
     fs::create_dir_all(&games)?;
@@ -5340,7 +5352,7 @@ async fn game_network(
         let bundle = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/studio");
         command.arg("--studio-dir").arg(bundle);
     }
-    command.current_dir(home);
+    command.current_dir(home).args(args);
     let (network, ready) =
         Network::launch(command, true, &["--game-ports", &range], Stdio::inherit()).await?;
     Ok((network, ready, fixture))
