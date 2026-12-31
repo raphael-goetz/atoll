@@ -9,6 +9,7 @@ use super::{
     BlobId, ControlFlow, Error, NetworkId, PREFIXES, PlayerRef, RECORDS, ReadTransaction, Result,
     Timestamp, VERSIONS, Value, WriteTx,
     index::{DUE, ENROLMENTS, RELEASES, SUBJECTS, Subject, deadline, replace},
+    usage::USAGE,
 };
 use crate::settlement::ledger;
 
@@ -21,6 +22,7 @@ pub const TABLES: &[&str] = &[
     ENROLMENTS.name,
     RELEASES.name,
     DUE.name,
+    USAGE.name,
 ];
 
 /// Discover live and expired records, including record account associations.

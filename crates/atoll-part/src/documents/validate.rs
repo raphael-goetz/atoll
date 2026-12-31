@@ -175,6 +175,12 @@ pub(crate) fn documents(
                         "List public event fields explicitly, close the object and omit private references",
                     );
                 }
+                if !matches!(item.kind, Kind::Type {}) && !t.migrations.is_empty() {
+                    report(
+                        "migrations",
+                        "Remove migrations here. Converting saved records and events is not available yet",
+                    );
+                }
                 for (from, converter) in &t.migrations {
                     if *from == 0 || *from >= t.version || !qualified(converter) {
                         report(

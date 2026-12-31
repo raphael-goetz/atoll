@@ -8,7 +8,7 @@ use atoll_types::{ContentId, ReleaseId};
 use super::{
     Address, ApiError, BTreeSet, BlobId, Deserialize, Error, ErrorCode, NetworkId, Pins, PlayerRef,
     RECORDS, ReadTransaction, Result, Saved, Serialize, Table, Timestamp, WriteTransaction,
-    WriteTx, check, digest, touch_prefixes,
+    WriteTx, check, digest, touch_prefixes, usage,
 };
 
 pub(super) type Subject = (NetworkId, PlayerRef);
@@ -175,6 +175,7 @@ pub(super) fn replace(
                 retained = true;
             } else {
                 enrol(tx, old.network, &previous.value, false)?;
+                usage::remove(tx, key)?;
                 tx.delete(RECORDS, key, Some(previous.version))?;
                 touch_prefixes(tx, key)?;
             }
@@ -195,6 +196,7 @@ pub(super) fn replace(
             }
             if !retained {
                 enrol(tx, index.network, value, true)?;
+                usage::add(tx, key)?;
             }
             value.version = version;
             tx.put(RECORDS, key, value, None)?;

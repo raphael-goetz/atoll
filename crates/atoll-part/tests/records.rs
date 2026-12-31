@@ -173,6 +173,24 @@ fn player_marks_refer_to_distinct_private_ids() {
 }
 
 #[test]
+fn saved_records_have_no_converter_yet() {
+    let dir = folder();
+    let schema = json!({"type":"object","properties":{"rank":{"type":"string"}}});
+    write(
+        &dir,
+        "score.json",
+        json!({"version":2,"json_schema":schema,"migrations":{"1":"league.board.update"}}),
+    );
+    rejects(&dir, &[], "not available yet");
+    write(
+        &dir,
+        "score.json",
+        json!({"version":2,"json_schema":schema}),
+    );
+    check_draft(dir.path(), &[]).unwrap();
+}
+
+#[test]
 fn a_fact_projects_one_scalar_and_cannot_guard_an_operation_yet() {
     let dir = folder();
     for (name, value, message) in [

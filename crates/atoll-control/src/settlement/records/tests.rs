@@ -97,6 +97,40 @@ fn deletion_and_restart_never_reopen_an_earlier_version() -> Result<()> {
 }
 
 #[test]
+fn a_second_form_is_refused_until_the_last_old_record_is_erased() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let store = Store::open(temp.path())?;
+    let network = NetworkId::generate();
+    let old = state(network, "garden.tally", &[("owner", KeyKind::Player)], &[]);
+    let renamed = state(network, "garden.tally", &[("player", KeyKind::Player)], &[]);
+    let newer = State {
+        schema: 2,
+        ..old.clone()
+    };
+    let owner = PlayerRef::generate();
+    let save = |state: &State, key: &str| {
+        store.write(|tx| {
+            let row = state.get(tx, &json!({key:owner}))?;
+            state.change(tx, &row, Some(json!(1)), None, Timestamp::now())
+        })
+    };
+    save(&old, "owner")?;
+    save(&old, "owner")?;
+    store.read(|tx| {
+        assert_eq!(old.outdated(tx)?, None);
+        assert_eq!(newer.outdated(tx)?, Some(1));
+        assert_eq!(renamed.outdated(tx)?, Some(1));
+        Ok(())
+    })?;
+    assert!(save(&renamed, "player").is_err());
+    store.write(|tx| erase(tx, network, owner))?;
+    assert_eq!(store.read(|tx| newer.outdated(tx))?, None);
+    save(&newer, "owner")?;
+    assert_eq!(store.read(|tx| old.outdated(tx))?, Some(2));
+    Ok(())
+}
+
+#[test]
 fn two_prepared_creations_cannot_both_claim_an_absent_record() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = Store::open(temp.path())?;

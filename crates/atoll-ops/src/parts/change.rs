@@ -8,11 +8,13 @@ use std::{
     sync::Arc,
 };
 
+use atoll_control::settlement::records::State;
 use atoll_kraken::{
     Kraken,
     history::{Attribution, Reason},
     operations::{Query, Search},
 };
+use atoll_part::Kind;
 use atoll_store::{
     BlobHold, BlobId, ReadTransaction, Storage, WriteTransaction, WriteTx,
     parts::{self, FILES, InstalledPart, InstalledSet},
@@ -259,6 +261,8 @@ struct Proposal {
     _hold: Option<BlobHold>,
     content: Option<PartContent>,
     disabled_updates: Vec<DisabledUpdate>,
+    /// Records that the uploaded folders declare.
+    states: Vec<State>,
     changes: Changes,
     grant: bool,
     removed_types: Vec<String>,
@@ -468,6 +472,23 @@ impl Proposal {
                 Err(error) => return Err(error),
             }
         }
+        let mut states = Vec::new();
+        for found in providers.iter().flatten() {
+            let id = &found.lock.id;
+            if !folders.handles.contains_key(id) {
+                continue;
+            }
+            for (_, item) in &found.manifest.provide {
+                if let Kind::State { .. } = item.kind {
+                    let definition = found
+                        .documents
+                        .definitions
+                        .get(&item.id)
+                        .ok_or_else(damaged)?;
+                    states.push(State::new(network, id, item, definition)?);
+                }
+            }
+        }
         // The check has compared the parts that are switched on. A part that
         // is off keeps its rights as well.
         let mut defined = BTreeMap::new();
@@ -616,6 +637,7 @@ impl Proposal {
             _hold: hold,
             content,
             disabled_updates,
+            states,
             changes,
             grant,
             removed_types,
@@ -667,6 +689,14 @@ impl Proposal {
                 .types
                 .check_install(tx, self.network, self.can_read)?;
             disabled.texts.check_install(tx, &cms, false)?;
+        }
+        for state in &self.states {
+            if let Some(version) = state.outdated(tx)? {
+                changes.blocked.push(format!(
+                    "There are saved records of {} in version {version}, and converting them is not available yet. Keep that version and its key, or give the new record another name",
+                    state.id()
+                ));
+            }
         }
         let mut text_review = BTreeMap::new();
         if let Some(content) = &self.content {

@@ -51,7 +51,7 @@ recipes of a dependency and for recipes that an operator saves.
 | Kind | File and extra fields |
 | --- | --- |
 | `type` | JSON with positive `version`, `json_schema`, optional `references`, `players` and `migrations` from earlier versions. A reference such as `/steps/*/map` crosses each array member. |
-| `state` | The same schema shape, with an ordered `key` and positive `retention_days` on the declaration. Mark fields holding player IDs in `players` so the host can export and erase them. |
+| `state` | The same schema shape, with an ordered `key` and positive `retention_days` on the declaration. Mark fields holding player IDs in `players` so the host can export and erase them. `migrations` are not available here yet. An update with another version or key is refused while a network still has records of the old one. |
 | `fact` | JSON with `version`, `state`, a scalar `field`, a read `right` and optional `equals`. The host evaluates the projection privately. |
 | `event` | A versioned schema for reviewed public fields and a subscription `right`. Explicitly list and close each object. Omit private references and player fields. |
 | `service` | A [network component](../atoll-game-sdk/wit/service/service.wit), permitted `definitions` and declared `functions`. |

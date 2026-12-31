@@ -12,6 +12,7 @@ use atoll_store::{BlobId, ReadTransaction, Storage, Store, WriteTx, parts};
 use atoll_types::{ApiError, ErrorCode, NetworkId, OperationId};
 use serde_json::{Value, json};
 
+mod records;
 mod studio;
 
 struct Network {
