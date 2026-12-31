@@ -8,7 +8,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-atoll-kraken.workspace = true
+atoll-kraken = { workspace = true, features = ["client"] }
 atoll-observe.workspace = true
 atoll-part.workspace = true
 atoll-routing.workspace = true
