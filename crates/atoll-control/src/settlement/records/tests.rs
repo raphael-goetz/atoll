@@ -311,7 +311,9 @@ fn several_records_share_one_enrolment_and_keep_its_first_release() -> Result<()
     };
     store.write(|tx| change(tx, &record, &a, &pins))?;
     store.read(|tx| {
-        assert!(record.page(tx, &json!({}), 128, None).is_err());
+        // Without an entry it lists the records of all of them.
+        let all = record.page(tx, &json!({}), 128, None)?;
+        assert!(all.rows.iter().any(|row| row.key == key), "{all:?}");
         let page = record.page(tx, &json!({"plot":pins.root.id}), 128, None)?;
         assert_eq!(page.rows.len(), 1);
         assert_eq!(page.rows[0].key, key);
