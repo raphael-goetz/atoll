@@ -358,6 +358,11 @@ impl Subscriptions {
         let events = ctx.service::<Catalog>()?;
         let mut subscriptions = Self::default();
         for name in names {
+            // Valid in a filter since the first webhooks. A test goes to the
+            // one destination it was sent for, so this subscribes to nothing.
+            if name == TEST {
+                continue;
+            }
             let descriptor = events.get(name).ok_or_else(denied)?;
             if let Some(pin) = &descriptor.pin {
                 subscriptions.pins.insert(name.clone(), pin.clone());
