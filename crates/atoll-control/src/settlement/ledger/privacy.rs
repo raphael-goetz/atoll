@@ -1,16 +1,19 @@
 //! Player privacy for balances and movement history. The delivery receipt
 //! and the spent movement key survive erasure without account identities.
 
-use std::{collections::BTreeSet, ops::ControlFlow};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::ControlFlow,
+};
 
 use atoll_store::{BlobId, ReadTransaction, Result, WriteTransaction, WriteTx};
 use atoll_types::NetworkId;
 use serde_json::{Value, json};
 
-use super::{BALANCES, MOVEMENTS, Owner, REVERSALS};
+use super::{BALANCES, MOVEMENTS, Movement, Owner, PAYMENTS, REVERSALS, payments};
 
 /// Tables covered by the ledger privacy source.
-pub const TABLES: &[&str] = &[BALANCES.name, MOVEMENTS.name, REVERSALS.name];
+pub const TABLES: &[&str] = &[BALANCES.name, MOVEMENTS.name, REVERSALS.name, PAYMENTS.name];
 
 /// Every movement endpoint has a balance, even after spending the last unit.
 /// Erasure removes the balance and its endpoint references together.
@@ -109,6 +112,7 @@ fn erase_matching(
         tx.delete(BALANCES, &(network, account), Some(version))?;
     }
     let mut changed = Vec::new();
+    let mut gone = Gone::new();
     tx.visit_group(MOVEMENTS, &network, |receipt, row| {
         if let Some(mut m) = row.value {
             let from = m.from.as_ref().is_some_and(&matches);
@@ -121,6 +125,9 @@ fn erase_matching(
                     m.to = None;
                 }
                 let keep = m.from.is_some() || m.to.is_some();
+                if !keep {
+                    *gone.entry((network, m.part.clone())).or_default() += 1;
+                }
                 changed.push((receipt, row.version, keep.then_some(m)));
             }
         }
@@ -131,17 +138,32 @@ fn erase_matching(
         tx.put(MOVEMENTS, &key, &movement, Some(version))?;
         tx.delete(REVERSALS, &key, None)?;
     }
+    forget(tx, gone)
+}
+
+// Movements that lose their details, by part.
+type Gone = BTreeMap<(NetworkId, String), u64>;
+
+fn forget(tx: &mut WriteTx, gone: Gone) -> Result<()> {
+    for (key, count) in gone {
+        let left = payments(tx, key.0, &key.1)?.saturating_sub(count);
+        if left == 0 {
+            tx.delete(PAYMENTS, &key, None)?;
+        } else {
+            tx.put(PAYMENTS, &key, &left, None)?;
+        }
+    }
     Ok(())
 }
 
 fn due(
     tx: &impl ReadTransaction,
     cutoff_ms: u64,
-    mut visit: impl FnMut((NetworkId, BlobId), u64),
+    mut visit: impl FnMut((NetworkId, BlobId), u64, Movement),
 ) -> Result<()> {
     tx.visit(MOVEMENTS, |key, row| {
-        if row.value.is_some_and(|m| m.at_ms <= cutoff_ms) {
-            visit(key, row.version);
+        if let Some(movement) = row.value.filter(|m| m.at_ms <= cutoff_ms) {
+            visit(key, row.version, movement);
         }
         Ok(())
     })
@@ -150,7 +172,7 @@ fn due(
 /// Count movement details eligible for pruning, across networks.
 pub fn expired(tx: &impl ReadTransaction, cutoff_ms: u64) -> Result<usize> {
     let mut count = 0;
-    due(tx, cutoff_ms, |_, _| count += 1)?;
+    due(tx, cutoff_ms, |_, _, _| count += 1)?;
     Ok(count)
 }
 
@@ -158,10 +180,15 @@ pub fn expired(tx: &impl ReadTransaction, cutoff_ms: u64) -> Result<usize> {
 /// not expire just because its last payment is old.
 pub fn retain(tx: &mut WriteTx, cutoff_ms: u64) -> Result<usize> {
     let mut keys = Vec::new();
-    due(tx, cutoff_ms, |key, version| keys.push((key, version)))?;
+    let mut gone = Gone::new();
+    due(tx, cutoff_ms, |key, version, movement| {
+        *gone.entry((key.0, movement.part)).or_default() += 1;
+        keys.push((key, version));
+    })?;
     for (key, version) in &keys {
         tx.put(MOVEMENTS, key, &None, Some(*version))?;
         tx.delete(REVERSALS, key, None)?;
     }
+    forget(tx, gone)?;
     Ok(keys.len())
 }

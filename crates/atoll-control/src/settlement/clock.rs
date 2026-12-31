@@ -233,6 +233,12 @@ pub fn ack(tx: &mut WriteTx, alarm: &Alarm) -> Result<()> {
     remove(tx, &row.value)
 }
 
+/// How many alarms of this part have not rung yet.
+pub fn pending(tx: &impl ReadTransaction, network: NetworkId, part: &str) -> Result<u32> {
+    let count = tx.get(COUNTS, &(network, part.to_owned()))?;
+    Ok(count.map_or(0, |row| row.value))
+}
+
 // Alarm failures belong to the occurrence, not the most recent direct
 // click. Cancellation, replacement and acknowledgement remove the flag.
 pub(super) fn failed(tx: &impl ReadTransaction, network: NetworkId, part: &str) -> Result<usize> {

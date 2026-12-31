@@ -76,6 +76,11 @@ fn total(tx: &impl ReadTransaction, part: &(NetworkId, String)) -> Result<(u64, 
     Ok(sum)
 }
 
+/// How many records this part has in this network.
+pub fn saved(tx: &impl ReadTransaction, network: NetworkId, part: &str) -> Result<u64> {
+    Ok(total(tx, &(network, part.to_owned()))?.0)
+}
+
 /// Whether this part has no room for another record in this network.
 pub fn full(tx: &impl ReadTransaction, network: NetworkId, part: &str) -> Result<bool> {
     let (records, bytes) = total(tx, &(network, part.to_owned()))?;

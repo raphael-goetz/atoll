@@ -1,7 +1,7 @@
 //! What a part has saved outlives its updates and its removal.
 
-use atoll_control::settlement::records::State;
-use atoll_types::Timestamp;
+use atoll_control::settlement::{clock, failures, ledger::Ledger, records::State};
+use atoll_types::{Timestamp, players::PlayerRef};
 
 use super::*;
 
@@ -39,6 +39,41 @@ fn save(n: &Network, name: &str, value: Option<Value>) {
             state.change(tx, &row, value, None, Timestamp::now())
         })
         .unwrap();
+}
+
+#[tokio::test]
+async fn the_plan_names_what_an_earlier_part_with_this_id_left() {
+    const ID: &str = "test.tally";
+    let n = Network::new();
+    let left = async || {
+        let plan = n.plan("part.install", &n.upload(&tally())).await;
+        plan.impact.changes["affected"].clone()
+    };
+    assert_eq!(left().await, json!([]));
+    n.change("part.install", n.upload(&tally())).await.unwrap();
+    save(&n, "visits", Some(json!({"count":1})));
+    save(&n, "votes", Some(json!({"count":2})));
+    let player = PlayerRef::generate().to_string();
+    let reward = serde_json::from_value(json!({
+        "grants":[{"kind":"currency","currency":"test:coins","amount":3}]
+    }))
+    .unwrap();
+    n.store
+        .write(|tx| {
+            clock::set(tx, n.network, ID, "close", Some(1), "")?;
+            failures::record(tx, n.network, ID, 1, Some(1))?;
+            Ledger::new(n.network, ID, 3, 1).pay(tx, "visit", "prize", &player, &reward)
+        })
+        .unwrap();
+    n.change("part.remove", json!({"id":ID,"data":"keep"}))
+        .await
+        .unwrap();
+    let line = left().await[0].to_string();
+    assert!(
+        line.contains("2 records, 1 alarm, 1 failed event, 1 payment"),
+        "{line}"
+    );
+    n.change("part.install", n.upload(&tally())).await.unwrap();
 }
 
 #[tokio::test]

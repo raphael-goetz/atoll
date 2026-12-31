@@ -21,7 +21,7 @@ use super::Pins;
 use index::{Index, VERSIONS, replace};
 pub use index::{enrolments, retained_releases};
 pub use privacy::{TABLES, discover, erase, expired, export, retain};
-pub use usage::full;
+pub use usage::{full, saved};
 
 type Group = (NetworkId, String, String);
 type Address = (Group, String);

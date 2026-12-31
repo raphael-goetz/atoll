@@ -8,7 +8,10 @@ use std::{
     sync::Arc,
 };
 
-use atoll_control::settlement::{Service, records::State};
+use atoll_control::settlement::{
+    Service, clock, failures, ledger,
+    records::{self, State},
+};
 use atoll_kraken::{
     Kraken,
     history::{Attribution, Reason},
@@ -300,6 +303,34 @@ fn refusal(name: &str, right: &str, previous: &InstalledSet, next: &InstalledSet
             "{name} needs the right {right}, which you do not have in this network. An owner can make this change"
         ),
     }
+}
+
+/// A removal keeps the data of a part, and the next part with its ID gets it.
+fn inheritance(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    id: &str,
+) -> Result<Option<String>, ApiError> {
+    let left = [
+        (records::saved(tx, network, id)?, "record"),
+        (clock::pending(tx, network, id)?.into(), "alarm"),
+        (
+            failures::positions(tx, network, id)?.len() as u64,
+            "failed event",
+        ),
+        (ledger::payments(tx, network, id)?, "payment"),
+    ];
+    let left: Vec<_> = left
+        .iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, name)| format!("{count} {name}{}", if *count == 1 { "" } else { "s" }))
+        .collect();
+    Ok((!left.is_empty()).then(|| {
+        format!(
+            "An earlier part with the ID {id} left {} in this network. The new one takes them over",
+            left.join(", ")
+        )
+    }))
 }
 
 /// An API server on its own manages parts, but no recipe runs in it.
@@ -716,6 +747,11 @@ impl Proposal {
                     state.id()
                 ));
             }
+        }
+        if self.before.is_none() {
+            changes
+                .affected
+                .extend(inheritance(tx, self.network, &self.id)?);
         }
         let mut text_review = BTreeMap::new();
         if let Some(content) = &self.content {
