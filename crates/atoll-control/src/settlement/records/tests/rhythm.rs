@@ -1,6 +1,8 @@
 //! An entry that starts over every day. The clock of the network is moved
 //! around midnight, and every part of the settlement reads the same clock.
 
+use std::slice;
+
 use atoll_kraken::builtin::Reward;
 
 use super::*;
@@ -104,7 +106,7 @@ fn a_day_is_over_at_midnight_and_a_clock_that_goes_back_starts_no_other() -> Res
     garden.clock(store, -60)?;
     let first = garden.save(store, &visits, Some("active"))?;
     assert_eq!(first.pins.as_ref(), Some(&garden.pins));
-    assert_eq!(garden.taken_up()?, [garden.pins.clone()]);
+    assert_eq!(garden.taken_up()?, slice::from_ref(&garden.pins));
 
     // Somebody looks one minute before midnight and answers after it.
     garden.clock(store, 60)?;
@@ -147,7 +149,7 @@ fn a_reward_that_waits_outlives_its_day_and_is_paid_once_for_each() -> Result<()
     garden.clock(store, 3 * DAY as i64)?;
     assert_eq!(garden.get(store, &visits)?.enrolment, first.enrolment);
     assert_eq!(garden.get(store, &notes)?.value, note.value);
-    assert_eq!(garden.taken_up()?, [garden.pins.clone()]);
+    assert_eq!(garden.taken_up()?, slice::from_ref(&garden.pins));
     assert_eq!(garden.pay(store, &first.enrolment)?, 1);
     let collected = garden.save(store, &visits, Some("done"))?;
     assert_eq!(collected.value, None, "nothing waits any more");

@@ -3,6 +3,7 @@
 //! this test with `ATOLL_QUESTS_COMPONENT` set to it, as the README of the
 //! block says.
 
+#![cfg(test)]
 #![cfg(unix)]
 
 use std::{

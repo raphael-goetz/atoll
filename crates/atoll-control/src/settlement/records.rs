@@ -254,7 +254,7 @@ impl State {
             address,
             enrolment: self.enrolment(&saved.key, period.as_ref())?,
             key: saved.key,
-            value: Some(saved.value).filter(|_| !over),
+            value: (!over).then_some(saved.value),
             version: saved.version,
             pins: saved.pins.filter(|_| !over && self.personal()),
             term,
