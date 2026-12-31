@@ -69,8 +69,11 @@ impl Prepared {
                 if request.subject.is_none() {
                     return Err(denied());
                 }
-                self.effects
-                    .notify(owner, args["message"].as_str().ok_or_else(invalid)?)?;
+                self.effects.notify(
+                    owner,
+                    args["message"].as_str().ok_or_else(invalid)?,
+                    &json!({}),
+                )?;
                 return Ok(json!({}));
             }
             if active

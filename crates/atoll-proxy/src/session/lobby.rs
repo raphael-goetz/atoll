@@ -115,7 +115,7 @@ impl Play<'_> {
                         && switches.settled(id)
                         && let Some(text) = refused(error, german)
                     {
-                        switches.tell(id, text.into());
+                        switches.tell(id, text.to_owned());
                     }
                 });
                 Vec::new()

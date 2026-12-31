@@ -11,18 +11,21 @@ use atoll_kraken::{
     builtin::{REWARD, Reward},
 };
 use atoll_ops::Context;
-use atoll_part::{ActivePart, ActiveSet, Kind};
+use atoll_part::{ActivePart, ActiveSet, Kind, list::placeholders};
+use atoll_proxy::Words;
 use atoll_store::{Result, WriteTransaction, WriteTx};
 use atoll_types::Timestamp;
 use serde_json::{Value, json};
 
 use super::{
-    access, denied, invalid,
+    access, denied, invalid, list,
     reads::{Handles, Inputs, Reads},
 };
 
 // One budget per actual provider, even across nested and replaced steps.
 const MONEY_LIMIT: u64 = 10_000;
+/// Longest message to a player, in characters.
+const LONGEST: usize = 400;
 
 struct Edit {
     state: State,
@@ -76,27 +79,42 @@ pub(super) fn validate(schema: &Value, value: &Value) -> Result<()> {
         .map_err(|_| invalid())
 }
 
-pub(super) fn message(owner: &ActivePart, id: &str) -> Result<String> {
-    // Resolve only a declared, checked message. Never render guest text,
-    // a player key, a command or a component supplied as a notification.
-    let mut fallback = None;
-    for (_, item) in &owner.manifest.provide {
-        if !matches!(item.kind, Kind::Texts {}) {
-            continue;
-        }
-        let bytes = owner.file(&item.file).map_err(|_| invalid())?;
-        let texts: BTreeMap<String, String> = serde_json::from_slice(&bytes)?;
-        if let Some(text) = texts
-            .get(id)
-            .filter(|s| s.len() <= 1024 && !s.chars().any(char::is_control))
-        {
-            if item.file.rsplit('/').next() == Some("en.json") {
-                return Ok(text.clone());
-            }
-            fallback.get_or_insert_with(|| text.clone());
+/// Read a message of [Effects::notify] in every language of the part. Never
+/// render a player key, a command or a component supplied as a notification.
+/// What the guest said comes only where the message has a place for it.
+pub(super) fn message(owner: &ActivePart, saved: &str) -> Result<Words> {
+    let (id, values) = saved.split_once(' ').unwrap_or((saved, "null"));
+    let values: Value = serde_json::from_str(values)?;
+    let mut sentences = BTreeMap::new();
+    for (language, texts) in list::messages(owner)? {
+        if let Some(text) = texts.get(id) {
+            let text = list::clean(&list::fill(text, &values)?, LONGEST);
+            sentences.insert(language, text);
         }
     }
-    fallback.ok_or_else(denied)
+    if sentences.is_empty() {
+        return Err(denied());
+    }
+    Ok(sentences.into())
+}
+
+/// The numbers and texts of an answer that a declared message has a place
+/// for, and nothing else of it.
+fn wanted(owner: &ActivePart, id: &str, answer: &Value) -> Result<Value> {
+    let mut wanted = json!({});
+    let mut known = false;
+    for (_, texts) in list::messages(owner)? {
+        let Some(text) = texts.get(id) else { continue };
+        known = true;
+        for name in placeholders(text).ok_or_else(invalid)? {
+            wanted[name] = match &answer[name] {
+                Value::String(text) => json!(list::clean(text, list::LINE)),
+                Value::Number(number) => json!(number),
+                _ => return Err(invalid()),
+            };
+        }
+    }
+    known.then_some(wanted).ok_or_else(denied)
 }
 
 impl Effects {
@@ -147,16 +165,24 @@ impl Effects {
         let messages = self
             .messages
             .iter()
+            // Without the values, which can be a text of the guest.
+            .filter_map(|key| key.split(' ').next())
             .map(|key| json!({"effect": "atoll.notify", "message": key}));
         records.chain(actions).chain(messages).collect()
     }
 
-    pub(super) fn notify(&mut self, owner: &ActivePart, id: &str) -> Result<()> {
+    /// Keep a message with the values that it shows. The language is only
+    /// known where the player is.
+    pub(super) fn notify(&mut self, owner: &ActivePart, id: &str, values: &Value) -> Result<()> {
         if self.messages.len() >= 64 {
             return Err(invalid());
         }
-        message(owner, id)?;
-        self.messages.push(format!("{}:{id}", owner.manifest.id));
+        let values = wanted(owner, id, values)?;
+        let mut message = format!("{}:{id}", owner.manifest.id);
+        if values != json!({}) {
+            message = format!("{message} {values}");
+        }
+        self.messages.push(message);
         Ok(())
     }
 
@@ -170,6 +196,7 @@ impl Effects {
         proposal: wit::Proposal,
     ) -> Result<Value> {
         let (owner, _, function) = access::function(inputs.active, uses)?;
+        let output: Value = serde_json::from_str(&proposal.output)?;
         let permitted = |name: &str| {
             if function.effects.contains(name) {
                 Ok(())
@@ -215,7 +242,7 @@ impl Effects {
                     if inputs.request.subject.is_none() {
                         return Err(denied());
                     }
-                    self.notify(owner, &key)?;
+                    self.notify(owner, &key, &output)?;
                     continue;
                 }
                 wit::Effect::Pay(payment) => {
@@ -271,7 +298,7 @@ impl Effects {
             };
             self.actions.push((owner.manifest.id.clone(), action));
         }
-        Ok(serde_json::from_str(&proposal.output)?)
+        Ok(output)
     }
 
     pub(super) fn apply(

@@ -242,7 +242,7 @@ impl Request {
 
 /// A system line for one session. The session picks the language.
 pub(crate) enum Mail {
-    Text(String),
+    Text(crate::Words),
     /// A staff reply. The session answers once it wrote the line.
     Reply {
         ticket: atoll_types::TicketId,
@@ -406,12 +406,13 @@ impl SwitchHandle {
     }
 
     /// Show a player on this listener a system message, also while they
-    /// change servers. False if they are offline or have too many unread ones.
-    pub fn tell(&self, player: Uuid, text: String) -> bool {
+    /// change servers. Several languages leave the choice to their client.
+    /// False if they are offline or have too many unread ones.
+    pub fn tell(&self, player: Uuid, text: impl Into<crate::Words>) -> bool {
         self.sessions()
             .active
             .get(&player)
-            .is_some_and(|entry| entry.mail.try_send(Mail::Text(text)).is_ok())
+            .is_some_and(|entry| entry.mail.try_send(Mail::Text(text.into())).is_ok())
     }
 
     /// Show a staff reply in this exact session. The receiver resolves when
@@ -1167,17 +1168,17 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let handle = SwitchHandle::default();
         let profile = Profile::offline("Visitor");
-        assert!(!handle.tell(profile.id, "nobody".into()));
+        assert!(!handle.tell(profile.id, "nobody".to_owned()));
         let mut session = handle.register(&profile)?;
         for n in 0..8 {
             assert!(handle.tell(profile.id, n.to_string()));
         }
-        assert!(!handle.tell(profile.id, "too many".into()));
+        assert!(!handle.tell(profile.id, "too many".to_owned()));
         let messages = session.messages.as_mut().ok_or("no inbox")?;
-        assert!(matches!(messages.recv().await, Some(Mail::Text(text)) if text == "0"));
-        assert!(handle.tell(profile.id, "next".into()));
+        assert!(matches!(messages.recv().await, Some(Mail::Text(text)) if text.read("en") == "0"));
+        assert!(handle.tell(profile.id, "next".to_owned()));
         drop(session);
-        assert!(!handle.tell(profile.id, "gone".into()));
+        assert!(!handle.tell(profile.id, "gone".to_owned()));
         Ok(())
     }
 

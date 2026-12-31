@@ -12,6 +12,7 @@ use atoll_part::{
     ActivePart, ActiveSet, Kind,
     list::{LIST_ENTRIES, List, item},
 };
+use atoll_proxy::suits;
 use atoll_store::{ReadTransaction, Result, Snapshot, Storage, parts::SETS};
 use serde_json::{Value, json};
 
@@ -25,42 +26,34 @@ use super::{
 
 /// Longest name and longest line, in characters. A window cuts more.
 const NAME: usize = 64;
-const LINE: usize = 160;
+pub(super) const LINE: usize = 160;
 
-type Texts = BTreeMap<String, String>;
+pub(super) type Texts = BTreeMap<String, String>;
+
+/// The messages of a part by language, such as de for texts/de.json.
+pub(super) fn messages(owner: &ActivePart) -> Result<Vec<(String, Texts)>> {
+    let mut messages = Vec::new();
+    for (_, item) in &owner.manifest.provide {
+        if matches!(item.kind, Kind::Texts {}) {
+            let bytes = owner.file(&item.file).map_err(|_| unavailable())?;
+            let name = item.file.rsplit('/').next().unwrap_or_default();
+            let language = name.strip_suffix(".json").unwrap_or(name);
+            messages.push((language.to_owned(), serde_json::from_slice(&bytes)?));
+        }
+    }
+    Ok(messages)
+}
 
 /// The part's messages for one player: their language first, then English,
 /// then whatever language there is.
 fn texts(owner: &ActivePart, locale: &str) -> Result<Texts> {
-    let plain = |tag: &str| tag.to_lowercase().replace('_', "-");
-    let wanted = plain(locale);
-    let language = wanted.split('-').next().unwrap_or_default();
-    let mut files = Vec::new();
-    for (_, item) in &owner.manifest.provide {
-        if !matches!(item.kind, Kind::Texts {}) {
-            continue;
-        }
-        let name = item.file.rsplit('/').next().unwrap_or_default();
-        let tag = plain(name.strip_suffix(".json").unwrap_or(name));
-        let rank = match tag.split('-').next() {
-            _ if tag == wanted => 3,
-            Some(other) if other == language => 2,
-            Some("en") => 1,
-            _ => 0,
-        };
-        files.push((rank, item.file.as_str()));
-    }
-    files.sort_unstable();
-    let mut texts = Texts::new();
-    for (_, file) in files {
-        let bytes = owner.file(file).map_err(|_| unavailable())?;
-        texts.extend(serde_json::from_slice::<Texts>(&bytes)?);
-    }
-    Ok(texts)
+    let mut messages = messages(owner)?;
+    messages.sort_by_key(|(language, _)| suits(language, locale));
+    Ok(messages.into_iter().flat_map(|(_, texts)| texts).collect())
 }
 
 /// Text of the part or of an entry as a window shows it, without codes.
-fn clean(text: &str, longest: usize) -> String {
+pub(super) fn clean(text: &str, longest: usize) -> String {
     let mut clean: String = text
         .chars()
         .filter(|c| !c.is_control() && *c != '\u{a7}')
@@ -74,7 +67,7 @@ fn clean(text: &str, longest: usize) -> String {
 }
 
 /// Put the numbers and texts of a row into a message.
-fn fill(text: &str, row: &Value) -> Result<String> {
+pub(super) fn fill(text: &str, row: &Value) -> Result<String> {
     let mut line = String::new();
     let mut rest = text;
     while let Some((before, tail)) = rest.split_once('{') {

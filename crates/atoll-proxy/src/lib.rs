@@ -24,6 +24,7 @@ mod seats;
 mod session;
 mod transport;
 mod waiting;
+mod words;
 
 use std::{
     future::Future,
@@ -67,6 +68,7 @@ use routing::Assignment;
 use seats::Seats;
 use session::{Arrival, Session};
 use transport::{Link, Phase, Side};
+pub use words::{Words, suits};
 
 /// Proxy setup and connection failures. Peer-facing errors are deliberately generic.
 #[derive(Debug, thiserror::Error)]

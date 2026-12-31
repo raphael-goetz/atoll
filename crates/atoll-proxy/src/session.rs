@@ -1762,7 +1762,11 @@ impl Play<'_> {
         use crate::{control::Mail, sanctions::support};
         let german = self.german();
         let (ticket, message, shown) = match mail {
-            Mail::Text(text) => return self.client.link.status(&text).await,
+            Mail::Text(words) => {
+                let locale = self.client.link.locale(self.client.state.locale());
+                let text = words.read(locale).to_owned();
+                return self.client.link.status(&text).await;
+            }
             Mail::Unread => {
                 return self.client.link.status(support::unread(german)).await;
             }
