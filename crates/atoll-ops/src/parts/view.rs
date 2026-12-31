@@ -166,6 +166,9 @@ fn problem(health: failures::Health) -> Option<String> {
             "Atoll gave up {what} failed for three days or too many were waiting. Update the part or turn it off."
         ));
     }
+    if health.lists.pictures {
+        lines.push("A list asked for a picture that Minecraft does not have, so players saw paper. The log of Atoll names it.".into());
+    }
     if health.click && lines.is_empty() {
         lines.push(
             "The last click on something of this part failed. The player can click again.".into(),

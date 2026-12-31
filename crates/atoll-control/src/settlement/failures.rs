@@ -38,6 +38,25 @@ struct Failures {
     direct: Option<u64>,
     #[serde(default)]
     given_up: u64,
+    #[serde(default)]
+    lists: Lists,
+}
+
+/// What players did not see in the lists of a part.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Lists {
+    /// A picture that Minecraft does not have. They saw paper in its place.
+    #[serde(default)]
+    pub pictures: bool,
+}
+
+impl Lists {
+    /// This together with what is known already.
+    fn and(self, known: Self) -> Self {
+        Self {
+            pictures: self.pictures || known.pictures,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -58,6 +77,8 @@ pub struct Health {
     pub given_up: u64,
     /// The last click failed. Only the player can try it again.
     pub click: bool,
+    /// What lists had to do without, since the part was last updated.
+    pub lists: Lists,
 }
 
 impl Failures {
@@ -69,7 +90,8 @@ impl Failures {
     }
 
     fn save(&self, tx: &mut WriteTx, key: &(NetworkId, String)) -> Result<()> {
-        if self.queued.is_empty() && self.direct.is_none() && self.given_up == 0 {
+        let over = self.direct.is_none() && self.given_up == 0 && self.lists == Lists::default();
+        if self.queued.is_empty() && over {
             tx.delete(FAILURES, key, None)?;
         } else {
             tx.put(FAILURES, key, self, None)?;
@@ -174,15 +196,32 @@ pub fn clear(
     failures.save(tx, &key)
 }
 
-/// Start the count of given up events again. The part has another version.
+/// Forget what an earlier version of the part has lost or left out.
 pub fn updated(tx: &mut WriteTx, network: NetworkId, part: &str) -> Result<()> {
     let key = (network, part.to_owned());
     let mut failures = load(tx, &key)?;
-    if failures.given_up > 0 {
+    if failures.given_up > 0 || failures.lists != Lists::default() {
         failures.given_up = 0;
+        failures.lists = Lists::default();
         failures.save(tx, &key)?;
     }
     Ok(())
+}
+
+/// Keep what a list had to do without. Many players read it, and the next one
+/// can miss something else or nothing. So this only ever adds to the note,
+/// and a list costs a commit only when there is something new to say.
+pub fn listed(store: &Store, network: NetworkId, part: &str, lists: Lists) -> Result<()> {
+    let key = (network, part.to_owned());
+    let known = store.read(|tx| Ok(load(tx, &key)?.lists))?;
+    if lists.and(known) == known {
+        return Ok(());
+    }
+    store.write(|tx| {
+        let mut failures = load(tx, &key)?;
+        failures.lists = lists.and(failures.lists);
+        failures.save(tx, &key)
+    })
 }
 
 /// Keep whether the last click on each part worked. Usually it did, like the
@@ -223,6 +262,7 @@ pub fn health(tx: &impl ReadTransaction, network: NetworkId, part: &str) -> Resu
         waiting: failures.queued.len() + super::clock::failed(tx, network, part)?,
         given_up: failures.given_up,
         click: failures.direct.is_some(),
+        lists: failures.lists,
     })
 }
 
@@ -276,6 +316,33 @@ mod tests {
         click(false)?;
         assert!(failed()?);
         Ok(())
+    }
+
+    #[test]
+    fn what_a_list_leaves_out_is_noted_once_until_the_part_is_updated() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let network = NetworkId::generate();
+        let on_disk = || std::fs::read(dir.path().join(atoll_store::DATABASE));
+        let list = |lists| listed(&store, network, "demo.first", lists);
+        let noted = || store.read(|tx| Ok(health(tx, network, "demo.first")?.lists));
+        let pictures = Lists { pictures: true };
+        let before = on_disk()?;
+        list(Lists::default())?;
+        assert!(on_disk()? == before, "there is nothing to say");
+        list(pictures)?;
+        assert_eq!(noted()?, pictures);
+        let before = on_disk()?;
+        for lists in [pictures, Lists::default()] {
+            list(lists)?;
+            assert_eq!(noted()?, pictures);
+        }
+        assert!(on_disk()? == before, "the owner knows that already");
+        store.write(|tx| {
+            updated(tx, network, "demo.first")?;
+            assert!(!failed(tx, network, "demo.first")?);
+            Ok(())
+        })
     }
 
     #[test]

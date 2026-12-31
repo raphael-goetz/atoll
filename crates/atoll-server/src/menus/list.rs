@@ -18,6 +18,8 @@ use crate::network::{Ended, Reply};
 const PAGE: usize = 45;
 /// Longest line under a name, in characters. The client breaks none itself.
 const WIDTH: usize = 50;
+/// Stands for a picture that this version of Minecraft does not have.
+const PAPER: &str = "minecraft:paper";
 
 pub(super) struct Shown {
     /// The menu that shows this list. A command needs none.
@@ -82,9 +84,11 @@ fn text(text: &str, color: &str) -> Json {
 fn stack(index: usize, row: &ListRow) -> Option<MenuStack> {
     let index = u8::try_from(index).ok()?;
     let lines = row.lines.iter().flat_map(|line| lines(line));
+    // One unknown name would cost the player the whole window.
+    let picture = Some(&row.picture).filter(|name| atoll_pumpkin::game_kit_item(name));
     Some(MenuStack {
         index,
-        item: row.picture.clone(),
+        item: picture.map_or(PAPER, String::as_str).to_owned(),
         model: None,
         count: 1,
         name: text(&row.name, "white"),
@@ -118,7 +122,7 @@ impl Shown {
             let mut note = lines(note).into_iter();
             slots = vec![MenuStack {
                 index: 4,
-                item: "minecraft:paper".into(),
+                item: PAPER.into(),
                 model: None,
                 count: 1,
                 name: text(&note.next().unwrap_or_default(), "white"),
@@ -229,8 +233,16 @@ impl State {
             return Ok(());
         };
         match menus.update(player, &shown.view()) {
+            Ok(revision) => shown.revision = revision,
             Err(MenuError::NotOpen) => self.leave_list(player),
-            revision => shown.revision = revision?,
+            // Nothing would ever fill this window. Do not leave the player
+            // in front of it.
+            Err(error) => {
+                menus.tell(player, UNAVAILABLE);
+                self.leave_list(player);
+                menus.close(player)?;
+                return Err(error.into());
+            }
         }
         Ok(())
     }
@@ -387,6 +399,26 @@ mod tests {
         let view = list.view();
         assert_eq!(view.slots[0].name, text("Quest 45", "white"));
         assert_eq!((view.rows, actions(&view)), (1, vec![PREVIOUS]));
+    }
+
+    #[test]
+    fn a_picture_that_minecraft_does_not_have_becomes_paper() {
+        let row = |picture: &str| ListRow {
+            entry: ContentId::generate(),
+            picture: picture.into(),
+            name: "First steps".into(),
+            lines: Vec::new(),
+            click: None,
+        };
+        let names = ["minecraft:compass", "minecraft:compas", "minecraft:air"];
+        let view = shown(Some(ListView {
+            title: "Quests".into(),
+            note: None,
+            rows: names.map(row).into(),
+        }))
+        .view();
+        let items: Vec<_> = view.slots.iter().map(|slot| slot.item.as_str()).collect();
+        assert_eq!(items, ["minecraft:compass", PAPER, PAPER]);
     }
 
     #[test]
