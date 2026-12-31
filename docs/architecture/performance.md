@@ -111,6 +111,43 @@ measured processes had CPUs 0 to 7, the bots 8 to 15. The records are in
 [compare.jsonl](benchmarks/compare.jsonl), for Atoll at `2026-12-26-comparison`. The command is in the
 [table of all runs](benchmarks.md#every-run).
 
+## The same network on two CPU threads
+
+**A lobby, an arena and the proxy shared one processor core with two threads. Atoll
+kept 20 ticks per second with 200 bots. Velocity with two Paper servers kept them
+with 100 bots, was too slow with 150 and almost stood still with 200.**
+
+| Setup | Bots | Rounds | CPU threads used | CPU ms per player-second | Memory MiB | Ticks per second, slowest server |
+|---|---:|---:|---:|---:|---:|---:|
+| `atoll-proxy` | 100 | 3 | 0.59–0.71 | 5.9–7.1 | 572–591 | 20.0 |
+| `velocity`, 2 GB heaps | 100 | 3 | 1.40–1.51 | 14.0–15.1 | 5,708–5,715 | 19.9–20.0 |
+| `velocity`, 1 GB heaps | 100 | 1 | 1.53 | 15.3 | 3,592 | 20.0 |
+| `atoll-proxy` | 150 | 2 | 0.95–1.10 | 6.3–7.3 | 706–715 | 20.0 |
+| `velocity`, 2 GB heaps | 150 | 2 | 1.99 | too slow | 5,753–5,761 | 13.6 and 18.3 |
+| `atoll-proxy` | 200 | 3 | 1.35–1.47 | 6.8–7.3 | 825–836 | 20.0 |
+| `velocity`, 2 GB heaps | 200 | 3 | 2.00 | too slow | 5,784–5,820 | 0.2, 0.3 and 0.5 |
+| `velocity`, 1 GB heaps | 200 | 1 | 2.00 | too slow | 3,654 | 0.1 |
+
+Measured on 30 and 31 December 2026 on [the same desktop](benchmarks.md#results). The
+servers had CPUs 0 and 1, the bots 8 to 15. Bots, worlds, versions and Java options are
+those of the comparison above. Atoll is `1bcd4ed24`. The heap is the one of each Paper server;
+Velocity had 512 MB. All records, also the refused ones, are in
+[two-threads.jsonl](benchmarks/two-threads.jsonl).
+
+- **Too slow** means that a server fell below 19.5 ticks per second. The tool refuses such a
+  round: a slow server does less work, so its CPU time cannot be compared. With 200 bots
+  up to 250 server switches failed, and up to 7 bots lost their connection.
+- **Atoll was close to its own limit with 200 bots.** Its slowest server finished 95 % of its
+  ticks within 36.6 ms and 99 % within 45.1 ms, and a tick has 50 ms. Eight of about
+  7,200 ticks came too late. More than 200 bots were not tried.
+- **Memory.** Paper also carried 100 bots with half the heap. Less was not tried.
+- **What was not equal** is the same as above: Paper ran on `peaceful`, and only Atoll's
+  players died and came back. Atoll's bots moved 11 to 14 % more often. In the rounds that Paper
+  passed, the bots could not read about 25 % of its packets. Velocity compresses more heavily,
+  which costs CPU time.
+- **A rented server is slower.** These are two fast desktop threads. On a small VPS both sides
+  reach their limits earlier.
+
 ## Method
 
 **Harness.** `atoll-bench` (`crates/atoll-testkit/src/bin/atoll-bench/`) starts
