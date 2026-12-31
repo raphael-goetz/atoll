@@ -13,7 +13,7 @@ Say who needs it and how they would know it worked.
 
 Atoll should run on one machine with embedded storage. Keep paid services,
 external databases, containers and AI optional. We don't aim to load Java
-plugins, bridge Bedrock clients or reproduce every vanilla mechanic. See the
+plugins or reproduce every vanilla mechanic. See the
 [vision](docs/vision.md) and [crate map](docs/architecture/crate-map.md).
 
 ## Build and test
