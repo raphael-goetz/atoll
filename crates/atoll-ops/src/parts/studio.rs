@@ -21,11 +21,12 @@ use super::{
     active::{changed, damaged, load, usable},
     change::fill,
     invalid, network,
-    view::Empty,
+    view::{Empty, Rows, rows},
 };
 use crate::{Context, Operation, ReadOperation, Risk, WriteServices};
 
 const SEE_PARTS: &str = "parts.read";
+const WRITE_CONTENT: &str = "cms.write";
 /// Studio asks these for the names in a picker. A page does not declare them.
 const PICKERS: [&str; 2] = ["kraken.entry.search", "kraken.draft.diff"];
 
@@ -79,11 +80,26 @@ fn closed() -> ApiError {
     )
 }
 
-#[derive(Serialize, JsonSchema)]
+#[derive(Default, Serialize, JsonSchema)]
 pub(super) struct Listed {
     /// Pass this to part.studio.get and part.recipe.save.
     generation: u64,
     items: Vec<Item>,
+    /// What a click can send to a part, if you may write content.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    words: Vec<Word>,
+    /// What a menu can show in place of pages, if you may write content.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    lists: Vec<Rows>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct Word {
+    word: String,
+    /// What the click does, such as Accept a quest.
+    label: String,
+    /// Type of the entry that belongs to the click.
+    entry: String,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -118,8 +134,8 @@ impl Operation for List {
     type Input = Empty;
     type Output = Listed;
     const NAME: &'static str = "part.studio.list";
-    const SUMMARY: &'static str = "List the pages and recipes of installed parts";
-    const DESCRIPTION: &'static str = "See which pages of installed parts you can open in the selected network and which operations you can use on each. Recipes are listed if you may see the installed parts.";
+    const SUMMARY: &'static str = "List the pages, words, lists and recipes of installed parts";
+    const DESCRIPTION: &'static str = "See which pages of installed parts you can open in the selected network and which operations you can use on each. If you may write content, the words that a click can send with an entry and the lists that a menu can show to players are listed too. Recipes are listed if you may see the installed parts.";
     const CAPABILITY: &'static str = "network.read";
     const RISK: Risk = Risk::Read;
     const IDEMPOTENT: bool = true;
@@ -127,14 +143,16 @@ impl Operation for List {
 
 impl ReadOperation for List {
     fn read_grants(output: &Listed) -> &'static [&'static str] {
-        if output
+        let recipes = output
             .items
             .iter()
-            .any(|item| matches!(item, Item::Recipe { .. }))
-        {
-            &[SEE_PARTS]
-        } else {
-            &[]
+            .any(|item| matches!(item, Item::Recipe { .. }));
+        let offers = !output.words.is_empty() || !output.lists.is_empty();
+        match (recipes, offers) {
+            (true, true) => &[SEE_PARTS, WRITE_CONTENT],
+            (true, false) => &[SEE_PARTS],
+            (false, true) => &[WRITE_CONTENT],
+            (false, false) => &[],
         }
     }
 
@@ -144,18 +162,31 @@ impl ReadOperation for List {
         tokio::task::spawn_blocking(move || {
             let directory = ctx.service::<Directory>()?;
             let Some(active) = &directory.active else {
-                return Ok(Listed {
-                    generation: 0,
-                    items: vec![],
-                });
+                return Ok(Listed::default());
             };
             let store = &ctx.service::<WriteServices>()?.store;
-            let items = store.write(|tx| {
+            Ok(store.write(|tx| {
                 let set = current(tx, network, active)?;
                 let recipes = ctx.principal.authorize(SEE_PARTS, Some(tx)).is_ok();
-                let mut items = Vec::new();
+                let writes = ctx.principal.authorize(WRITE_CONTENT, Some(tx)).is_ok();
+                let mut listed = Listed {
+                    generation: active.generation(),
+                    ..Listed::default()
+                };
                 for part in active.parts() {
                     let installed = set.parts.get(&part.manifest.id).ok_or_else(changed)?;
+                    // An author needs no right to see the installed parts to
+                    // use what they offer.
+                    if writes {
+                        for (entry, words) in &installed.offers.words {
+                            listed.words.extend(words.iter().map(|(word, label)| Word {
+                                word: word.clone(),
+                                label: label.clone(),
+                                entry: entry.clone(),
+                            }));
+                        }
+                        listed.lists.extend(rows(installed));
+                    }
                     let rights = if part.documents.pages.is_empty() {
                         BTreeSet::new()
                     } else {
@@ -166,26 +197,22 @@ impl ReadOperation for List {
                             let Some((page, operations)) = directory.visible(page, &rights) else {
                                 continue;
                             };
-                            items.push(Item::Page {
+                            listed.items.push(Item::Page {
                                 address: page.address,
                                 title: page.title,
                                 area: page.area,
                                 operations,
                             });
                         } else if recipes && part.documents.recipes.contains_key(&item.id) {
-                            items.push(Item::Recipe {
+                            listed.items.push(Item::Recipe {
                                 recipe: item.id.clone(),
                                 title: title(&item.id),
                             });
                         }
                     }
                 }
-                Ok(items)
-            })?;
-            Ok(Listed {
-                generation: active.generation(),
-                items,
-            })
+                Ok(listed)
+            })?)
         })
         .await
         .map_err(atoll_store::Error::from)?

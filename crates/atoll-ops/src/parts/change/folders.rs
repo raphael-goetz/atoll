@@ -1,6 +1,8 @@
 //! Plan a replacement against the old dependency graph. A new manifest
 //! cannot opt an unrelated installation into this review.
 
+use atoll_store::parts::{Offer, PlayerList};
+
 use super::*;
 
 pub(super) type Pins = BTreeMap<String, BTreeMap<String, BlobId>>;
@@ -15,6 +17,32 @@ pub(super) struct Folders {
     pub(super) conflicts: Vec<String>,
     consumers: BTreeSet<String>,
     bytes: u64,
+}
+
+/// What this release adds for players, for readers without its files.
+fn offers(found: &atoll_part::Checked) -> Offer {
+    let mut offers = Offer::default();
+    for (_, word) in &found.manifest.words {
+        let words = offers.words.entry(word.entry.clone()).or_default();
+        words.insert(word.name.clone(), word.label.clone());
+    }
+    for (_, item) in &found.manifest.provide {
+        if let atoll_part::Kind::List { command } = &item.kind
+            && let Some(list) = found.documents.lists.get(&item.id)
+        {
+            let title = found.documents.titles.get(&item.id);
+            offers.lists.insert(
+                item.id.clone(),
+                PlayerList {
+                    title: title.unwrap_or(&item.id).clone(),
+                    entry: list.entry.clone(),
+                    command: command.clone(),
+                    words: list.looks.iter().filter_map(|l| l.click.clone()).collect(),
+                },
+            );
+        }
+    }
+    offers
 }
 
 fn consumers(set: &InstalledSet, root: &str) -> BTreeSet<String> {
@@ -122,6 +150,8 @@ impl Folders {
             // Known once the set is checked. A dependency may own a name.
             defines: BTreeSet::new(),
             exports,
+            offers: Offer::default(),
+            muted: before.map(|p| p.muted.clone()).unwrap_or_default(),
             requires: manifest
                 .require
                 .iter()
@@ -176,6 +206,10 @@ impl Folders {
             let id = &found.lock.id;
             let part = next.parts.get_mut(id).ok_or_else(damaged)?;
             part.defines.clone_from(&found.documents.rights);
+            part.offers = offers(found);
+            let lists = &part.offers.lists;
+            part.muted
+                .retain(|id| lists.get(id).is_some_and(|list| list.command.is_some()));
             let release = digest(&found.lock)?;
             if !self.handles.contains_key(id) {
                 if part.release == release {

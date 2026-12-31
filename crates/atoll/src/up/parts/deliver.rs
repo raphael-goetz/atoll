@@ -196,7 +196,9 @@ impl Host {
             pins: Some(pins),
         };
         let mut groups = BTreeMap::<String, Vec<String>>::new();
-        for consumer in recipe::listeners(&active, &click.event.kind, click.event.version) {
+        let event = &click.event;
+        let word = event.body["action"].as_str();
+        for consumer in recipe::listeners(&active, &event.kind, event.version, word) {
             let (owner, _) = active.contribution(&consumer).ok_or_else(invalid)?;
             groups
                 .entry(owner.manifest.id.clone())
@@ -278,7 +280,7 @@ impl Host {
             pins: alarm.pins.as_ref(),
         };
         let mut plans = Vec::new();
-        for id in recipe::listeners(&active, &event.kind, event.version) {
+        for id in recipe::listeners(&active, &event.kind, event.version, None) {
             let (owner, _) = active.contribution(&id).ok_or_else(invalid)?;
             if owner.manifest.id == alarm.part {
                 plans.push(self.prepare_in(&active, &input.request(self, &active, &id))?);
@@ -350,7 +352,7 @@ impl Host {
     pub(super) fn dispatch(&self, active: &ActiveSet, part: &str, event: &Event) -> Result<()> {
         let owner = active.part(part).ok_or_else(denied)?;
         let listeners = |kind: &str, version: u32| {
-            recipe::listeners(active, kind, version)
+            recipe::listeners(active, kind, version, None)
                 .into_iter()
                 .filter(|id| owner.documents.recipes.contains_key(id))
                 .collect::<Vec<_>>()

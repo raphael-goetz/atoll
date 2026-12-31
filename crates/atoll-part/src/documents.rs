@@ -20,6 +20,8 @@ pub struct Documents {
     pub pages: BTreeMap<String, crate::page::Page>,
     /// Lists that players open in the game.
     pub lists: BTreeMap<String, crate::list::List>,
+    /// Titles of these lists in English, or in the only language of the part.
+    pub titles: BTreeMap<String, String>,
     /// Rights that this part defines for its own operations, events and
     /// facts. Those of Atoll and of a direct dependency are not among them.
     pub rights: BTreeSet<String>,

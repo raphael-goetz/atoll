@@ -69,6 +69,17 @@ async fn each_person_gets_the_pages_and_controls_that_are_open_to_them() {
             .collect::<Vec<_>>()
     };
     assert_eq!(recipes(&all).len(), 5);
+    // What a click can send and what a menu can show, for whoever builds them.
+    let offered = |list: &Value| [list["words"].clone(), list["lists"].clone()];
+    let offers = offered(&all);
+    assert_eq!(offers[0].as_array().unwrap().len(), 3);
+    assert!(offers[0].as_array().unwrap().contains(&json!({
+        "word":"accept", "label":"Accept a quest", "entry":"trail.quest"
+    })));
+    assert_eq!(
+        offers[1],
+        json!([{"list":"trail.quest_list","title":"Quests","command":"quests","on":true}])
+    );
     assert!(recipes(&all).contains(&(json!("trail.turn_in"), json!("Turn in"))));
 
     let viewer = n.colleague(&password, "viewer", "viewer").await.unwrap();
@@ -87,6 +98,7 @@ async fn each_person_gets_the_pages_and_controls_that_are_open_to_them() {
     let writer = n.colleague(&password, "writer", "developer").await.unwrap();
     let own = list(&n, &writer).await;
     assert!(recipes(&own).is_empty());
+    assert_eq!(offered(&own), offers);
     let operations = page(&own, "quests").unwrap()["operations"].to_string();
     assert!(operations.contains("kraken.entry.search"));
     assert!(operations.contains("kraken.review.request"));
@@ -120,6 +132,51 @@ async fn each_person_gets_the_pages_and_controls_that_are_open_to_them() {
     assert_eq!(list(&n, &n.ctx).await, json!({"generation":2,"items":[]}));
     let error = read(&n, &n.ctx, "part.studio.get", target).await;
     assert_eq!(error.unwrap_err().code, ErrorCode::Conflict);
+}
+
+#[tokio::test]
+async fn a_command_that_is_off_stays_off_after_an_update() {
+    let n = Network::new();
+    let mut files = quests();
+    let set = || {
+        let read = n.store.read(|tx| tx.get(parts::SETS, &n.network));
+        read.unwrap().unwrap().value
+    };
+    let plan = n.plan("part.install", &n.upload(&files)).await;
+    let added = plan.impact.changes["added"].to_string();
+    assert!(added.contains("command /quests"), "{added}");
+    n.change("part.install", n.upload(&files)).await.unwrap();
+    assert_eq!(set().commands()["quests"], "trail.quest_list");
+    assert!(set().hears("trail.quest", "accept") && !set().hears("trail.quest", "accpet"));
+
+    let op = "part.command.set";
+    let switch = |list: &str, on: bool| json!({"id":PART,"list":list,"on":on});
+    let plan = n.plan(op, &switch("trail.quest_list", false)).await;
+    let changed = plan.impact.changes["changed"].to_string();
+    assert!(changed.contains("/quests to off"), "{changed}");
+    n.change(op, switch("trail.quest_list", false))
+        .await
+        .unwrap();
+    assert!(set().commands().is_empty());
+    // A menu still shows the list.
+    assert_eq!(set().list("trail.quest_list").unwrap().title, "Quests");
+    for refused in [
+        switch("trail.quest_list", false),
+        switch("trail.other", true),
+    ] {
+        n.refused_plan(op, refused).await;
+    }
+
+    version(&mut files, "1.1.0");
+    let update = json!({"id":PART,"upload":n.upload(&files)["upload"]});
+    n.change("part.update", update).await.unwrap();
+    assert!(set().commands().is_empty());
+    n.change(op, switch("trail.quest_list", true))
+        .await
+        .unwrap();
+    assert_eq!(set().commands().len(), 1);
+    n.change("part.disable", json!({"id":PART})).await.unwrap();
+    assert!(set().commands().is_empty() && !set().hears("trail.quest", "accept"));
 }
 
 #[tokio::test]

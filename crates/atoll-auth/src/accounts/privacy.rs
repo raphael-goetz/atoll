@@ -172,6 +172,8 @@ fn erasure_revokes_only_the_installers_approvals_across_networks() -> atoll_stor
         exports: Default::default(),
         requires: Default::default(),
         choices: Default::default(),
+        offers: Default::default(),
+        muted: Default::default(),
         recipes: Default::default(),
     };
     store.write(|tx| {

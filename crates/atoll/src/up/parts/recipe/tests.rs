@@ -13,9 +13,9 @@ fn installed() -> ActiveSet {
 #[test]
 fn one_decision_feeds_the_next_step_and_proposals_stay_with_the_host() {
     let active = installed();
-    assert!(listeners(&active, "atoll.round.confirmed", 2).is_empty());
+    assert!(listeners(&active, "atoll.round.confirmed", 2, None).is_empty());
     assert_eq!(
-        listeners(&active, "atoll.round.confirmed", 1),
+        listeners(&active, "atoll.round.confirmed", 1, None),
         ["trail.advance"]
     );
     let order = steps(&active, "trail.advance").unwrap();

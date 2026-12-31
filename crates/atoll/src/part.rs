@@ -173,6 +173,7 @@ fn support(checked: &Checked) -> Value {
             ],
             Kind::Operation {} => &["Run operations with part services"],
             Kind::Page {} => &["Open contributed pages and forms in Studio"],
+            Kind::List { .. } => &["Show players a list from a menu or a command"],
             Kind::Recipe {} => &["Check recipe connections"],
             Kind::Texts {} | Kind::Pack { .. } => &["Load texts and pack files from parts"],
             Kind::Game { .. } => {

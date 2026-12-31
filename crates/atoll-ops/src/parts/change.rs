@@ -81,6 +81,17 @@ struct ReplaceInput {
     with: Option<String>,
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CommandInput {
+    /// Part that owns the list.
+    id: String,
+    /// List that the command opens.
+    list: String,
+    /// Whether players can use the command. Menus open the list either way.
+    on: bool,
+}
+
 #[derive(Serialize, JsonSchema)]
 struct Switched {
     id: String,
@@ -100,6 +111,7 @@ enum Action<'a> {
     Enable(&'a str),
     Remove(&'a RemoveInput),
     Replace(&'a ReplaceInput),
+    Command(&'a CommandInput),
     Save(&'a recipe::SaveInput),
 }
 
@@ -119,12 +131,13 @@ impl Action<'_> {
             Self::Disable(id) | Self::Enable(id) => Some(id),
             Self::Remove(i) => Some(&i.id),
             Self::Replace(i) => Some(&i.id),
+            Self::Command(i) => Some(&i.id),
             Self::Save(i) => Some(&i.id),
         }
     }
 
     fn checks_entries(&self) -> bool {
-        !matches!(self, Self::Replace(_) | Self::Save(_))
+        !matches!(self, Self::Replace(_) | Self::Command(_) | Self::Save(_))
     }
 }
 
@@ -208,6 +221,8 @@ change!(Remove, "part.remove", "Remove a part and retain its data", Destructive,
     input: RemoveInput => Action::Remove(input));
 change!(Replace, "part.replace", "Replace or reset one recipe step", Write,
     input: ReplaceInput => Action::Replace(input));
+change!(Command, "part.command.set", "Switch the chat command of a list on or off", Write,
+    input: CommandInput => Action::Command(input));
 change!(Save, "part.recipe.save", "Save your own version of a recipe", Write,
     input: recipe::SaveInput => Action::Save(input));
 
@@ -218,6 +233,7 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError>
     registry.register_mutation(Enable)?;
     registry.register_mutation(Remove)?;
     registry.register_mutation(Replace)?;
+    registry.register_mutation(Command)?;
     registry.register_mutation(Save)
 }
 
@@ -388,6 +404,25 @@ fn replace(part: &mut InstalledPart, input: &ReplaceInput) -> Result<(), ApiErro
     Ok(())
 }
 
+fn command(part: &mut InstalledPart, input: &CommandInput) -> Result<(), ApiError> {
+    if !part.enabled {
+        return Err(invalid("Switch this part on before changing a command"));
+    }
+    let list = part.offers.lists.get(&input.list);
+    if list.is_none_or(|list| list.command.is_none()) {
+        return Err(invalid("Choose a list of this part that has a command"));
+    }
+    let changed = if input.on {
+        part.muted.remove(&input.list)
+    } else {
+        part.muted.insert(input.list.clone())
+    };
+    if !changed {
+        return Err(invalid("This command is already in that state"));
+    }
+    Ok(())
+}
+
 impl Proposal {
     fn stage(
         ctx: &Context,
@@ -425,6 +460,7 @@ impl Proposal {
                     next.parts.remove(&id);
                 }
                 Action::Replace(i) => replace(part, i)?,
+                Action::Command(i) => command(part, i)?,
                 Action::Save(i) => {
                     recipe::save(store, tx, network, &previous, part, i, &mut changes)?;
                     recipe::check_size(&next)?;
@@ -925,6 +961,18 @@ impl Changes {
                 }
             }
         }
+        for (id, list) in after.into_iter().flat_map(|part| &part.offers.lists) {
+            let Some(command) = &list.command else {
+                continue;
+            };
+            let muted = |part: &InstalledPart| part.muted.contains(id);
+            let off = after.is_some_and(muted);
+            if before.is_some_and(|part| muted(part) != off) {
+                let state = if off { "off" } else { "on" };
+                self.changed
+                    .push(format!("the command /{command} to {state}"));
+            }
+        }
         if let Some(new) = after {
             for (id, (kind, _)) in &new.exports {
                 if before.is_none_or(|p| {
@@ -932,6 +980,10 @@ impl Changes {
                         || p.exports.get(id).is_none_or(|(old, _)| old != kind)
                 }) {
                     self.added.push(format!("{kind} {id}"));
+                    if let Some(command) = new.offers.lists.get(id).and_then(|l| l.command.as_ref())
+                    {
+                        self.added.push(format!("command /{command}"));
+                    }
                 }
             }
         }

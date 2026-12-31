@@ -48,6 +48,20 @@ pub(super) struct Detail {
     /// Recipes of this part that run in a version of your own.
     own_recipes: Vec<String>,
     requires: Vec<String>,
+    /// Lists that players can open, with the command of each.
+    lists: Vec<Rows>,
+}
+
+/// Rows that players open from a menu or with a chat command.
+#[derive(Serialize, JsonSchema)]
+pub(super) struct Rows {
+    list: String,
+    title: String,
+    /// Without the slash.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    command: Option<String>,
+    /// Whether players can use the command.
+    on: bool,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -75,6 +89,7 @@ pub(super) fn kind(kind: &Kind) -> &'static str {
         Kind::Fact {} => "fact",
         Kind::Operation {} => "operation",
         Kind::Page {} => "page",
+        Kind::List { .. } => "list",
         Kind::Recipe {} => "recipe",
     }
 }
@@ -149,6 +164,15 @@ fn list_summarizes_the_main_contributions_without_losing_the_total() {
     );
 }
 
+pub(super) fn rows(part: &InstalledPart) -> impl Iterator<Item = Rows> {
+    part.offers.lists.iter().map(|(id, list)| Rows {
+        list: id.clone(),
+        title: list.title.clone(),
+        command: list.command.clone(),
+        on: list.command.is_some() && !part.muted.contains(id),
+    })
+}
+
 pub(super) fn detail(id: &str, part: &InstalledPart) -> Detail {
     Detail {
         part: summary(id, part),
@@ -164,6 +188,7 @@ pub(super) fn detail(id: &str, part: &InstalledPart) -> Detail {
             })
             .collect(),
         own_recipes: part.recipes.keys().cloned().collect(),
+        lists: rows(part).collect(),
         replacements: choices(part)
             .into_iter()
             .map(|choice| Choice {
@@ -224,7 +249,7 @@ impl Operation for Inspect {
     type Output = Detail;
     const NAME: &'static str = "part.inspect";
     const SUMMARY: &'static str = "Inspect an installed part";
-    const DESCRIPTION: &'static str = "See the part's contributions, the rights it asks for and defines, dependencies and local recipe choices in the selected network.";
+    const DESCRIPTION: &'static str = "See the part's contributions, the rights it asks for and defines, dependencies, the lists and commands for players and local recipe choices in the selected network.";
     const CAPABILITY: &'static str = "parts.read";
     const RISK: Risk = Risk::Read;
     const IDEMPOTENT: bool = true;

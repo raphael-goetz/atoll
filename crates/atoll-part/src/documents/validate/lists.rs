@@ -131,11 +131,25 @@ impl Scope<'_> {
     }
 }
 
-pub(super) fn check(ctx: &Scope<'_>, files: &Files, errors: &mut Problems) {
+/// Check every list of the part and return their titles for the staff.
+pub(super) fn check(
+    ctx: &Scope<'_>,
+    files: &Files,
+    errors: &mut Problems,
+) -> BTreeMap<String, String> {
     if ctx.local.lists.is_empty() {
-        return;
+        return BTreeMap::new();
     }
     let texts = texts(ctx, files);
+    let title = |list: &List| {
+        let english = |file: &&(&str, _)| file.0.rsplit('/').next() == Some("en.json");
+        let mut files = texts.iter().filter(english).chain(&texts);
+        files.find_map(|(_, messages)| messages.get(&list.title).cloned())
+    };
+    let titles = ctx.local.lists.iter();
+    let titles = titles
+        .filter_map(|(id, list)| Some((id.clone(), title(list)?)))
+        .collect();
     for (_, item) in &ctx.part.provide {
         if errors.full() {
             break;
@@ -176,4 +190,5 @@ pub(super) fn check(ctx: &Scope<'_>, files: &Files, errors: &mut Problems) {
             }
         }
     }
+    titles
 }
