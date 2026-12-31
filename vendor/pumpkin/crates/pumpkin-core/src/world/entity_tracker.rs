@@ -916,6 +916,7 @@ impl TrackedEntity {
             }
             ClientPlatform::Bedrock(client) => {
                 let target_player = self.entity.get_player();
+                let spawned_at = target_player.map(Player::position);
                 let entries = &client.temporary_list_entries;
                 let mut owner = None;
                 self.entity.send_bedrock_spawn_packets(client, &mut |data| {
@@ -973,6 +974,19 @@ impl TrackedEntity {
                     if token.strong_count() != 0 {
                         pending.remove(&target.gameprofile.id);
                     }
+                }
+                // P333: a teleport while the spawn was built has already gone
+                // out, and the client ignored it for a player it did not know.
+                if let Some(target) = target_player
+                    && spawned_at != Some(target.position())
+                {
+                    let on_ground = target.get_entity().on_ground.load(Ordering::Relaxed);
+                    self.send_bedrock_player_move_to(
+                        std::slice::from_ref(viewer),
+                        target,
+                        true,
+                        on_ground,
+                    );
                 }
             }
             ClientPlatform::SimulatedPlayer(_) => {}
@@ -1978,6 +1992,16 @@ impl TrackedEntity {
         teleport: bool,
         on_ground: bool,
     ) {
+        self.send_bedrock_player_move_to(&self.bedrock_viewers(), player, teleport, on_ground);
+    }
+
+    fn send_bedrock_player_move_to(
+        &self,
+        viewers: &[Arc<TrackingViewer>],
+        player: &Player,
+        teleport: bool,
+        on_ground: bool,
+    ) {
         use pumpkin_protocol::bedrock::client::CMovePlayer;
 
         // Bedrock observers run inline and may teleport the player. Check the
@@ -1991,12 +2015,12 @@ impl TrackedEntity {
             let sender = player.lock_chunk_sender();
             (player.bedrock_pos().to_f32_lossy() == normal.position).then_some(sender)
         };
-        for viewer in self.bedrock_viewers() {
+        for viewer in viewers {
             if let Some(packet) = &jump {
-                self.send_bedrock_viewer(&viewer, packet, current);
+                self.send_bedrock_viewer(viewer, packet, current);
             }
             // Bedrock ignores head yaw on a teleport.
-            self.send_bedrock_viewer(&viewer, &normal, current);
+            self.send_bedrock_viewer(viewer, &normal, current);
         }
     }
 
