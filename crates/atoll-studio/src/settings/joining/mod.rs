@@ -9,7 +9,7 @@ use atoll_types::{NetworkId, OperationDescriptor};
 use dioxus::prelude::*;
 
 pub(crate) use access::door;
-pub(super) use access::words;
+pub(super) use access::{apply, words};
 pub(super) use friends::state;
 pub(crate) use listing::{example as listing_example, target as listing_target};
 
