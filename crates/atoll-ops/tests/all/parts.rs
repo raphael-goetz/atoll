@@ -933,8 +933,8 @@ async fn the_plan_says_when_this_server_does_not_run_the_code_of_a_part() {
     let quests = atoll_part::read_folder(&path).unwrap();
     let says = async |n: &Network, files: &Files| {
         let plan = n.plan("part.install", &n.upload(files)).await;
-        let affected = plan.impact.changes["affected"].to_string();
-        affected.contains("trail.beacon_quests does not run on this server")
+        let notices = plan.impact.changes["notices"].to_string();
+        notices.contains("trail.beacon_quests does not run on this server")
     };
     assert!(says(&n, &quests).await);
     assert!(!says(&n, &words("first", "")).await);

@@ -47,7 +47,7 @@ async fn the_plan_names_what_an_earlier_part_with_this_id_left() {
     let n = Network::new();
     let left = async || {
         let plan = n.plan("part.install", &n.upload(&tally())).await;
-        plan.impact.changes["affected"].clone()
+        plan.impact.changes["notices"].clone()
     };
     assert_eq!(left().await, json!([]));
     n.change("part.install", n.upload(&tally())).await.unwrap();

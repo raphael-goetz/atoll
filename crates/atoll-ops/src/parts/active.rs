@@ -276,11 +276,11 @@ impl Broken {
         }
     }
 
-    /// One line for the review of a change that goes on without this part.
+    /// A notice in the review of a change that goes on without this part.
     pub(super) fn line(&self, id: &str) -> String {
         match self {
-            Self::Fault(reason) => format!("{id} does not run. {reason}"),
-            Self::Needs(root) => format!("{id} does not run because it needs {root}"),
+            Self::Fault(reason) => format!("{id} does not run. {reason}."),
+            Self::Needs(root) => format!("{id} does not run because it needs {root}."),
         }
     }
 }

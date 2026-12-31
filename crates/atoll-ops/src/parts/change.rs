@@ -240,6 +240,8 @@ struct Changes {
     #[serde(skip)]
     refusal: Option<String>,
     affected: Vec<String>,
+    /// What else to know before agreeing, each in full sentences.
+    notices: Vec<String>,
     blocked: Vec<String>,
     coordinated: Vec<String>,
     /// The lists name every changed step already.
@@ -327,7 +329,7 @@ fn inheritance(
         .collect();
     Ok((!left.is_empty()).then(|| {
         format!(
-            "An earlier part with the ID {id} left {} in this network. The new one takes them over",
+            "An earlier part with the ID {id} left {} in this network. The new one takes them over.",
             left.join(", ")
         )
     }))
@@ -341,7 +343,7 @@ fn idle(ctx: &Context, id: &str, part: &InstalledPart) -> Option<String> {
         .service::<Arc<dyn Service>>()
         .is_ok_and(|service| service.runs());
     (!runs && part.exports.values().any(code)).then(|| {
-        format!("The code of {id} does not run on this server. Start the network with atoll up")
+        format!("The code of {id} does not run on this server. Start the network with atoll up.")
     })
 }
 
@@ -512,7 +514,7 @@ impl Proposal {
                 Ok(checked) => {
                     providers = Some(checked);
                     let out = folders.broken.iter();
-                    changes.affected.extend(out.map(|(id, why)| why.line(id)));
+                    changes.notices.extend(out.map(|(id, why)| why.line(id)));
                 }
                 Err(error) if error.code == ErrorCode::InvalidInput => {
                     changes.blocked.push(error.message)
@@ -602,7 +604,7 @@ impl Proposal {
         }
         if grant && action.checks_entries() {
             let part = next.parts.get(&id).ok_or_else(missing)?;
-            changes.affected.extend(idle(ctx, &id, part));
+            changes.notices.extend(idle(ctx, &id, part));
         }
         let can_read = action.checks_entries() && ctx.principal.allows("content.read");
         let mut releases = None;
@@ -749,9 +751,8 @@ impl Proposal {
             }
         }
         if self.before.is_none() {
-            changes
-                .affected
-                .extend(inheritance(tx, self.network, &self.id)?);
+            let left = inheritance(tx, self.network, &self.id)?;
+            changes.notices.extend(left);
         }
         let mut text_review = BTreeMap::new();
         if let Some(content) = &self.content {

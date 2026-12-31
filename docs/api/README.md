@@ -355,15 +355,16 @@ to install them.
 Use `part.install` with `upload`, or `part.update` with `id` and `upload`.
 Install dependencies first. Check the network ID, folder lock digest or
 verified Git commit, dependency versions and rights in `impact.changes`.
-Review the additions, removals and affected entries. Resolve issues in `blocked`
-and plan again. The host checks the upload and active generation again on
-apply. It keeps earlier releases for readers that still use them.
+Review the additions, removals and affected entries and read `notices`.
+Resolve issues in `blocked` and plan again. The host checks the upload and
+active generation again on apply. It keeps earlier releases for readers that
+still use them.
 
 An update cannot give a record type another version or key while the network
 still has records of the old one, because their fields would become
 unreadable. `blocked` names the record type. Keep its version, or save the
-new records under another name. `affected` says if this server does not run
-the code of parts, which is so under `atoll api serve`.
+new records under another name. A notice says if this server does not run the
+code of parts, which is so under `atoll api serve`.
 
 Updating a provider rechecks its enabled dependents, including indirect
 ones. A compatible part can keep its installed files and receive a new lock.
@@ -402,8 +403,8 @@ Use `part.disable` or `part.enable` with `id`. Removal requires
 `part.remove` with `id` and `data: "keep"` and a reviewer with
 `ops.production`. Removal never erases progress. A later part with the same
 ID takes over its records, alarms, failed events and payments, also if
-somebody else wrote it. `affected` counts them in the plan of that
-installation. Before removing a type,
+somebody else wrote it. A notice in the plan of that installation counts
+them. Before removing a type,
 resolve open drafts and proposals, retire its authored entries and publish releases without those entries
 in every environment that uses them. To set a local recipe
 choice, call `part.replace` with `id`, `recipe`, `step` and `with` (the

@@ -348,7 +348,11 @@ pub(super) fn review(op: &str, changes: &Value) -> Vec<String> {
         ("changed", "Changes"),
         ("removed", "Removes"),
     ]));
-    lines.push(group(&[("affected", "This affects")]));
+    let notes = [
+        crate::parts::notices(changes),
+        group(&[("affected", "This affects")]),
+    ];
+    lines.push(notes.join(" ").trim().to_owned());
     lines.push(group(&[("blocked", "Cannot continue.")]));
     lines
 }
@@ -366,6 +370,7 @@ mod tests {
             "rights":["content.read"],"defines":["events.lobby.read"],"denied":["rewards.settle"],
             "added":["new page"],"changed":["rules"],"removed":["old table"],
             "affected":["lobby game"],"blocked":["remove the reference first"],
+            "notices":["An earlier part left 2 records."],
             "digest":"not part of the summary"
         });
         let lines = review("part.update", &changes);
@@ -383,7 +388,7 @@ mod tests {
             "new page",
             "rules",
             "old table",
-            "lobby game",
+            "An earlier part left 2 records. This affects lobby game.",
             "remove the reference first",
         ] {
             assert!(text.contains(phrase), "{text}");

@@ -28,6 +28,15 @@ pub(crate) fn lists(changes: &Value, keys: &[(&str, &str)]) -> String {
     sentences.join(" ")
 }
 
+/// What else a plan says. Atoll wrote these sentences.
+pub(crate) fn notices(changes: &Value) -> String {
+    let notices = changes["notices"].as_array().into_iter().flatten();
+    notices
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Keep credential entry in the dedicated settings surface. All other
 /// writes must support the standard plan and explicit apply flow.
 pub(super) fn available(op: &OperationDescriptor) -> bool {
@@ -231,6 +240,7 @@ pub(super) fn Review(
             ],
         ));
         sentences.push(lists(changes, &[("affected", "This affects")]));
+        sentences.push(notices(changes));
     }
     sentences.extend(plan.impact.recovery.iter().cloned());
     rsx! {

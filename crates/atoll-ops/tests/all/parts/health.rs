@@ -149,11 +149,8 @@ async fn updating_exactly_the_broken_part_brings_it_back_with_its_consumers() {
     damage(&n, &consumer["en.json"]);
     let input = json!({"id":"test.base","upload":n.upload(&base)["upload"]});
     let plan = n.plan("part.update", &input).await;
-    let affected = plan.impact.changes["affected"].to_string();
-    assert!(
-        affected.contains("test.consumer does not run"),
-        "{affected}"
-    );
+    let notices = plan.impact.changes["notices"].to_string();
+    assert!(notices.contains("test.consumer does not run"), "{notices}");
     repair("test.base", &base).await.unwrap();
     assert_eq!(left().await, ["test.book", "test.consumer"]);
     repair("test.consumer", &consumer).await.unwrap();
