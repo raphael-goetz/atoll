@@ -16,6 +16,7 @@ mod tests;
 
 use std::sync::{Arc, OnceLock, RwLock};
 
+use atoll_auth::Authenticator;
 use atoll_control::settlement::{DeliveryRequest, PreparedDelivery, Service};
 use atoll_game_host::service::{Sandbox, ServiceError};
 use atoll_ops::{Context, parts::Loaded};
@@ -60,6 +61,7 @@ pub(super) struct Host {
     store: Store,
     network: NetworkId,
     context: Context,
+    auth: Authenticator,
     switches: SwitchHandle,
     index: RwLock<Option<Arc<Loaded>>>,
     sandbox: OnceLock<std::result::Result<Sandbox, ServiceError>>,
@@ -71,12 +73,14 @@ impl Host {
         store: Store,
         network: NetworkId,
         context: Context,
+        auth: Authenticator,
         switches: SwitchHandle,
     ) -> Self {
         Self {
             store,
             network,
             context,
+            auth,
             switches,
             index: RwLock::default(),
             sandbox: OnceLock::new(),

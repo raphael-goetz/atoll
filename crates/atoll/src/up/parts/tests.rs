@@ -49,7 +49,7 @@ fn worker(store: &Store, network: NetworkId) -> (Host, Arc<Reviewer>) {
         .context(principal)
         .with_service(reviewer.clone() as Arc<dyn PartAuthority>);
     (
-        Host::new(store.clone(), network, context, Default::default()),
+        Host::new(store.clone(), network, context, auth, Default::default()),
         reviewer,
     )
 }
@@ -503,6 +503,43 @@ async fn a_list_shows_every_player_their_own_rows_in_their_language() -> anyhow:
     let mut unknown = own.clone();
     unknown.list = "trail.places".into();
     assert!(host.read(&unknown).is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_part_that_does_not_run_offers_no_command_until_it_is_whole_again() -> anyhow::Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let network = NetworkId::generate();
+    let files = fixture::folder();
+    let words = files["texts/en.json"].clone();
+    let quest = Quest::install(&store, network, PlayerRef::generate(), files).await?;
+    // Every start of the network reads the files of its parts again.
+    let offered = || -> anyhow::Result<_> {
+        let (host, _) = worker(&store, network);
+        host.offer_commands(&host.active()?)?;
+        let commands = host.auth.part_commands(network);
+        Ok((commands.into_keys().collect::<Vec<_>>(), host))
+    };
+    assert_eq!(offered()?.0, ["quests"]);
+    let hash = atoll_store::BlobId::digest(&words).to_string();
+    let file = dir.path().join("blobs").join(&hash[..2]).join(&hash[2..]);
+    std::fs::remove_file(&file)?;
+    let (commands, host) = offered()?;
+    assert!(commands.is_empty());
+    // Whoever still has the menu open reads that it did not work.
+    let reading = Reading {
+        network,
+        player: quest.player,
+        release: quest.pins.release,
+        list: "trail.quest_list".into(),
+        locale: "en".into(),
+        at: 1,
+    };
+    assert!(host.read(&reading).is_err());
+    std::fs::write(&file, words)?;
+    assert_eq!(offered()?.0, ["quests"]);
     Ok(())
 }
 

@@ -126,13 +126,20 @@ fn row(
 }
 
 impl Host {
-    /// Tell the proxy which commands the game servers answer. A Bedrock client
-    /// sends every command to the proxy, and it forwards no other one.
-    pub(super) fn offer_commands(&self) -> Result<()> {
+    /// Say which chat commands open a list now. A part that is switched on
+    /// but does not run has none. The proxy needs the names as well, because
+    /// a Bedrock client sends every command there and it forwards no other.
+    pub(super) fn offer_commands(&self, active: &ActiveSet) -> Result<()> {
         let set = self.store.read(|tx| tx.get(SETS, &self.network))?;
-        let names = set.iter().flat_map(|row| row.value.commands());
-        let names = names.map(|(name, _)| name.to_owned()).collect();
-        self.switches.offer_commands(names);
+        let commands: BTreeMap<_, _> = set
+            .iter()
+            .flat_map(|row| row.value.commands())
+            .filter(|(_, list)| active.contribution(list).is_some())
+            .map(|(name, list)| (name.to_owned(), list.to_owned()))
+            .collect();
+        self.switches
+            .offer_commands(commands.keys().cloned().collect());
+        self.auth.offer_commands(self.network, commands);
         Ok(())
     }
 

@@ -233,7 +233,15 @@ pub struct Clicks {
     started: Timestamp,
     runs: Mutex<BTreeMap<(NetworkId, String), Runs>>,
     rows: Mutex<BTreeMap<Key, Row>>,
+    commands: Mutex<BTreeMap<NetworkId, BTreeMap<String, String>>>,
     changed: watch::Sender<()>,
+}
+
+/// What the parts of a network offer to its players.
+struct Offers {
+    installed: InstalledSet,
+    /// Commands that open a list now, from [Authenticator::part_commands].
+    commands: BTreeMap<String, String>,
 }
 
 impl Default for Clicks {
@@ -244,6 +252,7 @@ impl Default for Clicks {
             started: Timestamp::now(),
             runs: Mutex::default(),
             rows: Mutex::default(),
+            commands: Mutex::default(),
             changed: watch::Sender::new(()),
         }
     }
@@ -447,14 +456,14 @@ pub(super) fn released_entry(
 fn action(
     cms: &Kraken,
     source: (&Store, NetworkId),
-    installed: &InstalledSet,
+    offers: &Offers,
     release: ReleaseId,
     click: &MenuClick,
     visit: Visit,
 ) -> Result<Option<Task>, ApiError> {
     let manifest = cms.release(release)?;
     if click.list.is_some() {
-        return lists::task(cms, source, installed, &manifest, click, visit);
+        return lists::task(cms, source, offers, &manifest, click, visit);
     }
     let entry = |id, schema: &str| released_entry(cms, &manifest, id, schema);
     let Some((place, row)) = click
@@ -589,11 +598,10 @@ impl Authenticator {
             .read(|tx| tx.get(SETS, &network))?
             .map(|row| row.value)
             .unwrap_or_default();
-        let commands: BTreeMap<_, _> = installed
-            .commands()
-            .into_iter()
-            .map(|(name, list)| (name.to_owned(), list.to_owned()))
-            .collect();
+        let offers = Offers {
+            installed,
+            commands: self.part_commands(network),
+        };
         let cms = Kraken::new(self.store.clone(), network);
         let mut deferred = BTreeMap::<_, Vec<u64>>::new();
         for click in &input.clicks {
@@ -641,7 +649,7 @@ impl Authenticator {
                     map: server.map,
                 };
                 let source = (&self.store, network);
-                action(&cms, source, &installed, release, click, visit).unwrap_or_else(|error| {
+                action(&cms, source, &offers, release, click, visit).unwrap_or_else(|error| {
                     tracing::warn!(code = ?error.code, menu = ?click.menu, "menu action not read");
                     None
                 })
@@ -708,7 +716,7 @@ impl Authenticator {
                     .collect(),
                 answers: self.clicks.answers(server.id, server.generation),
                 lists: self.clicks.lists(server.id, server.generation),
-                commands: commands.clone(),
+                commands: offers.commands.clone(),
                 deferred: deferred
                     .remove(&(server.id, server.generation))
                     .unwrap_or_default(),
@@ -787,6 +795,28 @@ impl Authenticator {
     pub fn concealed_players(&self, network: NetworkId) -> Result<u32, ApiError> {
         let players = self.network_players(network, Timestamp::now())?;
         Ok(u32::try_from(players.concealed.len()).unwrap_or(u32::MAX))
+    }
+
+    /// Offer the chat commands of parts to the players of a network, each
+    /// with the list that it opens. Only the host of the parts knows which
+    /// of them run, so a process without one offers none.
+    pub fn offer_commands(&self, network: NetworkId, commands: BTreeMap<String, String>) {
+        let mut offered = self
+            .clicks
+            .commands
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        offered.insert(network, commands);
+    }
+
+    /// Chat commands of parts that open a list now, without the slash.
+    pub fn part_commands(&self, network: NetworkId) -> BTreeMap<String, String> {
+        let offered = self
+            .clicks
+            .commands
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        offered.get(&network).cloned().unwrap_or_default()
     }
 
     /// Wait up to two seconds for a click that may need work.

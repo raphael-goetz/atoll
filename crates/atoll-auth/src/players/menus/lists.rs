@@ -13,12 +13,12 @@ use atoll_control::{
     },
 };
 use atoll_kraken::{Kraken, ReleaseManifest, builtin::MENU};
-use atoll_store::{ReadTransaction, Storage, Store, parts::InstalledSet};
+use atoll_store::{ReadTransaction, Storage, Store};
 use atoll_types::{ApiError, ContentId, InstanceId, NetworkId, PlayerId, ReleaseId};
 use serde_json::json;
 
 use super::{
-    Authenticator, Clicks, Key, PROFILES, Presence, State, Subject, Task, Visit, parts,
+    Authenticator, Clicks, Key, Offers, PROFILES, Presence, State, Subject, Task, Visit, parts,
     released_entry,
 };
 
@@ -127,11 +127,11 @@ fn pins(
 }
 
 /// What a request for a list asks for. A menu has to show the list in the
-/// release that the server runs, and a command has to be switched on.
+/// release that the server runs, and a command has to be on offer.
 pub(super) fn task(
     cms: &Kraken,
     (store, network): (&Store, NetworkId),
-    installed: &InstalledSet,
+    offers: &Offers,
     manifest: &ReleaseManifest,
     click: &MenuClick,
     visit: Visit,
@@ -139,16 +139,13 @@ pub(super) fn task(
     let Some(request) = &click.list else {
         return Ok(None);
     };
-    let Some(list) = installed.list(&request.list) else {
+    let Some(list) = offers.installed.list(&request.list) else {
         return Ok(None);
     };
     let leads = match click.menu {
         Some(menu) => released_entry(cms, manifest, menu, MENU)?
             .is_some_and(|menu| menu["list"] == json!(request.list)),
-        None => installed
-            .commands()
-            .values()
-            .any(|opens| *opens == request.list),
+        None => offers.commands.values().any(|opens| *opens == request.list),
     };
     if !leads || click.release != Some(manifest.release) {
         return Ok(None);

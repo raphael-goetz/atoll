@@ -137,6 +137,11 @@ async fn a_list_opens_from_its_menu_or_command_and_a_row_sends_its_word() {
         set.generation = 1;
         set.parts.insert("trail.quests".into(), quests());
     });
+    // The host of the parts says which commands open a list.
+    let offer = |name: &str| {
+        let commands = BTreeMap::from([(name.to_owned(), "trail.list".to_owned())]);
+        host.auth.offer_commands(host.network, commands);
+    };
     let (player, session) = host.login(1, server);
     let ask = |sequence, menu, row| MenuClick {
         arrival: session.transferred_from(),
@@ -161,6 +166,7 @@ async fn a_list_opens_from_its_menu_or_command_and_a_row_sends_its_word() {
             word: word.into(),
         })
     };
+    offer("quests");
     let part = Arc::new(Part {
         readings: Mutex::default(),
         clicks: Mutex::default(),
@@ -212,11 +218,8 @@ async fn a_list_opens_from_its_menu_or_command_and_a_row_sends_its_word() {
     }
     assert!(shown(&host.send_clicks(&node, vec![])).is_empty());
 
-    // A command that is off opens nothing. The menu still does.
-    host.installed(|set| {
-        let part = set.parts.get_mut("trail.quests").unwrap();
-        part.muted.insert("trail.list".into());
-    });
+    // Without the command nothing opens from the chat. The menu still works.
+    host.auth.offer_commands(host.network, BTreeMap::new());
     let sent = host.send_clicks(
         &node,
         vec![ask(7, None, None), ask(8, Some(board.id), None)],

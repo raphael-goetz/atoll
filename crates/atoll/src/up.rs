@@ -348,6 +348,7 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
         store.clone(),
         network,
         seed.context.clone(),
+        auth.clone(),
         proxy.switches(),
     ));
     let auth = auth.with_part_service(part_host.clone());

@@ -17,7 +17,7 @@ use atoll_routing::{
     matchmaking::Facts,
     seats::{Claim, Member, RequestId, ReservationId, SeatError, Status},
 };
-use atoll_store::{ReadTransaction, Storage, Store, parts::SETS};
+use atoll_store::{Storage, Store};
 use atoll_types::{InstanceId, NetworkId, PlayerId, Timestamp, TokenId, players::SessionEpoch};
 use axum::{Router, http::StatusCode, response::Response};
 use serde::{Deserialize, Serialize};
@@ -226,17 +226,15 @@ impl Aside {
         let help = host
             .store
             .read(|tx| Ok(atoll_control::lobby_help(tx, host.network)?));
-        let installed = host.store.read(|tx| tx.get(SETS, &host.network));
-        if concealed.is_err() || help.is_err() || installed.is_err() {
+        if concealed.is_err() || help.is_err() {
             // A survey must not fail because of them. It keeps admission open.
-            tracing::warn!("Concealed players, queue settings or parts could not be read");
+            tracing::warn!("Concealed players or the queue settings could not be read");
         }
-        let installed = installed.ok().flatten();
-        let names = installed.iter().flat_map(|row| row.value.commands());
+        let commands = host.auth.part_commands(host.network);
         Self {
             concealed: concealed.unwrap_or_default(),
             own_commands: help.is_ok_and(|help| !help.commands),
-            part_commands: names.map(|(name, _)| name.to_owned()).collect(),
+            part_commands: commands.into_keys().collect(),
         }
     }
 }

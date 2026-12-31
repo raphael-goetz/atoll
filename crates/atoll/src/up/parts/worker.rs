@@ -329,8 +329,9 @@ impl Host {
         // reflected in this index or will force another rebuild below.
         let (tail, loaded) = spawn_blocking(move || {
             let tail = host.store.read(|tx| tx.outbox_tail())?;
-            host.offer_commands()?;
-            host.loaded().map(|loaded| (tail, loaded))
+            let loaded = host.loaded()?;
+            host.offer_commands(&loaded.active)?;
+            Ok::<_, Error>((tail, loaded))
         })
         .await??;
         let active = &loaded.active;
@@ -428,7 +429,8 @@ mod tests {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/parts/beacon-quests");
         let active = ActiveSet::from_folders(1, &[folder.canonicalize().unwrap()]).unwrap();
         let context = Context::new(Principal::anonymous());
-        let host = Host::new(store.clone(), network, context, Default::default());
+        let auth = atoll_auth::Authenticator::new(store.clone());
+        let host = Host::new(store.clone(), network, context, auth, Default::default());
         (Arc::new(host), active)
     }
 
