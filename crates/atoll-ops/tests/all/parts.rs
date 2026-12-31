@@ -781,6 +781,19 @@ async fn missing_dependencies_and_dependents_are_named_even_when_off() {
     assert_eq!(n.generation(), 3);
 }
 
+/// Every person who cannot make a change is sent to an owner. That only helps
+/// if an owner holds each right that a part can have.
+#[test]
+fn an_owner_holds_every_right_that_a_part_can_ask_for() {
+    let n = Network::new();
+    let host = atoll_part::catalogue().unwrap().values();
+    let missing: Vec<_> = host
+        .filter_map(|item| item.right.as_deref())
+        .filter(|right| atoll_ops::auth::delegable(right) && !n.ctx.principal.allows(right))
+        .collect();
+    assert!(missing.is_empty(), "{missing:?}");
+}
+
 #[tokio::test]
 async fn corrupt_upload_and_wrong_grants_never_replace_a_working_part() {
     let n = Network::new();

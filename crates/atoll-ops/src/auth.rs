@@ -51,12 +51,20 @@ pub fn credential_delegable(grant: &str) -> bool {
 
 /// Upper bound on the rights a staff member may give a part. Staff can
 /// authorize verified game results but cannot delegate a node identity.
+/// An owner of the network holds every right that passes.
 pub fn delegable(grant: &str) -> bool {
     grant == "players.read"
         || (credential_delegable(grant)
+            // Backups cover the whole installation. Linked players hold the
+            // social rights for themselves, and nobody holds the last one.
+            && !grant.starts_with("backups.")
             && !matches!(
                 grant,
-                crate::control::NODE_ASSIGNMENTS | crate::control::NODE_REPORT
+                crate::control::NODE_ASSIGNMENTS
+                    | crate::control::NODE_REPORT
+                    | "social.read"
+                    | "social.write"
+                    | "operations.call"
             ))
 }
 
