@@ -144,9 +144,6 @@ pub(in crate::kraken::editor) fn ActionField(
             .iter()
             .filter(|(key, _)| match *key {
                 _ if *key == kind => true,
-                // Nobody can give out rewards yet. Show the choice only where
-                // somebody already made it.
-                "give_reward" => false,
                 "interact" => !parts.is_empty(),
                 _ => true,
             })
@@ -190,7 +187,7 @@ pub(in crate::kraken::editor) fn ActionField(
                     }
                     if kind == "emit_event" { Event { form:form.clone(), path:path.clone() } }
                     if kind == "give_reward" {
-                        p { class:"ui-field-help", "Atoll does not give out rewards yet. Until then a click does nothing." }
+                        p { class:"ui-field-help", "Each player gets this reward once. Only currency is paid out so far. A reward that also holds items, permissions or cosmetics gives nothing." }
                     }
                     if unknown { p { class:"ui-field-help", "This action is newer than Studio. It stays as it is." } }
                 },

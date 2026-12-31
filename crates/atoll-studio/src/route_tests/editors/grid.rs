@@ -338,7 +338,7 @@ async fn a_reward_keeps_the_order_and_values_of_all_four_choices_without_promisi
     let (mut dom, history) = desk.mount(&desk.library());
     let html = create(&mut dom, &history, "reward", "Weekend cup").await;
     assert_control_references(&html);
-    assert!(html.contains("Atoll does not give out rewards yet."));
+    assert!(html.contains("Only currency is paid out so far."));
     assert!(!html.contains("game:coins") && !html.contains("Grants"));
     interact(&mut dom, &at("/grants/0/currency"), Some("Tokens"));
     interact(&mut dom, &at("/grants/0/amount"), Some("50"));
