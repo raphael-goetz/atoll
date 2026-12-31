@@ -25,6 +25,7 @@ use std::{
 };
 
 include!("../../../../../atoll-ops/tests/support/reviewed_world.rs");
+include!("../../../../../atoll-ops/tests/support/part_check.rs");
 
 // Keep the installation generation constant when a reviewer loses a right.
 // The worker must check the reviewer's live grants in the committing writer.
@@ -100,6 +101,7 @@ impl Quest {
         let approved = ctx.fresh().with_approval(&plan, &ctx.principal);
         let installed = registry.dispatch(&approved, "part.install", call).await?;
         let cms = Kraken::new(store.clone(), network).with_binding_permissions(["cms.write"]);
+        let cms = with_part_check(cms, store.clone());
         let reviewer = AccountId::generate();
         let import = cms.draft(serde_json::from_value(installed["draft_id"].clone())?)?;
         let candidate = cms.submit_draft(import.id, import.edit_version)?;
