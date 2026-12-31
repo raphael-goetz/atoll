@@ -87,7 +87,8 @@ pub struct ListView {
 pub struct ListRow {
     /// Entry that a click belongs to.
     pub entry: ContentId,
-    /// Item of Minecraft that stands for it.
+    /// Item of Minecraft that stands for it, such as `minecraft:compass`, or
+    /// the ID of an item of the release.
     pub picture: String,
     /// First line.
     pub name: String,

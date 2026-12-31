@@ -14,6 +14,7 @@ use atoll_part::{
 };
 use atoll_proxy::suits;
 use atoll_store::{ReadTransaction, Result, Snapshot, Storage, parts::SETS};
+use atoll_types::ContentId;
 use serde_json::{Value, json};
 
 use super::{
@@ -105,7 +106,9 @@ fn row(
         let text = texts.get(id).ok_or_else(invalid)?;
         Ok(clean(&fill(text, answer)?, LINE))
     });
-    let picture = answer["picture"].as_str().filter(|own| item(own));
+    // The servers draw an item of the release themselves.
+    let own = |own: &&str| item(own) || own.parse::<ContentId>().is_ok();
+    let picture = answer["picture"].as_str().filter(own);
     Ok(Some((
         order,
         ListRow {

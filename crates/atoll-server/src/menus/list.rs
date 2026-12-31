@@ -2,7 +2,7 @@
 //! plane, so the window opens with a sentence and fills when they are here.
 //! Nothing is kept for a player without such a window.
 use anyhow::{Context, Result};
-use atoll_content::ContentId;
+use atoll_content::{ContentId, ItemRegistry};
 use atoll_control::{ListRequest, ListRow, ListView, RowClick};
 use atoll_pumpkin::{
     EMIT_PERMISSION, MenuError, MenuEvent, MenuEventKind, MenuStack, MenuView, Menus,
@@ -79,13 +79,41 @@ fn text(text: &str, color: &str) -> Json {
     json!({"text": text, "italic": false, "color": color})
 }
 
-fn stack(index: usize, row: &ListRow) -> Option<MenuStack> {
+/// What the pictures are drawn with: the items of the release, and whether
+/// the player sees their models.
+#[derive(Clone, Copy, Default)]
+struct Icons<'a> {
+    items: Option<&'a ItemRegistry>,
+    pack: bool,
+}
+
+impl Icons<'_> {
+    /// Item and model of a picture. An item that is no longer in the release
+    /// shows as paper, as in every other menu.
+    fn of(self, picture: &str, locale: &str) -> (String, Option<String>) {
+        let Ok(id) = picture.parse::<ContentId>() else {
+            return (picture.to_owned(), None);
+        };
+        let stack = self.items.and_then(|items| items.stack(id, 1, locale).ok());
+        let model = stack.as_ref().filter(|_| self.pack);
+        let model = model.and_then(|stack| stack.item_model.as_ref());
+        (
+            stack
+                .as_ref()
+                .map_or_else(|| "minecraft:paper".into(), |s| s.material.to_string()),
+            model.map(ToString::to_string),
+        )
+    }
+}
+
+fn stack(index: usize, row: &ListRow, icon: (String, Option<String>)) -> Option<MenuStack> {
     let index = u8::try_from(index).ok()?;
     let lines = row.lines.iter().flat_map(|line| lines(line));
+    let (item, model) = icon;
     Some(MenuStack {
         index,
-        item: row.picture.clone(),
-        model: None,
+        item,
+        model,
         count: 1,
         name: text(&row.name, "white"),
         lines: lines.map(|line| text(&line, "gray")).collect(),
@@ -100,7 +128,7 @@ impl Shown {
         rows.div_ceil(PAGE).max(1)
     }
 
-    fn view(&self) -> MenuView {
+    fn view(&self, icons: Icons<'_>) -> MenuView {
         let Some(answer) = &self.answer else {
             return MenuView {
                 title: json!({"text": waiting(&self.locale)}),
@@ -112,7 +140,7 @@ impl Shown {
         let rows = answer.rows.iter().skip(self.page * PAGE).take(PAGE);
         let mut slots: Vec<_> = rows
             .enumerate()
-            .filter_map(|(index, row)| stack(index, row))
+            .filter_map(|(index, row)| stack(index, row, icons.of(&row.picture, &self.locale)))
             .collect();
         if let Some(note) = &answer.note {
             let mut note = lines(note).into_iter();
@@ -171,7 +199,7 @@ impl State {
             revision: 0,
             waits: Some(sequence),
         };
-        let view = shown.view();
+        let view = shown.view(Icons::default());
         let revision = if from_window {
             menus.update(player, &view)
         } else {
@@ -228,7 +256,11 @@ impl State {
         let Some(shown) = self.lists.get_mut(&player) else {
             return Ok(());
         };
-        match menus.update(player, &shown.view()) {
+        let icons = Icons {
+            items: self.items.as_ref(),
+            pack: menus.sees_pack(player, self.release),
+        };
+        match menus.update(player, &shown.view(icons)) {
             Err(MenuError::NotOpen) => self.leave_list(player),
             revision => shown.revision = revision?,
         }
@@ -359,7 +391,7 @@ mod tests {
 
     #[test]
     fn a_list_shows_a_sentence_until_its_rows_fill_pages() {
-        let view = shown(None).view();
+        let view = shown(None).view(Icons::default());
         assert_eq!(view.title, json!({"text": "Einen Moment…"}));
         assert!(view.list && view.slots.is_empty());
 
@@ -379,12 +411,12 @@ mod tests {
             let slots = view.slots.iter().skip(5);
             slots.filter_map(|slot| slot.action).collect()
         };
-        let view = list.view();
+        let view = list.view(Icons::default());
         assert_eq!((view.rows, view.slots.len()), (6, 46));
         assert_eq!(actions(&view).last(), Some(&NEXT));
         assert_eq!(view.slots[0].lines, [text("2 of 3", "gray")]);
         list.page = 1;
-        let view = list.view();
+        let view = list.view(Icons::default());
         assert_eq!(view.slots[0].name, text("Quest 45", "white"));
         assert_eq!((view.rows, actions(&view)), (1, vec![PREVIOUS]));
     }
@@ -397,7 +429,7 @@ mod tests {
             note: Some(note.into()),
             rows: Vec::new(),
         }))
-        .view();
+        .view(Icons::default());
         let [slot] = view.slots.as_slice() else {
             panic!("one sentence")
         };
