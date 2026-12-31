@@ -23,6 +23,15 @@ const WAIT: Duration = Duration::from_secs(45);
 // Each world runs its own workers alongside Wasmtime.
 static WORLDS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 
+// Bedrock sends eye positions as f32. Subtracting the eye offset in f64
+// leaves a few millionths of a block at the height of the arena floor.
+fn at_spawn(actual: [f64; 3], expected: [f64; 3]) -> bool {
+    actual
+        .into_iter()
+        .zip(expected)
+        .all(|(a, b)| (a - b).abs() < 0.00001)
+}
+
 struct Arena {
     engine: RunningEngine,
     games: Arc<MatchGames>,
