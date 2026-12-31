@@ -79,6 +79,10 @@ pub struct Rhythm {
     /// example because a reward is still to be collected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_while: Option<String>,
+    /// Message of this part for everybody who is online when a new day or
+    /// week begins and a published entry of this type starts over with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 /// How often a player can take an entry up from the beginning.

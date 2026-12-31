@@ -414,6 +414,7 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
         () = crate::serve::autoscale(store.clone()) => Err(unavailable("Scaling worker stopped")),
         () = crate::serve::rollouts(&registry, auth.clone()) => Err(unavailable("Rollout worker stopped")),
         () = part_host.clone().run() => Err(unavailable("Part worker stopped")),
+        () = part_host.clone().follow_days() => Err(unavailable("Calendar of the parts stopped")),
         () = atoll_auth::players::menus::run_clicks_with_parts(&registry, auth.clone(), part_host) => Err(unavailable("Menu click worker stopped")),
         result = registry.clone().run_jobs(store, move |owner| Ok(auth.job_context(owner)?.with_service(games.clone()))) => result,
         result = supervise(&registry, &seed, &mut node, &mut status, publisher, changes, &players, builds.servers()) => result,

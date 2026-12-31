@@ -12,7 +12,10 @@ use crate::{
 
 /// Every language of the part with its messages. A file that is no map of
 /// messages has its own problem already.
-fn texts<'a>(ctx: &Scope<'a>, files: &Files) -> Vec<(&'a str, BTreeMap<String, String>)> {
+pub(super) fn texts<'a>(
+    ctx: &Scope<'a>,
+    files: &Files,
+) -> Vec<(&'a str, BTreeMap<String, String>)> {
     let provide = ctx.part.provide.iter();
     provide
         .filter(|(_, item)| matches!(item.kind, Kind::Texts {}))

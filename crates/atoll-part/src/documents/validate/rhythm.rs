@@ -3,8 +3,13 @@
 
 use serde_json::Value;
 
-use super::{Files, Scope, issue, records::fact_signature};
-use crate::{Definition, Kind, Pace, Problems, page::PLAYER, recipe::Ports};
+use super::{Files, Scope, issue, lists::texts, records::fact_signature};
+use crate::{
+    Definition, Kind, Pace, Problems,
+    list::{NOTE_CHARS, placeholders, plain},
+    page::{PLAYER, credentials},
+    recipe::Ports,
+};
 
 fn paces(definition: &Definition, path: &str) -> bool {
     let field = definition.field(path);
@@ -16,6 +21,21 @@ fn paces(definition: &Definition, path: &str) -> bool {
     !path.split('/').any(|part| part == "*")
         && !definition.references.contains_key(path)
         && choices.is_some_and(|choices| !choices.is_empty() && choices.iter().all(known))
+}
+
+/// Everybody reads this message, so there is nobody whose numbers it could
+/// show.
+fn reads(ctx: &Scope<'_>, files: &Files, id: &str) -> bool {
+    let texts = texts(ctx, files);
+    let mut known = texts.iter().filter_map(|(_, messages)| messages.get(id));
+    let fits = |text: &String| {
+        !text.trim().is_empty()
+            && text.chars().count() <= NOTE_CHARS
+            && plain(text)
+            && !credentials(text)
+            && placeholders(text).is_some_and(|names| names.is_empty())
+    };
+    known.next().is_some_and(fits) && known.all(fits)
 }
 
 pub(super) fn check(ctx: &Scope<'_>, files: &Files, errors: &mut Problems) {
@@ -40,6 +60,22 @@ pub(super) fn check(ctx: &Scope<'_>, files: &Files, errors: &mut Problems) {
                 "rhythm",
                 "Name a text field of this type whose enum offers only once, day and week",
             );
+        }
+        if let Some(id) = &rhythm.message {
+            if !reads(ctx, files, id) {
+                report(
+                    "message",
+                    &format!(
+                        "Write {id} in the texts of this part, as plain text of 1 to {NOTE_CHARS} characters without braces"
+                    ),
+                );
+            }
+            if !ctx.part.rights.contains("messages.send") {
+                report(
+                    "message",
+                    "Request messages.send in part.toml to tell players about a new day",
+                );
+            }
         }
         let Some(name) = &rhythm.keep_while else {
             continue;

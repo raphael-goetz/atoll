@@ -113,6 +113,39 @@ fn a_rhythm_names_a_field_with_known_choices_and_a_fact_about_one_player() {
 }
 
 #[test]
+fn everybody_can_read_that_a_new_day_has_begun() {
+    let dir = folder();
+    let mut type_ = gift();
+    type_["rhythm"]["message"] = json!("garden.new_day");
+    write(&dir, "gift.json", &type_);
+    let manifest = MANIFEST.replace(
+        "provide=[",
+        r#"provide=[{kind="texts",id="garden.english",file="en.json"},"#,
+    );
+    let sending = manifest.replace("rights=[", r#"rights=["messages.send","#);
+    let good = "New gifts are waiting for you.";
+    for (manifest, text, wanted) in [
+        (&manifest, good, Some("Request messages.send")),
+        (&sending, "New gifts for {name}", Some("without braces")),
+        (&sending, "", Some("Write garden.new_day in the texts")),
+        (&sending, good, None),
+    ] {
+        fs::write(dir.path().join("part.toml"), manifest).unwrap();
+        write(&dir, "en.json", &json!({"garden.new_day": text}));
+        let errors = check_draft(dir.path(), &[]).err().unwrap_or_default();
+        let mut errors = errors.iter().map(|error| &error.message);
+        match wanted {
+            Some(wanted) => assert!(errors.any(|e| e.contains(wanted)), "{wanted}"),
+            None => assert_eq!(errors.next(), None),
+        }
+    }
+    write(&dir, "en.json", &json!({}));
+    let errors = check_draft(dir.path(), &[]).unwrap_err();
+    let missing = "Write garden.new_day in the texts";
+    assert!(errors.iter().any(|e| e.message.contains(missing)));
+}
+
+#[test]
 fn an_entry_without_the_field_happens_once() {
     let rhythm: Rhythm = serde_json::from_value(json!({"field":"/often"})).unwrap();
     assert_eq!(rhythm.pace(&json!({})), Some(Pace::Once));
