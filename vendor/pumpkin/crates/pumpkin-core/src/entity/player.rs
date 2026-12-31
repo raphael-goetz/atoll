@@ -6984,6 +6984,52 @@ impl Player {
         true
     }
 
+    /// Ends a ride at `position`, the real target of the teleport `id` that has
+    /// blocked the rider's moves since it left the vehicle. A newer teleport wins.
+    pub(crate) fn finish_dismount(&self, id: i32, position: Vector3<f64>) {
+        let sender = self.lock_chunk_sender();
+        if self.teleport_id_count.load(Ordering::Relaxed) != id {
+            return;
+        }
+        let entity = self.get_entity();
+        entity.set_pos(position);
+        if let Some((pending, target)) = self
+            .awaiting_teleport
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_mut()
+            && pending.0 == id
+        {
+            *target = position;
+        }
+        // P332: viewers last heard where the ride began, and the rider's next
+        // steps are relative. Queue the new baseline first, as in `commit_teleport`.
+        let on_ground = entity.on_ground.load(Ordering::Relaxed);
+        self.sync_position_to_trackers(on_ground);
+        // The same packet queue as CSetPassengers preserves their order.
+        // Vanilla uses DELTA | ROT flags: position absolute, delta/rotation relative.
+        // With rotation relative and yaw/pitch=0, the client preserves its current look.
+        self.send_teleport_packet(&CPlayerPosition::new(
+            id.into(),
+            position,
+            Vector3::new(0.0, 0.0, 0.0),
+            0.0,
+            0.0,
+            vec![
+                PositionFlag::DeltaX,
+                PositionFlag::DeltaY,
+                PositionFlag::DeltaZ,
+                PositionFlag::YRot,
+                PositionFlag::XRot,
+            ],
+        ));
+        drop(sender);
+        self.broadcast_bedrock_move(true, on_ground);
+        if let ClientPlatform::Bedrock(client) = self.client.as_ref() {
+            self.send_bedrock_teleport(client);
+        }
+    }
+
     /// `MovePlayer` at the current position and rotation, for the own client and watchers
     pub fn bedrock_move_packet(&self, mode: u8, on_ground: bool, tick: u64) -> CBedrockMovePlayer {
         let entity = &self.living_entity.entity;

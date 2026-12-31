@@ -62,6 +62,80 @@ async fn a_viewer_follows_the_round_start_and_another_jump_while_walking() -> Re
     Ok(())
 }
 
+/// Where a Java client that saw the player at `at` draws them after `moves`.
+fn drawn(mut at: [f64; 3], entity: i32, moves: &[atoll_wire::PlayPacket]) -> Vector3<f64> {
+    use atoll_wire::PlayPacket::{EntityDelta, EntityPosition};
+
+    for packet in moves {
+        match packet {
+            EntityPosition {
+                entity_id,
+                position,
+            } if *entity_id == entity => at = *position,
+            EntityDelta { entity_id, delta } if *entity_id == entity => {
+                at = std::array::from_fn(|i| at[i] + delta[i]);
+            }
+            _ => {}
+        }
+    }
+    Vector3::new(at[0], at[1], at[2])
+}
+
+fn assert_near(seen: Vector3<f64>, player: &Player) {
+    let at = player.position();
+    assert!(
+        (seen - at).length_squared() < 0.001 * 0.001,
+        "drawn at {seen:?} instead of {at:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_viewer_sees_a_rider_get_off_and_walk_on_from_there() -> Result {
+    use pumpkin_core::entity::{EntityBase, r#type::from_type};
+    use pumpkin_data::entity::EntityType;
+
+    let f = Fixture::new().await?;
+    let mut rider = f.bot(2.)?;
+    let mut viewer = f.bot(5.)?;
+    let entity = rider.player.entity_id();
+    let cart = from_type(
+        &EntityType::MINECART,
+        rider.player.position(),
+        &f.world,
+        Uuid::new_v4(),
+    );
+    assert!(f.world.spawn_entity(cart.clone()));
+    assert!(
+        cart.get_entity()
+            .add_passenger(cart.clone(), rider.player.clone())
+    );
+    // Viewers move a rider with the vehicle and hear nothing of its position.
+    let end = Vector3::new(12., 65., 6.);
+    cart.get_entity().set_pos(end);
+    rider.player.get_entity().set_pos(end);
+    let mounted = viewer.read().await?;
+    assert!(mounted.spawned.contains(&entity) && mounted.moves.is_empty());
+
+    cart.get_entity().remove_passenger(entity);
+    let off = rider.player.position();
+    assert!((off - end).length_squared() < 9.);
+    assert_eq!(
+        viewer.read().await?.moves,
+        [atoll_wire::PlayPacket::EntityPosition {
+            entity_id: entity,
+            position: [off.x, off.y, off.z],
+        }]
+    );
+    // Getting on was a teleport too. Its answer comes first and is outdated.
+    rider.ack_teleport(&f.server).await?;
+    rider.ack_teleport(&f.server).await?;
+    rider.step(&f.server, off.add_raw(0.3, 0., 0.2))?;
+    assert_ne!(rider.player.position(), off);
+    let moves = viewer.read().await?.moves;
+    assert_near(drawn([off.x, off.y, off.z], entity, &moves), &rider.player);
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_jump_during_a_step_supersedes_it_and_stays_private() -> Result {
     use pumpkin_core::{
