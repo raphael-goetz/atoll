@@ -235,6 +235,19 @@ impl Quest {
         Ok(())
     }
 
+    /// Publish so many copies of the quest beside it.
+    pub(super) fn copy(&self, store: &Store, count: usize) -> anyhow::Result<ReleaseId> {
+        let cms = content(store, self.network);
+        let quest = cms.get(self.pins.root.id, None)?.unwrap();
+        let mut edits = Vec::new();
+        for n in 0..count {
+            let key = format!("test:copy_{n}").parse()?;
+            let copy = cms.create(key, "trail.quest", 1, quest.payload.clone())?;
+            edits.push(DraftEdit::Pin(copy.reference()));
+        }
+        publish(&cms, "Copies", &edits)
+    }
+
     /// A quest that somebody has written, but nobody has published.
     pub(super) fn draft(&self, store: &Store) -> anyhow::Result<ContentId> {
         let cms = content(store, self.network);

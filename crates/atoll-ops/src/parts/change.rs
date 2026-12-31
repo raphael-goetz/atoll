@@ -970,7 +970,7 @@ impl Proposal {
         };
         // What an earlier version lost is no problem of this one.
         for name in self.uploads.keys() {
-            failures::updated(tx, self.network, name)?;
+            failures::forget(tx, self.network, name)?;
         }
         let ended = parts::save(tx, self.network, &next, self.expected)?;
         if !ended.is_empty() {

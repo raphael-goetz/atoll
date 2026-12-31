@@ -1,10 +1,10 @@
 //! Keep failed deliveries visible across a restart. Store only host outbox
-//! positions, installation generations and the opaque names of the deliveries
-//! that are still missing. Neither the payload nor any guest error belongs in
-//! these tables or the operator's summary.
+//! positions, installation generations, the opaque names of the deliveries
+//! that are still missing and the recipes they are for. Neither the payload
+//! nor any guest error belongs in these tables or the operator's summary.
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     time::Duration,
 };
 
@@ -25,9 +25,14 @@ const MAX_PENDING: usize = 64;
 const LONGEST: Duration = Duration::from_secs(3 * 24 * 60 * 60);
 const FEWEST_TRIES: u32 = 10;
 
-/// The deliveries of an event that nobody has accepted yet, by their
-/// [`super::receipts::id`].
-pub type Missing = HashSet<BlobId>;
+/// The deliveries of an event that nobody has accepted yet.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Missing {
+    /// Each by its [`super::receipts::id`].
+    pub names: HashSet<BlobId>,
+    /// The recipes they are for. An update can take one away.
+    pub recipes: BTreeSet<String>,
+}
 
 #[derive(Default, Serialize, Deserialize)]
 struct Failures {
@@ -38,6 +43,29 @@ struct Failures {
     direct: Option<u64>,
     #[serde(default)]
     given_up: u64,
+    #[serde(default)]
+    lists: Lists,
+}
+
+/// What players did not see in the lists of a part.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct Lists {
+    /// A picture that Minecraft does not have. They saw paper in its place.
+    #[serde(default)]
+    pub pictures: bool,
+    /// One entry that could not be read, or all of them.
+    #[serde(default)]
+    pub entries: bool,
+}
+
+impl Lists {
+    /// This together with what is known already.
+    fn and(self, known: Self) -> Self {
+        Self {
+            pictures: self.pictures || known.pictures,
+            entries: self.entries || known.entries,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -45,7 +73,9 @@ struct Failed {
     since: Timestamp,
     tries: u32,
     /// Absent if the event could not be taken apart. Then all are missing.
-    missing: Option<Missing>,
+    missing: Option<HashSet<BlobId>>,
+    #[serde(default)]
+    recipes: BTreeSet<String>,
 }
 
 /// What an operator has to know about the deliveries of a part. It names no
@@ -54,10 +84,13 @@ struct Failed {
 pub struct Health {
     /// Events and alarms that wait for another try.
     pub waiting: usize,
-    /// Events that Atoll no longer tries, since the part was last updated.
+    /// Events that Atoll no longer tries. This and the next two stay until
+    /// the part is updated or somebody has seen them.
     pub given_up: u64,
     /// The last click failed. Only the player can try it again.
     pub click: bool,
+    /// What lists had to do without.
+    pub lists: Lists,
 }
 
 impl Failures {
@@ -69,7 +102,8 @@ impl Failures {
     }
 
     fn save(&self, tx: &mut WriteTx, key: &(NetworkId, String)) -> Result<()> {
-        if self.queued.is_empty() && self.direct.is_none() && self.given_up == 0 {
+        let over = self.direct.is_none() && self.given_up == 0 && self.lists == Lists::default();
+        if self.queued.is_empty() && over {
             tx.delete(FAILURES, key, None)?;
         } else {
             tx.put(FAILURES, key, self, None)?;
@@ -141,11 +175,20 @@ pub fn keep(
     let failed = Failed {
         since,
         tries,
-        missing: missing.cloned(),
+        missing: missing.map(|missing| missing.names.clone()),
+        recipes: missing.map_or_else(BTreeSet::new, |missing| missing.recipes.clone()),
     };
     tx.put(MISSING, &row, &failed, None)?;
     failures.save(tx, part)?;
     Ok(true)
+}
+
+/// Count an event as given up for a recipe that does not hear it any more.
+/// Other recipes can still wait for it.
+pub fn lose(tx: &mut WriteTx, part: &(NetworkId, String)) -> Result<()> {
+    let mut failures = load(tx, part)?;
+    failures.given_up += 1;
+    failures.save(tx, part)
 }
 
 /// Clear only the matching position. An event with several consumers in
@@ -174,19 +217,44 @@ pub fn clear(
     failures.save(tx, &key)
 }
 
-/// Start the count of given up events again. The part has another version.
-pub fn updated(tx: &mut WriteTx, network: NetworkId, part: &str) -> Result<()> {
+/// Forget what a part has lost or left out, because it has another version
+/// or somebody has seen it. Whatever waits for another try stays.
+pub fn forget(tx: &mut WriteTx, network: NetworkId, part: &str) -> Result<()> {
     let key = (network, part.to_owned());
-    let mut failures = load(tx, &key)?;
-    if failures.given_up > 0 {
-        failures.given_up = 0;
-        failures.save(tx, &key)?;
+    let Failures {
+        queued,
+        direct,
+        given_up,
+        lists,
+    } = load(tx, &key)?;
+    if direct.is_some() || given_up > 0 || lists != Lists::default() {
+        let waiting = Failures {
+            queued,
+            ..Default::default()
+        };
+        waiting.save(tx, &key)?;
     }
     Ok(())
 }
 
-/// Keep whether the last click on each part worked. Usually it did, like the
-/// one before. Then nothing changes and the click costs no second commit.
+/// Keep what a list had to do without. Many players read it, and the next one
+/// can miss something else or nothing. So this only ever adds to the note,
+/// and a list costs a commit only when there is something new to say.
+pub fn listed(store: &Store, network: NetworkId, part: &str, lists: Lists) -> Result<()> {
+    let key = (network, part.to_owned());
+    let known = store.read(|tx| Ok(load(tx, &key)?.lists))?;
+    if lists.and(known) == known {
+        return Ok(());
+    }
+    store.write(|tx| {
+        let mut failures = load(tx, &key)?;
+        failures.lists = lists.and(failures.lists);
+        failures.save(tx, &key)
+    })
+}
+
+/// Keep whether the last click on each part worked. Most end like the one
+/// before. Then nothing changes and the click costs no second commit.
 pub fn clicked(
     store: &Store,
     network: NetworkId,
@@ -195,7 +263,12 @@ pub fn clicked(
 ) -> Result<()> {
     let news = store.read(|tx| {
         for (part, success) in outcomes {
-            if !success || load(tx, &(network, part.clone()))?.direct.is_some() {
+            let noted = load(tx, &(network, part.clone()))?.direct;
+            let same = match noted {
+                Some(last) => !success && last >= generation,
+                None => *success,
+            };
+            if !same {
                 return Ok(true);
             }
         }
@@ -223,6 +296,7 @@ pub fn health(tx: &impl ReadTransaction, network: NetworkId, part: &str) -> Resu
         waiting: failures.queued.len() + super::clock::failed(tx, network, part)?,
         given_up: failures.given_up,
         click: failures.direct.is_some(),
+        lists: failures.lists,
     })
 }
 
@@ -250,32 +324,76 @@ pub fn missing(
         return Ok(None);
     }
     let row = tx.get(MISSING, &(part.clone(), position))?;
-    Ok(Some(row.and_then(|row| row.value.missing)))
+    Ok(Some(row.and_then(|row| {
+        let recipes = row.value.recipes;
+        row.value.missing.map(|names| Missing { names, recipes })
+    })))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use atoll_store::Error;
+    use serde_json::json;
 
     #[test]
-    fn a_click_that_works_after_another_one_costs_no_commit() -> Result<()> {
+    fn a_click_that_ends_like_the_one_before_costs_no_commit() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let store = Store::open(dir.path())?;
         let network = NetworkId::generate();
         let click = |success| clicked(&store, network, 1, &[("demo.first".into(), success)]);
         let failed = || store.read(|tx| failed(tx, network, "demo.first"));
         let on_disk = || std::fs::read(dir.path().join(atoll_store::DATABASE));
-        click(false)?;
-        assert!(failed()?);
-        click(true)?;
-        assert!(!failed()?);
-        let before = on_disk()?;
-        click(true)?;
-        assert!(on_disk()? == before, "nothing has changed");
-        click(false)?;
-        assert!(failed()?);
+        for success in [false, true, false] {
+            click(success)?;
+            assert_eq!(failed()?, !success);
+            let before = on_disk()?;
+            click(success)?;
+            assert!(on_disk()? == before, "nothing has changed");
+        }
         Ok(())
+    }
+
+    #[test]
+    fn what_a_list_leaves_out_is_noted_once_until_it_is_forgotten() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let network = NetworkId::generate();
+        let on_disk = || std::fs::read(dir.path().join(atoll_store::DATABASE));
+        let list = |lists| listed(&store, network, "demo.first", lists);
+        let noted = || store.read(|tx| Ok(health(tx, network, "demo.first")?.lists));
+        let pictures = Lists {
+            pictures: true,
+            ..Default::default()
+        };
+        let before = on_disk()?;
+        list(Lists::default())?;
+        assert!(on_disk()? == before, "there is nothing to say");
+        list(pictures)?;
+        assert_eq!(noted()?, pictures);
+        let before = on_disk()?;
+        for lists in [pictures, Lists::default()] {
+            list(lists)?;
+            assert_eq!(noted()?, pictures);
+        }
+        assert!(on_disk()? == before, "the owner knows that already");
+        let entries = Lists {
+            entries: true,
+            ..Default::default()
+        };
+        list(entries)?;
+        assert_eq!(noted()?, entries.and(pictures));
+        store.write(|tx| {
+            record(tx, network, "demo.first", 1, None)?;
+            record(tx, network, "demo.first", 1, Some(4))?;
+            forget(tx, network, "demo.first")?;
+            let waiting = Health {
+                waiting: 1,
+                ..Default::default()
+            };
+            assert_eq!(health(tx, network, "demo.first")?, waiting);
+            Ok(())
+        })
     }
 
     #[test]
@@ -362,7 +480,7 @@ mod tests {
             }
             // Nothing waits, and yet somebody has to know what was lost.
             assert!(failed(tx, network, "demo.full")?);
-            updated(tx, network, "demo.full")?;
+            forget(tx, network, "demo.full")?;
             assert!(!failed(tx, network, "demo.full")?);
             Ok(())
         })
@@ -376,9 +494,9 @@ mod tests {
         let part = (network, "demo.first".to_owned());
         let start = Timestamp::now();
         let late = start.checked_add(LONGEST).unwrap();
-        let names = |names: &[&str]| -> Missing {
-            let names = names.iter().map(|name| BlobId::digest(name.as_bytes()));
-            names.collect()
+        let names = |names: &[&str]| Missing {
+            names: names.iter().map(|n| BlobId::digest(n.as_bytes())).collect(),
+            recipes: BTreeSet::from(["demo.greet".to_owned()]),
         };
         let fail = |left: Option<&Missing>, at| store.write(|tx| keep(tx, &part, 5, 1, left, at));
         let left = || store.read(|tx| missing(tx, &part, 5));
@@ -418,6 +536,16 @@ mod tests {
         store.write(|tx| {
             row.save(tx, &part)?;
             assert_eq!(missing(tx, &part, 7)?, Some(None));
+            // The names came before the recipes.
+            let name = BlobId::digest(b"ada");
+            let earlier = json!({"since":Timestamp::now(), "tries":1, "missing":[name]});
+            let earlier: Failed = serde_json::from_value(earlier)?;
+            tx.put(MISSING, &(part.clone(), 7), &earlier, None)?;
+            let known = Missing {
+                names: HashSet::from([name]),
+                ..Default::default()
+            };
+            assert_eq!(missing(tx, &part, 7)?, Some(Some(known)));
             clear(tx, part.0, &part.1, 2, Some(7))?;
             assert!(!failed(tx, part.0, &part.1)?);
             Ok(())

@@ -20,7 +20,10 @@ use atoll_control::{
     },
 };
 use atoll_ops::parts::RECHECK;
-use atoll_part::{ActiveSet, recipe::Execution};
+use atoll_part::{
+    ActiveSet,
+    recipe::{Execution, Recipe},
+};
 use atoll_store::{
     Error, Event, EventStream, ReadTransaction, Result, Storage, WriteTransaction,
     parts::{CHANGED, CURSORS, SETS},
@@ -53,6 +56,14 @@ impl Source {
             _ if kind.starts_with("atoll.") => None,
             _ => Some(Self::Publication(kind.into(), version)),
         }
+    }
+
+    /// What a recipe hears in the outbox.
+    fn of(recipe: &Recipe) -> Option<Self> {
+        let on = recipe.on.as_ref()?;
+        (recipe.scope == Execution::Network)
+            .then(|| Self::subscription(&on.event, on.version))
+            .flatten()
     }
 
     fn event(event: &Event) -> Option<Self> {
@@ -147,6 +158,8 @@ struct Consumer {
     host: Arc<Host>,
     generation: u64,
     part: String,
+    /// What each recipe of the part hears.
+    recipes: BTreeMap<String, Source>,
     sources: BTreeSet<Source>,
     slots: Arc<Semaphore>,
     pause: Duration,
@@ -156,18 +169,17 @@ struct Consumer {
 }
 
 /// Build routes once per generation. Inactive providers and direct callers
-/// never occupy a worker, queue slot or semaphore permit.
-fn subscriptions(active: &ActiveSet) -> impl Iterator<Item = (&str, BTreeSet<Source>)> {
-    active.parts().filter_map(|part| {
-        let sources: BTreeSet<_> = part
-            .documents
-            .recipes
-            .values()
-            .filter(|r| r.scope == Execution::Network)
-            .filter_map(|r| r.on.as_ref())
-            .filter_map(|on| Source::subscription(&on.event, on.version))
-            .collect();
-        (!sources.is_empty()).then_some((part.manifest.id.as_str(), sources))
+/// never occupy a worker, queue slot or semaphore permit. A part that hears
+/// nothing any more has a worker only while earlier events wait for it.
+fn subscriptions<'a>(
+    active: &'a ActiveSet,
+    waiting: &BTreeSet<String>,
+) -> impl Iterator<Item = (&'a str, BTreeSet<Source>)> {
+    active.parts().filter_map(move |part| {
+        let id = &part.manifest.id;
+        let recipes = part.documents.recipes.values();
+        let sources: BTreeSet<_> = recipes.filter_map(Source::of).collect();
+        (!sources.is_empty() || waiting.contains(id)).then_some((id.as_str(), sources))
     })
 }
 
@@ -180,11 +192,17 @@ impl Consumer {
         slots: Arc<Semaphore>,
     ) -> Self {
         let generation = active.generation();
+        let owner = active.part(part).into_iter();
+        let recipes = owner
+            .flat_map(|part| &part.documents.recipes)
+            .filter_map(|(id, recipe)| Some((id.clone(), Source::of(recipe)?)))
+            .collect();
         let (receiver, id) = (host.clone(), part.to_owned());
         Self {
             host,
             generation,
             part: part.to_owned(),
+            recipes,
             sources,
             slots,
             pause: PAUSE,
@@ -193,10 +211,26 @@ impl Consumer {
         }
     }
 
+    /// Whether a recipe still waited for this event when an update renamed it
+    /// or took it away. Nobody else can say who that was.
+    fn deaf(&self, event: &Event, open: Option<&Missing>) -> bool {
+        let source = Source::event(event);
+        let hears = |id: &String| self.recipes.get(id) == source.as_ref();
+        match open {
+            Some(open) => !open.recipes.iter().all(hears),
+            None => !self.recipes.keys().any(hears),
+        }
+    }
+
     // Checking the generation in this writer is essential even on a failed
     // delivery. An outgoing worker must never advance a new owner's cursor.
     // A failure without names is one that everybody still misses.
-    fn finish(&self, position: u64, tried: Option<Option<&Missing>>) -> Result<Outcome> {
+    fn finish(
+        &self,
+        position: u64,
+        tried: Option<Option<&Missing>>,
+        lost: bool,
+    ) -> Result<Outcome> {
         let network = self.host.network;
         let key = (network, self.part.clone());
         let generation = self.generation;
@@ -207,10 +241,13 @@ impl Consumer {
             {
                 return Err(denied());
             }
+            if lost {
+                failures::lose(tx, &key)?;
+            }
             let mut outcome = Outcome::Accepted;
             match tried {
                 None => {}
-                Some(Some(missing)) if missing.is_empty() => {
+                Some(Some(missing)) if missing.names.is_empty() => {
                     failures::clear(tx, network, &self.part, generation, Some(position))?;
                 }
                 Some(missing) => {
@@ -255,13 +292,14 @@ impl Consumer {
                 };
                 open = names;
             }
-            let missing = match guarded(|| (this.deliver)(&event, open.as_ref())) {
-                Ok(missing) => Some(missing),
-                Err(_) => open,
+            let lost = again && this.deaf(&event, open.as_ref());
+            let (missing, lost) = match guarded(|| (this.deliver)(&event, open.as_ref())) {
+                Ok(missing) => (Some(missing), lost),
+                Err(_) => (open, false),
             };
             // The guest receipt is durable before acknowledging the source.
             // A crash between writes finds the receipt and repeats nothing.
-            let outcome = this.finish(event.seq, Some(missing.as_ref()))?;
+            let outcome = this.finish(event.seq, Some(missing.as_ref()), lost)?;
             if outcome == Outcome::Accepted {
                 this.worked.store(true, Ordering::Relaxed);
             }
@@ -355,7 +393,7 @@ impl Consumer {
             drop(stream);
             if advanced < after {
                 let this = self.clone();
-                spawn_blocking(move || this.finish(after, None)).await??;
+                spawn_blocking(move || this.finish(after, None, false)).await??;
             }
             tokio::select! {
                 // What is new goes first, also when more than one is due.
@@ -376,18 +414,28 @@ impl Host {
         let host = self.clone();
         // Take the tail first. A switch racing index construction is either
         // reflected in this index or will force another rebuild below.
-        let (tail, loaded) = spawn_blocking(move || {
+        let (tail, loaded, waiting) = spawn_blocking(move || {
             let tail = host.store.read(|tx| tx.outbox_tail())?;
             let loaded = host.loaded()?;
             host.offer_commands(&loaded.active)?;
-            Ok::<_, Error>((tail, loaded))
+            let waiting = host.store.read(|tx| {
+                let mut waiting = BTreeSet::new();
+                for part in loaded.active.parts() {
+                    let id = &part.manifest.id;
+                    if !failures::positions(tx, host.network, id)?.is_empty() {
+                        waiting.insert(id.clone());
+                    }
+                }
+                Ok(waiting)
+            })?;
+            Ok::<_, Error>((tail, loaded, waiting))
         })
         .await??;
         let active = &loaded.active;
         let slots = Arc::new(Semaphore::new(4));
         let mut jobs = JoinSet::new();
         let mut routes = BTreeMap::<Source, Vec<watch::Sender<u64>>>::new();
-        for (part, sources) in subscriptions(active) {
+        for (part, sources) in subscriptions(active, &waiting) {
             let (send, recv) = watch::channel(tail);
             for source in &sources {
                 routes.entry(source.clone()).or_default().push(send.clone());
@@ -536,7 +584,7 @@ mod tests {
             if fails.load(Ordering::SeqCst) || (event.seq == busy && crowd) {
                 return Err(unavailable());
             }
-            Ok(Missing::new())
+            Ok(Missing::default())
         });
         store.write(|tx| {
             let key = (network, PART.to_owned());
@@ -612,7 +660,10 @@ mod tests {
             Arc::new(Semaphore::new(1)),
         );
         consumer.pause = Duration::from_millis(20);
-        let missing = Missing::from([BlobId::digest(b"bob")]);
+        let missing = Missing {
+            names: [BlobId::digest(b"bob")].into(),
+            ..Default::default()
+        };
         let delivered = Arc::new(Mutex::new(Vec::new()));
         let (seen, left) = (delivered.clone(), missing.clone());
         let (send, recv) = watch::channel(new[1]);
@@ -633,7 +684,7 @@ mod tests {
             match (event.seq, tries) {
                 (seq, 1) if seq == new[0] => Ok(left.clone()),
                 (seq, 1) if seq == new[1] => panic!("this delivery does not end well"),
-                _ => Ok(Missing::new()),
+                _ => Ok(Missing::default()),
             }
         });
         let worker = tokio::spawn(Arc::new(consumer).keep(recv));
@@ -715,7 +766,7 @@ mod tests {
         let seen = delivered.clone();
         consumer.deliver = Box::new(move |event, _| {
             seen.lock().unwrap().push(event.seq);
-            Ok(Missing::new())
+            Ok(Missing::default())
         });
         let (send, recv) = watch::channel(new);
         drop(send);
@@ -749,7 +800,69 @@ provide = [{{id="idle.words_{i}", kind="texts", file="en.json"}}]
         })
         .unwrap();
         assert_eq!(active.parts().count(), 100);
-        assert_eq!(subscriptions(&active).count(), 0);
+        assert_eq!(subscriptions(&active, &BTreeSet::new()).count(), 0);
+        let waiting = BTreeSet::from(["idle.provider_7".to_owned()]);
+        let consumers: Vec<_> = subscriptions(&active, &waiting).collect();
+        assert_eq!(consumers, [("idle.provider_7", BTreeSet::new())]);
+    }
+
+    #[tokio::test]
+    async fn an_event_that_waits_for_a_renamed_recipe_is_given_up_and_counted() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let network = NetworkId::generate();
+        store.write(|tx| install(tx, network))?;
+        let (host, active) = quests(&store, network);
+        let recipes = &active.part(PART).unwrap().documents.recipes;
+        let hears = |(id, recipe): (&String, &Recipe)| {
+            (Source::of(recipe) == Some(Source::Round)).then(|| id.clone())
+        };
+        let kept = recipes.iter().find_map(hears).unwrap();
+        let sources = BTreeSet::from([Source::Round]);
+        let slots = Arc::new(Semaphore::new(1));
+        let mut consumer = Consumer::new(host, active, PART, sources, slots);
+        let broken = Arc::new(AtomicBool::new(true));
+        let fails = broken.clone();
+        consumer.deliver = Box::new(move |_, _| match fails.load(Ordering::SeqCst) {
+            true => Err(unavailable()),
+            false => Ok(Missing::default()),
+        });
+        let consumer = Arc::new(consumer);
+        let key = (network, PART.to_owned());
+        let mut events = Vec::new();
+        for recipe in [kept.as_str(), "trail.renamed"] {
+            let missing = Missing {
+                names: [BlobId::digest(recipe.as_bytes())].into(),
+                recipes: [recipe.to_owned()].into(),
+            };
+            let payload = json!({"network":network});
+            let seq = store.write(|tx| {
+                let seq = tx.append(ROUND_CONFIRMED, &payload)?;
+                failures::keep(tx, &key, seq, 1, Some(&missing), Timestamp::now())?;
+                Ok(seq)
+            })?;
+            let topic = ROUND_CONFIRMED.into();
+            events.push(Event {
+                seq,
+                topic,
+                payload,
+            });
+        }
+        let health = || {
+            let health = store
+                .read(|tx| failures::health(tx, network, PART))
+                .unwrap();
+            (health.waiting, health.given_up)
+        };
+        // A try that fails leaves everything for the next one.
+        for (outcome, after) in [(Outcome::Failed, (2, 0)), (Outcome::Accepted, (0, 1))] {
+            for event in events.clone() {
+                assert_eq!(consumer.process(event, true).await?, outcome);
+            }
+            assert_eq!(health(), after);
+            broken.store(false, Ordering::SeqCst);
+        }
+        Ok(())
     }
 
     #[test]
@@ -841,7 +954,8 @@ provide = [{{id="idle.words_{i}", kind="texts", file="en.json"}}]
             )?;
             Ok(())
         })?;
-        assert!(consumer.finish(bad, Some(Some(&Missing::new()))).is_err());
+        let served = Missing::default();
+        assert!(consumer.finish(bad, Some(Some(&served)), false).is_err());
         assert_eq!(
             store.read(|tx| failures::positions(tx, network, &part))?,
             [bad]

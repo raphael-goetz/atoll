@@ -6,7 +6,7 @@ use atoll_control::settlement::{
 };
 use atoll_game_host::service as wit;
 use atoll_kraken::{
-    Kraken,
+    Kraken, ReleaseManifest,
     builtin::{Reward, RewardGrant},
     distribution::{ConsumerKind, Grant},
 };
@@ -14,9 +14,9 @@ use atoll_part::{
     ActivePart, ActiveSet, Contribution, FactUse, Function, KeyKind, Kind, Pace, followed,
 };
 use atoll_store::{ReadTransaction, Result, Snapshot, Store};
-use atoll_types::{NetworkId, players::PlayerRef};
+use atoll_types::{NetworkId, ReleaseId, players::PlayerRef};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 #[derive(Default)]
 pub(super) struct Reads {
@@ -24,6 +24,9 @@ pub(super) struct Reads {
     pages: Vec<Page>,
     tallies: Vec<Tally>,
     balances: BTreeMap<ledger::Account, ledger::Balance>,
+    /// The version of the entry that a saved record keeps, when the request
+    /// asked for another one. Nothing can be read with that request.
+    pub kept: Option<Pins>,
 }
 
 impl Reads {
@@ -158,11 +161,29 @@ fn binding(request: &DeliveryRequest, args: &Value, source: &str) -> Result<Valu
     })
 }
 
+/// Manifests of the releases that one recipe or list has asked for. Each of
+/// them names the whole content and never changes, so parse it once and not
+/// for every step or row.
+#[derive(Default)]
+pub(super) struct Releases(RefCell<BTreeMap<ReleaseId, Rc<ReleaseManifest>>>);
+
+impl Releases {
+    pub(super) fn get(&self, cms: &Kraken, id: ReleaseId) -> Result<Rc<ReleaseManifest>> {
+        if let Some(manifest) = self.0.borrow().get(&id) {
+            return Ok(manifest.clone());
+        }
+        let manifest = Rc::new(cms.release(id)?);
+        self.0.borrow_mut().insert(id, manifest.clone());
+        Ok(manifest)
+    }
+}
+
 pub(super) struct Inputs<'a> {
     pub store: &'a Store,
     pub tx: &'a Snapshot,
     pub request: &'a DeliveryRequest,
     pub active: &'a ActiveSet,
+    pub releases: &'a Releases,
 }
 
 #[derive(Default)]
@@ -295,13 +316,9 @@ impl Inputs<'_> {
             ),
             |grant, schema| grant.allow_schema(schema),
         );
-        let defs = grant.service_definitions(
-            &cms,
-            pins.release,
-            pins.root,
-            &pins.family,
-            &service.kind,
-        )?;
+        let manifest = self.releases.get(&cms, pins.release)?;
+        let defs =
+            grant.released_definitions(&cms, &manifest, pins.root, &pins.family, &service.kind)?;
         Ok(defs
             .into_iter()
             .map(|d| wit::Definition {
@@ -347,6 +364,9 @@ impl Inputs<'_> {
                 if let Some(saved) = &row.pins
                     && pins != Some(saved)
                 {
+                    let same =
+                        |pins: &&Pins| pins.root.id == saved.root.id && pins.family == saved.family;
+                    reads.kept = pins.filter(same).map(|_| saved.clone());
                     return Err(denied());
                 }
                 state.push(snapshot(&row, alias, item, schema, alias.clone()));

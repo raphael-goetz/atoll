@@ -76,11 +76,12 @@ reservations.
 These are planning reservations. Actual memory use can be higher. A server
 keeps its reservation until the node confirms it has exited.
 
-Each server also needs a port. On first start `atoll up` asks the system for
-one loopback port per 512 MiB after headroom, with a minimum of four and a
-maximum of 32. The next start expands an old pair of individual ports and
-keeps any ranges you added. If a port is already in use before launch,
-the node looks for a free one in its pool.
+Each server also needs a port. On first start `atoll up` picks one free
+loopback port per 512 MiB after headroom, with a minimum of four and a
+maximum of 32. They lie between 26000 and 29999, where the system gives none
+to connections of other programs. The next start expands an old pair of
+individual ports and keeps any ranges you added. If a port is already in use
+before launch, the node looks for a free one in its pool.
 
 To add ports now, pass the complete list of ranges to `node.ports.set`.
 Keep every port still assigned to a server. To add a range at the next

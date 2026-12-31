@@ -127,6 +127,22 @@ pub(super) async fn exit_drained(host: &Host, node: &FakeNode) -> usize {
     exited
 }
 
+/// Another program took the port of this server after the node had prepared
+/// it or, if `started`, when it could already have opened its world.
+async fn port_taken(host: &Host, node: &FakeNode, a: &Value, started: bool) {
+    let steps: &[&str] = match started {
+        true => &["preparing", "starting"],
+        false => &["preparing"],
+    };
+    for step in steps {
+        node.report(host, a, step).await;
+    }
+    let mut failed = node.observation(a, "failed");
+    failed["reason"] = json!("port_busy");
+    failed["restart"] = json!(true);
+    node.client(host).change(control::NODE_REPORT, failed).await;
+}
+
 async fn lobbies(host: &Host, replicas: u32) -> (Fixture, FakeNode) {
     let f = Fixture::with_replicas(host, json!({"players":20}), "lobby", 0).await;
     let remote = FakeNode::register(host, f.network, "remote").await;
@@ -399,6 +415,57 @@ async fn a_failed_canary_gate_rolls_back_without_operator_action() {
     assert_eq!(group["rollout"]["status"], "running");
     let group = op.change(ROLLBACK, f.group.clone()).await;
     assert_eq!(group["rollout"]["failure"]["gate"], "requested");
+}
+
+#[tokio::test]
+async fn a_replacement_tries_three_more_ports_before_its_rollout_ends() {
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::with_replicas(&host, json!({"players":20}), "lobby", 1).await;
+    let op = host.operator();
+    let controller = host.client(Principal::new("rollout-controller", ["network.write"]));
+    serve(&host, &f.node, &f.group, 100_000, None).await;
+    let mut from = 1;
+    for (salt, taken) in [("unlucky", 3), ("hopeless", 4)] {
+        let to = publish(&host, &f.template, salt.as_bytes()).await;
+        let input = begin(&f.group, from, to, settings(1, 1));
+        let mut group = op.change(BEGIN, input).await;
+        let mut ports = Vec::new();
+        for tries in 0..taken {
+            assert_eq!(group["rollout"]["status"], "running");
+            let snapshot = f.node.poll(&host).await;
+            let all = snapshot["assignments"].as_array().unwrap();
+            let a = all.iter().find(|a| a["revision"] == to).unwrap();
+            let new = json!({"instance":a["id"],"generation":a["generation"]});
+            assert_eq!(group["rollout"]["slots"][0]["new"], new);
+            assert_eq!(a["restarts"], tries);
+            assert!(!ports.contains(&a["port"]));
+            ports.push(a["port"].clone());
+            port_taken(&host, &f.node, a, false).await;
+            group = op.read("group.get", f.group.clone()).await;
+        }
+        if taken == 4 {
+            let failure = &group["rollout"]["failure"];
+            assert_eq!(group["rollout"]["status"], "rolled_back");
+            assert_eq!(failure["gate"], "not_started");
+            assert_eq!(failure["lifetime"], group["rollout"]["slots"][0]["new"]);
+            assert_eq!(group["revision"], from);
+            assert_eq!(admitting(&host, &f.group).await.len(), 1);
+            break;
+        }
+        // Its fourth port is free, and the rollout goes on as if nothing was.
+        for _ in 0..4 {
+            serve(&host, &f.node, &f.group, 100_000, None).await;
+            control::advance_rollouts(&host.registry, &controller.ctx)
+                .await
+                .unwrap();
+            exit_drained(&host, &f.node).await;
+        }
+        group = op.read("group.get", f.group.clone()).await;
+        assert_eq!(group["rollout"]["status"], "completed");
+        assert_eq!(group["revision"], to);
+        from = to;
+    }
 }
 
 #[tokio::test]

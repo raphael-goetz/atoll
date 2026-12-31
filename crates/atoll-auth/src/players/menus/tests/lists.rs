@@ -186,6 +186,11 @@ async fn a_list_opens_from_its_menu_or_command_and_a_row_sends_its_word() {
         ],
     );
     assert_eq!(sent[0].commands["quests"], "trail.list");
+    // An agent of an earlier version refuses an answer with this field.
+    let old = json!({"network_id":host.network,"node_id":host.node,"sent_at":Timestamp::now()});
+    let old = serde_json::from_value(old).unwrap();
+    let values = serde_json::to_value(host.auth.live(&node, &old).unwrap()).unwrap();
+    assert!(values[0]["server"].is_string() && values[0].get("commands").is_none());
     let key = |sequence| (server, generation, sequence);
     host.until(part.clone(), key(4)).await;
     let failed = State::Ended(ClickOutcome::Failed);

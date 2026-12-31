@@ -394,11 +394,17 @@ impl crate::Desired {
     }
 }
 
+/// How often a replacement may ask for another port.
+const PORT_TRIES: u32 = 3;
+
 /// Lifetimes of a running rollout never restart automatically. A failure
-/// rolls back instead.
-pub(crate) fn blocks_restart(group: &Group, a: &Assignment) -> bool {
+/// rolls back instead. Only a replacement whose port was taken before its
+/// server started gets a few more tries. That says nothing about the revision,
+/// and nothing has opened its world.
+pub(crate) fn blocks_restart(group: &Group, a: &Assignment, port_taken: bool) -> bool {
     group.rollout.as_ref().is_some_and(|r| {
-        r.replacement(a)
+        let again = port_taken && r.strategy != Strategy::Live && a.restarts < PORT_TRIES;
+        (r.replacement(a) && !again)
             || r.restoring(a)
             || r.needs_game_launch()
             || (r.status == RolloutStatus::RollingBack
@@ -408,6 +414,20 @@ pub(crate) fn blocks_restart(group: &Group, a: &Assignment) -> bool {
                         .as_ref()
                         .is_some_and(|p| p.lifetime.matches(a))))
     })
+}
+
+/// The slot of a replacement follows it to the lifetime of its next try.
+pub(crate) fn follow_retry(s: &mut Snapshot, failed: &Assignment, next: &Assignment) {
+    let group = s.desired.groups.get_mut(&failed.group_id);
+    let rollout = group.and_then(|group| group.rollout.as_mut());
+    if let Some(rollout) = rollout.filter(|r| r.replacement(failed)) {
+        let slots = rollout.slots.iter_mut();
+        for new in slots.filter_map(|slot| slot.new.as_mut()) {
+            if new.matches(failed) {
+                *new = Lifetime::of(next);
+            }
+        }
+    }
 }
 
 fn group_mut(s: &mut Snapshot, id: GroupId) -> Result<&mut Group, ApiError> {

@@ -67,6 +67,10 @@ cannot start a writer that needs a checkpoint instruction.
 Bring every server executable to this version before you build a pack with
 furniture. An older server refuses packs that this version builds.
 
+Servers on a remote machine keep running while you update its node. Restart
+them afterwards. As soon as a part has a chat command, an older server beside
+a newer node gets no network values and takes no clicks.
+
 **A remote world needs its own backup.** The installation backup covers
 only the local node. Stop admissions and drain the remote writers before
 taking the installation backup. Save each remote node's data and ownership

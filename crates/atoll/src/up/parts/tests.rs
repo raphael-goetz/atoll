@@ -1,9 +1,11 @@
 //! Exercise the shipped component from installation through durable settlement.
 //! Game events enter at the private adapter boundary, with no socket required.
 
+mod crowd;
 mod fixture;
 mod quests;
 mod reset;
+mod stock;
 
 use std::{
     sync::{
@@ -28,7 +30,8 @@ use atoll_ops::{
 };
 use atoll_store::{Error, Event, EventStream, ReadTransaction, Result, Storage, Store, WriteTx};
 use atoll_types::{
-    AccountId, ApiError, ErrorCode, InstanceId, NetworkId, OperationId, PlayerId, TokenId,
+    AccountId, ApiError, ContentId, ErrorCode, InstanceId, NetworkId, OperationId, PlayerId,
+    Timestamp, TokenId,
     players::{Destination, PlayerRef, Profile},
 };
 use serde_json::{Value, json};
@@ -102,15 +105,16 @@ fn race(store: &Store, jobs: [Job; 2]) -> [Result<Answer>; 2] {
     })
 }
 
-fn progress(host: &Host, quest: &Quest) -> Result<Value> {
+/// The records of the quests.
+fn state(host: &Host) -> Result<records::State> {
     let active = host.active()?;
     let (owner, item) = active.contribution("trail.progress").unwrap();
-    let state = records::State::new(
-        quest.network,
-        &owner.manifest.id,
-        item,
-        &owner.documents.definitions["trail.progress"],
-    )?;
+    let schema = &owner.documents.definitions["trail.progress"];
+    records::State::new(host.network, &owner.manifest.id, item, schema)
+}
+
+fn progress(host: &Host, quest: &Quest) -> Result<Value> {
+    let state = state(host)?;
     let key = json!({"quest":quest.pins.root.id,"player":quest.player});
     let row = host.store.read(|tx| state.get(tx, &key))?;
     assert_eq!(row.pins.as_ref(), Some(&quest.pins));
@@ -481,30 +485,79 @@ async fn a_list_shows_every_player_their_own_rows_in_their_language() -> anyhow:
     assert_eq!(show(&kept)?.1, lines);
 
     // The player reads a sentence and the owner of the network sees it too.
-    let failed = || store.read(|tx| failures::failed(tx, network, "trail.beacon_quests"));
+    // Another player who reads the list later does not take that away.
+    let part = "trail.beacon_quests";
+    let health = || store.read(|tx| failures::health(tx, network, part));
     let mut broken = own.clone();
     broken.release = atoll_types::ReleaseId::generate();
     let view = host.read(&broken)?;
     assert_eq!((view.title.as_str(), view.rows.len()), ("Quests", 0));
     assert!(view.note.unwrap().contains("cannot be shown right now"));
-    assert!(failed()?);
     show(&own)?;
-    assert!(!failed()?);
+    let noted = health()?;
+    assert!(noted.lists.entries && !noted.click);
+    store.write(|tx| failures::forget(tx, network, part))?;
+    show(&own)?;
+    assert_eq!(health()?, failures::Health::default());
+    // Lists and clicks are apart. One that opens repairs no click.
+    let click = |success| failures::clicked(&store, network, 1, &[(part.into(), success)]);
+    click(false)?;
+    show(&own)?;
+    assert!(health()?.click);
+    click(true)?;
 
     // A crowd waits for its turn. Without one the player reads that, and
     // nobody takes it for a fault of the part.
-    let place = || {
-        let turn = gate::Turn::of(&Caller::Player(quest.player));
-        host.gate.enter("trail.beacon_quests", turn)
-    };
+    let place = || host.gate.enter(part, gate::Turn::list());
     let crowd = [place()?, place()?];
     assert_eq!(host.read(&own).unwrap_err().code, ErrorCode::RateLimited);
-    assert!(!failed()?);
+    assert_eq!(health()?, failures::Health::default());
     drop(crowd);
     show(&own)?;
     let mut unknown = own.clone();
     unknown.list = "trail.places".into();
     assert!(host.read(&unknown).is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_entry_that_cannot_be_read_costs_the_player_only_its_own_row() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let network = NetworkId::generate();
+    let player = PlayerRef::generate();
+    let quest = Quest::install(&store, network, player, fixture::folder()).await?;
+    let (host, _) = worker(&store, network);
+    // The player has started another quest, but its release does not have it.
+    let mut gone = quest.pins.clone();
+    gone.root.id = ContentId::generate();
+    let state = state(&host)?;
+    store.write(|tx| {
+        let row = state.get(tx, &json!({"quest":gone.root.id,"player":player}))?;
+        let started = json!({"step":"lighthouse","status":"active"});
+        state.change(tx, &row, Some(started), Some(&gone), Timestamp::now())
+    })?;
+    let mut reading = Reading {
+        network,
+        player,
+        release: quest.pins.release,
+        list: "trail.quest_list".into(),
+        locale: "en".into(),
+        at: 1,
+    };
+    let view = host.read(&reading)?;
+    let shown: Vec<_> = view.rows.iter().map(|row| row.entry).collect();
+    assert_eq!((shown, view.note), (vec![quest.pins.root.id], None));
+    let health = store.read(|tx| failures::health(tx, network, "trail.beacon_quests"))?;
+    assert!(health.lists.entries);
+
+    // With nothing else to show, the player does not read that there are no
+    // quests.
+    let cms = atoll_kraken::Kraken::new(store.clone(), network);
+    reading.release = cms.release(quest.pins.release)?.parent.unwrap();
+    let view = host.read(&reading)?;
+    assert!(view.rows.is_empty());
+    assert!(view.note.unwrap().contains("cannot be shown right now"));
     Ok(())
 }
 
@@ -614,7 +667,8 @@ async fn a_recipe_that_fails_does_not_keep_an_event_from_the_next_one() -> anyho
         host.dispatch(&active, "trail.beacon_quests", &event, open)
     };
     let missing = send(None)?;
-    assert_eq!(missing.len(), 1);
+    assert_eq!(missing.names.len(), 1);
+    assert_eq!(missing.recipes, ["trail.after_a".to_owned()].into());
     // The next try reaches only the recipe that is missing. The other one
     // costs no commit, also when a crash has lost the list.
     let on_disk = || std::fs::read(store.data_dir().join(atoll_store::DATABASE));
@@ -626,8 +680,11 @@ async fn a_recipe_that_fails_does_not_keep_an_event_from_the_next_one() -> anyho
         on_disk()? == before,
         "a served recipe has written to the disk"
     );
-    let stranger = failures::Missing::from([atoll_store::BlobId::digest(b"nobody")]);
-    assert!(send(Some(&stranger))?.is_empty());
+    let stranger = failures::Missing {
+        names: [atoll_store::BlobId::digest(b"nobody")].into(),
+        ..missing
+    };
+    assert_eq!(send(Some(&stranger))?, failures::Missing::default());
     let registry = atoll_auth::registry()?;
     let auth = Authenticator::new(store.clone());
     let auditor = staff(&auth, "local".into(), &["audit.read"]);

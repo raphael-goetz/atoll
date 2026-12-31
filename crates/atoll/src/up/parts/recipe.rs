@@ -36,15 +36,18 @@ fn too_large() -> Error {
 
 /// Only subscriptions start deliveries. Dependency order and then the
 /// permanent recipe name give a stable order without opening a component.
-/// A click starts only the recipes that wait for its word.
+/// A click starts only the recipes that wait for its word, and only those of
+/// parts that know this word for the type of the clicked entry.
 pub(super) fn listeners(
     active: &ActiveSet,
     kind: &str,
     version: u32,
-    word: Option<&str>,
+    click: Option<(&str, &str)>,
 ) -> Vec<String> {
+    let word = click.map(|(word, _)| word);
     active
         .parts()
+        .filter(|part| click.is_none_or(|(word, entry)| active.hears(part, word, entry)))
         .flat_map(|part| &part.documents.recipes)
         .filter(|(_, recipe)| {
             recipe.scope == Execution::Network

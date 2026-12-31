@@ -423,6 +423,11 @@ share 1 MiB per network. A step that another part fills stays with that part.
 them. It deletes your versions and choices, and the plan says what each of
 them did. This also works while the part is off or does not run.
 
+`part.inspect` tells you in `problem` what keeps a part from its work. If
+some of it is over, such as a delivery that Atoll gave up, `dismissible` is
+true. `part.problem.dismiss` with `id` takes that away once you have read it.
+Whatever still waits for another try stays.
+
 A list of a part can have a chat command. `part.inspect` shows it under
 `lists`. Call `part.command.set` with `id`, `list` and `"on": false` to
 switch it off, and with `true` to bring it back. Menus still open the list. The choice

@@ -3,6 +3,7 @@
 mod active;
 mod change;
 mod dependents;
+mod dismiss;
 mod git;
 mod latest;
 mod studio;
@@ -33,6 +34,7 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError>
     registry.register_read(view::Inspect)?;
     registry.register_read(studio::List)?;
     registry.register_read(studio::Get)?;
+    registry.register_mutation(dismiss::Dismiss)?;
     change::register(registry)
 }
 

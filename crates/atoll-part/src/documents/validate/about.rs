@@ -40,6 +40,8 @@ impl Scope<'_> {
                 ));
             }
         };
+        let named = player.filter(|&name| input(name) == Some(PLAYER));
+        let mut others = BTreeSet::new();
         for read in function.reads.values() {
             // A page shows the records of many. Only a deadline ties it to
             // one version of the entry.
@@ -65,6 +67,10 @@ impl Scope<'_> {
                 format!("A record of {state} belongs to a player"),
                 "the player",
             );
+            let other = |name| input(name) == Some(PLAYER) && Some(name) != named;
+            if named.is_some() && read.limit.is_none() && bound(KeyKind::Player).any(other) {
+                others.insert(state);
+            }
         }
         let keys = function.reads.values().map(|read| &read.key);
         let mut sources = keys
@@ -91,6 +97,13 @@ impl Scope<'_> {
             "The currency of an account comes from an entry".to_owned(),
             "the entry",
         );
+        // The function can change every record that it does not read in pages.
+        // The review, the audit log and the message name one player only.
+        for state in others {
+            problems.insert(format!(
+                "Read the record of {state} for the caller or for the player in about"
+            ));
+        }
         for (alias, source) in &function.accounts {
             if input(source) == Some(PLAYER) && Some(source) != player {
                 problems.insert(format!(

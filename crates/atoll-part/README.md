@@ -99,6 +99,11 @@ and the `game`, if exactly one entry of Content describes that game there.
 An optional `cutoff` names a bound entry key and a field of UTC
 milliseconds. An event at or after that time is too late.
 
+A record with an entry in its key keeps the version of the entry that it was
+first saved with. Clicks, lists and operations work with this version until
+the record is deleted, also if the key names no player, as for the stock of
+a shop.
+
 For an overview, bind only the beginning of a key and supply `limit`. An
 empty key lists every record of the state, and a key that begins with a
 player lists what this player has about all entries. The function must back
@@ -193,9 +198,12 @@ words = [{ name="accept", label="Accept a quest", entry="trail.quest" }]
 
 A recipe names the word that starts it in `on`, such as
 `{"event":"atoll.interaction.accepted","version":1,"word":"accept"}`. Every
-word needs such a recipe in the part that declares it. Another part can
-answer the word as well if it depends on yours. Two parts cannot declare
-the same word for the same type.
+word needs such a recipe in the part that declares it. Two parts cannot
+declare the same word for the same type, but they can use it for types of
+their own. A click only starts recipes of the part that declares the word
+for the type of the clicked entry, and of parts that directly depend on it.
+If your part knows the word for several types, give a recipe an input of the
+type that it is for.
 
 An entry can also wait for a click on a character or a floating text of the
 network without any word. The type names it in its `references`, such as
@@ -241,6 +249,10 @@ it and in `en.json` otherwise.
 The same holds for a message that a function sends with `atoll.notify`.
 `{title}` in it stands for the text or number of that name in the function's
 answer. An answer without it is refused, so test every message.
+
+An item that Minecraft does not have becomes paper, and an entry whose row
+cannot be read is left out without the others. The page of your part in
+Studio says so, and the log of Atoll names the entry and the reason.
 
 A menu in Content can show a list instead of its own pages, so buttons,
 characters, floating texts and items open it like any other menu. The
@@ -302,7 +314,9 @@ is `about`, with the names of two of its inputs.
 The input for the player has the type `atoll.player` and the one for the
 entry a content type. Bind the key of a record to these inputs. For the
 player you can also write `subject`. Leave out the one that you do not need.
-An overview with `limit` needs neither.
+An overview with `limit` needs neither. A record of a second player is
+refused, because the review and the audit log name only the first one. The
+record of the `caller` is allowed.
 
 The host looks for both before it calls the function, and again when it
 saves the change. Every player that an operation names has to belong to the

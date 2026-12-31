@@ -44,7 +44,8 @@ back in.
 
 If you have other machines, read [Before an irreversible upgrade](../architecture/store-versions.md#before-an-irreversible-upgrade)
 before step 1. Back up remote worlds separately. Update the machine with
-Studio first, then the others.
+Studio first, then the others. Until a machine is updated, players on its
+servers cannot type the commands of parts, such as `/quests`.
 
 ## Go back
 

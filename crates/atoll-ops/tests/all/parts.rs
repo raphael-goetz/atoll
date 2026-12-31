@@ -284,6 +284,63 @@ async fn a_failed_delivery_is_visible_until_retry_without_exposing_the_outbox()
 }
 
 #[tokio::test]
+async fn whoever_has_read_a_problem_takes_it_away_and_what_waits_stays()
+-> Result<(), Box<dyn std::error::Error>> {
+    use atoll_control::settlement::failures;
+
+    const DISMISS: &str = "part.problem.dismiss";
+    const WAITS: &str = "This part could not finish a delivery, such as a finished round or an alarm. Atoll keeps trying.";
+    let n = Network::new();
+    n.change("part.install", n.upload(&words("first", "")))
+        .await?;
+    let generation = n.generation();
+    let id = "test.first";
+    let input = json!({"id": id});
+    let inspect = async || {
+        let call = Call {
+            input: json!({"id": id}),
+            ..Default::default()
+        };
+        let ctx = n.ctx.fresh();
+        n.registry.dispatch(&ctx, "part.inspect", call).await
+    };
+    assert_eq!(inspect().await?["dismissible"], false);
+    let nothing = n.refused_plan(DISMISS, input.clone()).await;
+    assert_eq!(nothing.code, ErrorCode::Conflict);
+
+    // A full list has given up two events, and only one still waits.
+    n.store.write(|tx| {
+        for sequence in 1..=66 {
+            failures::record(tx, n.network, id, generation, Some(sequence))?;
+        }
+        for sequence in 3..=65 {
+            failures::clear(tx, n.network, id, generation, Some(sequence))?;
+        }
+        Ok(())
+    })?;
+    let part = inspect().await?;
+    let problem = part["problem"].as_str().unwrap();
+    assert!(problem.starts_with(WAITS) && problem.contains("gave up 2 deliveries"));
+    assert_eq!(part["dismissible"], true);
+    let plan = n.plan(DISMISS, &input).await;
+    let read = plan.impact.changes["problem"].as_str().unwrap();
+    assert!(read.starts_with("Atoll gave up 2 deliveries"), "{read}");
+
+    // Nobody has read about the third one.
+    n.store
+        .write(|tx| failures::lose(tx, &(n.network, id.to_owned())))?;
+    let (ctx, call) = n.approve(&plan, input.clone());
+    let late = n.registry.dispatch(&ctx, DISMISS, call).await;
+    assert!(atoll_ops::is_stale_plan(&late.unwrap_err()));
+    n.change(DISMISS, input).await?;
+    let part = inspect().await?;
+    assert_eq!(part["problem"], WAITS);
+    assert_eq!(part["dismissible"], false);
+    assert_eq!(n.generation(), generation, "the parts themselves stay");
+    Ok(())
+}
+
+#[tokio::test]
 async fn git_staging_checks_the_hosts_pending_upload_limit_before_fetching() {
     let n = Network::new();
     let uploads = n.registry.uploads();

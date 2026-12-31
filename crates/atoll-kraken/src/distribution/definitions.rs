@@ -9,7 +9,7 @@ use atoll_types::{ApiError, ContentId, ErrorCode, ReleaseId};
 use serde::Serialize;
 
 use super::{Grant, grant::denied};
-use crate::{ContentRevision, Kraken, Result, RevisionRef, schema::invalid};
+use crate::{ContentRevision, Kraken, ReleaseManifest, Result, RevisionRef, schema::invalid};
 
 /// A settings entry and exactly the definitions it references, deduplicated
 /// by ID. Serialize this value for the match-steps world's start call.
@@ -137,17 +137,31 @@ impl Grant {
         family: &str,
         service: &Kind,
     ) -> Result<Vec<ServiceDefinition>> {
+        self.check()?;
+        self.released_definitions(cms, &cms.release(release)?, root, family, service)
+    }
+
+    /// Like [Self::service_definitions], with a manifest of this network that
+    /// the caller has read. It names the whole content, so a caller with many
+    /// entries of one release should parse it once.
+    pub fn released_definitions<S: Storage>(
+        &self,
+        cms: &Kraken<S>,
+        manifest: &ReleaseManifest,
+        root: RevisionRef,
+        family: &str,
+        service: &Kind,
+    ) -> Result<Vec<ServiceDefinition>> {
         let Kind::Service { definitions, .. } = service else {
             return Err(invalid("Select a service"));
         };
         let hello = self.hello();
         self.projection(cms.network, &hello)?;
-        let manifest = cms.release(release)?;
         if manifest.environment != self.environment {
             return Err(denied());
         }
         let named = |schema: &str| definitions.iter().any(|own| own == schema);
-        let pins = PinnedDefinitions::resolve(release, root, family, named, |id| {
+        let pins = PinnedDefinitions::resolve(manifest.release, root, family, named, |id| {
             let row = manifest.content.get(&id).ok_or_else(denied)?;
             if !named(&row.schema)
                 || !self

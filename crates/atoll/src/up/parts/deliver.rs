@@ -113,14 +113,14 @@ impl<'a> Everyone<'a> {
     fn new(open: Option<&'a Missing>) -> Self {
         Self {
             open,
-            missing: Missing::new(),
+            missing: Missing::default(),
             busy: false,
             unknown: None,
         }
     }
 
-    fn serve(&mut self, id: BlobId, deliver: impl FnOnce() -> Result<()>) {
-        if self.open.is_some_and(|open| !open.contains(&id)) {
+    fn serve(&mut self, recipe: &str, id: BlobId, deliver: impl FnOnce() -> Result<()>) {
+        if self.open.is_some_and(|open| !open.names.contains(&id)) {
             return;
         }
         // Without a free place none of the others gets one either, so do not
@@ -131,7 +131,8 @@ impl<'a> Everyone<'a> {
                 Err(error) => self.busy = gate::busy(&error),
             }
         }
-        self.missing.insert(id);
+        self.missing.names.insert(id);
+        self.missing.recipes.insert(recipe.to_owned());
     }
 
     fn named<T>(&mut self, found: Result<T>) -> Option<T> {
@@ -267,7 +268,8 @@ impl Host {
         let mut groups = BTreeMap::<String, Vec<String>>::new();
         let event = &click.event;
         let word = event.body["action"].as_str();
-        for consumer in recipe::listeners(&active, &event.kind, event.version, word) {
+        let clicked = word.map(|word| (word, pins.family.as_str()));
+        for consumer in recipe::listeners(&active, &event.kind, event.version, clicked) {
             let (owner, _) = active.contribution(&consumer).ok_or_else(invalid)?;
             groups
                 .entry(owner.manifest.id.clone())
@@ -423,7 +425,7 @@ impl Host {
                 Ok(())
             };
             let history = History::default();
-            all.serve(receipts::id(&request)?, || {
+            all.serve(&listener.recipe, receipts::id(&request)?, || {
                 self.settle_once(active, &request, Some(round.player), &history, verify)
             });
         }
@@ -493,7 +495,7 @@ impl Host {
                     pins,
                 };
                 let request = occurrence.request(self, active, recipe);
-                all.serve(receipts::id(&request)?, || {
+                all.serve(recipe, receipts::id(&request)?, || {
                     self.settle_once(active, &request, None, history, |_| Ok(()))
                 });
             }
@@ -503,7 +505,7 @@ impl Host {
             ROUND_CONFIRMED => {
                 let notice: RoundNotice = serde_json::from_value(event.payload.clone())?;
                 if notice.network != self.network {
-                    return Ok(Missing::new());
+                    return Ok(Missing::default());
                 }
                 let subscribers = listeners("atoll.round.confirmed", 1, &mut all);
                 if subscribers.is_empty() {
@@ -534,7 +536,7 @@ impl Host {
             effects::PUBLISHED => {
                 let published: Published = serde_json::from_value(event.payload.clone())?;
                 if published.network != self.network {
-                    return Ok(Missing::new());
+                    return Ok(Missing::default());
                 }
                 let listeners = listeners(&published.kind, published.version, &mut all);
                 if listeners.is_empty() {
@@ -587,11 +589,15 @@ mod tests {
     #[test]
     fn a_player_who_cannot_be_served_waits_alone_for_the_next_try() {
         let id = |player: u8| BlobId::digest(&[player]);
+        let left = |players: &[u8]| Missing {
+            names: players.iter().map(|player| id(*player)).collect(),
+            recipes: ["trail.after".to_owned()].into(),
+        };
         let round = |players: &[u8], open: Option<&Missing>, fails: &dyn Fn(u8) -> Result<()>| {
             let mut asked = Vec::new();
             let mut all = Everyone::new(open);
             for &player in players {
-                all.serve(id(player), || {
+                all.serve("trail.after", id(player), || {
                     asked.push(player);
                     fails(player)
                 });
@@ -604,12 +610,12 @@ mod tests {
             _ => Ok(()),
         });
         assert_eq!(asked, [1, 2, 3, 4]);
-        assert_eq!(missing, Missing::from([id(1), id(3)]));
+        assert_eq!(missing, left(&[1, 3]));
 
         // Number 5 came later, and 1 has left. Neither of them is asked.
         let (asked, missing) = round(&[2, 3, 4, 5], Some(&missing), &|_| Ok(()));
         assert_eq!(asked, [3]);
-        assert!(missing.is_empty());
+        assert_eq!(missing, Missing::default());
 
         // Without a free place the rest waits for the next try unasked.
         let busy = |player| match player {
@@ -618,12 +624,12 @@ mod tests {
         };
         let (asked, missing) = round(&[1, 2, 3, 4], None, &busy);
         assert_eq!(asked, [1, 2]);
-        assert_eq!(missing, Missing::from([id(2), id(3), id(4)]));
+        assert_eq!(missing, left(&[2, 3, 4]));
 
         // Nobody knows who else was meant, so the event stays as a whole.
         let mut all = Everyone::new(None);
         assert!(all.named(Err::<(), _>(denied())).is_none());
-        all.serve(id(1), || Ok(()));
+        all.serve("trail.after", id(1), || Ok(()));
         assert!(all.left().is_err());
     }
 

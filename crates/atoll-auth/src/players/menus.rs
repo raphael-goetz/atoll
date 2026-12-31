@@ -703,6 +703,11 @@ impl Authenticator {
             self.clicks.changed.send_replace(());
         }
         self.clicks.sweep();
+        let commands = if input.commands {
+            offers.commands
+        } else {
+            BTreeMap::new()
+        };
         let mut online = BTreeMap::<GroupId, u32>::new();
         for (_, at) in live {
             if let Some(group) = groups.get(at) {
@@ -725,7 +730,7 @@ impl Authenticator {
                     .collect(),
                 answers: self.clicks.answers(server.id, server.generation),
                 lists: self.clicks.lists(server.id, server.generation),
-                commands: offers.commands.clone(),
+                commands: commands.clone(),
                 figures: self.clicks.figures.named(
                     &self.store,
                     network,
@@ -2767,6 +2772,7 @@ mod tests {
             node_id: host.node,
             sent_at: Timestamp::now(),
             clicks: Vec::new(),
+            commands: false,
         };
         // The destination is allowed but has not started a replica yet.
         let values = host.auth.live(&principal, &request).unwrap();
@@ -2893,6 +2899,7 @@ mod tests {
                 node_id,
                 sent_at: Timestamp::now(),
                 clicks,
+                commands: false,
             };
             let call = Call {
                 input: json!(request),

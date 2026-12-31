@@ -78808,6 +78808,10 @@
             },
             "type": "array"
           },
+          "commands": {
+            "description": "This agent reads the chat commands of parts. An earlier version refuses\nevery answer that names them.",
+            "type": "boolean"
+          },
           "network_id": {
             "$ref": "#/components/schemas/node.live.Input/$defs/NetworkId",
             "description": "Owning network."
@@ -78832,7 +78836,6 @@
       "node.live.Output": {
         "$defs": {
           "ClickAnswer": {
-            "additionalProperties": false,
             "description": "The end of one click.",
             "properties": {
               "outcome": {
@@ -78916,7 +78919,6 @@
             "type": "string"
           },
           "ListAnswer": {
-            "additionalProperties": false,
             "description": "The rows for one request.",
             "properties": {
               "sequence": {
@@ -78937,7 +78939,6 @@
             "type": "object"
           },
           "ListRow": {
-            "additionalProperties": false,
             "description": "One entry in a list.",
             "properties": {
               "click": {
@@ -78975,7 +78976,6 @@
             "type": "object"
           },
           "ListView": {
-            "additionalProperties": false,
             "description": "A list for one player, in the player's language and ready to draw.",
             "properties": {
               "note": {
@@ -79003,7 +79003,6 @@
             "type": "object"
           },
           "LiveValues": {
-            "additionalProperties": false,
             "description": "What one server may show and which clicks ended.",
             "properties": {
               "answers": {
@@ -79017,7 +79016,7 @@
                 "additionalProperties": {
                   "type": "string"
                 },
-                "description": "Chat commands of installed parts and the list that each one opens.",
+                "description": "Chat commands of installed parts and the list that each one opens.\nOnly for an agent that asks for them.",
                 "type": "object"
               },
               "deferred": {
@@ -82734,6 +82733,10 @@
             },
             "type": "array"
           },
+          "dismissible": {
+            "description": "Whether part.problem.dismiss takes something of the problem away.",
+            "type": "boolean"
+          },
           "enabled": {
             "type": "boolean"
           },
@@ -82791,6 +82794,7 @@
           "version",
           "enabled",
           "summary",
+          "dismissible",
           "rights",
           "defines",
           "contributions",
@@ -82917,6 +82921,32 @@
           "items"
         ],
         "title": "ListOutput",
+        "type": "object"
+      },
+      "part.problem.dismiss.Input": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "Permanent dotted ID of the installed part.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "Target",
+        "type": "object"
+      },
+      "part.problem.dismiss.Output": {
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "Dismissed",
         "type": "object"
       },
       "part.recipe.reset.Input": {
@@ -133399,6 +133429,139 @@
         "x-idempotent": true,
         "x-risk": "read",
         "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/part.problem.dismiss": {
+      "post": {
+        "description": "Forget the deliveries that Atoll gave up, what lists left out and a click that failed, for one part in the selected network. Whatever still waits for another try stays. A staff member must confirm this exact plan.",
+        "operationId": "part.problem.dismiss",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/part.problem.dismiss.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/part.problem.dismiss.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Take away a problem of a part that you have read",
+        "x-capability": "parts.manage",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
         "x-version": 1
       }
     },

@@ -5,7 +5,12 @@ use std::collections::BTreeMap;
 
 use atoll_control::{
     LIST_BYTES, ListRow, ListView,
-    settlement::{Caller, DeliveryRequest, Pins, Trigger, failures, interaction::Reading, records},
+    settlement::{
+        Caller, DeliveryRequest, Pins, Trigger,
+        failures::{self, Lists},
+        interaction::Reading,
+        records,
+    },
 };
 use atoll_kraken::Kraken;
 use atoll_part::{
@@ -21,13 +26,15 @@ use super::{
     Host, Turn,
     access::{self, Access},
     denied, gate, guest_error, invalid,
-    reads::{Inputs, Reads},
+    reads::{Inputs, Reads, Releases},
     recipe, unavailable,
 };
 
 /// Longest name and longest line, in characters. A window cuts more.
 const NAME: usize = 64;
 pub(super) const LINE: usize = 160;
+/// Picture for a row whose own is no item of Minecraft.
+const PAPER: &str = "minecraft:paper";
 
 pub(super) type Texts = BTreeMap<String, String>;
 
@@ -88,13 +95,16 @@ pub(super) fn fill(text: &str, row: &Value) -> Result<String> {
     Ok(line)
 }
 
+/// A drawn row with the place of its look.
+struct Drawn {
+    order: usize,
+    row: ListRow,
+    /// Name of a picture that Minecraft does not have.
+    unknown: Option<String>,
+}
+
 /// Draw one answer of the function. An empty look leaves the entry out.
-fn row(
-    list: &List,
-    texts: &Texts,
-    pins: &Pins,
-    answer: &Value,
-) -> Result<Option<(usize, ListRow)>> {
+fn row(list: &List, texts: &Texts, pins: &Pins, answer: &Value) -> Result<Option<Drawn>> {
     let look = answer["look"].as_str().unwrap_or_default();
     if look.is_empty() {
         return Ok(None);
@@ -107,18 +117,24 @@ fn row(
         Ok(clean(&fill(text, answer)?, LINE))
     });
     // The servers draw an item of the release themselves.
-    let own = |own: &&str| item(own) || own.parse::<ContentId>().is_ok();
-    let picture = answer["picture"].as_str().filter(own);
-    Ok(Some((
+    let released = |own: &str| own.parse::<ContentId>().is_ok();
+    let own = answer["picture"].as_str();
+    let own = own.filter(|own| item(own) || released(own));
+    let picture = own.unwrap_or(&look.picture);
+    // The checker knows no items, and content can name any. The server would
+    // not draw a window with an unknown one.
+    let known = released(picture) || atoll_pumpkin::game_kit_item(picture);
+    Ok(Some(Drawn {
         order,
-        ListRow {
+        row: ListRow {
             entry: pins.root.id,
-            picture: picture.unwrap_or(&look.picture).to_owned(),
+            picture: if known { picture } else { PAPER }.to_owned(),
             name: clean(answer["name"].as_str().unwrap_or_default(), NAME),
             lines: lines.collect::<Result<_>>()?,
             click: look.click.clone(),
         },
-    )))
+        unknown: (!known).then(|| picture.to_owned()),
+    }))
 }
 
 impl Host {
@@ -145,11 +161,12 @@ impl Host {
     fn entries(
         &self,
         tx: &impl ReadTransaction,
+        releases: &Releases,
         family: &str,
         reading: &Reading,
     ) -> Result<Vec<Pins>> {
         let cms = Kraken::new(self.store.clone(), self.network);
-        let manifest = cms.release(reading.release)?;
+        let manifest = releases.get(&cms, reading.release)?;
         let mut others: BTreeMap<_, _> = manifest
             .content
             .iter()
@@ -182,9 +199,9 @@ impl Host {
         list: &List,
         texts: &Texts,
         reading: &Reading,
-    ) -> Result<Vec<ListRow>> {
-        let turn = Turn::of(&Caller::Player(reading.player));
-        let _place = self.gate.enter(&owner.manifest.id, turn)?;
+    ) -> Result<(Vec<ListRow>, Lists)> {
+        let _place = self.gate.enter(&owner.manifest.id, Turn::list())?;
+        let releases = Releases::default();
         let request = |pins: Pins| DeliveryRequest {
             network: self.network,
             generation: active.generation(),
@@ -203,9 +220,9 @@ impl Host {
             pins: Some(pins),
             arguments: json!({}),
         };
-        let entries = |tx: &Snapshot| self.entries(tx, &list.entry, reading);
+        let entries = |tx: &Snapshot| self.entries(tx, &releases, &list.entry, reading);
         let Some(first) = self.store.read(entries)?.pop() else {
-            return Ok(Vec::new());
+            return Ok(Default::default());
         };
         // The person who installed the part can lose a right at any time.
         // Every call needs the same rights, so one check is enough.
@@ -216,18 +233,28 @@ impl Host {
         let (provider, service, function) = access::function(active, &list.uses)?;
         let bytes = provider.file(&service.file).map_err(|_| unavailable())?;
         let mut budget = self.sandbox()?.list(LIST_ENTRIES);
+        // Each entry that could not be read, and why.
+        let mut lost = Vec::new();
         let mut rows = self.store.read(|tx| {
-            let mut rows = Vec::new();
-            // The player can have started another entry since the first look.
-            for request in entries(tx)?.into_iter().map(&request) {
-                let inputs = Inputs {
-                    store: &self.store,
-                    tx,
-                    request: &request,
-                    active,
+            let mut draw = |mut request: DeliveryRequest| -> Result<Option<Drawn>> {
+                let load = |request: &DeliveryRequest, reads: &mut Reads| {
+                    let inputs = Inputs {
+                        store: &self.store,
+                        tx,
+                        request,
+                        active,
+                        releases: &releases,
+                    };
+                    inputs.load(reads, &list.uses, &request.arguments)
                 };
-                let (delivery, _) =
-                    inputs.load(&mut Reads::default(), &list.uses, &request.arguments)?;
+                let mut reads = Reads::default();
+                let mut loaded = load(&request, &mut reads);
+                // The version that a click on this row would work with.
+                if let Some(pins) = reads.kept.take() {
+                    request.pins = Some(pins);
+                    loaded = load(&request, &mut reads);
+                }
+                let (delivery, _) = loaded?;
                 let proposal = budget.handle(&bytes, &delivery).map_err(guest_error)?;
                 if !proposal.changes.is_empty() || !proposal.effects.is_empty() {
                     return Err(denied());
@@ -235,14 +262,40 @@ impl Host {
                 let answer = serde_json::from_str(&proposal.output)?;
                 recipe::check_ports(&function.outputs, &answer)?;
                 let pins = request.pins.as_ref().ok_or_else(invalid)?;
-                rows.extend(row(list, texts, pins, &answer)?);
+                row(list, texts, pins, &answer)
+            };
+            let mut rows = Vec::new();
+            // The player can have started another entry since the first look.
+            for pins in entries(tx)? {
+                let entry = pins.root.id;
+                match draw(request(pins)) {
+                    Ok(row) => rows.extend(row),
+                    // It must not cost the player the others.
+                    Err(error) => lost.push((entry, error)),
+                }
             }
             Ok(rows)
         })?;
-        rows.sort_by_cached_key(|(order, row)| (*order, row.name.to_lowercase(), row.entry));
+        if let Some((entry, error)) = lost.first() {
+            tracing::warn!(list = %reading.list, count = lost.len(), %entry, %error, "Entries of a list were not read, so players do not see them");
+        }
+        rows.sort_by_cached_key(|drawn| {
+            let row = &drawn.row;
+            (drawn.order, row.name.to_lowercase(), row.entry)
+        });
+        let unknown = rows
+            .iter()
+            .find_map(|drawn| Some((drawn.unknown.as_ref()?, drawn)));
+        if let Some((picture, drawn)) = unknown {
+            tracing::warn!(list = %reading.list, entry = %drawn.row.entry, picture, "Minecraft has no such item, so players see paper");
+        }
+        let short = Lists {
+            pictures: unknown.is_some(),
+            entries: !lost.is_empty(),
+        };
         let mut left = LIST_BYTES;
         let mut fitting = Vec::with_capacity(rows.len());
-        for (_, row) in rows {
+        for Drawn { row, .. } in rows {
             let size = serde_json::to_vec(&row)?.len();
             let Some(rest) = left.checked_sub(size) else {
                 break;
@@ -250,7 +303,7 @@ impl Host {
             left = rest;
             fitting.push(row);
         }
-        Ok(fitting)
+        Ok((fitting, short))
     }
 
     /// Read a list. A part that fails still has its own sentence for that.
@@ -264,36 +317,72 @@ impl Host {
         let list = list.ok_or_else(invalid)?;
         let texts = texts(owner, &reading.locale)?;
         let say = |id: &str| texts.get(id).map(|text| clean(text, LINE));
-        let rows = match self.rows(&active, owner, list, &texts, reading) {
+        let (rows, short) = match self.rows(&active, owner, list, &texts, reading) {
+            Ok(found) => found,
             // A crowd is no fault of the part. The player reads it and tries again.
             Err(error) if gate::busy(&error) => return Err(error),
-            rows => rows,
-        };
-        let outcome = [(owner.manifest.id.clone(), rows.is_ok())];
-        failures::clicked(&self.store, self.network, active.generation(), &outcome)?;
-        let mut view = ListView {
-            title: say(&list.title).unwrap_or_default(),
-            ..Default::default()
-        };
-        match rows {
-            Ok(rows) => {
-                if rows.is_empty() {
-                    view.note = say(&list.empty);
-                }
-                view.rows = rows;
-            }
             Err(error) => {
                 tracing::warn!(list = %reading.list, %error, "The rows of a list were not read");
-                view.note = say(&list.failed);
+                let short = Lists {
+                    entries: true,
+                    ..Default::default()
+                };
+                (Vec::new(), short)
             }
-        }
-        Ok(view)
+        };
+        // This says nothing about the clicks of the part. The note on the
+        // last one stays as it is.
+        failures::listed(&self.store, self.network, &owner.manifest.id, short)?;
+        let reason = if short.entries {
+            &list.failed
+        } else {
+            &list.empty
+        };
+        Ok(ListView {
+            title: say(&list.title).unwrap_or_default(),
+            note: say(reason).filter(|_| rows.is_empty()),
+            rows,
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_that_minecraft_does_not_have_becomes_paper_and_keeps_its_name() {
+        let list: List = serde_json::from_value(json!({
+            "version":1, "entry":"trail.quest", "uses":"trail.quests.overview",
+            "title":"t", "empty":"t", "failed":"t",
+            "looks":[
+                {"id":"open","picture":"minecraft:compass"},
+                {"id":"odd","picture":"minecraft:compas"}
+            ]
+        }))
+        .unwrap();
+        let pins = Pins {
+            release: atoll_types::ReleaseId::generate(),
+            root: atoll_kraken::RevisionRef {
+                id: atoll_types::ContentId::generate(),
+                revision: 1,
+            },
+            family: "trail.quest".into(),
+        };
+        let draw = |answer: Value| {
+            let drawn = row(&list, &Texts::new(), &pins, &answer).unwrap().unwrap();
+            (drawn.row.picture, drawn.unknown)
+        };
+        let known = |name: &str| (name.to_owned(), None);
+        let paper = |name: &str| (PAPER.to_owned(), Some(name.to_owned()));
+        let (compass, compas) = ("minecraft:compass", "minecraft:compas");
+        assert_eq!(draw(json!({"look":"open"})), known(compass));
+        assert_eq!(draw(json!({"look":"odd"})), paper(compas));
+        let own = json!({"look":"odd","picture":"minecraft:map"});
+        assert_eq!(draw(own), known("minecraft:map"));
+        let own = json!({"look":"open","picture":"minecraft:mapp"});
+        assert_eq!(draw(own), paper("minecraft:mapp"));
+    }
 
     #[test]
     fn numbers_and_texts_fill_a_message_without_any_code() {

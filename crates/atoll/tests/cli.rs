@@ -1581,6 +1581,7 @@ fn beacon_quests_uses_nothing_that_the_host_still_misses() {
             "Run recipes on network events",
             "Run services on network events",
             "Settle rewards once per enrolment",
+            "Show players a list from a menu or a command",
             "Store and update records by key",
             "Subscribe to declared public events by name"
         ])
