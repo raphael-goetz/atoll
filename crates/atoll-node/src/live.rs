@@ -72,6 +72,22 @@ fn clicks(server: &Server) -> Vec<(PathBuf, MenuClick)> {
     found
 }
 
+/// One click of each server after the other until the exchange is full. A
+/// crowd on one server then never holds up the players of the others.
+fn in_turns<T>(servers: Vec<Vec<T>>, room: usize) -> Vec<T> {
+    let mut servers: Vec<_> = servers.into_iter().map(Vec::into_iter).collect();
+    let mut chosen = Vec::new();
+    while !servers.is_empty() {
+        servers.retain_mut(|clicks| {
+            let next = clicks.next().filter(|_| chosen.len() < room);
+            let more = next.is_some();
+            chosen.extend(next);
+            more
+        });
+    }
+    chosen
+}
+
 fn remove(path: &Path) {
     if let Err(error) = outbox::remove(path)
         && error.kind() != io::ErrorKind::NotFound
@@ -215,11 +231,9 @@ impl Agent {
             return;
         }
         self.live.last = Some(Instant::now());
-        let (files, clicks): (Vec<_>, Vec<_>) = servers
-            .iter()
-            .flat_map(clicks)
-            .take(CLICKS_PER_EXCHANGE)
-            .unzip();
+        let waiting = servers.iter().map(clicks).collect();
+        let chosen = in_turns(waiting, CLICKS_PER_EXCHANGE);
+        let (files, clicks): (Vec<_>, Vec<_>) = chosen.into_iter().unzip();
         if !clicks.is_empty() {
             self.live.click = self.live.last;
         }
@@ -269,6 +283,23 @@ impl Agent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_crowd_on_one_server_leaves_room_for_the_others() {
+        let crowd: Vec<_> = (0..100).map(|n| ("lobby", n)).collect();
+        let few = vec![("arena", 0), ("arena", 1)];
+        let chosen = in_turns(vec![crowd, few, Vec::new()], 6);
+        let turns = [
+            ("lobby", 0),
+            ("arena", 0),
+            ("lobby", 1),
+            ("arena", 1),
+            ("lobby", 2),
+            ("lobby", 3),
+        ];
+        assert_eq!(chosen, turns);
+        assert_eq!(in_turns(vec![vec![1], vec![2]], 6), [1, 2]);
+    }
 
     #[cfg(unix)]
     #[test]
