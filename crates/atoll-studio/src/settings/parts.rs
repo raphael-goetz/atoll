@@ -63,6 +63,7 @@ struct Replacement {
 }
 
 const COMMAND: &str = "part.command.set";
+pub(super) const RESET: &str = "part.recipe.reset";
 
 fn route(network: Option<NetworkId>, part: Option<String>) -> Route {
     Route::PartsSettings {
@@ -207,6 +208,7 @@ fn PartPage(description: Description, stale: bool, on_changed: EventHandler<()>)
         ("part.enable", "Turn on")
     };
     let toggle = json!({"id":part.id});
+    let reset = toggle.clone();
     let removal = json!({"id":part.id, "data":"keep"});
     let disabled = stale || !session.connected() || sending() || request.read().is_some();
     rsx! {
@@ -262,6 +264,12 @@ fn PartPage(description: Description, stale: bool, on_changed: EventHandler<()>)
                 }
                 for change in &description.replacements {
                     p { "{change.recipe} uses {change.with} for the step {change.step}." }
+                }
+                if allowed(RESET) {
+                    Button { id:"part-recipes", label:"Bring back the original recipes", disabled, on_press:move |_| {
+                        request.set(Some(Change { op:RESET, action:"Bring back".into(), input:reset.clone(),
+                            summary:String::new(), destructive:true }));
+                    } }
                 }
             }
         }
@@ -330,6 +338,7 @@ pub(super) fn review(op: &str, changes: &Value) -> Vec<String> {
         "part.enable" => "Turn on",
         "part.disable" => "Turn off",
         COMMAND => "Change the commands of",
+        RESET => "Bring back the original recipes of",
         _ => "Remove",
     };
     let mut lines = vec![match changes["previous_version"].as_str() {

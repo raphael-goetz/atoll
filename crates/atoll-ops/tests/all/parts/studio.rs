@@ -306,6 +306,83 @@ async fn a_recipe_of_your_own_survives_an_update_and_can_be_undone() {
     assert_eq!(uses(&set, 1), "trail.other");
 }
 
+/// A change of Atoll can take away a step that an own version uses. Nobody
+/// reviews that, so write it like this.
+fn outdate(n: &Network) {
+    use atoll_store::parts;
+    let change = |tx: &mut WriteTx| {
+        let row = tx.get(parts::SETS, &n.network)?.unwrap();
+        let mut set = row.value;
+        set.generation += 1;
+        let part = set.parts.get_mut(PART).unwrap();
+        part.recipes.get_mut(ADVANCE).unwrap()["steps"][1]["uses"] = json!("trail.gone");
+        parts::save(tx, n.network, &set, row.version)
+    };
+    n.store.write(change).unwrap();
+}
+
+#[tokio::test]
+async fn the_recipes_of_the_folder_come_back_while_the_part_does_not_run() {
+    let n = Network::new();
+    let files = quests();
+    n.change("part.install", n.upload(&files)).await.unwrap();
+    let mut own = document(&files);
+    own["steps"][0]["uses"] = json!("trail.quests.qualify");
+    let save = |generation: u64| json!({"id":PART,"recipe":ADVANCE,"generation":generation,"document":own});
+    n.change("part.recipe.save", save(1)).await.unwrap();
+    let choice = json!({"id":PART,"recipe":ADVANCE,"step":"win","with":"trail.qualify"});
+    n.change("part.replace", choice).await.unwrap();
+    outdate(&n);
+    assert!(active(&n.store, n.network).unwrap().part(PART).is_none());
+
+    // The review says what is lost and what runs from now on.
+    let (op, input) = ("part.recipe.reset", json!({"id":PART}));
+    let plan = n.plan(op, &input).await;
+    let changes = &plan.impact.changes;
+    assert_eq!(changes["blocked"], json!([]));
+    assert_eq!(
+        changes["notices"],
+        json!(["Your version of trail.advance is deleted, and Atoll keeps no copy."])
+    );
+    assert_eq!(
+        changes["changed"],
+        json!([
+            "trail.advance step win uses trail.qualify",
+            "trail.advance step advance uses trail.quests.advance",
+            "Reset trail.advance step win"
+        ])
+    );
+    assert!(plan.impact.recovery.is_empty());
+    n.change(op, input.clone()).await.unwrap();
+    let set = active(&n.store, n.network).unwrap();
+    assert_eq!(uses(&set, 0), "trail.qualify");
+    let detail = read(&n, &n.ctx, "part.inspect", input.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        [&detail["own_recipes"], &detail["replacements"]],
+        [&json!([]), &json!([])]
+    );
+    let error = n.refused_plan(op, input.clone()).await;
+    assert!(error.message.contains("that it came with"), "{error}");
+
+    // A lost file is another problem. It stays, and does not keep the own
+    // version in the way of the update that brings the file back.
+    n.change("part.recipe.save", save(5)).await.unwrap();
+    outdate(&n);
+    super::health::damage(&n, &files["texts/en.json"]);
+    let plan = n.plan(op, &input).await;
+    let changes = &plan.impact.changes;
+    assert_eq!(changes["blocked"], json!([]));
+    let notices = changes["notices"].to_string();
+    assert!(notices.contains("does not run"), "{notices}");
+    n.change(op, input).await.unwrap();
+    let update = json!({"id":PART,"upload":n.upload(&files)["upload"]});
+    n.change("part.update", update).await.unwrap();
+    let set = active(&n.store, n.network).unwrap();
+    assert_eq!(uses(&set, 0), "trail.qualify");
+}
+
 /// Two parts. The second one puts its own recipe into a step of the first.
 fn filled() -> [Files; 2] {
     let message = |text: &str| {

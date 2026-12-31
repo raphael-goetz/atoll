@@ -22,7 +22,7 @@ async fn problems(n: &Network) -> BTreeMap<String, String> {
 }
 
 /// Lose one file of a part, as after an incomplete backup.
-fn damage(n: &Network, bytes: &[u8]) {
+pub(super) fn damage(n: &Network, bytes: &[u8]) {
     let hash = BlobId::digest(bytes).to_string();
     let blob = n.dir.path().join("blobs").join(&hash[..2]).join(&hash[2..]);
     std::fs::remove_file(blob).unwrap();

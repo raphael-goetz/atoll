@@ -419,6 +419,10 @@ carries your changes over by the IDs of steps and connections. If the new
 version changes the same one, `blocked` names it. All recipes of your own
 share 1 MiB per network. A step that another part fills stays with that part.
 
+`part.recipe.reset` with `id` brings back all recipes as the folder supplies
+them. It deletes your versions and choices, and the plan says what each of
+them did. This also works while the part is off or does not run.
+
 A list of a part can have a chat command. `part.inspect` shows it under
 `lists`. Call `part.command.set` with `id`, `list` and `"on": false` to
 switch it off, and with `true` to bring it back. Menus still open the list. The choice

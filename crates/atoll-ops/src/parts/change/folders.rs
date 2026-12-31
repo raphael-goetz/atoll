@@ -18,6 +18,8 @@ pub(super) struct Folders {
     pub(super) conflicts: Vec<String>,
     /// Parts that do not run and stay out of this change.
     pub(super) broken: BTreeMap<String, Broken>,
+    /// The part only goes back to its original recipes.
+    pub(super) resets: bool,
     consumers: BTreeSet<String>,
     bytes: u64,
 }
@@ -279,14 +281,21 @@ impl Folders {
         next: &mut InstalledSet,
         gains: Option<&str>,
     ) -> Result<Vec<atoll_part::Checked>, ApiError> {
+        let store = &ctx.service::<WriteServices>()?.store;
+        let healthy =
+            |set: &InstalledSet| active::healthy(store, tx, network, set, Some(ctx.deadline));
         let (checked, broken) = match gains {
-            Some(target) => self.fit(ctx, tx, network, previous, next, target)?,
+            Some(target) => match self.fit(ctx, tx, network, previous, next, target) {
+                // The part has another problem too. An update solves that, but
+                // only once the own recipes are no longer in its way.
+                Err(_) if self.resets && healthy(previous)?.1.contains_key(target) => {
+                    healthy(next)?
+                }
+                found => found?,
+            },
             // The way out of a broken part is to switch off what needs it and
             // then the part itself. Its own state cannot be in the way.
-            None => {
-                let store = &ctx.service::<WriteServices>()?.store;
-                active::healthy(store, tx, network, next, Some(ctx.deadline))?
-            }
+            None => healthy(next)?,
         };
         self.broken = broken;
         for found in &checked {

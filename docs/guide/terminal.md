@@ -156,7 +156,9 @@ than 64 wait. The part then shows how many were lost until you update it.
 If a part does not run, for example because one of its files is damaged,
 everything else keeps working except the parts that need it. Restore the
 file, update exactly this part or switch it off. You cannot add a part or
-update another one until then.
+update another one until then. If your own version of a recipe is in the way,
+**Settings → Parts** has a button on the page of the part that brings back
+the original recipes.
 
 ## See what runs
 

@@ -212,6 +212,7 @@ const LINES: &[(&str, &str)] = &[
     ("part.disable", "turned off a part"),
     ("part.enable", "turned on a part"),
     ("part.install", "installed a part"),
+    ("part.recipe.reset", "brought back the recipes of a part"),
     ("part.recipe.save", "changed a recipe"),
     ("part.remove", "removed a part"),
     ("part.replace", "changed a recipe step"),

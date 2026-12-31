@@ -118,6 +118,7 @@ enum Action<'a> {
     Replace(&'a ReplaceInput),
     Command(&'a CommandInput),
     Save(&'a recipe::SaveInput),
+    Reset(&'a str),
 }
 
 impl Action<'_> {
@@ -133,7 +134,7 @@ impl Action<'_> {
         match self {
             Self::Install(_) => None,
             Self::Update(i) => Some(&i.id),
-            Self::Disable(id) | Self::Enable(id) => Some(id),
+            Self::Disable(id) | Self::Enable(id) | Self::Reset(id) => Some(id),
             Self::Remove(i) => Some(&i.id),
             Self::Replace(i) => Some(&i.id),
             Self::Command(i) => Some(&i.id),
@@ -142,7 +143,10 @@ impl Action<'_> {
     }
 
     fn checks_entries(&self) -> bool {
-        !matches!(self, Self::Replace(_) | Self::Command(_) | Self::Save(_))
+        !matches!(
+            self,
+            Self::Replace(_) | Self::Command(_) | Self::Save(_) | Self::Reset(_)
+        )
     }
 }
 
@@ -230,6 +234,8 @@ change!(Command, "part.command.set", "Switch the chat command of a list on or of
     input: CommandInput => Action::Command(input));
 change!(Save, "part.recipe.save", "Save your own version of a recipe", Write,
     input: recipe::SaveInput => Action::Save(input));
+change!(Reset, "part.recipe.reset", "Bring back the recipes that a part came with", Write,
+    input: Target => Action::Reset(&input.id));
 
 pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
     registry.register_mutation(Install)?;
@@ -239,7 +245,8 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError>
     registry.register_mutation(Remove)?;
     registry.register_mutation(Replace)?;
     registry.register_mutation(Command)?;
-    registry.register_mutation(Save)
+    registry.register_mutation(Save)?;
+    registry.register_mutation(Reset)
 }
 
 #[derive(Default, Serialize, Clone)]
@@ -514,6 +521,10 @@ impl Proposal {
                     recipe::save(store, tx, network, &previous, part, i, &mut changes)?;
                     recipe::check_size(&next)?;
                 }
+                Action::Reset(_) => {
+                    recipe::reset(store, tx, network, part, &mut changes)?;
+                    folders.resets = true;
+                }
                 _ => return Err(invalid("Choose a part folder")),
             }
         }
@@ -698,14 +709,13 @@ impl Proposal {
                 .map(|bytes| (BlobId::digest(&bytes), bytes))
                 .collect();
             let active = active::assemble(store, &next, providers.ok_or_else(damaged)?, pending)?;
-            // Lock-only changes keep their drafts intact.
-            let origins = std::iter::once(id.as_str()).chain(
-                folders
-                    .handles
-                    .keys()
-                    .filter(|name| *name != &id)
-                    .map(String::as_str),
-            );
+            // Lock-only changes keep their drafts intact, and so does a part
+            // that still does not run.
+            let others = folders.handles.keys().filter(|name| *name != &id);
+            let origins = std::iter::once(&id)
+                .chain(others)
+                .filter(|name| !folders.broken.contains_key(*name))
+                .map(String::as_str);
             let blobs = publish.then(|| store.blobs());
             let mut content = PartContent::prepare_many(network, origins, blobs, &active)?;
             content.keep(tx, &folders.broken.into_keys().collect())?;

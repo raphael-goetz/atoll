@@ -33,7 +33,7 @@ fn choose_at(dom: &mut VirtualDom, id: &str, files: BTreeMap<String, Vec<u8>>) {
     dom.render_immediate(&mut NoOpMutations);
 }
 
-async fn review(dom: &mut VirtualDom, button: &str, action: &str) -> String {
+pub(super) async fn review(dom: &mut VirtualDom, button: &str, action: &str) -> String {
     settle(dom, button, |html| ready(html, button)).await;
     interact(dom, button, None);
     let confirm = |html: &str| {

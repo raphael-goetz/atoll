@@ -209,6 +209,7 @@ pub(crate) fn Save(
                                     "part.enable" => "Turned on the part.",
                                     "part.disable" => "Turned off the part.",
                                     "part.command.set" => "Changed the command.",
+                                    super::parts::RESET => "Brought back the original recipes.",
                                     "part.remove" => "Removed the part and kept its data.",
                                     crate::retention::CHANGE => "Updated data retention.",
                                     _ => "Saved settings.",
