@@ -37,10 +37,14 @@ is 16×16 with at most 16 colours, including transparency. Each face takes
 one pixel per model unit. Edit the box dimensions and the top left corner
 of its patch together. Run `cargo test -p xtask ghost_look` after rebuilding.
 
-The brass key stacks up to 64. The sickle and candlestick each have their
-own hand and inventory views. The flat icons use amber and coral for
-Sprint, Leap, Vanish and Smoke, and cyan and violet for Dash, Rush, Mist
-and Shriek.
+The brass key has a skull on its bow and stacks up to 64. The sickle has a
+blue edge and the candlestick holds three candles. Each has its own hand,
+inventory, ground and item frame views.
+
+The haunted see a winged boot for Sprint, a skull springing from a box for
+Leap, a red cloak for Vanish and a bomb with a lit fuse for Smoke. Ghosts
+see a diving bat for Dash, a heart in blue flames for Rush, a purple urn
+for Mist and a screaming skull for Shriek.
 
 ## Use in a release
 

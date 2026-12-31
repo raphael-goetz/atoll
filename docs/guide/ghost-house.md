@@ -34,8 +34,10 @@ space and admission allows it.
 
 For the models, sounds and catch picture, choose **Publish only** first,
 then build and publish the Java pack for that release with `pack.build` and
-`pack.publish`. Accept the pack when you join. Without it you see vanilla
-gear and a skull. Type `/pictures off` to skip the picture and lightning.
+`pack.publish`. Accept the pack when you join. Look for the skull on the
+brass key, the blue edge of the sickle and the three flames on the candlestick.
+Without the pack you see vanilla gear and a skull. Type `/pictures off` to
+skip the picture and lightning.
 
 ## Play a round
 
@@ -66,18 +68,19 @@ If everyone leaves, the round ends at once.
 
 ## Kits
 
-Right-click slot 1 if haunted or slot 2 if a ghost.
+Right-click slot 1 if haunted or slot 2 if a ghost. The icons below
+appear when you accept the pack.
 
-| Side | Kit | Power | Rest |
-| --- | --- | --- | --- |
-| Haunted | Agility · Sprint | Run very fast for 4 s. | 20 s |
-| Haunted | Agility · Leap | Leap towards your aim and land safely. | 14 s |
-| Haunted | Escape · Vanish | Hide for 5 s or until you turn a key or hit. | 35 s |
-| Haunted | Escape · Smoke | Blind and slow ghosts within 6 blocks for 3 s. | 35 s |
-| Ghost | Agility · Dash | Glide up to 10 blocks, stopping at walls. | 14 s |
-| Ghost | Agility · Rush | Run faster for 6 s as hearts beat louder. | 28 s |
-| Ghost | Escape · Mist | Hide and move quickly for 5 s. Neither side can hit the other through mist. | 35 s |
-| Ghost | Escape · Shriek | Push, blind and slow others within 8 blocks for 2 s. Ghosts are safe in the dark. Lamps go out for 5 s. | 30 s |
+| Side | Kit | Icon | Power | Rest |
+| --- | --- | --- | --- | --- |
+| Haunted | Agility · Sprint | Winged boot | Run very fast for 4 s. | 20 s |
+| Haunted | Agility · Leap | Skull popping out of a box | Leap towards your aim and land safely. | 14 s |
+| Haunted | Escape · Vanish | Red cloak | Hide for 5 s or until you turn a key or hit. | 35 s |
+| Haunted | Escape · Smoke | Bomb with a lit fuse | Blind and slow ghosts within 6 blocks for 3 s. | 35 s |
+| Ghost | Agility · Dash | Diving bat | Glide up to 10 blocks, stopping at walls. | 14 s |
+| Ghost | Agility · Rush | Heart in blue flames | Run faster for 6 s as hearts beat louder. | 28 s |
+| Ghost | Escape · Mist | Purple urn | Hide and move quickly for 5 s. Neither side can hit the other through mist. | 35 s |
+| Ghost | Escape · Shriek | Screaming skull | Push, blind and slow others within 8 blocks for 2 s. Ghosts are safe in the dark. Lamps go out for 5 s. | 30 s |
 
 ## Settings
 
