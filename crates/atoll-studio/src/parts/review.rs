@@ -5,7 +5,10 @@ use atoll_ui::{Button, Modal};
 use dioxus::prelude::*;
 use serde_json::Value;
 
-use super::index::{Directory, Index, Target};
+use super::{
+    index::{Directory, Index, Target},
+    page::Names,
+};
 use crate::{Route, confirm::Confirm, instances::failure, workspace::Session};
 
 pub(super) const SAVE: &str = "part.recipe.save";
@@ -217,10 +220,13 @@ pub(super) fn Review(
     let mut sentences = Vec::from_iter(asks);
     sentences.push(op.summary.clone());
     if !plan.impact.resources.is_empty() {
-        sentences.push(format!(
-            "Affected scope · {}",
-            plan.impact.resources.join(", ")
-        ));
+        let names = try_consume_context::<Names>();
+        let known = |id: &String| names.and_then(|names| names.get(id));
+        let resources = plan.impact.resources.iter();
+        let shown: Vec<_> = resources
+            .map(|id| known(id).unwrap_or_else(|| id.clone()))
+            .collect();
+        sentences.push(format!("Affected scope · {}", shown.join(", ")));
     }
     if change.operation == REPLACE {
         let recipe = change.input["recipe"].as_str().unwrap_or_default();

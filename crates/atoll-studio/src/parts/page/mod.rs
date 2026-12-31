@@ -3,6 +3,7 @@
 mod controls;
 mod data;
 mod forms;
+mod player;
 mod table;
 
 use std::{
@@ -26,6 +27,7 @@ use serde_json::Value;
 use super::review::{Request, Review};
 use crate::{Route, workspace::Session};
 use data::{Catalog, Snapshot, field, invalid, missing, text};
+pub(super) use player::Names;
 
 atoll_types::define_id!(DraftId, "drf");
 
@@ -86,6 +88,7 @@ fn PageVersion(
     stale: bool,
 ) -> Element {
     let drafts = use_signal(forms::Drafts::new);
+    use_context_provider(|| Names(Signal::new(BTreeMap::new())));
     let dirty = !drafts.read().is_empty();
     let mut active = use_signal(|| Version {
         generation,

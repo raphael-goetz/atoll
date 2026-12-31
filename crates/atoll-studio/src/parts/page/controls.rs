@@ -2,7 +2,7 @@
 //! unlisted properties survive an edit without appearing in the preview.
 use std::collections::BTreeSet;
 
-use atoll_part::page::Field;
+use atoll_part::page::{Field, PLAYER};
 use atoll_ui::{
     Button, ButtonVariant, Checkbox, Choice, Select, TextField, TextKind,
     page::{ConnectedStep, StepList},
@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use super::{
     data::text,
     forms::{Drafts, Edit, Form, Options},
+    player::{Names, PlayerField},
 };
 
 pub(super) struct Controls<'a> {
@@ -197,6 +198,20 @@ impl Controls<'_> {
         };
         if value.is_array() || value.is_object() {
             return rsx! { p { role:"alert", "Choose individual fields inside {label}." } };
+        }
+        if field.picker.as_deref() == Some(PLAYER)
+            && matches!(self.options.get(PLAYER), Some(Ok(_)))
+        {
+            let value = value.as_str().map(str::to_owned);
+            if self.preview {
+                let name = value.and_then(|id| consume_context::<Names>().get(&id));
+                return rsx! { if let Some(name) = name { p { strong { "{label} " } "{name}" } } };
+            }
+            return rsx! { PlayerField { id, label, value, disabled,
+            on_choose:move |next:Option<String>| match next {
+                Some(reference) => edit.set(&path,json!(reference)),
+                None => edit.clear(&path),
+            } } };
         }
         let choices = if let Some(family) = &field.picker {
             match self.options.get(family) {

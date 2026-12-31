@@ -64,6 +64,10 @@ async fn each_person_gets_the_pages_and_controls_that_are_open_to_them() {
     // The names in a picker come from reads that the page does not declare.
     let form = page(&all, "quest_form").unwrap()["operations"].to_string();
     assert!(form.contains("kraken.entry.search") && form.contains("kraken.draft.diff"));
+    let help = page(&all, "quest_help").unwrap()["operations"].to_string();
+    for name in ["trail.reset", "player.list", "player.lookup"] {
+        assert!(help.contains(name) && !form.contains(name), "{name}");
+    }
     let recipes = |list: &Value| {
         let items = list["items"].as_array().unwrap().iter();
         items
@@ -102,6 +106,7 @@ async fn each_person_gets_the_pages_and_controls_that_are_open_to_them() {
     let own = list(&n, &writer).await;
     assert!(recipes(&own).is_empty());
     assert_eq!(offered(&own), offers);
+    assert!(page(&own, "quest_help").is_none());
     let operations = page(&own, "quests").unwrap()["operations"].to_string();
     assert!(operations.contains("kraken.entry.search"));
     assert!(operations.contains("kraken.review.request"));

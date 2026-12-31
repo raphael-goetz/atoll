@@ -234,3 +234,79 @@ provide = [{{id="test.{name}_text",kind="texts",file="en.json"}}]
     );
     server.abort();
 }
+
+async fn install_quests(client: &Client) {
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/parts/beacon-quests");
+    let bytes = atoll_part::encode_folder(&atoll_part::read_folder(&root).unwrap()).unwrap();
+    let receipt = client.upload::<Value>("part", None, bytes).await.unwrap();
+    crate::library::change(client, "part.install", json!({"upload":receipt["upload"]}))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_page_of_a_part_finds_one_player_by_the_beginning_of_a_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let (owner, server) = serve(&store, Limits::default()).await;
+    let network = sample_network(&owner, &store).await;
+    let client = owner.clone().with_scope(Scope::Network(network));
+    let auth = Authenticator::new(store.clone());
+    for (number, name) in ["Visitor", "Vision", "Grimbert"].into_iter().enumerate() {
+        let subject = atoll_auth::players::Subject {
+            network,
+            player: format!("00000000-0000-4000-8000-00000000000{number}")
+                .parse()
+                .unwrap(),
+        };
+        let profile = atoll_types::players::Profile {
+            name: name.into(),
+            skin: None,
+        };
+        let lobby = atoll_types::players::Destination {
+            proxy: atoll_types::InstanceId::generate(),
+            backend: atoll_types::InstanceId::generate(),
+            world: "lobby".into(),
+        };
+        auth.player_login(subject, profile, lobby).unwrap();
+    }
+    install_quests(&client).await;
+    let mut dom = mount(&owner, &format!("/parts/quest_help?network={network}"));
+    let field = format!("part-field-who-{}", blake3::hash(b"/player").to_hex());
+    settle(&mut dom, "the empty form", |html| {
+        ready(html, &field) && html.contains("Fill in Player first.")
+    })
+    .await;
+    interact(&mut dom, &field, Some("nob"));
+    settle(&mut dom, "nobody", |html| {
+        html.contains("Nobody with this name has been on this network.")
+    })
+    .await;
+    interact(&mut dom, &field, Some("Vis"));
+    let html = settle(&mut dom, "both names", |html| {
+        html.contains("Visitor") && html.contains("Vision")
+    })
+    .await;
+    assert!(!html.contains("Grimbert"));
+    let player = client
+        .read::<Value>("player.lookup", &json!({"name":"Visitor"}))
+        .await
+        .unwrap()
+        .output;
+    let choice = format!("{field}-{}", player.as_str().unwrap());
+    interact(&mut dom, &choice, None);
+    // The name takes the place of the search, and the next question is open.
+    settle(&mut dom, "the chosen player", |html| {
+        html.contains("value=\"Visitor\"")
+            && !html.contains("Vision")
+            && html.contains("Fill in Quest first.")
+    })
+    .await;
+    interact(&mut dom, &field, Some("Visi"));
+    settle(&mut dom, "another choice", |html| {
+        html.contains("Vision") && html.contains("Fill in Player first.")
+    })
+    .await;
+    server.abort();
+}
