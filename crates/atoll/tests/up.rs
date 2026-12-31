@@ -27,6 +27,8 @@ mod map_picture;
 mod parts;
 #[path = "up/quest.rs"]
 mod quest;
+#[path = "up/quest_lobby.rs"]
+mod quest_lobby;
 #[path = "up/recovery.rs"]
 mod recovery;
 #[path = "up/redaction.rs"]

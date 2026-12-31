@@ -108,8 +108,69 @@ impl Visitor {
     }
 }
 
+/// A lobby made from the field of the game: no teams, and a start for each of
+/// three people.
+pub(super) struct OwnMap {
+    pub(super) id: Value,
+    pub(super) revision: Value,
+    metadata: Value,
+}
+
+impl OwnMap {
+    pub(super) async fn from_field(ready: &Ready, staff: &Client) -> Result<Self> {
+        let maps = staff
+            .read::<Vec<Value>>("map.list", &json!({}))
+            .await?
+            .output;
+        let field = maps.first().context("no map")?;
+        let input = json!({"map": field["id"], "branch": "main", "name": "Lobby"});
+        let id = change(staff, "map.clone", input).await?["id"].clone();
+        let branch = json!({"map": id, "branch": "main"});
+        let own = staff.read::<Value>("map.metadata", &branch).await?.output;
+        let mut metadata = own["metadata"].clone();
+        metadata["teams"] = json!({});
+        metadata["players"] = json!({"min": 1, "max": 3});
+        let spawns = metadata["spawns"].as_object_mut().context("no spawns")?;
+        for spawn in spawns.values_mut() {
+            spawn["team"] = Value::Null;
+        }
+        let start = spawns.values().next().context("no start")?.clone();
+        for (name, z) in [("third", 3.5), ("second", 2.5)] {
+            if spawns.len() < 3 {
+                let mut start = start.clone();
+                start["position"]["xyz"] = json!([2.5, 64.0, z]);
+                spawns.insert(name.into(), start);
+            }
+        }
+        let mut map = Self {
+            id,
+            revision: own["revision"].clone(),
+            metadata,
+        };
+        map.save(staff).await?;
+        let network = json!({"network_id": ready.network_id});
+        let templates = staff
+            .read::<Vec<Value>>("template.list", &network)
+            .await?
+            .output;
+        let template = template_named(&templates, "lobby")?;
+        let runtime = serde_json::from_value(template["revisions"]["1"]["runtime_digest"].clone())?;
+        let profile = atoll_world::ValidationProfile::vanilla(runtime);
+        let input = json!({"map": map.id, "expected": null, "profile": profile});
+        change(staff, "map.release.configure", input).await?;
+        Ok(map)
+    }
+
+    async fn save(&mut self, staff: &Client) -> Result<()> {
+        let input = json!({"map": self.id, "branch": "main", "revision": self.revision,
+            "metadata": self.metadata});
+        self.revision = change(staff, "map.metadata.update", input).await?["revision"].clone();
+        Ok(())
+    }
+}
+
 /// Review and publish a revision of the map, and return the release.
-async fn release_map(staff: &Client, map: &Value, revision: &Value) -> Result<Value> {
+pub(super) async fn release_map(staff: &Client, map: &Value, revision: &Value) -> Result<Value> {
     let submit = json!({"map": map, "branch": "main", "revision": revision});
     let key = change(staff, "map.candidate.submit", submit).await?["key"].clone();
     let evidence = change(staff, "map.candidate.validate", key.clone()).await?["digest"].clone();
@@ -120,8 +181,12 @@ async fn release_map(staff: &Client, map: &Value, revision: &Value) -> Result<Va
 }
 
 /// Bind the lobby to this release of the map and wait for its new server.
-async fn move_in(lobby: &Lobby, map: &Value, release: &Value) -> Result<Value> {
-    let (ready, staff) = (&lobby.ready, &lobby.staff);
+pub(super) async fn move_in(
+    ready: &Ready,
+    staff: &Client,
+    map: &Value,
+    release: &Value,
+) -> Result<Value> {
     let network = json!({"network_id": ready.network_id});
     let group = staff
         .read::<Value>("group.get", &ready.group())
@@ -188,39 +253,15 @@ async fn nobody_in_the_lobby_is_moved_when_a_game_or_a_menu_changes() -> Result<
     with_open_game(24_640..24_660, false, async |lobby| {
         let (ready, staff) = (&lobby.ready, &lobby.staff);
 
-        // The game's field becomes a lobby: no teams, and a start for each
-        // of three people.
-        let maps = staff.read::<Vec<Value>>("map.list", &json!({})).await?.output;
-        let field = maps.first().context("no map")?;
-        let input = json!({"map": field["id"], "branch": "main", "name": "Lobby"});
-        let map = change(staff, "map.clone", input).await?["id"].clone();
-        let branch = json!({"map": map, "branch": "main"});
-        let own = staff.read::<Value>("map.metadata", &branch).await?.output;
-        let mut metadata = own["metadata"].clone();
-        metadata["teams"] = json!({});
-        metadata["players"] = json!({"min": 1, "max": 3});
-        for spawn in metadata["spawns"].as_object_mut().context("no spawns")?.values_mut() {
-            spawn["team"] = Value::Null;
-        }
-        let spawns = metadata["spawns"].as_object_mut().context("no spawns")?;
-        let mut third = spawns.values().next().context("no start")?.clone();
-        third["position"]["xyz"] = json!([2.5, 64.0, 3.5]);
-        spawns.insert("third".into(), third);
-        let edited = |revision: &Value, metadata: &Value| {
-            json!({"map": map, "branch": "main", "revision": revision, "metadata": metadata})
-        };
-        let revision = change(staff, "map.metadata.update", edited(&own["revision"], &metadata))
-            .await?["revision"]
-            .clone();
+        let mut map = OwnMap::from_field(ready, staff).await?;
+        let release = release_map(staff, &map.id, &map.revision).await?;
+        move_in(ready, staff, &map.id, &release).await?;
         let network = json!({"network_id": ready.network_id});
-        let templates = staff.read::<Vec<Value>>("template.list", &network).await?.output;
+        let templates = staff
+            .read::<Vec<Value>>("template.list", &network)
+            .await?
+            .output;
         let template = template_named(&templates, "lobby")?;
-        let runtime = serde_json::from_value(template["revisions"]["1"]["runtime_digest"].clone())?;
-        let profile = atoll_world::ValidationProfile::vanilla(runtime);
-        let input = json!({"map": map, "expected": null, "profile": profile});
-        change(staff, "map.release.configure", input).await?;
-        let release = release_map(staff, &map, &revision).await?;
-        move_in(lobby, &map, &release).await?;
 
         let text = |line: &str| json!({"translations": {}, "packaged": line});
         let locales = json!({"network_default": "en", "required": []});
@@ -242,12 +283,15 @@ async fn nobody_in_the_lobby_is_moved_when_a_game_or_a_menu_changes() -> Result<
                 "placements": [{"place": {"kind": "template", "template": template["id"]},
                     "position": [4.0, 66.0, 1.0], "yaw": 180}]})
         };
-        let (release, ids) = publish_entries(staff, &[
-            ("hub:network", "atoll.network_settings", &settings),
-            ("hub:hill", "atoll.item", &icon),
-            ("hub:games", "atoll.menu", &menu),
-            ("hub:count", "atoll.hologram", &sign),
-        ])
+        let (release, ids) = publish_entries(
+            staff,
+            &[
+                ("hub:network", "atoll.network_settings", &settings),
+                ("hub:hill", "atoll.item", &icon),
+                ("hub:games", "atoll.menu", &menu),
+                ("hub:count", "atoll.hologram", &sign),
+            ],
+        )
         .await?;
         let home = ready.serving_release(staff, &release).await?;
         let build = pack(staff, &release).await?;
@@ -256,7 +300,10 @@ async fn nobody_in_the_lobby_is_moved_when_a_game_or_a_menu_changes() -> Result<
             for field in ["id", "generation"] {
                 ensure!(now[field] == home[field], "a new lobby: {now}");
             }
-            let group = staff.read::<Value>("group.get", &ready.group()).await?.output;
+            let group = staff
+                .read::<Value>("group.get", &ready.group())
+                .await?
+                .output;
             ensure!(group["rollout"]["strategy"] == "live", "{group}");
             Ok(())
         };
@@ -286,7 +333,10 @@ async fn nobody_in_the_lobby_is_moved_when_a_game_or_a_menu_changes() -> Result<
         change(staff, "game.scaffold", rule).await?;
         let release = launch(lobby, "hill").await?;
         stays(&release).await?;
-        ensure!(pack(staff, &release).await? == build, "another pack for a rule");
+        ensure!(
+            pack(staff, &release).await? == build,
+            "another pack for a rule"
+        );
         for visitor in [&mut ann, &mut ben] {
             visitor.plays("[Big Hill]").await?;
             visitor.undisturbed(false)?;
@@ -350,7 +400,10 @@ async fn nobody_in_the_lobby_is_moved_when_a_game_or_a_menu_changes() -> Result<
         ensure!(pushed.status.success(), "{pushed:?}");
         let hill = json!({"key": "hill"});
         let game = staff.read::<Value>("game.get", &hill).await?.output;
-        ensure!(game["component"] == blake3::hash(&component).to_string(), "{game}");
+        ensure!(
+            game["component"] == blake3::hash(&component).to_string(),
+            "{game}"
+        );
         stays(&launch(lobby, "hill").await?).await?;
 
         // Somebody new sees both where they stood all along, and the count
@@ -373,16 +426,18 @@ async fn nobody_in_the_lobby_is_moved_when_a_game_or_a_menu_changes() -> Result<
         left(staff, "Cleo").await?;
 
         // The map itself cannot change under the people on it.
-        for spawn in metadata["spawns"].as_object_mut().context("no spawns")?.values_mut() {
+        for spawn in map.metadata["spawns"]
+            .as_object_mut()
+            .context("no spawns")?
+            .values_mut()
+        {
             spawn["yaw"] = json!(90.0);
         }
-        let revision = change(staff, "map.metadata.update", edited(&revision, &metadata))
-            .await?["revision"]
-            .clone();
-        let release = release_map(staff, &map, &revision).await?;
+        map.save(staff).await?;
+        let release = release_map(staff, &map.id, &map.revision).await?;
         ann.now();
         ben.now();
-        let new = move_in(lobby, &map, &release).await?;
+        let new = move_in(ready, staff, &map.id, &release).await?;
         ensure!(new["id"] != home["id"], "{new}");
         for visitor in [&mut ann, &mut ben] {
             visitor

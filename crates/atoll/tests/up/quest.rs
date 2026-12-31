@@ -31,7 +31,7 @@ async fn person(ready: &Ready, owner: &Client, handle: &str, role: &str) -> Resu
 
 /// A published course for one player, which knows nothing of quests. Returns
 /// its map entry and the map itself.
-async fn publish_course(staff: &Client) -> Result<[Value; 2]> {
+pub(super) async fn publish_course(staff: &Client) -> Result<[Value; 2]> {
     let input = json!({"template": "parkour", "key": "course", "name": "Course",
         "values": {"players": 1, "numbers": {"runs": 1}}});
     let made = change(staff, "game.scaffold", input).await?;
@@ -54,7 +54,7 @@ async fn publish_course(staff: &Client) -> Result<[Value; 2]> {
 }
 
 /// Install the unchanged folder, then review and publish what it brings.
-async fn install(staff: &Client) -> Result<()> {
+pub(super) async fn install(staff: &Client) -> Result<()> {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/parts/beacon-quests");
     let files =
         atoll_part::read_folder(&folder).map_err(|_| anyhow::anyhow!("read the quest folder"))?;
@@ -62,8 +62,11 @@ async fn install(staff: &Client) -> Result<()> {
     let receipt: Value = staff.upload("part", None, bytes).await?;
     let input = json!({"upload": receipt["upload"]});
     let installed = change(staff, "part.install", input).await?;
+    publish_draft(staff, &installed["draft_id"]).await
+}
 
-    let draft = &installed["draft_id"];
+/// Review and publish a draft that an operation has written.
+pub(super) async fn publish_draft(staff: &Client, draft: &Value) -> Result<()> {
     let input = json!({"environment": "dev"});
     let drafts = staff
         .read::<Value>("kraken.draft.list", &input)
@@ -72,7 +75,7 @@ async fn install(staff: &Client) -> Result<()> {
     let row = drafts["items"]
         .as_array()
         .and_then(|rows| rows.iter().find(|row| row["draft_id"] == *draft))
-        .with_context(|| format!("no import draft: {installed}"))?;
+        .with_context(|| format!("no draft {draft}: {drafts}"))?;
     let input = json!({"draft_id": draft, "expected": row["edit_version"]});
     let submitted = change(staff, "kraken.review.request", input).await?;
     release_submission(staff, draft, &submitted).await?;
@@ -130,11 +133,31 @@ async fn publish_quest(staff: &Client, [map, world]: &[Value; 2]) -> Result<(Str
     Ok((release, [ids[2].clone(), ids[4].clone()]))
 }
 
+/// Open the course for one player at a time. Returns its group and its first
+/// server.
+pub(super) async fn open_course(
+    ready: &Ready,
+    staff: &Client,
+    release: &str,
+) -> Result<(Ready, Value)> {
+    let input = json!({"key": "course", "release": release,
+        "room": {"minimum": 1, "capacity": 1, "countdown_seconds": 0}});
+    let opened = placed(staff, "game.launch", input).await?;
+    let arena = Ready {
+        group_id: serde_json::from_value(opened["group_id"].clone())?,
+        ..ready.clone()
+    };
+    let first = arena
+        .until(staff, "the arena", started(release, &Value::Null))
+        .await?;
+    Ok((arena, first))
+}
+
 /// One lifetime of the lobby, for a single visitor.
-struct Town<'a> {
-    ready: &'a Ready,
-    staff: &'a Client,
-    lobby: Value,
+pub(super) struct Town<'a> {
+    pub(super) ready: &'a Ready,
+    pub(super) staff: &'a Client,
+    pub(super) lobby: Value,
 }
 
 impl Town<'_> {
@@ -149,7 +172,11 @@ impl Town<'_> {
     }
 
     /// Wait until the seats and the rounds of the network look like this.
-    async fn wait_for(&self, what: &str, found: impl Fn(&Value, &Value) -> bool) -> Result<()> {
+    pub(super) async fn wait_for(
+        &self,
+        what: &str,
+        found: impl Fn(&Value, &Value) -> bool,
+    ) -> Result<()> {
         let input = json!({"network_id": self.ready.network_id});
         let mut last = Value::Null;
         let result = timeout(WAIT * 3, async {
@@ -172,7 +199,7 @@ impl Town<'_> {
     }
 
     /// Wait until the visitor stands in the lobby and no round is left.
-    async fn home(&self) -> Result<()> {
+    pub(super) async fn home(&self) -> Result<()> {
         self.wait_for("the lobby", |seats, queue| {
             let seated = seats["reservations"].as_array().is_some_and(|rows| {
                 rows.iter().any(|row| {
@@ -215,10 +242,8 @@ impl Town<'_> {
     /// Start a round, face the sign at the beacon and return its click box.
     async fn enter(&self, bot: &mut Bot) -> Result<i32> {
         self.home().await?;
-        // Forget what the visitor saw so far, such as the sign of an earlier
-        // round.
-        let events = bot.events().resubscribe();
-        *bot.events() = events;
+        // The sign of an earlier round is among the old events.
+        forget(bot);
         bot.command("/play course").await?;
         let sign = |seen: &[BotEvent]| {
             seen.iter().find_map(|event| match event {
@@ -243,8 +268,14 @@ impl Town<'_> {
     }
 }
 
+/// Skip what the bot has seen and not read yet.
+pub(super) fn forget(bot: &mut Bot) {
+    let next = bot.events().resubscribe();
+    *bot.events() = next;
+}
+
 /// Run the course once, over the checkpoints of the template.
-async fn win(bot: &mut Bot) -> Result<()> {
+pub(super) async fn win(bot: &mut Bot) -> Result<()> {
     for ([x, y, z], answer) in [
         ([11.5, 64.0, 1.5], "checkpoint 1 at"),
         ([19.5, 65.0, 1.5], "checkpoint 2 at"),
@@ -407,17 +438,8 @@ async fn beacon_quests_survives_transfer_restart_and_a_lost_receipt() -> Result<
     install(&staff).await?;
     let (release, [quest, menu]) = publish_quest(&staff, &course).await?;
     let lobby = ready.serving_release(&staff, &release).await?;
-    let input = json!({"key": "course", "release": release,
-        "room": {"minimum": 1, "capacity": 1, "countdown_seconds": 0}});
-    let opened = placed(&staff, "game.launch", input).await?;
-    let group_id = serde_json::from_value(opened["group_id"].clone())?;
-    let arena = Ready {
-        group_id,
-        ..ready.clone()
-    };
-    let first = arena
-        .until(&staff, "the arena", started(&release, &Value::Null))
-        .await?;
+    let (arena, first) = open_course(&ready, &staff, &release).await?;
+    let group_id = arena.group_id;
 
     // The owner may read the numbers of the quest. Others need the right.
     let input = json!({"name": "guide", "capabilities": ["network.read", READ]});
