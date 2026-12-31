@@ -205,6 +205,12 @@ started it. A started entry comes in the version from that time. The function
 receives the same definitions as after a click, and the player reads its
 messages while they are online. The audit log keeps who did this for whom.
 
+[An operation of the example](../../examples/parts/beacon-quests/types/reset.json)
+lets one player start a quest over. The
+[page for it](../../examples/parts/beacon-quests/studio/players-page.json)
+asks for the player with `"picker": "atoll.player"` and for the quest with
+its type.
+
 ## Replace and share
 
 ```toml
