@@ -309,7 +309,8 @@ fn service_types(
                 "type":"object", "additionalProperties":false,
                 "required":["map","outcome"],
                 "properties":{
-                    "map":id, "outcome":{"type":"string","enum":["win","loss","draw","aborted"]}
+                    "game":id, "map":id,
+                    "outcome":{"type":"string","enum":["win","loss","draw","aborted"]}
                 }
             }),
         ),
