@@ -4,7 +4,7 @@
 
 use std::{sync::LazyLock, time::Duration};
 
-use atoll_ops::{Context, Descriptor, Principal, Risk, insights::SnapshotTime};
+use atoll_ops::{Context, Contract, Principal, Risk, insights::SnapshotTime};
 use atoll_types::{ApiError, ErrorCode, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -97,7 +97,7 @@ impl Pager {
     }
 
     // Both tools and resources resolve to the same operation before dispatch.
-    pub(super) fn pin_clock(&mut self, op: &Descriptor, ctx: &mut Context) {
+    pub(super) fn pin_clock(&mut self, op: &Contract<'_>, ctx: &mut Context) {
         if op.name == "insights.activity" {
             let at = *self.position.as_of.get_or_insert_with(Timestamp::now);
             *ctx = ctx.clone().with_service(SnapshotTime(at));
@@ -168,7 +168,7 @@ impl Pager {
         Ok(next)
     }
 
-    pub(super) fn prepare(&self, op: &Descriptor, input: &mut Value) -> Result<(), ApiError> {
+    pub(super) fn prepare(&self, op: &Contract<'_>, input: &mut Value) -> Result<(), ApiError> {
         if domain_page(op) {
             if !input["cursor"].is_null() {
                 return Err(ApiError::new(
@@ -248,6 +248,10 @@ impl Pager {
             }
         }
         if bytes.len() <= budget {
+            if domain && next_domain.is_some() {
+                output["next_cursor"] =
+                    json!(self.next(bytes.len(), bytes.len(), &revision, next_domain)?);
+            }
             return Ok(output);
         }
         let text = std::str::from_utf8(&bytes).map_err(|_| unavailable())?;
@@ -294,11 +298,10 @@ pub(super) fn mutation(output: Value) -> Result<Value, ApiError> {
     Ok(result)
 }
 
-pub(super) fn domain_page(op: &Descriptor) -> bool {
+pub(super) fn domain_page(op: &Contract<'_>) -> bool {
     op.risk == Risk::Read
         && op.input_schema["properties"].get("cursor").is_some()
         && op.output_schema["properties"].get("next_cursor").is_some()
-        && op.output_schema["properties"].get("items").is_some()
 }
 
 fn page_len<T: Serialize>(items: &[T], budget: usize, max: usize) -> Result<usize, ApiError> {

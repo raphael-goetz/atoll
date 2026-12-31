@@ -88,6 +88,26 @@ fn generate(registry: &Registry) -> Result<Catalogue> {
             },
         )?;
     }
+    // Reserve projection names at part-check time too, before a conflicting
+    // declaration could make the network's event catalogue ambiguous.
+    for event in registry.builtin_events() {
+        let mut output = event.schema().clone();
+        if let Some(schema) = output.as_object_mut() {
+            schema.remove("$schema");
+            schema.remove("title");
+        }
+        add(
+            event.name(),
+            HostItem {
+                kind: HostKind::Event,
+                version: event.version(),
+                right: Some(event.right().into()),
+                risk: None,
+                input: Value::Bool(false),
+                output,
+            },
+        )?;
+    }
     for definition in BindingCatalog::default().schemas() {
         add(
             &definition.id,
@@ -316,6 +336,14 @@ mod tests {
         let saved = atoll_part::catalogue().unwrap();
         assert_eq!(rendered.lines().count(), saved.len() + 2);
         assert!(*saved == generate(&registry).unwrap());
+        for event in registry.builtin_events() {
+            let item = &saved[event.name()];
+            assert_eq!(item.kind, HostKind::Event);
+            assert_eq!(item.right.as_deref(), Some(event.right()));
+            assert_eq!(item.version, event.version());
+            assert_eq!(item.output["additionalProperties"], false);
+        }
+        assert!(!saved.contains_key("part.public"));
         let get = &saved["kraken.entry.get"];
         assert_eq!(get.kind, HostKind::Operation);
         assert_eq!(get.risk, Some(Risk::Read));

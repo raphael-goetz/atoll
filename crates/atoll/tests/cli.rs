@@ -1572,7 +1572,9 @@ fn beacon_quests_reports_exactly_what_is_still_missing() {
             "Check the folder and verify file digests",
             "Deliver custom types and nested references to servers",
             "Install, update and remove parts",
-            "Load texts and pack files from parts"
+            "Load texts and pack files from parts",
+            "Register operations from parts",
+            "Subscribe to declared public events by name"
         ])
     );
     // Remove a line only with a passing acceptance test for that host path.
@@ -1582,9 +1584,9 @@ fn beacon_quests_reports_exactly_what_is_still_missing() {
             "Deliver custom types to running games and services",
             "Evaluate facts from permitted records",
             "Open contributed pages and forms in Studio",
-            "Publish and replay events from parts",
+            "Publish events from running services",
             "Read records in bounded pages",
-            "Register operations from parts",
+            "Run operations with part services",
             "Run recipes",
             "Run services on network events",
             "Store progress and settle rewards once per enrolment"

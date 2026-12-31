@@ -6,7 +6,7 @@
 
 use std::{sync::LazyLock, time::Duration};
 
-use atoll_ops::{Descriptor, Principal};
+use atoll_ops::{Contract, Principal};
 use atoll_types::{ApiError, Cursor, ErrorCode, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -181,7 +181,7 @@ impl Pages {
         Ok((next, Some(format!("blake3:{revision}"))))
     }
 
-    pub(super) fn prepare(&self, op: &Descriptor, input: &mut Value) -> Result<(), ApiError> {
+    pub(super) fn prepare(&self, op: &Contract<'_>, input: &mut Value) -> Result<(), ApiError> {
         if domain_page(op) {
             if !input["cursor"].is_null() {
                 return Err(invalid("Pass continuations in the request envelope"));
@@ -198,7 +198,7 @@ impl Pages {
 
     pub(super) fn finish(
         &self,
-        op: &Descriptor,
+        domain: bool,
         output: &mut Value,
     ) -> Result<(Option<Cursor>, Option<String>), ApiError> {
         if let Some(items) = output.as_array_mut() {
@@ -206,9 +206,7 @@ impl Pages {
             // of the call envelope is small and bounded.
             return self.slice(items, 0);
         }
-        if domain_page(op)
-            && let Some(raw) = output["next_cursor"].as_str()
-        {
+        if domain && let Some(raw) = output["next_cursor"].as_str() {
             let next = self.sign(Position::Domain(Cursor::new(raw)))?;
             output["next_cursor"] = Value::String(next.as_str().into());
             return Ok((Some(next), None));
@@ -217,15 +215,57 @@ impl Pages {
     }
 }
 
-pub(super) fn domain_page(op: &Descriptor) -> bool {
+pub(super) fn domain_page(op: &Contract<'_>) -> bool {
     op.input_schema["properties"].get("cursor").is_some()
         && op.output_schema["properties"].get("next_cursor").is_some()
-        && op.output_schema["properties"].get("items").is_some()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_runtime_read_has_an_openapi_path_and_can_continue_without_items() {
+        use serde_json::json;
+        let schema: Value = serde_json::from_str(include_str!(
+            "../../../examples/parts/beacon-quests/types/participation.json"
+        ))
+        .unwrap();
+        let name = String::from("trail.participation");
+        let op = Contract {
+            name: &name,
+            version: 1,
+            risk: atoll_ops::Risk::Read,
+            idempotent: true,
+            supports_plan: false,
+            summary: schema["summary"].as_str().unwrap(),
+            description: schema["summary"].as_str().unwrap(),
+            capability: schema["right"].as_str().unwrap(),
+            input_schema: schema["input"].clone(),
+            output_schema: schema["output"].clone(),
+        };
+        let principal = Principal::new("reader", [op.capability]);
+        let doc = crate::document([&op]);
+        assert_eq!(
+            doc["paths"]["/v1/operations/trail.participation"]["post"]["x-capability"],
+            op.capability
+        );
+        let mut input = json!({"quest":"beacon"});
+        let first = Pages::new(&principal, &name, &input, None, &Limits::default()).unwrap();
+        let mut output = json!({"active":128,"completed":0,"steps":[],"next_cursor":"next-page"});
+        let (cursor, _) = first.finish(domain_page(&op), &mut output).unwrap();
+        assert_ne!(output["next_cursor"], "next-page");
+        let next = Pages::new(
+            &principal,
+            &name,
+            &input,
+            cursor.as_ref(),
+            &Limits::default(),
+        )
+        .unwrap();
+        next.prepare(&op, &mut input).unwrap();
+        assert_eq!(input["cursor"], "next-page");
+    }
 
     #[test]
     fn authenticated_but_expired_handles_are_rejected() {

@@ -158,7 +158,7 @@ async fn aborted_publications_disappear_and_only_test_events_have_targets() {
     let publication = project(&store, &events[0]).unwrap().unwrap();
     assert_eq!(publication.scope, "local");
     assert_eq!(publication.target, None);
-    assert_eq!(publication.envelope.kind, EventType::MapPublished);
+    assert_eq!(publication.envelope.kind, MAP);
     assert_eq!(publication.envelope.id, release.to_string());
     let payload = serde_json::to_value(&publication.envelope).unwrap();
     assert_eq!(payload["payload"], json!({"map": map, "release": release}));
@@ -166,7 +166,7 @@ async fn aborted_publications_disappear_and_only_test_events_have_targets() {
     assert_eq!(sent.scope, "local");
     assert_eq!(sent.target, Some(target));
     assert_eq!(sent.envelope.id, id);
-    assert_eq!(sent.envelope.kind, EventType::Test);
+    assert_eq!(sent.envelope.kind, TEST);
     assert_eq!(
         sent.envelope,
         project(&store, &events[1]).unwrap().unwrap().envelope

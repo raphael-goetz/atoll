@@ -8,9 +8,9 @@ mod pages;
 mod prompts;
 mod resources;
 
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
 
-use atoll_ops::{Call, Context, Descriptor, Mode, PlanId, Principal, Registry, Risk};
+use atoll_ops::{Call, Catalog, Context, Contract, Mode, PlanId, Principal, Registry, Risk};
 use atoll_types::{ApiError, ErrorCode, OperationId};
 use pages::Pager;
 use rmcp::{
@@ -68,14 +68,24 @@ impl OperationServer {
         }
     }
 
-    fn allowed(&self, op: &Descriptor) -> bool {
-        self.registry.mcp_allowed(op.name) && self.context.principal.allows(op.capability)
+    fn allowed(&self, op: &Contract<'_>) -> bool {
+        (self.registry.descriptor(op.name).is_none() || self.registry.mcp_allowed(op.name))
+            && self.context.principal.allows(op.capability)
     }
 
-    fn visible(&self) -> impl Iterator<Item = &Descriptor> {
-        self.registry
-            .all_descriptors()
-            .filter(|op| self.allowed(op))
+    fn catalog(&self) -> Result<Catalog<'_>, ErrorData> {
+        self.registry.catalog(&self.context).map_err(|error| {
+            ErrorData::internal_error("Cannot load the operation catalogue", Some(json!(error)))
+        })
+    }
+
+    fn visible<'a>(
+        &'a self,
+        catalog: &'a Catalog<'_>,
+    ) -> impl Iterator<Item = Cow<'a, Contract<'a>>> {
+        catalog.descriptors().into_iter().filter(|op| {
+            self.registry.descriptor(op.name).is_none() || self.registry.mcp_allowed(op.name)
+        })
     }
 
     fn page<T: serde::Serialize>(
@@ -98,7 +108,7 @@ impl OperationServer {
     async fn invoke(
         &self,
         ctx: &mut Context,
-        op: &Descriptor,
+        op: &Contract<'_>,
         args: JsonObject,
     ) -> Result<Value, ApiError> {
         if !self.allowed(op) {
@@ -118,7 +128,7 @@ impl OperationServer {
             Ok(prepared) => prepared,
             // The registry audits this refusal like any other bad input.
             Err(error) => {
-                let refused = |_: &Descriptor, _: &mut Value| Err(error);
+                let refused = |_: &Contract<'_>, _: &mut Value| Err(error);
                 return self
                     .registry
                     .dispatch_with_input(ctx, op.name, as_sent(&op.input_schema, sent), refused)
@@ -170,7 +180,8 @@ impl ServerHandler for OperationServer {
         request: Option<PaginatedRequestParams>,
         _: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        let mut tools = self.visible().map(tool).collect();
+        let catalog = self.catalog()?;
+        let mut tools = self.visible(&catalog).map(|op| tool(&op)).collect();
         let next = self.page("tools/list", request, &mut tools)?;
         let mut page = ListToolsResult::with_all_items(tools)
             .with_cache_scope(CacheScope::Private)
@@ -184,7 +195,7 @@ impl ServerHandler for OperationServer {
         request: Option<PaginatedRequestParams>,
         _: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, ErrorData> {
-        let mut resources = self.resources();
+        let mut resources = self.resources(&self.catalog()?);
         let next = self.page("resources/list", request, &mut resources)?;
         let mut page = ListResourcesResult::with_all_items(resources)
             .with_cache_scope(CacheScope::Private)
@@ -200,7 +211,7 @@ impl ServerHandler for OperationServer {
     ) -> Result<ListResourceTemplatesResult, ErrorData> {
         reject_cursor(request.as_ref())?;
         Ok(
-            ListResourceTemplatesResult::with_all_items(self.templates())
+            ListResourceTemplatesResult::with_all_items(self.templates(&self.catalog()?))
                 .with_cache_scope(CacheScope::Private)
                 .with_ttl_ms(0),
         )
@@ -237,7 +248,16 @@ impl ServerHandler for OperationServer {
         _: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let mut ctx = self.context.fresh();
-        let Some(op) = self.registry.descriptor_by_tool(&request.name) else {
+        let catalog;
+        let part;
+        let op = if let Some(op) = self.registry.descriptor_by_tool(&request.name) {
+            Some(op as &Contract<'_>)
+        } else {
+            catalog = self.catalog()?;
+            part = catalog.part_tool(&request.name);
+            part.as_ref()
+        };
+        let Some(op) = op else {
             let error = ctx.annotate(ApiError::new(ErrorCode::NotFound, "Unknown tool"));
             return Err(ErrorData::invalid_params(
                 "Unknown tool",
@@ -293,7 +313,7 @@ pub(crate) fn risk_label(risk: Risk) -> &'static str {
     }
 }
 
-fn tool(op: &Descriptor) -> Tool {
+fn tool(op: &Contract<'_>) -> Tool {
     let annotations = ToolAnnotations::new()
         .read_only(op.risk == Risk::Read)
         // Changing backup policy can delete generations on a later pass.
@@ -320,7 +340,7 @@ fn tool(op: &Descriptor) -> Tool {
         description,
         input_schema(&op.input_schema, op.supports_plan),
     )
-    .with_title(op.summary)
+    .with_title(op.summary.to_owned())
     .with_annotations(annotations);
     tool.meta = Some(MetaObject(JsonObject::from_iter([
         ("atoll/operation".into(), json!(op.name)),
@@ -339,7 +359,7 @@ fn tool(op: &Descriptor) -> Tool {
 
 // MCP output schemas must be objects. Preserve references at the document
 // root, including when a list is wrapped in its paging envelope.
-fn output_schema(op: &Descriptor) -> Option<JsonObject> {
+fn output_schema(op: &Contract<'_>) -> Option<JsonObject> {
     let mut schema = op.output_schema.clone();
     let mut root = JsonObject::new();
     for key in ["$schema", "$defs"] {
@@ -349,7 +369,9 @@ fn output_schema(op: &Descriptor) -> Option<JsonObject> {
     }
     let cursor = json!({"type": ["string", "null"]});
     let reference = json!({"type": "string"});
-    let ordinary = if schema["type"] == "array" || pages::domain_page(op) {
+    let ordinary = if schema["type"] == "array"
+        || (pages::domain_page(op) && schema["properties"].get("items").is_some())
+    {
         let items = if pages::domain_page(op) {
             &schema["properties"]["items"]
         } else {
@@ -455,7 +477,7 @@ struct Prepared {
 
 fn prepare(
     principal: &Principal,
-    op: &Descriptor,
+    op: &Contract<'_>,
     mut args: JsonObject,
 ) -> Result<Prepared, ApiError> {
     let invalid = |message: &str| ApiError::new(ErrorCode::InvalidInput, message);
@@ -630,6 +652,55 @@ pub async fn serve_stdio(registry: Arc<Registry>, context: Context) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn part_read_keeps_its_schema_and_continues_a_page_of_counts() {
+        let schema: Value = serde_json::from_str(include_str!(
+            "../../../examples/parts/beacon-quests/types/participation.json"
+        ))
+        .unwrap();
+        let name = String::from("trail.participation");
+        let op = Contract {
+            name: &name,
+            version: 1,
+            risk: atoll_ops::Risk::Read,
+            idempotent: true,
+            supports_plan: false,
+            summary: schema["summary"].as_str().unwrap(),
+            description: schema["summary"].as_str().unwrap(),
+            capability: schema["right"].as_str().unwrap(),
+            input_schema: schema["input"].clone(),
+            output_schema: schema["output"].clone(),
+        };
+        let principal = Principal::new("reader", [op.capability]);
+        let advertised = tool(&op);
+        assert_eq!(advertised.name, "trail_participation");
+        assert_eq!(
+            advertised.input_schema["properties"]["input"]["properties"]["quest"]["type"],
+            "string"
+        );
+        let args = json!({"input":{"quest":"beacon"}});
+        let first = prepare(&principal, &op, args.as_object().unwrap().clone()).unwrap();
+        let output = json!({"active":128,"completed":0,"steps":[],"next_cursor":"next-page"});
+        let page = first
+            .pager
+            .unwrap()
+            .read(output, pages::domain_page(&op), pages::PAGE_BYTES)
+            .unwrap();
+        assert_eq!(page["active"], 128);
+        assert_ne!(page["next_cursor"], "next-page");
+        let second = json!({"input":args["input"],"cursor":page["next_cursor"]});
+        let mut second = prepare(&principal, &op, second.as_object().unwrap().clone()).unwrap();
+        second
+            .pager
+            .unwrap()
+            .prepare(&op, &mut second.call.input)
+            .unwrap();
+        assert_eq!(
+            second.call.input,
+            json!({"quest":"beacon","cursor":"next-page"})
+        );
+    }
 
     #[test]
     fn a_backup_policy_can_delete_generations_after_apply() {

@@ -301,12 +301,17 @@ impl Remote {
         self
     }
 
-    pub(super) async fn catalog(&self) -> Result<Value, ApiError> {
-        let operations = self
-            .client
+    pub(super) async fn descriptors(
+        &self,
+    ) -> Result<Vec<atoll_types::OperationDescriptor>, ApiError> {
+        self.client
             .discover()
             .await
-            .map_err(|error| at_host(&self.server, error))?;
+            .map_err(|error| at_host(&self.server, error))
+    }
+
+    pub(super) async fn catalog(&self) -> Result<Value, ApiError> {
+        let operations = self.descriptors().await?;
         serde_json::to_value(operations)
             .map_err(|_| ApiError::new(ErrorCode::Internal, "Cannot serialize operation metadata"))
     }

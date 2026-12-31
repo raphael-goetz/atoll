@@ -85,6 +85,21 @@ dependencies first. A staff member with those rights must confirm the plan.
 The host keeps the checked files, so the folder can go away after upload.
 The offline check lists which features the host can run today.
 
+After installation, run `atoll ops list --scope '{"network":"<id>"}'`
+again. Use `ops describe` with the operation name and the same scope to
+see its fields and required right. A flat input can also have a short
+command. For example, `trail.participation` becomes `trail participation`
+with `--quest` and the network scope. Use `ops call` for nested inputs or
+when a local command already uses that name. Pass the returned
+`next_cursor` as `--cursor` with the same arguments.
+
+Discovery checks your rights and any condition the part sets on the caller.
+Installing a part does not give its rights to your account. The host needs a
+service runtime to answer calls or check those conditions. This build has
+the registration interface only. A call without its service reports that the
+service is unavailable. After the active parts change, review a fresh plan
+before applying any change to that network.
+
 To update, use `part update` followed by the installed ID and the new
 folder. For either command you can replace the folder with `--git <url>
 --commit <commit>`. A separate `--plan` returns an upload handle. For
