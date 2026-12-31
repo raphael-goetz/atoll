@@ -3116,7 +3116,7 @@ impl Player {
         );
         // Vanilla `connection.teleport` in `ServerPlayer.startSleeping`.
         self.send_position_correction();
-        self.sync_position_to_trackers();
+        self.sync_position_to_trackers(self.get_entity().on_ground.load(Ordering::SeqCst));
 
         let world = self.world();
         if !world.can_sleep_through_nights() {
@@ -3344,11 +3344,11 @@ impl Player {
             None::<BlockPos>,
         );
         self.sleeping_bed_pos.store(None);
-        self.sync_position_to_trackers();
+        self.sync_position_to_trackers(self.get_entity().on_ground.load(Ordering::SeqCst));
     }
 
     /// Sends observers the absolute position, so their following relative moves start from it.
-    fn sync_position_to_trackers(&self) {
+    fn sync_position_to_trackers(&self, on_ground: bool) {
         let entity = self.get_entity();
         self.world().send_to_tracking_players(
             entity,
@@ -3359,7 +3359,7 @@ impl Player {
                 entity.yaw.load(),
                 entity.pitch.load(),
                 entity.head_yaw.load(),
-                entity.on_ground.load(Ordering::SeqCst),
+                on_ground,
             ),
         );
     }
@@ -3975,7 +3975,6 @@ impl Player {
         if let Some(player) = world.get_player_by_uuid(self.gameprofile.id) {
             crate::world::chunker::update_position(&player);
         }
-        self.sync_position_to_trackers();
     }
 
     /// Inbound packets go first, for all players, so every tick sees this tick's moves.
@@ -6771,7 +6770,7 @@ impl Player {
         yaw: Option<f32>,
         pitch: Option<f32>,
     ) -> bool {
-        let _sender = self.lock_chunk_sender();
+        let sender = self.lock_chunk_sender();
         if target.is_some_and(|(world, epoch)| !self.owns_destination(world, epoch)) {
             return false;
         }
@@ -6784,6 +6783,9 @@ impl Player {
             pitch.unwrap_or_else(|| entity.pitch.load()),
         );
         entity.set_rotation(new_yaw, new_pitch);
+        // P330: queue the new Java baseline before a confirmed move can add a delta.
+        let on_ground = entity.on_ground.load(Ordering::Relaxed);
+        self.sync_position_to_trackers(on_ground);
         match self.client.as_ref() {
             ClientPlatform::Java(client) => {
                 client.reset_flying_ticks();
@@ -6806,15 +6808,18 @@ impl Player {
                 );
                 self.send_teleport_packet(&packet);
             }
-            ClientPlatform::Bedrock(client) => {
-                self.send_bedrock_teleport(client);
-            }
+            ClientPlatform::Bedrock(_) => {}
             ClientPlatform::SimulatedPlayer(_) => {
                 *self
                     .awaiting_teleport
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
             }
+        }
+        drop(sender);
+        self.broadcast_bedrock_move(true, on_ground);
+        if let ClientPlatform::Bedrock(client) = self.client.as_ref() {
+            self.send_bedrock_teleport(client);
         }
         true
     }
@@ -10453,24 +10458,7 @@ impl EntityBase for Player {
                 self.stop_sleep_in_bed(true, true);
             }
             self.send_teleport(position, yaw, pitch);
-            let entity = self.get_entity();
-            let position = entity.pos.load();
-            let (yaw, pitch) = (entity.yaw.load(), entity.pitch.load());
-            let chunk_pos = entity.chunk_pos.load();
-            entity.world.load().broadcast_to_chunk_except(
-                chunk_pos,
-                &[self.living_entity.entity.entity_uuid],
-                &CEntityPositionSync::new(
-                    self.living_entity.entity.entity_id.into(),
-                    position,
-                    Vector3::new(0.0, 0.0, 0.0),
-                    yaw,
-                    pitch,
-                    entity.head_yaw.load(),
-                    entity.on_ground.load(Ordering::SeqCst),
-                ),
-            );
-            Some(entity.pos.load())
+            Some(self.position())
         } else if cause == TeleportCause::EnderPearl && world.player_policy.get().is_some() {
             None
         } else if let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id) {

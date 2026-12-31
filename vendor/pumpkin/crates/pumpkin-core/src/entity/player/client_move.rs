@@ -5,10 +5,8 @@ use crate::block::entities::piston::PistonBlockEntity;
 use pumpkin_data::BlockDirection;
 use pumpkin_data::translation;
 use pumpkin_protocol::PositionFlag;
-use pumpkin_protocol::bedrock::client::CMovePlayer;
 use pumpkin_protocol::java::client::play::{
-    CEntityPositionSync, CHeadRot, CPlayerPosition, CUpdateEntityPos, CUpdateEntityPosRot,
-    CUpdateEntityRot,
+    CHeadRot, CPlayerPosition, CUpdateEntityPos, CUpdateEntityPosRot, CUpdateEntityRot,
 };
 use pumpkin_protocol::java::server::play::SPlayerInput;
 use pumpkin_util::GameMode;
@@ -224,6 +222,7 @@ impl Player {
         }
 
         // Vanilla `absSnapRotationTo` while awaiting a teleport: look only.
+        let teleport_id = self.teleport_id_count.load(Ordering::Relaxed);
         if self.is_awaiting_teleport() {
             self.apply_and_broadcast_look(requested);
             return ClientMoveOutcome::Ignored;
@@ -305,10 +304,23 @@ impl Player {
                 }
             }
         }
+        // A move handler can teleport us. Serialize the position and its Java
+        // delta with commit_teleport, but never hold the sender across callbacks.
+        let sender = self.lock_chunk_sender();
+        if self.teleport_id_count.load(Ordering::Relaxed) != teleport_id
+            || entity.pos.load() != last_pos
+        {
+            return ClientMoveOutcome::Ignored;
+        }
         let was_on_ground = entity.on_ground.load(Ordering::Relaxed);
         entity.set_pos(pos);
 
         let delta = Vector3::new(pos.x - last_pos.x, pos.y - last_pos.y, pos.z - last_pos.z);
+        let pos_changed = delta.length_squared() > 0.0;
+        let rot_changed = self.look_changed(requested);
+        self.apply_look(requested);
+        self.broadcast_client_move(sender, last_pos, pos, requested.on_ground, rot_changed);
+
         let distance = last_pos.squared_distance_to_vec(&pos).sqrt();
         let cm = (distance * 100.0) as i32;
         if cm > 0 {
@@ -356,20 +368,6 @@ impl Player {
             client.record_flight(last_pos.y, pos.y, eligible);
         }
 
-        let pos_changed = delta.length_squared() > 0.0;
-        let rot_changed = self.look_changed(requested);
-        self.apply_look(requested);
-
-        if pos_changed || rot_changed {
-            self.broadcast_client_move(
-                last_pos,
-                pos,
-                requested.on_ground,
-                pos_changed,
-                rot_changed,
-            );
-        }
-
         self.do_check_fall_damage(delta, requested.on_ground, requested.horizontal_collision);
         if delta.y > 0.0 {
             self.living_entity.entity.fall_distance.store(0.0);
@@ -415,14 +413,15 @@ impl Player {
         }
         // Keeps the client's ground and support on a sideways push, which honey drags need.
         let movement = entity.adjust_movement_for_collisions(movement, self);
+        let sender = self.lock_chunk_sender();
         let last_pos = entity.pos.load();
         let pos = last_pos + movement;
         entity.set_pos(pos);
         self.broadcast_client_move(
+            sender,
             last_pos,
             pos,
             entity.on_ground.load(Ordering::Relaxed),
-            true,
             false,
         );
         // The client's next move can repeat this position, which skips the update there.
@@ -468,13 +467,14 @@ impl Player {
 
     /// Look without position: teleport pending, movement locked or riding.
     pub(super) fn apply_and_broadcast_look(&self, requested: ClientMove) {
+        let sender = self.lock_chunk_sender();
         let rot_changed = self.look_changed(requested);
         self.apply_look(requested);
         if rot_changed {
             let entity = self.get_entity();
             let pos = entity.pos.load();
             let on_ground = entity.on_ground.load(Ordering::Relaxed);
-            self.broadcast_client_move(pos, pos, on_ground, false, true);
+            self.broadcast_client_move(sender, pos, pos, on_ground, true);
         }
     }
 
@@ -510,41 +510,28 @@ impl Player {
 
     fn broadcast_client_move(
         &self,
+        sender: std::sync::MutexGuard<'_, crate::net::ChunkSender>,
         last_pos: Vector3<f64>,
         pos: Vector3<f64>,
         on_ground: bool,
-        pos_changed: bool,
         rot_changed: bool,
     ) {
+        let pos_changed = pos != last_pos;
+        if !pos_changed && !rot_changed {
+            return;
+        }
         let entity = self.get_entity();
         let world = entity.world.load_full();
         let entity_id = entity.entity_id;
         let yaw = Self::packed_rot(entity.yaw.load());
         let pitch = Self::packed_rot(entity.pitch.load());
         let head = Self::packed_rot(entity.head_yaw.load());
-        let delta = pos - last_pos;
+        let teleport = (pos - last_pos).length_squared() >= 64.0;
 
-        if pos_changed && delta.length_squared() >= 64.0 {
-            world.send_to_tracking_players_editioned(
-                entity,
-                &CEntityPositionSync::new(
-                    entity_id.into(),
-                    pos,
-                    Vector3::new(0.0, 0.0, 0.0),
-                    entity.yaw.load(),
-                    entity.pitch.load(),
-                    entity.head_yaw.load(),
-                    on_ground,
-                ),
-                &self.bedrock_move_packet(CMovePlayer::MODE_TELEPORT, on_ground, 0),
-            );
-            // Bedrock ignores head yaw on teleport -> a normal move re-asserts it
-            world.send_to_tracking_players_bedrock(
-                entity,
-                &self.bedrock_move_packet(CMovePlayer::MODE_NORMAL, on_ground, 0),
-            );
+        if teleport {
+            self.sync_position_to_trackers(on_ground);
         } else if pos_changed && rot_changed {
-            world.send_to_tracking_players_editioned(
+            world.send_to_tracking_players(
                 entity,
                 &CUpdateEntityPosRot::new(
                     entity_id.into(),
@@ -553,24 +540,31 @@ impl Player {
                     pitch,
                     on_ground,
                 ),
-                &self.bedrock_move_packet(CMovePlayer::MODE_NORMAL, on_ground, 0),
             );
         } else if pos_changed {
-            world.send_to_tracking_players_editioned(
+            world.send_to_tracking_players(
                 entity,
                 &CUpdateEntityPos::new(entity_id.into(), packed_delta(last_pos, pos), on_ground),
-                &self.bedrock_move_packet(CMovePlayer::MODE_NORMAL, on_ground, 0),
             );
         } else if rot_changed {
-            world.send_to_tracking_players_editioned(
+            world.send_to_tracking_players(
                 entity,
                 &CUpdateEntityRot::new(entity_id.into(), yaw, pitch, on_ground),
-                &self.bedrock_move_packet(CMovePlayer::MODE_NORMAL, on_ground, 0),
             );
         }
 
         if rot_changed {
             world.send_to_tracking_players(entity, &CHeadRot::new(entity_id.into(), head));
+        }
+        drop(sender);
+        self.broadcast_bedrock_move(teleport, on_ground);
+    }
+
+    pub(super) fn broadcast_bedrock_move(&self, teleport: bool, on_ground: bool) {
+        if let Some(tracked) = self.world().entity_tracker.get_tracked_entity(self.entity_id())
+            && tracked.has_bedrock_watchers()
+        {
+            tracked.send_bedrock_player_move(self, teleport, on_ground);
         }
     }
 }
