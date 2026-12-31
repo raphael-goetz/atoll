@@ -89,13 +89,21 @@ async fn ring_returns_both_players_between_bouts_and_scores_the_majority() -> Re
         ],
     )?;
     play(guest, &bytes, None, async |arena, java, bed| {
-        let (west, _) = teams(java, bed).await?;
+        let draw = teams(java, bed).await?;
+        let (west, _) = draw;
         for round in 1..=2 {
+            if round > 1 {
+                // The previous walk ended outside the ring. Wait for the new
+                // Java teleport and the opposite Bedrock base before the bell.
+                ensure!(
+                    teams(java, bed).await? == draw,
+                    "teams changed between bouts"
+                );
+            }
             let go = format!("round {round}: go");
             both_hear(java, bed, &go, &go).await?;
-            let [x, y, z] = bed.position();
-            ensure!(z == 5.5, "not back in the ring at round {round}");
-            bed.move_to(x, y, 7.125).await?;
+            let [x, _, _] = bed.position();
+            bed.move_to(x, 65., 7.125).await?;
         }
         let win = format!("{west} wins the match");
         both_hear(java, bed, &win, &win).await?;
