@@ -285,6 +285,14 @@ pub(super) fn check(
                     }
                 }
             }
+            if let Kind::Service { definitions, .. } = &item.kind
+                && !definitions.is_empty()
+                && !ctx.part.rights.contains("content.read")
+            {
+                problem(format!(
+                    "Request content.read to hand published entries to {id}"
+                ));
+            }
             for (method, f) in functions {
                 if !ctx.valid_ports(&f.inputs) || !ctx.valid_ports(&f.outputs) {
                     problem(format!(
