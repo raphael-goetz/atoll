@@ -93,6 +93,8 @@ same week. The audit log keeps who did this for whom.
 
 - A player can follow ten quests at the same time and reads a sentence when
   there are too many. There is no way to give up a quest yet.
+- The list begins with what can be collected. Then comes what is under way,
+  then what is new, with the quests for the day or the week in front.
 - The list has room for 256 quests, those of the player first.
 - Rewards of quests can hold currency only, like
   [every reward today](menu-buttons.md#plan-a-reward).

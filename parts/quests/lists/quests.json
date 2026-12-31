@@ -13,9 +13,9 @@
     {"id": "win_step", "picture": "minecraft:compass", "lines": ["reef.list.about", "reef.list.step", "reef.list.win"]},
     {"id": "talk_step", "picture": "minecraft:compass", "lines": ["reef.list.about", "reef.list.step", "reef.list.talk"]},
     {"id": "visit_step", "picture": "minecraft:compass", "lines": ["reef.list.about", "reef.list.step", "reef.list.visit"]},
-    {"id": "open", "picture": "minecraft:writable_book", "lines": ["reef.list.about", "reef.list.accept"], "click": "accept"},
     {"id": "open_day", "picture": "minecraft:writable_book", "lines": ["reef.list.about", "reef.list.every_day", "reef.list.accept"], "click": "accept"},
     {"id": "open_week", "picture": "minecraft:writable_book", "lines": ["reef.list.about", "reef.list.every_week", "reef.list.accept"], "click": "accept"},
+    {"id": "open", "picture": "minecraft:writable_book", "lines": ["reef.list.about", "reef.list.accept"], "click": "accept"},
     {"id": "finished_day", "picture": "minecraft:nether_star", "lines": ["reef.list.done_day"]},
     {"id": "finished_week", "picture": "minecraft:nether_star", "lines": ["reef.list.done_week"]},
     {"id": "finished", "picture": "minecraft:nether_star", "lines": ["reef.list.done"]}

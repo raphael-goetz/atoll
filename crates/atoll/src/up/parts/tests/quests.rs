@@ -501,7 +501,13 @@ async fn two_hundred_quests_open_quickly_beside_a_thousand_players() -> anyhow::
     let quest = |i: usize| {
         let title = format!("Quest {i:03}");
         let steps = json!([{"kind": "play", "goal": 5}, {"kind": "win", "goal": 2}]);
-        with(first(), json!({"title": title, "steps": steps}))
+        let often = match i {
+            198 => "week",
+            199 => "day",
+            _ => "once",
+        };
+        let quest = json!({"title": title, "steps": steps, "often": often});
+        with(first(), quest)
     };
     let keys: Vec<_> = (0..200).map(|i| format!("quest_{i:03}")).collect();
     let quests = keys.iter().enumerate();
@@ -511,6 +517,10 @@ async fn two_hundred_quests_open_quickly_beside_a_thousand_players() -> anyhow::
     crowd(&town, &ids, &players)?;
 
     let stranger = PlayerRef::generate();
+    // What ends today or this week is not behind two hundred others.
+    let rows = town.list(stranger, "en");
+    let names = [&rows[0].name, &rows[1].name, &rows[2].name];
+    assert_eq!(names, ["Quest 199", "Quest 198", "Quest 000"]);
     let open = typical(|| assert_eq!(town.list(stranger, "en").len(), 200));
     let own = typical(|| assert_eq!(town.list(players[1], "en").len(), 200));
     // One round of a hundred players, who follow three quests each.

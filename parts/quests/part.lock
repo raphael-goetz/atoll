@@ -8,7 +8,7 @@
     "README.md": "d507b80432ae8df9881d937530b174f619695c82160010f9be6c5328fd2e5b32",
     "components/quests.sources": "8f59c1156239d7c969dfd064686a709d9371771a1f0c37439a3ff460692c854e",
     "components/quests.wasm": "ee294a112ac04717538895426d3257f8f259b220fc20d2aa06d7a562ba4880c7",
-    "lists/quests.json": "c4745d256287a6420f55b751e85109da5251450ea3f54a0a0b5dc25a4eab65f0",
+    "lists/quests.json": "35727fbdaa97afc528e240d32b329ebb6dfa32091156995dd85b102ed153d2ba",
     "part.toml": "bfcd9c4314e9f2f4ec104d37e385dc605c917275ca42192aa5655c3fa3e7dbe6",
     "recipes/accept.json": "aedb197f7250ef64c7baaaa9a280d305e76c51bfa62f5292243186bc3ad63dba",
     "recipes/collect.json": "811ef3913b98c1e771ec9b52aca5f545014420ddc393713236cc9a4590ee9ba7",
