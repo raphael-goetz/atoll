@@ -97,6 +97,11 @@ or the enrolment being processed. A round can be delivered once to each
 matching enrolment. An optional `cutoff` names a bound entry key and a
 field of UTC milliseconds. An event at or after that time is too late.
 
+A record with an entry in its key keeps the version of the entry that it was
+first saved with. Clicks, lists and operations work with this version until
+the record is deleted, also if the key names no player, as for the stock of
+a shop.
+
 For an overview, bind only the beginning of a key and supply `limit`.
 The function must back a read operation. The host selects one page and
 supplies `next_cursor`. Use the optional string `cursor` on the next request.
@@ -185,6 +190,10 @@ output `picture` of the type `atoll.item` can replace the picture. Rows
 follow the order of the looks and then of the names. Texts are shown as they
 are, without colours or other codes, in the player's language if your part
 has a file for it and in `en.json` otherwise.
+
+An item that Minecraft does not have becomes paper, and an entry whose row
+cannot be read is left out without the others. The page of your part in
+Studio says so, and the log of Atoll names the entry and the reason.
 
 A menu in Content can show a list instead of its own pages, so buttons,
 characters, floating texts and items open it like any other menu. The
