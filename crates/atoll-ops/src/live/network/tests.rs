@@ -1,19 +1,14 @@
 //! The service host opens transactions of its own. This stand-in does so too:
 //! a component started under the registry's writer would never return here.
 
-use std::{
-    collections::BTreeMap,
-    path::Path,
-    sync::{
-        Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+use std::sync::{
+    Mutex,
+    atomic::{AtomicU64, Ordering},
 };
 
 use atoll_control::settlement::Answer;
-use atoll_part::ActiveSet;
 use atoll_store::{ReadTransaction, Storage, Store, WriteTransaction};
-use atoll_types::{ContentId, ErrorCode, NetworkId, TokenId};
+use atoll_types::{ErrorCode, TokenId};
 
 use super::super::tests::{CHANGE, EFFECT, Host};
 use super::*;
@@ -40,13 +35,6 @@ impl Service for Worker {
             // The time of the delivery may reach the result.
             output: json!({"archived": runs.len().is_multiple_of(2)}),
         }))
-    }
-
-    fn fact(&self, tx: View<'_>, request: &FactRequest) -> Result<Value, ApiError> {
-        assert!(tx.writer().is_some());
-        assert_eq!(request.fact, "trail.finished");
-        assert_eq!(request.key["player"], json!(request.caller));
-        Ok(json!(request.key["quest"] == "done"))
     }
 }
 
@@ -78,7 +66,7 @@ async fn an_apply_runs_the_component_once_and_only_for_the_state_the_plan_saw() 
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
     let mut host = Host::new(&store);
-    host.install_archive(&store, None).await;
+    host.install(&store).await;
     let version = Arc::new(AtomicU64::new(1));
     let runs = Arc::new(Mutex::new(Vec::new()));
     let worker = Worker {
@@ -148,59 +136,16 @@ impl Authority for Session {
 }
 
 #[test]
-fn a_condition_belongs_to_the_linked_player_and_needs_its_whole_key() -> atoll_store::Result<()> {
-    let dir = tempfile::tempdir()?;
-    let store = Store::open(dir.path())?;
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/parts/beacon-quests");
-    let active = ActiveSet::from_folders(1, &[folder.canonicalize()?]).unwrap();
-    let (owner, item) = active.contribution("trail.participation").unwrap();
-    let call = PartCall {
-        network: NetworkId::generate(),
-        active: &active,
-        part: &owner.manifest.id,
-        name: &item.id,
-        operation: &owner.documents.operations[&item.id],
+fn only_the_session_of_a_linked_player_calls_as_that_player() {
+    let id = PlayerRef::generate();
+    let caller = |kind, generation| {
+        let principal = Principal::new(id.to_string(), [""; 0]);
+        player(&principal.authenticated(kind, TokenId::generate(), Session(generation)))
     };
-    let fact = FactUse {
-        fact: "trail.finished".into(),
-        key: BTreeMap::from([
-            ("player".into(), "caller".into()),
-            ("quest".into(), "quest".into()),
-        ]),
-    };
-    let worker = Worker {
-        store: store.clone(),
-        version: Arc::default(),
-        runs: Arc::default(),
-    };
-    let services =
-        Context::new(Principal::anonymous()).with_service(Arc::new(worker) as Arc<dyn Service>);
-    let caller =
-        |kind, generation| {
-            let mut ctx = services.fresh();
-            ctx.principal = Principal::new(PlayerRef::generate().to_string(), [""; 0])
-                .authenticated(kind, TokenId::generate(), Session(generation));
-            ctx
-        };
-    let asked = |ctx: &Context, input: Option<Value>| {
-        store.write(|tx| Ok(NetworkParts.requires(ctx, call, &fact, input.as_ref(), tx)?))
-    };
-    let member = caller(PrincipalKind::Local, Some("visit"));
-    assert!(asked(&member, Some(json!({"quest": "done"})))?);
-    assert!(!asked(
-        &member,
-        Some(json!({"quest": ContentId::generate()}))
-    )?);
-    // Discovery has no arguments, so this key cannot be established.
-    assert!(!asked(&member, None)?);
+    assert_eq!(caller(PrincipalKind::Local, Some("visit")), Some(id));
     // A player's ID proves nothing without the session of that player.
-    for (kind, generation) in [
-        (PrincipalKind::Local, None),
-        (PrincipalKind::Staff, Some("visit")),
-        (PrincipalKind::Agent, Some("visit")),
-    ] {
-        let other = caller(kind, generation);
-        assert!(!asked(&other, Some(json!({"quest": "done"})))?);
+    assert_eq!(caller(PrincipalKind::Local, None), None);
+    for kind in [PrincipalKind::Staff, PrincipalKind::Agent] {
+        assert_eq!(caller(kind, Some("visit")), None);
     }
-    Ok(())
 }

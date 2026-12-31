@@ -207,14 +207,6 @@ fn support(checked: &Checked) -> Value {
             pending.insert(ALARMS);
         }
     }
-    if checked
-        .documents
-        .operations
-        .values()
-        .any(|op| op.requires.is_some())
-    {
-        pending.insert(FACTS);
-    }
     json!({
         "id": checked.lock.id,
         "version": checked.lock.version,

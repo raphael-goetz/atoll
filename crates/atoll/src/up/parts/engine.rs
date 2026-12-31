@@ -3,7 +3,7 @@
 use atoll_auth::AuditLog;
 use atoll_control::settlement::ledger::Approval;
 use atoll_control::settlement::publication::History;
-use atoll_control::settlement::{Answer, Caller, DeliveryRequest, PreparedDelivery, receipts};
+use atoll_control::settlement::{Answer, DeliveryRequest, PreparedDelivery, receipts};
 use atoll_ops::{
     AuditSink, Context, PrincipalKind, Risk,
     audit::{AuditMetadata, AuditRow, Outcome},
@@ -17,7 +17,7 @@ use super::{
     Access, Host, Reads, access, denied,
     effects::{self, Effects, Settling},
     guest_error, invalid,
-    reads::{self, Inputs},
+    reads::Inputs,
     recipe, unavailable,
 };
 
@@ -26,7 +26,6 @@ struct Prepared {
     active: ActiveSet,
     access: Access,
     request: DeliveryRequest,
-    authorization: Reads,
     reads: Reads,
     effects: Effects,
     output: Value,
@@ -42,37 +41,7 @@ impl Prepared {
             tx,
             self.request.network,
             self.request.generation,
-        )?;
-        self.authorization.check(tx, self.request.network)
-    }
-
-    // A receipt replaces computation, never the caller's current eligibility.
-    // Keep this guard separate from reads the original effects may have changed.
-    fn authorize_caller(&mut self, inputs: &Inputs<'_>) -> Result<()> {
-        let active = inputs.active;
-        let request = inputs.request;
-        let (owner, item) = active.contribution(&request.consumer).ok_or_else(invalid)?;
-        if let Some(op) = owner.documents.operations.get(&item.id) {
-            effects::validate(&op.input, &request.arguments)?;
-            if let Some(usage) = &op.requires {
-                let Caller::Player(player) = &request.caller else {
-                    return Err(denied());
-                };
-                let bound = reads::key(request, &request.arguments, &usage.key)?;
-                if self.authorization.fact(
-                    inputs.tx,
-                    active,
-                    request.network,
-                    &usage.fact,
-                    &bound,
-                    Some(*player),
-                )? != true
-                {
-                    return Err(denied());
-                }
-            }
-        }
-        Ok(())
+        )
     }
 
     fn evaluate(&mut self, inputs: &Inputs<'_>, host: &Host) -> Result<Value> {
@@ -94,9 +63,9 @@ impl Prepared {
                 .contribution(uses)
                 .is_some_and(|(_, item)| matches!(item.kind, Kind::Fact {}))
             {
-                let value =
-                    self.reads
-                        .fact(inputs.tx, active, request.network, uses, &args, None)?;
+                let value = self
+                    .reads
+                    .fact(inputs.tx, active, request.network, uses, &args)?;
                 return Ok(json!({"value":value}));
             }
             let (provider, service, _) = access::function(active, uses)?;
@@ -155,17 +124,13 @@ impl Host {
         }
         let (owner, item) = active.contribution(&request.consumer).ok_or_else(invalid)?;
         let _permit = self.admit(&owner.manifest.id)?;
-        let read_only = owner
-            .documents
-            .operations
-            .get(&item.id)
-            .is_some_and(|op| op.risk == Risk::Read);
+        let operation = owner.documents.operations.get(&item.id);
+        let read_only = operation.is_some_and(|op| op.risk == Risk::Read);
         let mut plan = Prepared {
             context: self.context.clone(),
             active: active.clone(),
             access: Access::resolve(active, request)?,
             request: request.clone(),
-            authorization: Reads::default(),
             reads: Reads::default(),
             effects: Effects::after(history),
             output: Value::Null,
@@ -176,6 +141,9 @@ impl Host {
         // Installer authority can change without a new parts generation.
         // Check before disclosing private state and again at acceptance.
         self.store.write(|tx| plan.check(tx))?;
+        if let Some(op) = operation {
+            effects::validate(&op.input, &request.arguments)?;
+        }
         self.store.read(|tx| {
             let inputs = Inputs {
                 store: &self.store,
@@ -183,7 +151,6 @@ impl Host {
                 request,
                 active,
             };
-            plan.authorize_caller(&inputs)?;
             if !read_only && let Some(answer) = receipts::replay(tx, request)? {
                 plan.output = answer.output;
                 plan.replay = true;
@@ -221,7 +188,7 @@ impl PreparedDelivery for Prepared {
     }
 
     fn observed(&self) -> Value {
-        json!([self.authorization.observed(), self.reads.observed()])
+        self.reads.observed()
     }
 
     fn commit(self: Box<Self>, tx: &mut WriteTx) -> Result<Answer> {

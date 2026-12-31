@@ -4,10 +4,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use atoll_control::settlement::{
-    Caller, DeliveryRequest, FactRequest, PreparedDelivery, Service, Trigger,
-};
-use atoll_part::FactUse;
+use atoll_control::settlement::{Caller, DeliveryRequest, PreparedDelivery, Service, Trigger};
 use atoll_store::{BlobId, View, WriteTx};
 use atoll_types::{ApiError, OperationId, Timestamp, players::PlayerRef};
 use serde_json::{Value, json};
@@ -80,41 +77,6 @@ fn review(job: &dyn PreparedDelivery) -> Preview {
 }
 
 impl PartRuntime for NetworkParts {
-    fn requires(
-        &self,
-        ctx: &Context,
-        call: PartCall<'_>,
-        fact: &FactUse,
-        input: Option<&Value>,
-        tx: &WriteTx,
-    ) -> Result<bool, ApiError> {
-        let Some(caller) = player(&ctx.principal) else {
-            return Ok(false);
-        };
-        let mut key = json!({});
-        for (column, source) in &fact.key {
-            let value = if source == "caller" {
-                json!(caller)
-            } else if let Some(value) = input.and_then(|input| input.get(source)) {
-                value.clone()
-            } else {
-                return Ok(false);
-            };
-            key[column] = value;
-        }
-        let value = host(ctx)?.fact(
-            View::Writer(tx),
-            &FactRequest {
-                network: call.network,
-                generation: call.active.generation(),
-                fact: fact.fact.clone(),
-                caller,
-                key,
-            },
-        )?;
-        Ok(value == true)
-    }
-
     fn read(
         &self,
         ctx: &Context,

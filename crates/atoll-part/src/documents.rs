@@ -70,7 +70,7 @@ pub struct Operation {
     pub right: String,
     /// Maximum side effects.
     pub risk: Risk,
-    /// Boolean caller fact required at discovery, read, plan and application.
+    /// Reserved for a condition on the caller. The checks refuse it for now.
     pub requires: Option<crate::FactUse>,
     /// Self-contained request schema.
     pub input: Value,

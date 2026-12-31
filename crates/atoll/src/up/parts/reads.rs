@@ -66,20 +66,10 @@ impl Reads {
         network: NetworkId,
         name: &str,
         key: &Value,
-        caller: Option<PlayerRef>,
     ) -> Result<Value> {
         let (owner, _) = active.contribution(name).ok_or_else(invalid)?;
         let fact = owner.documents.facts.get(name).ok_or_else(invalid)?;
-        let (state, item, _) = declaration(owner, network, &fact.state)?;
-        if let Some(player) = caller
-            && let Kind::State { key: columns, .. } = &item.kind
-        {
-            for column in columns.iter().filter(|c| c.kind == KeyKind::Player) {
-                if key[&column.name] != json!(player) {
-                    return Err(denied());
-                }
-            }
-        }
+        let (state, ..) = declaration(owner, network, &fact.state)?;
         let row = state.get(tx, key)?;
         let field = row.value.as_ref().and_then(|v| v.pointer(&fact.field));
         let result = match &fact.equals {
@@ -110,7 +100,7 @@ fn declaration<'a>(
     ))
 }
 
-pub(super) fn key(
+fn key(
     request: &DeliveryRequest,
     args: &Value,
     bindings: &BTreeMap<String, String>,
@@ -300,14 +290,7 @@ impl Inputs<'_> {
         let mut facts = Vec::new();
         for (alias, usage) in &f.facts {
             let bound = key(request, args, &usage.key)?;
-            let value = reads.fact(
-                self.tx,
-                self.active,
-                request.network,
-                &usage.fact,
-                &bound,
-                None,
-            )?;
+            let value = reads.fact(self.tx, self.active, request.network, &usage.fact, &bound)?;
             facts.push(wit::Fact {
                 name: alias.clone(),
                 value: value.to_string(),

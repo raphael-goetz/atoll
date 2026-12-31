@@ -46,27 +46,10 @@ impl PartAuthority for Issuer {
 
 #[derive(Clone, Default)]
 struct Service {
-    member: Arc<AtomicBool>,
     bad_result: Arc<AtomicBool>,
 }
 
 impl PartRuntime for Service {
-    fn requires(
-        &self,
-        _: &Context,
-        call: PartCall<'_>,
-        fact: &FactUse,
-        input: Option<&Value>,
-        _: &WriteTx,
-    ) -> Result<bool, ApiError> {
-        assert_eq!(call.name, CHANGE);
-        if let Some(input) = input {
-            assert!(input["quest"].is_string());
-        }
-        assert_eq!(fact.key["player"], "caller");
-        Ok(self.member.load(Ordering::SeqCst))
-    }
-
     fn read(&self, _: &Context, call: PartCall<'_>, input: &Value, _: View<'_>) -> Response {
         assert_eq!(call.operation.uses, "trail.quests.participation");
         assert_eq!(input["quest"], "beacon");
@@ -166,12 +149,7 @@ impl Host {
         self.registry.dispatch(&ctx, name, call).await.unwrap();
     }
 
-    async fn install(&self, store: &Store) {
-        let finished = json!({"fact":"trail.finished","key":{"player":"caller","quest":"quest"}});
-        self.install_archive(store, Some(finished)).await;
-    }
-
-    pub(super) async fn install_archive(&self, store: &Store, requires: Option<Value>) {
+    pub(super) async fn install(&self, store: &Store) {
         let mut files = atoll_part::read_folder(
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/parts/beacon-quests"),
         )
@@ -183,7 +161,7 @@ impl Host {
         files.insert("part.toml".into(), header.into_bytes());
         files.insert("archive.json".into(), serde_json::to_vec(&json!({
             "version":1,"summary":"Archive a quest","uses":"trail.quests.archive","risk":"destructive",
-            "right":"trail.progress.read","requires":requires,
+            "right":"trail.progress.read",
             "input":{"type":"object","properties":{"quest":{"type":"string","x-atoll-type":"trail.quest"}},"required":["quest"],"additionalProperties":false},
             "output":{"type":"object","properties":{"archived":{"type":"boolean"}},"required":["archived"],"additionalProperties":false}
         })).unwrap());
@@ -225,7 +203,7 @@ async fn installation_and_revocation_change_the_live_catalogue_and_dispatch() {
         (READ, "trail.progress.read", Risk::Read)
     );
     assert_eq!(op.input_schema["required"], json!(["quest"]));
-    assert!(!host.visible(CHANGE));
+    assert!(host.visible(CHANGE));
     let read = Call {
         input: json!({"quest":"beacon"}),
         ..Default::default()
@@ -260,13 +238,11 @@ async fn installation_and_revocation_change_the_live_catalogue_and_dispatch() {
 }
 
 #[tokio::test]
-async fn part_writes_recheck_facts_grants_confirmation_and_receipts() {
+async fn part_writes_recheck_grants_confirmation_and_receipts() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
     let host = Host::new(&store);
     host.install(&store).await;
-    host.service.member.store(true, Ordering::SeqCst);
-    assert!(host.visible(CHANGE));
     let invalid = host
         .registry
         .dispatch(
@@ -293,16 +269,14 @@ async fn part_writes_recheck_facts_grants_confirmation_and_receipts() {
     host.right.store(false, Ordering::SeqCst);
     assert_eq!(apply().await.unwrap_err().code, ErrorCode::Forbidden);
     host.right.store(true, Ordering::SeqCst);
-    host.service.member.store(false, Ordering::SeqCst);
-    assert_eq!(apply().await.unwrap_err().code, ErrorCode::Forbidden);
-    host.service.member.store(true, Ordering::SeqCst);
     host.service.bad_result.store(true, Ordering::SeqCst);
     assert_eq!(apply().await.unwrap_err().code, ErrorCode::Internal);
     assert!(store.read(|tx| tx.get(EFFECT, &())).unwrap().is_none());
     host.service.bad_result.store(false, Ordering::SeqCst);
     assert_eq!(apply().await.unwrap(), json!({"archived":true}));
     assert_eq!(apply().await.unwrap(), json!({"archived":true}));
-    host.service.member.store(false, Ordering::SeqCst);
+    // A receipt answers only while its caller may still run the operation.
+    host.right.store(false, Ordering::SeqCst);
     assert_eq!(apply().await.unwrap_err().code, ErrorCode::Forbidden);
 }
 
@@ -431,7 +405,6 @@ async fn restoring_the_same_operation_does_not_restore_an_old_approval() {
     let store = Store::open(dir.path()).unwrap();
     let host = Host::new(&store);
     host.install(&store).await;
-    host.service.member.store(true, Ordering::SeqCst);
     let (ctx, call) = host.plan(CHANGE, json!({"quest":"beacon"})).await;
     for op in ["part.disable", "part.enable"] {
         host.change(op, json!({"id":"trail.beacon_quests"})).await;

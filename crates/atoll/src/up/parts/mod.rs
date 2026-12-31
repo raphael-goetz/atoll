@@ -17,14 +17,13 @@ use std::{
     sync::{Mutex, OnceLock, RwLock},
 };
 
-use atoll_control::settlement::{DeliveryRequest, FactRequest, PreparedDelivery, Service};
+use atoll_control::settlement::{DeliveryRequest, PreparedDelivery, Service};
 use atoll_game_host::service::{Sandbox, ServiceError};
 use atoll_ops::Context;
 use atoll_part::{ActiveSet, Kind};
 use atoll_proxy::SwitchHandle;
-use atoll_store::{Error, ReadTransaction, Result, Storage, Store, View, parts::SETS};
+use atoll_store::{Error, ReadTransaction, Result, Storage, Store, parts::SETS};
 use atoll_types::{ApiError, ErrorCode, NetworkId};
-use serde_json::Value;
 
 use access::Access;
 use reads::Reads;
@@ -163,39 +162,5 @@ impl Service for Host {
             return Err(denied().into());
         }
         self.prepare_in(&active, request).map_err(Into::into)
-    }
-
-    fn fact(&self, tx: View<'_>, request: &FactRequest) -> std::result::Result<Value, ApiError> {
-        if request.network != self.network {
-            return Err(denied().into());
-        }
-        let active = self.active()?;
-        if active.generation() != request.generation {
-            return Err(denied().into());
-        }
-        let (owner, _) = active.contribution(&request.fact).ok_or_else(denied)?;
-        let fact = owner
-            .documents
-            .facts
-            .get(&request.fact)
-            .ok_or_else(invalid)?;
-        let mut access = Access::default();
-        access.require(owner, &fact.right)?;
-        let check = |writer: &atoll_store::WriteTx| {
-            access.check(&self.context, writer, self.network, request.generation)
-        };
-        if let Some(writer) = tx.writer() {
-            check(writer)?
-        } else {
-            self.store.write(|writer| check(writer))?
-        }
-        Ok(Reads::default().fact(
-            &tx,
-            &active,
-            self.network,
-            &request.fact,
-            &request.key,
-            Some(request.caller),
-        )?)
     }
 }

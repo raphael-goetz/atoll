@@ -102,9 +102,6 @@ impl Access {
                     return Err(denied());
                 }
                 access.require(owner, &op.right)?;
-                if let Some(required) = &op.requires {
-                    access.fact(active, owner, &required.fact)?;
-                }
                 vec![op.uses.clone()]
             }
             _ => return Err(invalid()),

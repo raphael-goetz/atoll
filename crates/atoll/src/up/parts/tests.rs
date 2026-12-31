@@ -16,7 +16,7 @@ use atoll_auth::{
     players::{Subject, console::reference},
 };
 use atoll_control::settlement::{
-    Answer, Caller, DeliveryRequest, FactRequest, PreparedDelivery, Service, failures,
+    Answer, Caller, DeliveryRequest, PreparedDelivery, Service, failures,
     interaction::{Interaction, Interactions},
     ledger::{self, Account, Owner},
     receipts, records,
@@ -24,7 +24,7 @@ use atoll_control::settlement::{
 use atoll_ops::{
     Authority, Call, Context, Mode, Plan, Principal, PrincipalKind, Registry, auth::PartAuthority,
 };
-use atoll_store::{Error, EventStream, ReadTransaction, Result, Storage, Store, View, WriteTx};
+use atoll_store::{Error, EventStream, ReadTransaction, Result, Storage, Store, WriteTx};
 use atoll_types::{
     AccountId, ApiError, ErrorCode, InstanceId, NetworkId, PlayerId, TokenId,
     players::{Destination, PlayerRef, Profile},
@@ -240,42 +240,20 @@ fn check_reads(host: &Host, quest: &Quest) -> anyhow::Result<()> {
         page.output(),
         &json!({"active":0,"completed":1,"steps":[],"next_cursor":null})
     );
-
-    let finished = |caller| {
-        let fact = FactRequest {
-            network: quest.network,
-            generation: request.generation,
-            fact: "trail.finished".into(),
-            caller,
-            key: json!({"quest":quest.pins.root.id,"player":quest.player}),
-        };
-        host.store
-            .read(|tx| Ok(host.fact(View::Snapshot(tx), &fact)?))
-    };
-    assert_eq!(finished(quest.player)?, json!(true));
-    let denied = finished(PlayerRef::generate()).unwrap_err();
-    assert_eq!(ApiError::from(denied).code, ErrorCode::Forbidden);
-    check_eligibility_guard(host, quest)?;
+    check_fact(host, quest)?;
     Ok(())
 }
 
-// Even when an answer can be reconstructed from a receipt, the caller's
-// eligibility may have changed between preparation and the final writer.
-fn check_eligibility_guard(host: &Host, quest: &Quest) -> Result<()> {
+// A service may have decided on a fact. The writer has to find the record
+// behind it unchanged.
+fn check_fact(host: &Host, quest: &Quest) -> Result<()> {
     let active = host.active()?;
     let mut guard = super::Reads::default();
     let key = json!({"quest":quest.pins.root.id,"player":quest.player});
-    let allowed = host.store.read(|tx| {
-        guard.fact(
-            tx,
-            &active,
-            quest.network,
-            "trail.finished",
-            &key,
-            Some(quest.player),
-        )
-    })?;
-    assert_eq!(allowed, json!(true));
+    let finished = host
+        .store
+        .read(|tx| guard.fact(tx, &active, quest.network, "trail.finished", &key))?;
+    assert_eq!(finished, json!(true));
     let (owner, item) = active.contribution("trail.progress").unwrap();
     let state = records::State::new(
         quest.network,

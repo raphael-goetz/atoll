@@ -3,7 +3,7 @@
 //! or engine type crosses this boundary.
 
 use atoll_kraken::RevisionRef;
-use atoll_store::{View, WriteTx};
+use atoll_store::WriteTx;
 use atoll_types::{ApiError, ErrorCode, NetworkId, ReleaseId, players::PlayerRef};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -86,21 +86,6 @@ pub struct DeliveryRequest {
     pub arguments: Value,
 }
 
-/// Caller-private projection. The adapter authorizes the caller for the
-/// fact's right before reading and repeats the check at apply.
-pub struct FactRequest {
-    /// Authenticated network.
-    pub network: NetworkId,
-    /// Generation whose schema and grants the caller saw.
-    pub generation: u64,
-    /// Qualified fact ID.
-    pub fact: String,
-    /// Every player key must refer to this caller.
-    pub caller: PlayerRef,
-    /// Complete resolved key, including any entry.
-    pub key: Value,
-}
-
 /// The first accepted answer, also returned on replay.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Answer {
@@ -116,8 +101,6 @@ pub struct Answer {
 pub trait Service: Send + Sync {
     /// Resolve and execute against one snapshot. No effects escape here.
     fn prepare(&self, request: &DeliveryRequest) -> Result<Box<dyn PreparedDelivery>, ApiError>;
-    /// Evaluate only the named projection, without opening the guest.
-    fn fact(&self, tx: View<'_>, request: &FactRequest) -> Result<Value, ApiError>;
 }
 
 /// Use the same writer as the enclosing operation's audit and retry receipt.
@@ -149,10 +132,6 @@ pub struct Unavailable;
 
 impl Service for Unavailable {
     fn prepare(&self, _: &DeliveryRequest) -> Result<Box<dyn PreparedDelivery>, ApiError> {
-        Err(unavailable())
-    }
-
-    fn fact(&self, _: View<'_>, _: &FactRequest) -> Result<Value, ApiError> {
         Err(unavailable())
     }
 }

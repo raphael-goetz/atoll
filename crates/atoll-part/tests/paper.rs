@@ -393,7 +393,7 @@ provide=[
 }
 
 #[test]
-fn a_guild_chest_requires_the_callers_leadership_even_when_the_page_selects_a_guild() {
+fn a_guild_chest_reads_the_callers_leadership_even_when_the_page_selects_a_guild() {
     let mut transfer = operation(
         "guild.run.withdraw",
         "guild.write",
@@ -401,7 +401,6 @@ fn a_guild_chest_requires_the_callers_leadership_even_when_the_page_selects_a_gu
         schema(&[("guild", "string"), ("amount", "integer")]),
         schema(&[]),
     );
-    transfer["requires"] = json!({"fact":"guild.leader","key":{"guild":"guild","member":"caller"}});
     let guild = folder(
         "team.guild",
         r#"
@@ -418,7 +417,7 @@ provide=[
       effects=["atoll.change"]},
     roster={inputs={guild="guild.policy"},outputs={count="atoll.number"},reads={members={state="guild.members",key={guild="guild"},limit=50}}},
     withdraw={inputs={guild="guild.policy",amount="atoll.number"},reads={chest={state="guild.chest",key={guild="guild"}}},
-      accounts={funds="chest",leader="caller"},effects=["atoll.change","atoll.transfer"]}
+      facts={leads={fact="guild.leader",key={guild="guild",member="caller"}}},accounts={funds="chest",leader="caller"},effects=["atoll.change","atoll.transfer"]}
   }},
   {kind="recipe",id="guild.join",file="join.json"},
   {kind="operation",id="guild.roster",file="roster.json"},
@@ -466,7 +465,14 @@ provide=[
         ],
     );
     check_draft(guild.path(), &[]).unwrap();
-    transfer["requires"]["key"]["member"] = json!("subject");
+    // The service decides. The host has no condition of its own to offer yet.
+    transfer["requires"] = json!({"fact":"guild.leader","key":{"guild":"guild","member":"caller"}});
     write(guild.path(), "transfer.json", &transfer);
-    assert!(check_draft(guild.path(), &[]).is_err());
+    let errors = check_draft(guild.path(), &[]).unwrap_err();
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.file == "transfer.json" && e.message.contains("not available yet")),
+        "{errors:#?}"
+    );
 }

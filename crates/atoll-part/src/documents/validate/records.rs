@@ -142,13 +142,8 @@ impl super::Scope<'_> {
         Ok(())
     }
 
-    fn require(
-        &self,
-        usage: &FactUse,
-        inputs: &Ports,
-        authorize: bool,
-    ) -> Result<(), &'static str> {
-        let (owner, docs, fact) = self
+    fn require(&self, usage: &FactUse, inputs: &Ports) -> Result<(), &'static str> {
+        let (owner, _, fact) = self
             .fact(&usage.fact)
             .ok_or("Name a fact from this part or a direct dependency")?;
         if !self.part.rights.contains(&fact.right) {
@@ -158,24 +153,6 @@ impl super::Scope<'_> {
             state_key(owner, &fact.state).ok_or("Choose a fact backed by its owner's state")?;
         if !bindings(key, &usage.key, inputs) {
             return Err("Bind the complete fact key to inputs of the matching types");
-        }
-        if authorize {
-            let predicate = fact_signature(fact, owner, docs).is_some_and(|s| {
-                s.outputs
-                    .get("value")
-                    .is_some_and(|ty| ty == "atoll.boolean")
-            });
-            if !predicate
-                || !key.iter().any(|k| k.kind == KeyKind::Player)
-                || key.iter().any(|k| {
-                    k.kind == KeyKind::Player
-                        && usage.key.get(&k.name).is_none_or(|v| v != "caller")
-                })
-            {
-                return Err(
-                    "Require a boolean fact with every player key bound to the authenticated caller",
-                );
-            }
         }
         Ok(())
     }
@@ -240,7 +217,7 @@ impl super::Scope<'_> {
         for (alias, usage) in &function.facts {
             if !name(alias) {
                 report("facts", "Give each fact a short name");
-            } else if let Err(message) = self.require(usage, &function.inputs, false) {
+            } else if let Err(message) = self.require(usage, &function.inputs) {
                 report(alias, &format!("{message} ({})", usage.fact));
             }
         }
@@ -294,16 +271,14 @@ pub(super) fn check(ctx: &super::Scope<'_>, errors: &mut Problems) {
                 );
             }
         }
-        if let Some(operation) = local.operations.get(id)
-            && let Some(function) = ctx.function(&operation.uses)
-        {
-            if operation.risk != Risk::Read && paged(function) {
-                report("Use a bounded page only in a read operation");
+        if let Some(operation) = local.operations.get(id) {
+            if operation.requires.is_some() {
+                report(
+                    "Remove requires from this operation. Conditions on its caller are not available yet",
+                );
             }
-            if let Some(required) = &operation.requires
-                && let Err(message) = ctx.require(required, &function.inputs, true)
-            {
-                report(&format!("{message} ({})", required.fact));
+            if operation.risk != Risk::Read && ctx.function(&operation.uses).is_some_and(paged) {
+                report("Use a bounded page only in a read operation");
             }
         }
         if let Some(recipe) = local.recipes.get(id) {

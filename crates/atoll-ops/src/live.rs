@@ -8,7 +8,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use atoll_part::{ActiveSet, FactUse, Operation};
+use atoll_part::{ActiveSet, Operation};
 use atoll_store::{ReadTransaction, Storage, View, WriteTx};
 use atoll_types::{ApiError, ErrorCode, NetworkId};
 use serde_json::{Value, json};
@@ -41,21 +41,8 @@ pub struct PartCall<'a> {
 }
 
 /// Trusted service host. Attach once with [Registry::with_part_runtime].
-/// A missing host cannot answer a fact or acknowledge a delivery.
+/// A missing host cannot acknowledge a delivery.
 pub trait PartRuntime: Send + Sync + 'static {
-    /// Evaluate a caller fact from the supplied transaction. Discovery has
-    /// no arguments. Deny when the key cannot be established.
-    fn requires(
-        &self,
-        _: &Context,
-        _: PartCall<'_>,
-        _: &FactUse,
-        _: Option<&Value>,
-        _: &WriteTx,
-    ) -> Result<bool, ApiError> {
-        Ok(false)
-    }
-
     /// Return only the declared output. Reads cannot stage effects.
     fn read(
         &self,
@@ -170,7 +157,7 @@ impl Binding {
         }
     }
 
-    fn check(&self, ctx: &Context, input: Option<&Value>, tx: &WriteTx) -> Result<(), ApiError> {
+    fn check(&self, ctx: &Context, tx: &WriteTx) -> Result<(), ApiError> {
         let right = &self.operation.right;
         ctx.principal.authorize(right, Some(tx))?;
         parts::authorize(
@@ -180,37 +167,7 @@ impl Binding {
             self.active.generation(),
             &self.owner,
             right,
-        )?;
-        if let Some(fact) = &self.operation.requires {
-            let (provider, _) = self
-                .active
-                .contribution(&fact.fact)
-                .ok_or_else(unavailable)?;
-            let definition = provider
-                .documents
-                .facts
-                .get(&fact.fact)
-                .ok_or_else(unavailable)?;
-            parts::authorize(
-                ctx,
-                tx,
-                self.network,
-                self.active.generation(),
-                &self.owner,
-                &definition.right,
-            )?;
-            let allowed = match &self.runtime {
-                Some(runtime) => runtime.requires(ctx, self.call(), fact, input, tx)?,
-                None => false,
-            };
-            if !allowed {
-                return Err(ApiError::new(
-                    ErrorCode::Forbidden,
-                    "The caller does not meet the conditions for this operation",
-                ));
-            }
-        }
-        Ok(())
+        )
     }
 
     fn output(&self, value: Value) -> Response {
@@ -231,9 +188,7 @@ impl Binding {
                 "Check the input against this operation's schema",
             ));
         }
-        // Fact keys may refer to operation fields. Hand the provider only
-        // values that conform to the declared input contract.
-        store.write(|tx| Ok(self.check(ctx, Some(&call.input), tx)?))?;
+        store.write(|tx| Ok(self.check(ctx, tx)?))?;
         ctx.check_deadline()?;
         let input = call.input.clone();
         if self.operation.risk != Risk::Read {
@@ -254,7 +209,7 @@ impl Binding {
         let output = self.output(output)?;
         let access = ReadAccess {
             check: Some(Arc::new(move |ctx, view| {
-                self.check(ctx, Some(&input), view.writer().ok_or_else(unavailable)?)
+                self.check(ctx, view.writer().ok_or_else(unavailable)?)
             })),
             ..ReadAccess::default()
         };
@@ -305,8 +260,8 @@ impl Action for Binding {
         Ok(json!([self.owner, self.active.generation(), input]))
     }
 
-    fn authorize(&self, ctx: &Context, input: &Value, tx: &WriteTx) -> Result<(), ApiError> {
-        self.check(ctx, Some(input), tx)
+    fn authorize(&self, ctx: &Context, _: &Value, tx: &WriteTx) -> Result<(), ApiError> {
+        self.check(ctx, tx)
     }
 
     fn rules(&self, _: &Context, _: &Value, _: View<'_>) -> Result<ReviewRules, ApiError> {
@@ -354,7 +309,7 @@ pub(super) struct Index {
 }
 
 impl Registry {
-    /// Supply the host that evaluates caller facts and handles service deliveries.
+    /// Supply the host that runs the services of parts.
     pub fn with_part_runtime(mut self, runtime: impl PartRuntime) -> Self {
         self.part_runtime = Some(Arc::new(runtime));
         self.part_cache = Cache::default();
@@ -432,7 +387,7 @@ impl Registry {
         {
             ctx.service::<WriteServices>()?.store.write(|tx| {
                 for op in index.operations.values() {
-                    match op.check(ctx, None, tx) {
+                    match op.check(ctx, tx) {
                         Ok(()) => parts.push(op.clone()),
                         Err(e)
                             if matches!(e.code, ErrorCode::Forbidden | ErrorCode::Unauthorized) => {

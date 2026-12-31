@@ -42,7 +42,7 @@ at the top level. Dependencies supply no authority.
 | `event` | A versioned schema for reviewed public fields and a subscription `right`. Explicitly list and close each object. Omit private references and player fields. |
 | `service` | A [network component](../atoll-game-sdk/wit/service/service.wit), permitted `definitions` and declared `functions`. |
 | `game` | A [match component](../atoll-game-sdk/wit/game.wit) with typed `settings`, `functions`, separate `start` and `end` functions and named `capabilities`. |
-| `operation` | JSON with `version`, `summary`, the function it `uses`, `right`, `risk`, optional caller fact in `requires` and self-contained `input` and `output` schemas. |
+| `operation` | JSON with `version`, `summary`, the function it `uses`, `right`, `risk` and self-contained `input` and `output` schemas. A condition on the caller in `requires` is not available yet. |
 | `page` | [Page JSON Schema](schema/page.json). Bind named reads and actions to controls. Content and the standard loading, empty, stale and error messages are defaults. |
 | `recipe` | [Recipe JSON Schema](schema/recipe.json). Connect named ports of the same type. A recipe with `on` subscribes to an event. Omit it on an inner recipe. |
 | `texts` | JSON map of message IDs to text for one locale. Name the file after the locale, such as `texts/en.json`. |
@@ -84,8 +84,8 @@ The function must back a read operation. The host selects one page and
 supplies `next_cursor`. Use the optional string `cursor` on the next request.
 An account names a player or one exact record. A fact uses a complete
 key. For example, [finished](../../examples/parts/beacon-quests/types/finished.json)
-returns a boolean without disclosing progress. A fact used to authorize an
-operation must bind every player key to the authenticated caller.
+returns a boolean without disclosing progress. To act on the caller's own
+record, bind its player key to the authenticated caller.
 
 The SDK's `service::Guest` receives the local function name, named JSON
 arguments, authenticated event, pinned definitions and permitted records.
