@@ -18,6 +18,8 @@ use crate::{WireError, encode, play::component, read_varint};
 /// Fields of one entity data update. Absent ones did not change.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FigureData {
+    /// Head direction in degrees, from -180 to 180.
+    pub head_yaw: Option<f32>,
     /// Nameplate as plain text.
     pub name: Option<String>,
     /// Text of a text display as plain text, lines separated by `\n`.
@@ -196,6 +198,17 @@ pub fn decode(mut input: &[u8]) -> Result<Option<FigurePacket>, WireError> {
             }))
         }
         id::SET_ENTITY_DATA => data(input),
+        id::ROTATE_HEAD => {
+            let entity = read_varint(input)?;
+            let angle = input.get_u8().map_err(WireError::codec)?.cast_signed();
+            Ok(Some(FigurePacket::Data {
+                entity,
+                data: FigureData {
+                    head_yaw: Some(f32::from(angle) * 360. / 256.),
+                    ..FigureData::default()
+                },
+            }))
+        }
         id::SHOW_DIALOG => dialog(input),
         id::CLEAR_DIALOG => Ok(Some(FigurePacket::DialogClosed)),
         _ => Ok(None),

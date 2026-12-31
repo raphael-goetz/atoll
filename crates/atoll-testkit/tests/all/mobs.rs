@@ -197,6 +197,10 @@ async fn two_boxes_share_one_health_pool_and_the_mob_dies_once() -> Result {
     let (first, second) = tokio::join!(one.attack(boxes[0]), two.attack(boxes[0]));
     first?;
     second?;
+    // The body stays half a second for its death, the stack is there at once
+    // and flies a random way. Stand back, so nobody catches it before the count.
+    one.move_to(x, y, z - 2.).await?;
+    two.move_to(x, y, z - 2.).await?;
     removed(&mut one, &boxes).await?;
     removed(&mut two, &boxes).await?;
     // Each click was either a hit or refused because the box is gone.

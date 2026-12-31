@@ -118,6 +118,8 @@ pub enum JavaModelError {
 struct Element {
     from: [f64; 3],
     to: [f64; 3],
+    #[serde(default)]
+    light_emission: u8,
     rotation: Option<Rotation>,
     faces: BTreeMap<Direction, Side>,
 }
@@ -177,6 +179,7 @@ fn full_cube() -> Element {
     Element {
         from: [0.; 3],
         to: [16.; 3],
+        light_emission: 0,
         rotation: None,
         faces: sides
             .into_iter()
@@ -402,6 +405,13 @@ fn convert<R: FnMut(&str) -> Option<(AssetHash, Resolution)>>(
     textures: &mut Textures<R>,
 ) -> Result<Cube, JavaModelError> {
     let path = format!("/elements/{index}");
+    if element.light_emission > 15 {
+        return Err(ImportError::invalid(
+            format!("{path}/light_emission"),
+            "expected a light level from 0 to 15",
+        )
+        .into());
+    }
     for (field, corner) in [("from", element.from), ("to", element.to)] {
         if !corner.iter().all(|c| (-16. ..=32.).contains(c)) {
             return Err(ImportError::invalid(
@@ -455,6 +465,7 @@ fn convert<R: FnMut(&str) -> Option<(AssetHash, Resolution)>>(
         origin: centered(origin),
         rotation,
         inflate: 0.,
+        light_emission: element.light_emission,
         rescale,
         visibility: true,
         export: true,

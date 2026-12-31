@@ -610,3 +610,6 @@ fn a_server_gets_mobs_bones_and_clips_from_the_registry_alone() {
     registry.as_object_mut().unwrap().remove("motions").unwrap();
     assert!(release_mobs(&serde_json::to_vec(&registry).unwrap()).is_err());
 }
+
+#[path = "bedrock_corpus.rs"]
+mod bedrock_corpus;

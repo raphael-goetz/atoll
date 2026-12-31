@@ -44,7 +44,7 @@ impl Session {
     fn online(self, world: &World) -> Option<Arc<Player>> {
         world
             .get_online_player_by_uuid(self.player)
-            .filter(|p| p.entity_id() == self.entity && crate::scenes::connected(p))
+            .filter(|p| p.entity_id() == self.entity && crate::arrival::connected(p))
     }
 }
 
@@ -567,7 +567,7 @@ impl GamePlayers {
         // another round can start without an intervening idle boundary.
         let between_rounds = owner.is_none() || self.state().inputs.owner != owner;
         for player in world.players.load().iter() {
-            if !crate::scenes::connected(player) {
+            if !crate::arrival::connected(player) {
                 continue;
             }
             self.expire(player);
@@ -626,7 +626,7 @@ impl GamePlayers {
         self.release(world, player);
         if player.is_none() && !*retired {
             for p in world.players.load().iter() {
-                if crate::scenes::connected(p)
+                if crate::arrival::connected(p)
                     && !p.is_observing()
                     && p.living_entity.is_dead_or_dying()
                 {

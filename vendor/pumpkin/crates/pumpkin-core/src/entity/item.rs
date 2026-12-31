@@ -1037,7 +1037,11 @@ impl EntityBase for ItemEntity {
             let packet = CAddItemActor {
                 target_actor_id: VarLong(runtime_id as i64),
                 target_runtime_id: VarULong(runtime_id),
-                item: ItemStackWrapper::from(&*item_stack),
+                item: client
+                    .resources
+                    .get()
+                    .and_then(|r| r.item(&item_stack))
+                    .unwrap_or_else(|| ItemStackWrapper::from(&*item_stack)),
                 position: self.bedrock_pos().to_f32_lossy(),
                 velocity: entity.velocity.load().to_f32_lossy(),
                 entity_data: entity.bedrock_metadata(),

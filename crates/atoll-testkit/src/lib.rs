@@ -1,4 +1,4 @@
-//! Headless Java clients for testing Atoll servers and proxies.
+//! Headless Java and [Bedrock](bedrock) clients for testing Atoll servers and proxies.
 //!
 //! [`Bot::connect`] waits for play login and the first confirmed position.
 //! [`Bot::connect_encrypted`] also performs the online key exchange with a
@@ -32,11 +32,13 @@
 //! # }
 //! ```
 
+pub mod bedrock;
 mod interactions;
 mod items;
 pub mod navigation;
 mod session;
 mod terrain;
+mod test_player;
 
 use std::{
     net::{Ipv4Addr, SocketAddr},
@@ -57,6 +59,7 @@ use uuid::Uuid;
 pub use atoll_wire::{PROTOCOL_VERSION, blocks::LightSample, serverbound::ChatMode};
 pub use interactions::InteractionChange;
 pub use terrain::Terrain;
+pub use test_player::TestPlayer;
 
 /// Packs a player has on disk. A Minecraft client keeps a server's pack under
 /// its ID and hash, so the same file under a new ID is downloaded again.
@@ -90,7 +93,8 @@ pub struct BotOptions {
     pub observe_effects: bool,
     /// Deadline for initial connection and for each subsequent reconfiguration.
     pub connect_timeout: Duration,
-    /// Include chunk and light update packets. Read levels with [`BotEvent::light_at`].
+    /// Include terrain, light, clock, weather, border and motion packets.
+    /// Read light levels with [`BotEvent::light_at`].
     /// Off for load tests so idle bots do not retain terrain.
     pub observe_chunks: bool,
     /// Include block changes in the event stream without the terrain packets.
@@ -380,6 +384,24 @@ pub enum BotEvent {
     /// The server changed this client's game mode (0 survival, 1 creative,
     /// 2 adventure, 3 spectator).
     GameMode(u8),
+    /// Overworld clock in ticks, when observing chunks.
+    DayTime(i64),
+    /// Target world border diameter in blocks, when observing chunks.
+    BorderDiameter(f64),
+    /// Weather intensity in the range from zero to one, when observing chunks.
+    Weather {
+        /// Thunder intensity if true, otherwise rain.
+        thunder: bool,
+        /// Strength at the time of this packet.
+        level: f32,
+    },
+    /// Server-assigned motion when observing chunks.
+    Motion {
+        /// Entity receiving the motion.
+        entity_id: i32,
+        /// Blocks per tick.
+        velocity: [f64; 3],
+    },
     /// The server attached the camera to this entity ID. The bot's own ID
     /// means its own view.
     Camera(i32),
@@ -736,21 +758,11 @@ impl Bot {
     pub async fn move_to(&mut self, x: f64, y: f64, z: f64) -> Result<(), BotError> {
         let start = self.position();
         let target = [x, y, z];
-        let delta: [f64; 3] = std::array::from_fn(|i| target[i] - start[i]);
-        let distance = delta[0].hypot(delta[1]).hypot(delta[2]);
-        if !distance.is_finite() || x.abs() > 3.0e7 || y.abs() > 2.0e7 || z.abs() > 3.0e7 {
-            return Err(WireError::Invalid("movement target out of bounds").into());
-        }
-        let steps = (distance * 4.0).ceil() as u32;
+        let steps = test_player::walk_steps(start, target)
+            .ok_or(WireError::Invalid("movement target out of bounds"))?;
         let mut previous = start;
-        for step in 1..=steps {
+        for position in steps {
             sleep(Duration::from_millis(50)).await;
-            let position = if step == steps {
-                target
-            } else {
-                let fraction = f64::from(step) / f64::from(steps);
-                std::array::from_fn(|i| start[i] + delta[i] * fraction)
-            };
             self.send(
                 serverbound::move_player(position, true)?,
                 Change::Move {

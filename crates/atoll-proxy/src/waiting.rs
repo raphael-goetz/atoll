@@ -14,7 +14,7 @@ use atoll_routing::{
 };
 use atoll_types::moderation::Check;
 use atoll_wire::{WireError, limbo};
-use tokio::time::Instant;
+use tokio::{sync::OwnedSemaphorePermit, time::Instant};
 use uuid::Uuid;
 
 use crate::{
@@ -91,6 +91,35 @@ impl Waiters {
     }
 }
 
+// A worker can commit after the player's relay has gone away. A fresh
+// attachment owns its cleanup until Waiting takes it. A renewal borrows
+// the same attachment, whose only cleanup owner is already Waiting.
+pub(super) struct Place(Attachment, Position, Unclaimed);
+
+struct Unclaimed(Option<(crate::seats::Seats, Attachment, OwnedSemaphorePermit)>);
+
+impl Drop for Unclaimed {
+    fn drop(&mut self) {
+        if let Some((seats, key, slot)) = self.0.take() {
+            seats.detach(key, false, slot);
+        }
+    }
+}
+
+impl Place {
+    fn new(
+        seats: crate::seats::Seats,
+        (key, position): (Attachment, Position),
+        slot: Option<OwnedSemaphorePermit>,
+    ) -> Self {
+        Self(
+            key,
+            position,
+            Unclaimed(slot.map(|slot| (seats, key, slot))),
+        )
+    }
+}
+
 /// A menu changes only the requested line. Use the same trusted routing
 /// permissions and match facts as a player joining through the room address.
 pub(super) async fn enqueue(
@@ -98,30 +127,71 @@ pub(super) async fn enqueue(
     id: Uuid,
     member: Member,
     entrance: &Entrance,
-) -> Result<(Attachment, Position), SeatError> {
+) -> Result<Place, SeatError> {
     let host = match entrance {
         Entrance::Address(host) | Entrance::Fallback { host } => host.as_str(),
         Entrance::Menu { .. } | Entrance::Resume { .. } => "",
     };
     let route = proxy.route_request(id, host, Purpose::Join);
     let local = entrance.clone();
-    let permissions = route.permissions.clone();
     let facts = proxy
         .match_context
         .as_ref()
         .map(|read| read(id))
         .unwrap_or_default();
+    let seats = proxy.seats.clone();
+    let slot = match entrance {
+        Entrance::Resume { .. } => None,
+        _ => Some(seats.release_slot()?),
+    };
+    if let Some(network) = seats.network.clone() {
+        // Finish a sent request even on cancellation so a late reply can
+        // release its ticket. Bound the outstanding requests before spawning.
+        static REQUESTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(32);
+        let permit = REQUESTS
+            .acquire()
+            .await
+            .map_err(|_| SeatError::Unavailable)?;
+        return tokio::spawn(async move {
+            let _permit = permit;
+            let receipt = slot.is_some() && network.receipts();
+            let place = network
+                .call(Operation::Enqueue {
+                    member,
+                    receipt,
+                    entrance: local,
+                    permissions: route.permissions,
+                    facts,
+                })
+                .await?;
+            let place = Place::new(seats, place, slot);
+            // Until this receipt the authority can reclaim a lost reply on
+            // disconnect. A renewal already has a confirmed owner.
+            if receipt {
+                let accepted = network
+                    .call::<()>(Operation::AcceptQueue {
+                        member,
+                        key: place.0,
+                    })
+                    .await;
+                match accepted {
+                    // Without the receipt only the reconnect grace is missing.
+                    // Giving up the place would send its owner to the end.
+                    Ok(()) | Err(SeatError::Unavailable) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            Ok(place)
+        })
+        .await
+        .map_err(|_| SeatError::Unavailable)?;
+    }
     proxy
         .seats
-        .request(
-            || Operation::Enqueue {
-                member,
-                entrance: entrance.clone(),
-                permissions,
-                facts,
-            },
-            move |authority| authority.enqueue_at(member, &local, &route.permissions, facts),
-        )
+        .run(move |authority| {
+            let place = authority.enqueue_at(member, &local, &route.permissions, facts)?;
+            Ok(Place::new(seats, place, slot))
+        })
         .await
 }
 
@@ -184,7 +254,7 @@ enum Line {
 pub(super) struct Waiting<'a> {
     proxy: &'a Proxy,
     line: Line,
-    ticket: Option<Attachment>,
+    ticket: Option<(Attachment, OwnedSemaphorePermit)>,
     position: Option<Position>,
     last_message: Option<String>,
     challenge: Option<i64>,
@@ -209,7 +279,7 @@ fn update_count(proxy: &Proxy, change: impl FnOnce(&mut u32)) {
 
 impl<'a> Waiting<'a> {
     pub(super) fn attachment(&self) -> Option<Attachment> {
-        self.ticket
+        self.ticket.as_ref().map(|(key, _)| *key)
     }
 
     /// Without a ticket yet: the player gets keep-alives while the authority
@@ -234,7 +304,15 @@ impl<'a> Waiting<'a> {
     }
 
     /// Attach the place that the authority gave.
-    pub(super) fn attach(&mut self, (key, position): (Attachment, Position)) {
+    pub(super) fn attach(
+        &mut self,
+        Place(key, position, mut unclaimed): Place,
+    ) -> Result<(), ProxyError> {
+        if let Some((_, key, slot)) = unclaimed.0.take() {
+            self.ticket = Some((key, slot));
+        } else if self.attachment() != Some(key) {
+            return Err(ProxyError::Backend);
+        }
         // A reconnect through a lobby address can recover a menu ticket.
         if self.line == Line::Address && position.menu_host.is_some() {
             self.line = Line::Menu;
@@ -250,8 +328,8 @@ impl<'a> Waiting<'a> {
                 ready: self.answered,
             },
         );
-        self.ticket = Some(key);
         self.retry = Some(Instant::now() + Duration::from_secs(1));
+        Ok(())
     }
 
     /// Tell the player the place, and start the keep-alives unless one is
@@ -272,12 +350,27 @@ impl<'a> Waiting<'a> {
         self.next_attempt = Instant::now() + self.delay;
     }
 
+    /// Only our outstanding token proves readiness. Other client probes
+    /// need an echo without consuming the challenge.
+    pub(super) fn echo_probe(
+        &mut self,
+        timestamp: u64,
+        from_server: bool,
+    ) -> Result<bool, ProxyError> {
+        let token = timestamp as i64;
+        if self.challenge == Some(token) {
+            self.reply(token)?;
+            return Ok(false);
+        }
+        Ok(!from_server)
+    }
+
     pub(super) fn reply(&mut self, id: i64) -> Result<(), ProxyError> {
         if self.challenge.take() != Some(id) {
             return Err(WireError::Invalid("unexpected limbo keepalive").into());
         }
         self.answered = true;
-        if let Some(key) = self.ticket
+        if let Some(key) = self.attachment()
             && let Some(entry) = self.proxy.waiters.lock().get_mut(&key)
         {
             entry.ready = true;
@@ -318,7 +411,14 @@ impl<'a> Waiting<'a> {
             self.update(client, locale).await?;
         }
         let token = rand::random();
-        client.send(limbo::keep_alive(token)?).await?;
+        match client {
+            Peer::Bedrock(client) => {
+                client
+                    .send(&atoll_wire::bedrock::world::keep_alive(token as u64)?)
+                    .await?
+            }
+            _ => client.send(limbo::keep_alive(token)?).await?,
+        }
         client.idle();
         self.challenge = Some(token);
         self.pulse = Instant::now() + HEARTBEAT;
@@ -334,7 +434,7 @@ impl<'a> Waiting<'a> {
         if self.cancelled() {
             return Ok(Pulse::Return(QueueEnd::Cancelled));
         }
-        let Some(key) = self.ticket else {
+        let Some(key) = self.attachment() else {
             return Ok(Pulse::Wait);
         };
         self.retry = Some(Instant::now() + Duration::from_secs(1));
@@ -356,10 +456,13 @@ impl<'a> Waiting<'a> {
             Some(Err(_)) => return Ok(Pulse::Lost),
         };
         let release = position.may_try && Instant::now() >= self.next_attempt;
-        if let Some(text) = message(&position, locale.starts_with("de_"), !self.returning())
-            && self.last_message.as_ref() != Some(&text)
+        if let Some(text) = message(
+            &position,
+            client.locale(locale).starts_with("de_"),
+            !self.returning(),
+        ) && self.last_message.as_ref() != Some(&text)
         {
-            client.send(limbo::status(&text)?).await?;
+            client.status(&text).await?;
             self.last_message = Some(text);
         }
         self.position = Some(position);
@@ -369,7 +472,7 @@ impl<'a> Waiting<'a> {
     /// The authority no longer knows the ticket. Leave its entry behind and
     /// wait for the next one.
     pub(super) fn lost(&mut self) {
-        if let Some(key) = self.ticket.take() {
+        if let Some((key, _)) = self.ticket.take() {
             self.proxy.waiters.lock().remove(&key);
         }
         self.position = None;
@@ -458,7 +561,7 @@ impl<'a> Waiting<'a> {
 
     pub(super) async fn cancel(&mut self) -> Result<(), SeatError> {
         self.retain = false;
-        if let Some(key) = self.ticket {
+        if let Some(key) = self.attachment() {
             self.proxy
                 .seats
                 .request(
@@ -474,7 +577,7 @@ impl<'a> Waiting<'a> {
 
     pub(super) fn confirmed(&mut self) {
         // The admission transaction already removed the ticket.
-        if let Some(key) = self.ticket.take() {
+        if let Some((key, _)) = self.ticket.take() {
             self.proxy.waiters.lock().remove(&key);
             self.proxy.metrics.queue_releases.increment(1);
         }
@@ -522,9 +625,9 @@ fn message(position: &Position, german: bool, cancellable: bool) -> Option<Strin
 impl Drop for Waiting<'_> {
     fn drop(&mut self) {
         update_count(self.proxy, |n| *n -= 1);
-        if let Some(key) = self.ticket {
+        if let Some((key, slot)) = self.ticket.take() {
             self.proxy.waiters.lock().remove(&key);
-            self.proxy.seats.detach(key, self.retain);
+            self.proxy.seats.detach(key, self.retain, slot);
         }
     }
 }
@@ -681,8 +784,36 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_menu_selects_the_room_host_and_cancel_preserves_limbo_readiness()
-    -> anyhow::Result<()> {
+    async fn cancelled_enqueue_releases_a_late_ticket_without_grace() -> anyhow::Result<()> {
+        let authority = Authority::standalone();
+        let proxy = Proxy::new(
+            ProxyConfig::default(),
+            format!("{:032x}", rand::random::<u128>()),
+            Arc::new(StaticDirectory::new(Vec::new())?),
+            Arc::new(MojangVerifier::new()?),
+        )
+        .await?
+        .with_authority(authority.clone());
+        let profile = Profile::offline("Visitor");
+        let session = proxy.switches().register(&profile)?;
+        let entrance = Entrance::Address(String::new());
+        let (reply, cancelled) = tokio::sync::oneshot::channel();
+        drop(cancelled);
+        let place = enqueue(&proxy, profile.id, session.member()?, &entrance).await?;
+        assert_eq!(authority.inspect_queues()?.queued, 1);
+        // The worker completed, but its caller has already left the relay.
+        drop(reply.send(place));
+        assert!(authority.inspect_queues()?.tickets.is_empty());
+
+        let mut waiting = Waiting::new(&proxy, false);
+        waiting.attach(enqueue(&proxy, profile.id, session.member()?, &entrance).await?)?;
+        assert_eq!(authority.inspect_queues()?.queued, 1);
+        waiting.cancel().await?;
+        assert!(authority.inspect_queues()?.tickets.is_empty());
+        Ok(())
+    }
+
+    async fn menu_proxy() -> anyhow::Result<(Authority, Proxy, GroupId, GroupId)> {
         let game = GroupId::generate();
         let lobby = GroupId::generate();
         let authority = Authority::standalone();
@@ -708,6 +839,54 @@ mod tests {
         )
         .await?
         .with_authority(authority.clone());
+        Ok((authority, proxy, game, lobby))
+    }
+
+    #[tokio::test]
+    async fn a_late_menu_renewal_cannot_take_away_reconnect_grace() -> anyhow::Result<()> {
+        let (authority, proxy, group, _) = menu_proxy().await?;
+        let profile = Profile::offline("Visitor");
+        let session = proxy.switches().register(&profile)?;
+        let member = session.member()?;
+        let mut waiting = Waiting::new(&proxy, true);
+        waiting.attach(enqueue(&proxy, profile.id, member, &Entrance::Menu { group }).await?)?;
+        let original = authority.inspect_queues()?.tickets.remove(0);
+        let ticket = waiting.attachment().unwrap();
+        let renew = Entrance::Resume { ticket };
+        waiting.attach(enqueue(&proxy, profile.id, member, &renew).await?)?;
+        assert_eq!(waiting.attachment(), Some(ticket));
+        let late = enqueue(&proxy, profile.id, member, &renew).await?;
+        drop(waiting);
+        assert_eq!(authority.inspect_queues()?.retained, 1);
+        drop(late);
+        assert_eq!(authority.inspect_queues()?.retained, 1);
+        assert!(authority.transferable_ticket(ticket, member)?);
+        // The inverse ordering must not turn a detached ticket live.
+        assert!(matches!(
+            enqueue(&proxy, profile.id, member, &renew).await,
+            Err(SeatError::Expired)
+        ));
+        assert_eq!(authority.inspect_queues()?.retained, 1);
+        let next = Member {
+            epoch: atoll_types::players::SessionEpoch::generate(),
+            ..member
+        };
+        let restored = authority.enqueue_with_position(next, "hub.example", &[])?;
+        assert_eq!(restored.1.menu_host.as_deref(), Some("game.example"));
+        let current = authority.inspect_queues()?.tickets.remove(0);
+        assert_eq!(
+            (original.ticket, original.sequence),
+            (current.ticket, current.sequence)
+        );
+        authority.leave_queue(restored.0, false)?;
+        assert!(authority.inspect_queues()?.tickets.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_menu_selects_the_room_host_and_cancel_preserves_limbo_readiness()
+    -> anyhow::Result<()> {
+        let (authority, proxy, game, lobby) = menu_proxy().await?;
         let profile = Profile::offline("Visitor");
         let session = proxy.switches().register(&profile)?;
         let member = session.member()?;
@@ -723,7 +902,7 @@ mod tests {
         let mut waiting = Waiting::new(&proxy, false);
         assert!(!waiting.request_return());
         waiting.position = Some(place.1.clone());
-        waiting.attach(place);
+        waiting.attach(place)?;
         assert!(waiting.menu());
         let route = || proxy.route_request(profile.id, "hub.example", Purpose::Join);
         let mut game_route = route();
@@ -749,8 +928,11 @@ mod tests {
         .await?;
         let key = lobby_place.0;
         waiting.position = Some(lobby_place.1.clone());
-        waiting.attach(lobby_place);
-        waiting.reply(42)?;
+        waiting.attach(lobby_place)?;
+        assert!(waiting.echo_probe(43, false)?);
+        assert!(!waiting.echo_probe(44, true)?);
+        assert_eq!(waiting.challenge, Some(42));
+        assert!(!waiting.echo_probe(42, true)?);
         assert!(proxy.waiters.lock()[&key].ready);
         assert_eq!(proxy.waiters.lock().len(), 1);
         let mut lobby_route = route();

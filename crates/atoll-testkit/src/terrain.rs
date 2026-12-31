@@ -25,6 +25,10 @@ const BLOCK_UPDATE: i32 = atoll_wire::blocks::BLOCK_UPDATE;
 const SECTION_BLOCKS_UPDATE: i32 = atoll_wire::blocks::SECTION_BLOCKS_UPDATE;
 const SOUND: i32 = 120;
 const GAME_EVENT: i32 = 40;
+const INITIALIZE_BORDER: i32 = 45;
+const SET_BORDER_SIZE: i32 = 93;
+const SET_ENTITY_MOTION: i32 = 104;
+const SET_TIME: i32 = 116;
 const SET_CAMERA: i32 = 96;
 const SET_PASSENGERS: i32 = 110;
 // Game event 3 announces a new game mode; its value is the mode number.
@@ -192,11 +196,43 @@ pub(super) fn observe(
             states: atoll_wire::blocks::decode_section_update(body)?,
         }),
         SOUND if chunks => Some(sound(body)?),
+        SET_TIME if chunks => {
+            body.read_exact(&mut [0; 8])?; // game age
+            let mut time = None;
+            for _ in 0..read_varint(&mut body)? {
+                let clock = read_varint(&mut body)?;
+                let ticks = clock_ticks(&mut body)?;
+                body.read_exact(&mut [0; 8])?; // partial tick and clock speed
+                if clock == 0 {
+                    time = Some(BotEvent::DayTime(ticks));
+                }
+            }
+            time
+        }
+        id @ (INITIALIZE_BORDER | SET_BORDER_SIZE) if chunks => {
+            if id == INITIALIZE_BORDER {
+                body.read_exact(&mut [0; 24])?; // centre and previous diameter
+            }
+            let mut diameter = [0; 8];
+            body.read_exact(&mut diameter)?;
+            Some(BotEvent::BorderDiameter(f64::from_be_bytes(diameter)))
+        }
+        SET_ENTITY_MOTION if chunks => Some(BotEvent::Motion {
+            entity_id: read_varint(&mut body)?,
+            velocity: motion(body)?,
+        }),
         GAME_EVENT => {
             let mut event = [0; 5];
             body.read_exact(&mut event)?;
             let value = f32::from_be_bytes([event[1], event[2], event[3], event[4]]);
-            (event[0] == CHANGE_GAME_MODE).then_some(BotEvent::GameMode(value as u8))
+            match event[0] {
+                CHANGE_GAME_MODE => Some(BotEvent::GameMode(value as u8)),
+                7 | 8 if chunks => Some(BotEvent::Weather {
+                    thunder: event[0] == 8,
+                    level: value,
+                }),
+                _ => None,
+            }
         }
         SET_CAMERA => Some(BotEvent::Camera(read_varint(&mut body)?)),
         SET_PASSENGERS => {
@@ -208,6 +244,43 @@ pub(super) fn observe(
         }
         _ => return super::items::observe(bytes),
     })
+}
+
+fn clock_ticks(body: &mut &[u8]) -> Result<i64, WireError> {
+    let mut ticks = 0u64;
+    for shift in (0..64).step_by(7) {
+        let mut byte = [0];
+        body.read_exact(&mut byte)?;
+        if shift == 63 && byte[0] > 1 {
+            break;
+        }
+        ticks |= u64::from(byte[0] & 127) << shift;
+        if byte[0] < 128 {
+            return Ok(ticks as i64);
+        }
+    }
+    Err(WireError::Invalid("invalid clock tick count"))
+}
+
+// Since Java protocol 773 the scale and three 15-bit components occupy
+// six bytes, with an optional scale extension. A single zero means rest.
+fn motion(mut body: &[u8]) -> Result<[f64; 3], WireError> {
+    if body.first() == Some(&0) {
+        return Ok([0.; 3]);
+    }
+    let mut low = [0; 2];
+    let mut high = [0; 4];
+    body.read_exact(&mut low)?;
+    body.read_exact(&mut high)?;
+    let bits = u64::from(u16::from_le_bytes(low)) | (u64::from(u32::from_be_bytes(high)) << 16);
+    let mut scale = bits & 3;
+    if bits & 4 != 0 {
+        scale |= u64::from(read_varint(&mut body)? as u32) << 2;
+    }
+    Ok(
+        [3, 18, 33]
+            .map(|shift| (((bits >> shift) & 32767_u64) as f64 / 16383. - 1.) * scale as f64),
+    )
 }
 
 // Each ADD_PLAYER entry starts with the UUID and the length-prefixed name.
@@ -376,6 +449,47 @@ impl Bot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn world_observations_are_opt_in_and_keep_the_overworld_clock() -> Result<(), WireError> {
+        let mut time = vec![SET_TIME as u8];
+        time.extend(30_i64.to_be_bytes());
+        time.push(2);
+        for id in [0, 1] {
+            time.extend([id, 0xf0, 0x2e]); // tick 6000
+            time.extend([0; 8]);
+        }
+        assert_eq!(observe(&time, true, true)?, Some(BotEvent::DayTime(6000)));
+        assert_eq!(observe(&time, false, false)?, None);
+        let mut border = vec![SET_BORDER_SIZE as u8];
+        border.extend(32_f64.to_be_bytes());
+        assert_eq!(
+            observe(&border, true, true)?,
+            Some(BotEvent::BorderDiameter(32.))
+        );
+        let mut rain = vec![GAME_EVENT as u8, 7];
+        rain.extend(0.75_f32.to_be_bytes());
+        assert_eq!(
+            observe(&rain, true, true)?,
+            Some(BotEvent::Weather {
+                thunder: false,
+                level: 0.75
+            })
+        );
+        let mut motion = vec![SET_ENTITY_MOTION as u8, 3];
+        let bits = 1u64 | (32766 << 3) | (16383 << 18);
+        motion.extend((bits as u16).to_le_bytes());
+        motion.extend(((bits >> 16) as u32).to_be_bytes());
+        assert_eq!(
+            observe(&motion, true, true)?,
+            Some(BotEvent::Motion {
+                entity_id: 3,
+                velocity: [1., 0., -1.]
+            })
+        );
+        assert!(observe(&motion[..5], true, true).is_err());
+        Ok(())
+    }
 
     #[test]
     fn a_batched_player_list_supplies_offline_names() -> Result<(), WireError> {

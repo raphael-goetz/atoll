@@ -12,22 +12,32 @@ default = ["atoll-pumpkin/full"]
 
 [dependencies]
 anyhow.workspace = true
+async-trait.workspace = true
 atoll-model.workspace = true
 atoll-pumpkin = { path = "../atoll-pumpkin", default-features = false }
 atoll-wire.workspace = true
+base64.workspace = true
 blake3.workspace = true
+bytes.workspace = true
+flate2.workspace = true
 md5.workspace = true
+p384 = { workspace = true, features = ["std", "ecdsa", "pkcs8"] }
+rand.workspace = true
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "rt-multi-thread", "signal", "sync", "time"] }
 uuid = { workspace = true, features = ["v4"] }
+webrtc = { workspace = true, features = ["runtime-tokio", "crypto-ring"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { workspace = true, features = ["thread", "time"] }
 
 [dev-dependencies]
+atoll-pumpkin = { path = "../atoll-pumpkin", default-features = false, features = ["bedrock-test"] }
 atoll-api.workspace = true
 atoll-auth.workspace = true
 atoll-content.workspace = true
@@ -43,7 +53,6 @@ atoll-types.workspace = true
 axum = { workspace = true, features = ["http1", "tokio"] }
 getrandom.workspace = true
 hex.workspace = true
-reqwest.workspace = true
 serde_json.workspace = true
 sysinfo.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }

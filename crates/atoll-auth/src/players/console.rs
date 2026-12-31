@@ -94,6 +94,8 @@ struct DirectoryQuery {
 /// One online player as the caller may see them.
 #[derive(Serialize, JsonSchema)]
 struct DirectoryEntry {
+    /// Edition of this connection, discarded when the player leaves.
+    edition: atoll_types::players::Edition,
     reference: PlayerRef,
     name: String,
     /// Somebody else has this name now. The person gets their new one when
@@ -116,6 +118,8 @@ struct Directory {
     players: Vec<DirectoryEntry>,
     /// Matching players, including those beyond the limit.
     total: u32,
+    /// Matching Bedrock players, including those beyond the limit.
+    bedrock: u32,
     as_of: Timestamp,
     // A session filter can reveal information even when it matches no row.
     #[serde(skip)]
@@ -179,13 +183,13 @@ fn list(
     let mut live = Vec::new();
     tx.visit(LIVE, |subject: Subject, row| {
         if subject.network == network {
-            live.push((subject, row.value.session));
+            live.push((subject, row.value.session, row.value.edition));
         }
         Ok(())
     })?;
     let mut players = Vec::new();
     let as_of = Timestamp::now();
-    for (subject, session) in live {
+    for (subject, session, edition) in live {
         let Some(profile) = tx.get(PROFILES, &subject)? else {
             continue;
         };
@@ -202,6 +206,7 @@ fn list(
             continue;
         }
         players.push(DirectoryEntry {
+            edition,
             reference: profile.reference,
             name: profile.profile.name,
             former_name: profile.former_name,
@@ -222,10 +227,18 @@ fn list(
             .then(a.reference.cmp(&b.reference))
     });
     let total = u32::try_from(players.len()).unwrap_or(u32::MAX);
+    let bedrock = u32::try_from(
+        players
+            .iter()
+            .filter(|entry| entry.edition == atoll_types::players::Edition::Bedrock)
+            .count(),
+    )
+    .unwrap_or(u32::MAX);
     players.truncate(usize::from(input.limit));
     Ok(Directory {
         players,
         total,
+        bedrock,
         as_of,
         sessions,
     })

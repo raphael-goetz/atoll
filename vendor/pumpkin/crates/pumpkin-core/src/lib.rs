@@ -282,7 +282,7 @@ pub async fn serve_java_connection(server: Arc<Server>, mut pending: PendingConn
                     client.close();
                     client.await_tasks().await;
                 }
-                let _writes = server.player_data_storage.writes.lock().await;
+                let _writes = server.player_data_storage.writes.departure().await;
                 player.remove().await;
                 player.save_on_disconnect(&server).await;
                 // Unregister last: a login that waits for this player to disappear (see
@@ -880,7 +880,7 @@ impl PumpkinServer {
                         client.progress_player_packets(&player).await;
                         client.close().await;
                         client.await_tasks().await;
-                        let _writes = server.player_data_storage.writes.lock().await;
+                        let _writes = server.player_data_storage.writes.departure().await;
                         player.remove().await;
                         player.save_on_disconnect(&server).await;
                         server.remove_player(&player);

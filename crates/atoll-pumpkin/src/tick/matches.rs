@@ -268,7 +268,7 @@ impl<'tick> TickContext<'tick> {
         let Some(player) = self
             .match_world(id)
             .and_then(|world| world.get_online_player_by_uuid(player))
-            .filter(|p| crate::scenes::connected(p) && !p.is_observing())
+            .filter(|p| crate::arrival::connected(p) && !p.is_observing())
         else {
             return false;
         };

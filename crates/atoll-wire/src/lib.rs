@@ -11,6 +11,7 @@ use std::{fmt::Display, io};
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_protocol::{ClientPacket, ServerPacket, VarInt};
 
+pub mod bedrock;
 pub mod blocks;
 pub mod chat;
 pub mod commands;

@@ -116,7 +116,11 @@ impl BlockRuntime {
     /// Whether the viewer has applied the release that carries the models.
     pub(super) fn pack_applied(&self, player: &Player, release: Option<ReleaseId>) -> bool {
         let Some(java) = player.client.java() else {
-            return self.direct_pack;
+            return player
+                .client
+                .bedrock()
+                .and_then(|client| crate::bedrock_resources::gate(client))
+                .is_some_and(|gate| release.is_some_and(|r| crate::packs::usable(&gate, r)));
         };
         let gate = java.pack_state.load();
         gate.as_deref()

@@ -141,7 +141,7 @@ impl State {
         world: &super::Audience<'_>,
         viewer: Option<Uuid>,
         active: &Active,
-        cost: impl Fn(Option<&Viewer>) -> usize,
+        cost: impl Fn(&Player, Option<&Viewer>) -> usize,
         mut deliver: impl FnMut(&mut Viewer, &Player, u64) -> bool,
     ) -> bool {
         let recipients: Vec<_> = if let Some(id) = viewer {
@@ -151,7 +151,7 @@ impl State {
         };
         let work = recipients
             .iter()
-            .map(|player| cost(self.viewers.get(&player.gameprofile.id)))
+            .map(|player| cost(player, self.viewers.get(&player.gameprofile.id)))
             .sum();
         if !self.delivery.reserve(work) {
             return false;
@@ -275,7 +275,7 @@ impl GamePresentation {
                     world,
                     viewer,
                     &active,
-                    |_| 1,
+                    |_, _| 1,
                     |v, p, _| v.audio.play(p, sounds, &clip),
                 )
             }
@@ -292,7 +292,7 @@ impl GamePresentation {
                     world,
                     viewer,
                     &active,
-                    |v| v.map_or(0, |v| v.audio.stop_count(key.as_ref(), channel)),
+                    |_, v| v.map_or(0, |v| v.audio.stop_count(key.as_ref(), channel)),
                     |v, p, _| {
                         v.audio.stop(p, sounds, key.as_ref(), channel);
                         true
@@ -303,7 +303,7 @@ impl GamePresentation {
                 world,
                 viewer,
                 &active,
-                |_| if card.is_some() { 3 } else { 1 },
+                |_, _| if card.is_some() { 3 } else { 1 },
                 |v, p, now| v.screen.title(p, huds, now, card.as_ref()),
             ),
             Presentation::Picture {
@@ -315,7 +315,7 @@ impl GamePresentation {
                 world,
                 viewer,
                 &active,
-                |_| 3,
+                |_, _| 3,
                 |v, p, now| {
                     v.screen.picture(p, huds, now, ticks, &fallback, || {
                         if !self.services.pictures_enabled(p) {
@@ -329,7 +329,7 @@ impl GamePresentation {
                 world,
                 viewer,
                 &active,
-                |_| 1,
+                |_, _| 1,
                 |v, p, now| {
                     v.screen.action(p, huds, now, &text);
                     true
@@ -343,7 +343,7 @@ impl GamePresentation {
                 world,
                 viewer,
                 &active,
-                |_| if value.is_some() { 3 } else { 1 },
+                |_, _| if value.is_some() { 3 } else { 1 },
                 |v, p, _| v.screen.bar(p, slot, value.as_ref()),
             ),
             Presentation::Dust {
@@ -365,7 +365,7 @@ impl GamePresentation {
                     world,
                     viewer,
                     &active,
-                    |_| if end.is_some() { usize::from(count) } else { 1 },
+                    |player, _| dust.cost(player),
                     |_, p, _| {
                         dust.show(p);
                         true
@@ -390,7 +390,7 @@ impl GamePresentation {
                 world,
                 None,
                 &active,
-                |_| 2,
+                |_, _| 2,
                 |v, p, now| {
                     if self.services.pictures_enabled(p) {
                         v.bolt.flash(p, now, at);

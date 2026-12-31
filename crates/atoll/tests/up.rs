@@ -3,6 +3,8 @@
 #![cfg(test)]
 #![cfg(unix)]
 
+#[path = "up/bedrock.rs"]
+mod bedrock;
 #[path = "up/calm_lobby.rs"]
 mod calm_lobby;
 #[path = "up/client_rollout.rs"]

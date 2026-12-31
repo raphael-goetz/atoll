@@ -19,6 +19,8 @@ use serde::{Deserialize, Serialize};
 use super::{LIVE, NAMES, PROFILES, PlayerSession, Subject, record, resolve, sessions};
 use crate::Authenticator;
 
+mod paired;
+
 /// The only player commands accepted on the authenticated game edge.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -63,6 +65,10 @@ pub enum Command {
     LinkDiscord,
     /// Remove this character's Discord link and any open code.
     RemoveDiscord,
+    /// Ask to share bans with this live character, or reciprocate its request.
+    ShareBans(String),
+    /// Cancel an offer or remove a link with no outstanding bans.
+    Separate,
 }
 
 /// Player-controlled preferences. This deliberately excludes staff concealment.
@@ -117,7 +123,7 @@ fn by_name(
     network: NetworkId,
     name: &str,
 ) -> Result<PlayerRef, ApiError> {
-    if name.len() > 16 || name.is_empty() {
+    if name.chars().nth(16).is_some() || name.is_empty() {
         return Err(unavailable());
     }
     let player = tx
@@ -265,6 +271,8 @@ fn change(
         | Command::ConfirmLink
         | Command::RemoveLink
         | Command::LinkDiscord
+        | Command::ShareBans(_)
+        | Command::Separate
         | Command::RemoveDiscord => {
             return Err(unavailable());
         }
@@ -304,6 +312,14 @@ impl Authenticator {
                     None => "offline",
                 };
                 Ok(format!("{} is {status}.", display(tx, network, target)?))
+            }),
+            Command::ShareBans(name) => self.store.write(|tx| {
+                let player = actor(tx, session)?;
+                Ok(paired::share(tx, session, player, &name, Timestamp::now())?)
+            }),
+            Command::Separate => self.store.write(|tx| {
+                let player = actor(tx, session)?;
+                Ok(paired::separate(tx, subject, player, Timestamp::now())?)
             }),
             Command::Link(code) => self.store.write(|tx| {
                 actor(tx, session)?;

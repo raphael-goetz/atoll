@@ -27,7 +27,7 @@ const OTHER: &str = "
     social.head moderation.head moderation.compaction
     moderation.edge.progress moderation.subject_count
 
-    network.access proxy.door
+    network.access network.bedrock proxy.door
     control.admission_directory control.desired control.follow_retries
     control.health control.health_cursor control.health_latest control.health_partial control.idle
     control.lobby_maps control.lobby_settings
@@ -78,6 +78,11 @@ const WRITERS: &[(&str, usize, &str)] = &[
         "offline font metrics",
     ),
     ("atoll-control/src/server_privacy.rs", 3, "world"),
+    (
+        "atoll-nethernet/src/identity.rs",
+        1,
+        "Bedrock listener identity key",
+    ),
     ("atoll-node/src/access.rs", 2, "console"),
     ("atoll-node/src/artifacts.rs", 2, "instance configuration"),
     ("atoll-node/src/content.rs", 3, "published content"),
@@ -145,8 +150,11 @@ const WRITERS: &[(&str, usize, &str)] = &[
 // The two recovery keys are downloads which the browser of an owner makes. The
 // host never receives them. {name}-{n} is a free folder that the setup of
 // backups suggests; the encrypted copies in it follow the rules of `backup`.
+// bedrock.key identifies the proxy listener. The embedded test listener
+// keeps its own test-nethernet.der inside its engine data directory.
 const KINDS: &str = "
     atoll.redb backup.key atoll-backup.json assistant.key identity.key
+    bedrock.key test-nethernet.der
     atoll-recovery.key atoll-recovery-{mark}.key {name}-{n}
     .backup-erasures.key erasures.json erasures.pending
     secrets.key webhook-urls.key webhooks.key forwarding.secret sessions.json

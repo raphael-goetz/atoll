@@ -1,6 +1,7 @@
 //! How people find and enter the network. Each section has a file of its own
 //! and draws nothing if the account may not read it.
 mod access;
+mod bedrock;
 mod friends;
 mod listing;
 
@@ -23,6 +24,7 @@ pub(crate) fn provide() {
 pub(crate) fn available(network: Option<NetworkId>, catalog: &[OperationDescriptor]) -> bool {
     network.is_some()
         && (access::available(catalog)
+            || bedrock::available(catalog)
             || friends::available(catalog)
             || listing::available(catalog))
 }
@@ -33,6 +35,7 @@ pub(super) fn Joining() -> Element {
     let catalog = session.catalog.read();
     rsx! {
         if access::available(&catalog) { access::WhoCanJoin {} }
+        if bedrock::available(&catalog) { bedrock::Bedrock {} }
         if friends::available(&catalog) { friends::LetFriendsJoin {} }
         if listing::available(&catalog) { listing::Listing {} }
     }

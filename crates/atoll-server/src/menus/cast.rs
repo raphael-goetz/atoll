@@ -125,6 +125,7 @@ pub(super) fn install(
     engine: &RunningEngine,
     view: &View,
     release: ReleaseId,
+    staged: Option<std::sync::Arc<[u8]>>,
     site: Site<'_>,
 ) -> Result<(Cast, Option<mpsc::UnboundedReceiver<FigureEvent>>)> {
     let roles = roles(view.iter::<Npc>(), view.iter::<Hologram>());
@@ -138,6 +139,33 @@ pub(super) fn install(
     let (figures, events) = engine
         .install_figures(content)
         .context("installing NPCs and holograms")?;
+    if roles
+        .values()
+        .any(|role| matches!(role, Role::Npc(npc) if npc.skin.is_some()))
+    {
+        // Live replacements keep the same placements, including the texture
+        // hashes. Resolve against the verified source used by the item registry.
+        let view = view.clone();
+        figures.skin_source(move || {
+            let Some(registry) = view
+                .artifact(super::REGISTRY_ARTIFACT)
+                .or(staged.as_deref())
+            else {
+                return BTreeMap::new();
+            };
+            let mut images =
+                atoll_pack::compiler::release_npc_skins(registry).unwrap_or_else(|error| {
+                    warn!(%error, "Cannot read NPC skins");
+                    BTreeMap::new()
+                });
+            // The release can also contain a library of unplaced NPCs.
+            view.iter::<Npc>()
+                .filter(|(_, npc)| !npc.placements.is_empty())
+                .filter_map(|(_, npc)| npc.skin.as_ref().map(atoll_content::Npc::texture))
+                .filter_map(|name| images.remove(&name).map(|png| (name, png)))
+                .collect()
+        });
+    }
     Ok((Cast::new(figures, roles, site), Some(events)))
 }
 

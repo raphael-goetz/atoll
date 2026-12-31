@@ -8,6 +8,7 @@ use crate::edge;
 
 // Head, subject count, compaction and edge progress are network totals only.
 pub(crate) const TABLES: &[&str] = &[
+    pairs::PAIRS.name,
     SUBJECTS.name,
     CURRENT.name,
     RANGE_SUBJECTS.name,
@@ -45,6 +46,11 @@ pub(crate) fn has_restriction(
     subject: PlayerRef,
     now: Timestamp,
 ) -> Result<bool, ApiError> {
+    if let Some(other) = pairs::partner(tx, network, subject)?
+        && pairs::banned(tx, network, other, now)?
+    {
+        return Ok(true);
+    }
     Ok(for_subject(tx, network, subject)?
         .iter()
         .any(|term| mandatory(term, now)))
@@ -61,8 +67,14 @@ fn scrub(
     projection: &mut Projection,
     removed: &BTreeSet<SanctionId>,
     forgotten: &BTreeSet<PlayerRef>,
+    detached: &BTreeSet<PlayerRef>,
 ) -> bool {
-    let mut changed = false;
+    let mut changed = projection
+        .ban_partner
+        .is_some_and(|p| detached.contains(&p));
+    if changed {
+        projection.ban_partner = None;
+    }
     projection.restrictions.retain_mut(|term| {
         if removed.contains(&term.id) {
             changed = true;
@@ -88,12 +100,18 @@ pub(crate) fn purge(
         return Ok(());
     }
     let mut reset = compaction(tx, network)?;
+    let mut detached = BTreeSet::new();
+    for &player in forgotten {
+        if pairs::partner(tx, network, player)?.is_none() {
+            detached.insert(player);
+        }
+    }
     let count = subject_count(tx, network)?;
     let mut kept = 0;
     let mut dropped = BTreeSet::new();
     for index in 0..count {
         let (subject, mut projection) = indexed(tx, network, index)?;
-        let changed = scrub(&mut projection, removed, forgotten);
+        let changed = scrub(&mut projection, removed, forgotten, &detached);
         if forgotten.contains(&subject) && projection.restrictions.is_empty() {
             reset.retired = reset
                 .retired
@@ -124,7 +142,7 @@ pub(crate) fn purge(
         if !dropped.is_empty() {
             tx.delete(JOURNAL, &key, None)?;
         } else if let Some(mut row) = tx.get(JOURNAL, &key)?
-            && scrub(&mut row.value.projection, removed, forgotten)
+            && scrub(&mut row.value.projection, removed, forgotten, &detached)
         {
             tx.put(JOURNAL, &key, &row.value, Some(row.version))?;
         }

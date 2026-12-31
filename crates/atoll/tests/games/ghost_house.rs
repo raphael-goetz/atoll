@@ -59,7 +59,7 @@ fn advance(game: &mut GameMatch, tick: u64, apply: impl Fn(&[Effect])) -> Vec<Ef
     effects
 }
 
-fn manor() -> GameManifest {
+pub(super) fn manor() -> GameManifest {
     let root = tempfile::tempdir().unwrap();
     let store = Store::open(root.path()).unwrap();
     let start = starter(&store, Template::GhostHouse).unwrap();

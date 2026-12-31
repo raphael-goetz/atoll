@@ -32,7 +32,7 @@ use pumpkin_core::{
 };
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_protocol::{
-    ClientPacket, ConnectionState, IdOr, SoundEvent, VarInt,
+    ClientPacket, IdOr, SoundEvent, VarInt,
     java::client::play::{CEntitySoundEffect, CSoundEffect, CStopSound},
 };
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
@@ -153,7 +153,78 @@ fn send(player: &Player, packet: &impl ClientPacket) {
     }
 }
 
+// Stock events used by the bundled games. The client owns their recordings
+// and slider assignments. Play and stop must agree even without a pack.
+fn stock_bedrock_event(path: &str) -> &str {
+    match path {
+        "ambient.soul_sand_valley.loop" => "ambient.soulsand_valley.loop",
+        "block.bell.use" => "block.bell.hit",
+        "block.iron_door.open" => "open.iron_door",
+        "block.note_block.bell" => "note.bell",
+        "block.note_block.chime" => "note.chime",
+        "block.note_block.harp" => "note.harp",
+        "block.note_block.hat" => "note.hat",
+        "block.note_block.pling" => "note.pling",
+        "block.sculk_shrieker.shriek" => "shriek.sculk_shrieker",
+        "block.stone.step" => "step.stone",
+        "block.wood.step" => "step.wood",
+        "block.wooden_door.close" => "close.wooden_door",
+        "block.wooden_door.open" => "open.wooden_door",
+        "entity.creaking.ambient" => "mob.creaking.ambient",
+        "entity.enderman.scream" => "mob.endermen.scream",
+        "entity.experience_orb.pickup" => "random.orb",
+        "entity.generic.drink" => "random.drink",
+        "entity.generic.eat" => "random.eat",
+        "entity.generic.explode" => "random.explode",
+        "entity.item.pickup" => "random.pop",
+        "entity.lightning_bolt.thunder" => "ambient.weather.thunder",
+        "entity.parrot.imitate.phantom" => "mob.imitate.phantom",
+        "entity.player.levelup" => "random.levelup",
+        "entity.warden.heartbeat" => "mob.warden.heartbeat",
+        "entity.zombie.attack_wooden_door" => "mob.zombie.wood",
+        "item.armor.equip_generic" => "armor.equip_generic",
+        "ui.button.click" => "random.click",
+        _ => path,
+    }
+}
+
 pub(crate) fn deliver(player: &Player, command: &SoundCommand) {
+    if let Some(client) = player.client.bedrock() {
+        use atoll_wire::bedrock::world::audio;
+        let (event, channel) = match command {
+            SoundCommand::Play { event, channel, .. }
+            | SoundCommand::Stop { event, channel, .. } => (event, channel),
+        };
+        let table = crate::bedrock_resources::active(client);
+        let name = match table.and_then(|r| r.sound(event.as_str(), channel.name())) {
+            Some(name) => name,
+            None if event.namespace() == "minecraft" => stock_bedrock_event(event.path()),
+            None if table.is_none() => event.as_str(),
+            None => return,
+        };
+        let packet = match command {
+            SoundCommand::Play {
+                origin,
+                volume,
+                pitch,
+                ..
+            } => {
+                let (at, follow) = match origin {
+                    SoundOrigin::At(pos) => (*pos, None),
+                    SoundOrigin::Follow => {
+                        let p = player.position();
+                        ([p.x, p.y, p.z], Some(player.entity_id() as u64))
+                    }
+                };
+                audio::play(name, at, *volume, *pitch, follow)
+            }
+            SoundCommand::Stop { .. } => audio::stop(Some(name)),
+        };
+        if let Ok(packet) = packet {
+            client.try_enqueue_packet_data(packet.into());
+        }
+        return;
+    }
     match command {
         SoundCommand::Play {
             event,
@@ -215,14 +286,17 @@ impl Inner {
 
     /// Whether this client is in play and knows the release's events.
     fn hears(&self, player: &Player, release: Option<ReleaseId>) -> bool {
-        let Some(java) = player.client.java() else {
-            return false;
-        };
-        if java.is_closed() || java.connection_state.load() != ConnectionState::Play {
+        if !crate::scenes::connected(player) {
             return false;
         }
         let Some(release) = release else {
             return self.direct_pack;
+        };
+        if let Some(client) = player.client.bedrock() {
+            return crate::bedrock_resources::registry(client, Some(release)).is_some();
+        }
+        let Some(java) = player.client.java() else {
+            return false;
         };
         let gate = java.pack_state.load();
         gate.as_deref()

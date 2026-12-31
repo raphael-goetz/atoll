@@ -22,7 +22,9 @@ use atoll_routing::{
 };
 use atoll_types::{Timestamp, moderation::Check};
 use atoll_wire::{
-    WireError, limbo, serverbound,
+    WireError,
+    bedrock::world,
+    limbo, serverbound,
     switch::{self, BackendPacket, ClientPacket, ClientState},
 };
 use tokio::{
@@ -185,7 +187,11 @@ impl<'a> Session<'a> {
         let Arrival { ip, host, packs } = arrival;
         let client = Client {
             kicked: None,
-            packs: Viewer::new(proxy, profile.id, packs),
+            packs: if registration.bedrock.is_some() {
+                None
+            } else {
+                Viewer::new(proxy, profile.id, packs)
+            },
             pending_notice: None,
             link,
             state: ClientState::default(),
@@ -266,6 +272,9 @@ impl<'a> Session<'a> {
             // The old socket can no longer act on behalf of this player.
             // Release ownership now so the new login need not wait for EOF.
             drop(self.registration);
+            if let Peer::Bedrock(client) = &mut self.play.client.link {
+                client.retire_admission();
+            }
             let _ = timeout(Duration::from_secs(2), async {
                 while let Ok(batch) = self.play.client.link.receive_batch().await {
                     if batch.iter().any(Result::is_err) {
@@ -363,7 +372,7 @@ impl<'a> Session<'a> {
     }
 
     async fn process(&mut self) -> Result<(), ProxyError> {
-        loop {
+        while !self.migrating {
             let retry = self.play.waiting.as_ref().and_then(|w| w.retry);
             let request = self
                 .play
@@ -388,8 +397,14 @@ impl<'a> Session<'a> {
                                 // Do not let a slow reader hold a moving registration
                                 // past the handoff lifetime or owner lease.
                                 timeout(Duration::from_secs(2), async {
-                                    for packet in packets {
-                                        self.play.client.link.send(packet).await?;
+                                    if let Peer::Bedrock(client) = &mut self.play.client.link {
+                                        client
+                                            .dismiss("Server restarting. Please reconnect.")
+                                            .await?;
+                                    } else {
+                                        for packet in packets {
+                                            self.play.client.link.send(packet).await?;
+                                        }
                                     }
                                     Ok::<_, ProxyError>(())
                                 })
@@ -447,6 +462,7 @@ impl<'a> Session<'a> {
                 result => result?,
             }
         }
+        Ok(())
     }
 
     async fn prepare_migration(
@@ -491,6 +507,11 @@ impl<'a> Session<'a> {
             .await
             .map_err(|_| SwitchError::Denied)?;
         gate.verify().await.map_err(|_| SwitchError::Denied)?;
+        if self.registration.bedrock.is_some() {
+            // The advertised endpoint and transfer cookie belong to Java.
+            // Preserve the grant and request a normal Bedrock reconnect.
+            return Ok(Vec::new());
+        }
         if !migration.capable {
             return Ok(vec![
                 limbo::disconnect("Server restarting. Please reconnect.")
@@ -536,7 +557,7 @@ impl<'a> Session<'a> {
         } else {
             "The resource pack could not be applied. Reconnect to try again."
         };
-        self.play.client.link.send(limbo::status(message)?).await
+        self.play.client.link.status(message).await
     }
 
     async fn move_to(&mut self, request: Option<Request>) -> Result<(), ProxyError> {
@@ -564,8 +585,11 @@ impl<'a> Session<'a> {
                         if let Some(reason) = refusal(&error)
                             && !request.as_ref().is_some_and(Request::evacuates)
                         {
-                            let line = limbo::status(worded(reason, self.play.german()))?;
-                            self.play.client.link.send(line).await?;
+                            self.play
+                                .client
+                                .link
+                                .status(worded(reason, self.play.german()))
+                                .await?;
                         }
                     }
                     Self::report(request, Err(SwitchError::Denied));
@@ -666,25 +690,25 @@ impl<'a> Session<'a> {
         );
         // The check can wait for a report. Keep the old world running.
         let prepare = async {
-            let (target, _) = proxy.prepare(assignment, &self.profile, self.ip).await?;
+            let (target, _) = proxy
+                .prepare(
+                    assignment,
+                    &self.profile,
+                    self.ip,
+                    self.registration.bedrock.as_deref(),
+                )
+                .await?;
             let checked = target.check().await;
             Ok::<_, ProxyError>((target, checked))
         };
         let result = match self.play.relay(prepare).await {
             Ok(Ok((target, checked))) => checked.map(|()| target),
+            // Only a player who picked a game from a menu has somewhere to
+            // return to. Everybody else reads why the server refused them.
             Ok(Err(ProxyError::Refused(reason)))
-                if request.is_none()
-                    && !self
-                        .play
-                        .waiting
-                        .as_ref()
-                        .is_some_and(|w| w.menu() || w.returning()) =>
+                if request.is_none() && !self.play.waiting.as_ref().is_some_and(Waiting::menu) =>
             {
-                return self
-                    .play
-                    .client
-                    .kick(limbo::disconnect(&reason)?, false)
-                    .await;
+                return self.play.disconnect(&reason).await;
             }
             Ok(Err(error)) => {
                 if request.is_none() {
@@ -746,6 +770,12 @@ impl<'a> Session<'a> {
             return Ok(());
         }
         let proxy = self.play.proxy;
+        if target.needs_rejoin() {
+            if !self.rejoin(target, request).await? {
+                self.confirm();
+            }
+            return Ok(());
+        }
         self.play.abandon_held().await?;
         // This is the point of no return. Never resume the old play stream
         // after requesting a change of packet tables.
@@ -803,6 +833,55 @@ impl<'a> Session<'a> {
         }
     }
 
+    async fn reload_fallback(&mut self, target: Target<'a>) -> Result<bool, ProxyError> {
+        let server = target.server.as_ref().ok_or(ProxyError::Backend)?;
+        let backend = &server.assignment.backend;
+        let key = (backend.replica.clone(), backend.generation);
+        if self.rejoin(target, None).await? {
+            return Ok(true);
+        }
+        // The listener may be draining, closed or out of return tickets.
+        // Let another compatible lobby have the next attempt.
+        self.remember(key);
+        Ok(false)
+    }
+
+    async fn rejoin(
+        &mut self,
+        target: Target<'a>,
+        request: Option<Request>,
+    ) -> Result<bool, ProxyError> {
+        let proxy = self.play.proxy;
+        // A follow authorization belongs to the old epoch. A draining
+        // listener cannot promise that a new connection will be accepted.
+        if proxy.switches.draining() || request.as_ref().is_some_and(|r| r.follow.is_some()) {
+            Self::report(request, Err(SwitchError::Unavailable));
+            return Ok(false);
+        }
+        let passport = self
+            .registration
+            .bedrock
+            .as_ref()
+            .ok_or(ProxyError::Backend)?;
+        let Some(pending) = passport.returning(
+            &target,
+            request.map(|r| r.reply),
+            proxy.config.max_connections,
+        ) else {
+            return Ok(false);
+        };
+        let Peer::Bedrock(client) = &mut self.play.client.link else {
+            return Err(ProxyError::Backend);
+        };
+        timeout(Duration::from_secs(2), client.rejoin())
+            .await
+            .map_err(|_| ProxyError::Timeout)??;
+        pending.sent();
+        self.play.departing();
+        self.migrating = true;
+        Ok(true)
+    }
+
     async fn reject_move(
         &mut self,
         request: Option<Request>,
@@ -830,8 +909,11 @@ impl<'a> Session<'a> {
                 if !request.as_ref().is_some_and(Request::evacuates)
                     && let Some(reason) = refusal(&error)
                 {
-                    let line = limbo::status(worded(reason, self.play.german()))?;
-                    self.play.client.link.send(line).await?;
+                    self.play
+                        .client
+                        .link
+                        .status(worded(reason, self.play.german()))
+                        .await?;
                 }
                 SwitchError::Denied
             }
@@ -859,6 +941,17 @@ impl<'a> Session<'a> {
         self.registration
             .located_in(server.is_some_and(|server| server.assignment.backend.hosted));
         self.registration.confirm(destination);
+        if let Peer::Bedrock(client) = &self.play.client.link {
+            client
+                .attempt()
+                .mark("confirmed", "The network could not confirm the player.");
+            client.attempt().finish(None);
+        }
+        if let Some(passport) = &self.registration.bedrock
+            && passport.arrived(destination)
+        {
+            self.play.proxy.metrics.switches.increment(1);
+        }
         self.play.located();
         self.play.greet();
     }
@@ -925,7 +1018,7 @@ impl<'a> Session<'a> {
             let b = &old.assignment.backend;
             self.remember((b.replica.clone(), b.generation));
         }
-        if failed_config && !self.play.entered {
+        if failed_config && !self.play.entered && self.registration.bedrock.is_none() {
             if self.play.client.link.playing() {
                 // Finish was acknowledged but Join Game never arrived.
                 // Establish a play listener before asking for another ACK.
@@ -940,6 +1033,12 @@ impl<'a> Session<'a> {
     }
 
     async fn recover(&mut self, failed_config: bool) -> Result<(), ProxyError> {
+        // Recovery can run inside an already nested move and configuration.
+        // Keep a second admission and relay off the worker's call stack.
+        Box::pin(self.recover_lobby(failed_config)).await
+    }
+
+    async fn recover_lobby(&mut self, failed_config: bool) -> Result<(), ProxyError> {
         let proxy = self.play.proxy;
         self.registration.moving();
         proxy.metrics.fallbacks.increment(1);
@@ -988,16 +1087,16 @@ impl<'a> Session<'a> {
                     assignment.backend.replica.clone(),
                     assignment.backend.generation,
                 );
-                let prepare = proxy.prepare(assignment, &self.profile, self.ip);
-                match self.play.apart(prepare).await? {
+                let prepare = proxy.prepare(
+                    assignment,
+                    &self.profile,
+                    self.ip,
+                    self.registration.bedrock.as_deref(),
+                );
+                match self.play.apart(Box::pin(prepare)).await? {
                     Ok((target, _)) => target,
                     Err(ProxyError::Refused(reason)) => {
-                        let kick = if self.play.client.link.playing() {
-                            limbo::disconnect(&reason)?
-                        } else {
-                            limbo::config_disconnect(&reason)?
-                        };
-                        return self.play.client.kick(kick, false).await;
+                        return self.play.disconnect(&reason).await;
                     }
                     Err(_) => {
                         self.remember(key);
@@ -1013,6 +1112,12 @@ impl<'a> Session<'a> {
                     Err(error) => return Err(error),
                 }
             };
+            if target.needs_rejoin() {
+                if self.reload_fallback(target).await? {
+                    return Ok(());
+                }
+                continue;
+            }
             if self.play.client.link.playing() {
                 self.play.at(Step::Leaving);
                 self.play
@@ -1136,7 +1241,7 @@ impl Play<'_> {
         if matches!(error, ProxyError::Denied) {
             return;
         }
-        let german = self.client.state.locale().starts_with("de_");
+        let german = self.german();
         let _ = timeout(Duration::from_millis(250), async {
             self.client.link.before_disconnect().await?;
             let reason = match error {
@@ -1183,6 +1288,10 @@ impl Play<'_> {
 
     async fn disconnect(&mut self, reason: &str) -> Result<(), ProxyError> {
         let reason = worded(reason, self.german());
+        if let Peer::Bedrock(client) = &mut self.client.link {
+            client.dismiss(reason).await?;
+            return Err(ProxyError::Denied);
+        }
         let packet = if self.client.link.playing() {
             limbo::disconnect(reason)?
         } else {
@@ -1210,16 +1319,17 @@ impl Play<'_> {
             self.enqueue(registration.member()?, Entrance::Address(String::new()))
                 .await?;
             let reason = QueueEnd::Cancelled.message(self.german());
-            self.client.link.send(limbo::status(reason)?).await?;
+            self.client.link.status(reason).await?;
             return self.begin_wait().await;
         }
         self.configure(registration).await?;
         if self.target.server.is_none() {
-            self.wait(Some(entrance), registration).await?;
-        } else if let Some(mut waiting) = self.waiting.take() {
+            return self.wait(Some(entrance), registration).await;
+        }
+        if let Some(mut waiting) = self.waiting.take() {
             waiting.confirmed();
         }
-        Ok(())
+        self.command_palette().await
     }
 
     async fn wait(
@@ -1236,6 +1346,7 @@ impl Play<'_> {
     }
 
     async fn begin_wait(&mut self) -> Result<(), ProxyError> {
+        self.command_palette().await?;
         if let Some(waiting) = &mut self.waiting {
             waiting
                 .begin(&mut self.client.link, self.client.state.locale())
@@ -1281,10 +1392,10 @@ impl Play<'_> {
             match self.relay(enqueue(proxy, id, member, &entrance)).await? {
                 Ok(place) => {
                     if let Some(waiting) = &mut self.waiting {
-                        waiting.attach(place);
+                        waiting.attach(place)?;
                     }
                     if let Some(line) = notice {
-                        self.client.link.send(limbo::status(line)?).await?;
+                        self.client.link.status(line).await?;
                     }
                     return Ok(());
                 }
@@ -1342,7 +1453,7 @@ impl Play<'_> {
                         } else {
                             "The network does not answer at the moment. You stay connected."
                         };
-                        self.client.link.send(limbo::status(line)?).await?;
+                        self.client.link.status(line).await?;
                     }
                     self.relay(sleep(PAUSE)).await?;
                 }
@@ -1357,7 +1468,19 @@ impl Play<'_> {
         if let Some(server) = self.target.server.as_mut() {
             server.assignment.seat.entering();
         }
-        match self.client.configure(&mut self.target, registration).await {
+        let configured = self.client.configure(&mut self.target, registration).await;
+        if let Peer::Bedrock(client) = &mut self.client.link
+            && client.take_cancel()
+            && let Some(waiting) = &mut self.waiting
+            && waiting.cancel_during_move()
+            && configured.is_ok()
+        {
+            return Err(ProxyError::Backend);
+        }
+        match configured {
+            // A first Bedrock visit with a pack finishes opening only after
+            // Minecraft accepts the resources. The server may refuse it then.
+            Err(ProxyError::Refused(reason)) => return self.disconnect(&reason).await,
             Err(ProxyError::Restricted(reason)) => return self.refuse(&reason).await,
             Err(ProxyError::PackUnavailable) => {
                 return self
@@ -1374,17 +1497,28 @@ impl Play<'_> {
         self.entered = true;
         self.arrived.send_replace(true);
         if let Some(reason) = self.client.pending_notice.take() {
-            self.client.link.send(limbo::status(&reason)?).await?;
+            self.client.link.status(&reason).await?;
         }
         if let Some(server) = self.target.server.as_mut() {
-            // Require both the Java load acknowledgement on this connection
+            // Require both the load acknowledgement on this connection
             // and the runtime's authenticated proof for the same arrival.
             let mut proof = server.proof.take();
             if let Some(pending) = &mut proof {
                 self.at(Step::AwaitingServer);
-                self.relay_until(pending.arrived(), Relay::Loading)
+                // Bedrock waits for initialization inside configure().
+                let mode = if registration.bedrock.is_some() {
+                    Relay::AwaitingProof
+                } else {
+                    Relay::Loading
+                };
+                self.relay_until(pending.arrived(), mode)
                     .await?
                     .map_err(|_| ProxyError::Backend)?;
+                if let Peer::Bedrock(client) = &self.client.link {
+                    client
+                        .attempt()
+                        .mark("proof", "The network did not confirm the player’s place.");
+                }
             }
             self.at(Step::ConfirmingSeat);
             let epoch = registration.member()?.epoch;
@@ -1471,13 +1605,13 @@ impl Play<'_> {
                 .map(|w| w.pulse);
             tokio::select! {
                 Some(notice)=self.notices.recv(), if mode==Relay::Playing => self.notify(notice).await?,
-                Some(packet) = crate::chat::Seat::recv(&mut self.chat), if mode != Relay::AwaitingProof => self.client.link.send(packet).await?,
+                Some(line) = crate::chat::Seat::recv(&mut self.chat), if mode != Relay::AwaitingProof => self.deliver_chat(line).await?,
                 Some(message) = async {
                     match &mut self.warnings {
                         Some(inbox) => inbox.recv().await,
                         None => pending().await,
                     }
-                } => self.client.link.send(limbo::status(&message)?).await?,
+                } => self.client.link.status(&message).await?,
                 Some(mail) = async {
                     match &mut self.messages {
                         Some(inbox) => inbox.recv().await,
@@ -1512,6 +1646,15 @@ impl Play<'_> {
                     self.client.link.receive().await
                 }, if mode != Relay::AwaitingProof || self.held.has_room() => {
                     let packet = packet?;
+                    if matches!(self.client.link, Peer::Bedrock(_)) && mode != Relay::Playing {
+                        if let Some(waiting) = &mut self.waiting
+                            && matches!(world::command(&packet)?, Some("/cancel" | "cancel"))
+                            && waiting.cancel_during_move()
+                        {
+                            return Err(ProxyError::Backend);
+                        }
+                        continue;
+                    }
                     // This command belongs to the queue until confirmation,
                     // including the time spent waiting for the server proof.
                     // Peek without changing the order of held client state.
@@ -1549,6 +1692,14 @@ impl Play<'_> {
     // Inspect every packet under the current table. Flush the valid prefix
     // of a batch before handling a disconnect, transport error or kick.
     async fn relay_backend(&mut self, batch: crate::transport::Batch) -> Result<(), ProxyError> {
+        if let Peer::Bedrock(client) = &mut self.client.link {
+            for packet in batch {
+                client
+                    .deliver(packet.map_err(|_| ProxyError::Backend)?.packet())
+                    .await?;
+            }
+            return Ok(());
+        }
         let mut ready = Vec::with_capacity(batch.len());
         for packet in batch {
             let frame = match packet {
@@ -1601,17 +1752,19 @@ impl Play<'_> {
     }
 
     fn german(&self) -> bool {
-        self.client.state.locale().starts_with("de_")
+        self.client
+            .link
+            .locale(self.client.state.locale())
+            .starts_with("de_")
     }
 
     async fn mail(&mut self, mail: crate::control::Mail) -> Result<(), ProxyError> {
         use crate::{control::Mail, sanctions::support};
         let german = self.german();
         let (ticket, message, shown) = match mail {
-            Mail::Text(text) => return self.client.link.send(limbo::status(&text)?).await,
+            Mail::Text(text) => return self.client.link.status(&text).await,
             Mail::Unread => {
-                let line = limbo::status(support::unread(german))?;
-                return self.client.link.send(line).await;
+                return self.client.link.status(support::unread(german)).await;
             }
             Mail::Games(open) => return self.name_games(open).await,
             Mail::Reply {
@@ -1628,8 +1781,15 @@ impl Play<'_> {
         if !self.support.has_shown(ticket, message.seq) {
             let (label, action) = support::frame(german);
             let text = format!("{label}{} ", message.body);
-            let line = limbo::suggestion(&text, action, "/support ")?;
-            self.client.link.send(line).await?;
+            if matches!(self.client.link, Peer::Bedrock(_)) {
+                self.client
+                    .link
+                    .status(&format!("{text}{action} /support"))
+                    .await?;
+            } else {
+                let line = limbo::suggestion(&text, action, "/support ")?;
+                self.client.link.send(line).await?;
+            }
         }
         let _ = shown.send(());
         Ok(())
@@ -1637,7 +1797,33 @@ impl Play<'_> {
 
     async fn handle_player(&mut self, packet: Vec<u8>, mode: &mut Relay) -> Result<(), ProxyError> {
         let preferences = self.client.state.full_chat();
-        let kind = self.client.state.observe(&packet, true)?;
+        let native = matches!(self.client.link, Peer::Bedrock(_));
+        let mut native_chat = None;
+        let kind = if native {
+            if let Some(command) = world::command(&packet)? {
+                ClientPacket::Command(command.strip_prefix('/').unwrap_or(command))
+            } else if self.chat.is_some()
+                && let Some(body) = world::incoming_chat(&packet)?
+            {
+                native_chat = Some(body);
+                ClientPacket::Chat
+            } else {
+                if let Some(server) = &mut self.target.server {
+                    if world::play_input(&packet) {
+                        server.send(packet).await?;
+                    }
+                } else if let Some(waiting) = &mut self.waiting
+                    && let Some((timestamp, from_server)) = world::latency(&packet)
+                    && waiting.echo_probe(timestamp, from_server)?
+                    && let Peer::Bedrock(client) = &self.client.link
+                {
+                    client.send(&packet).await?;
+                }
+                return Ok(());
+            }
+        } else {
+            self.client.state.observe(&packet, true)?
+        };
         if preferences != self.client.state.full_chat()
             && let Some(seat) = &self.chat
         {
@@ -1649,10 +1835,15 @@ impl Play<'_> {
         if !mode.allow(kind) {
             return Ok(());
         }
-        self.target.gate.set_locale(self.client.state.locale());
+        let locale = self.client.link.locale(self.client.state.locale());
+        self.target.gate.set_locale(locale);
         // Consume the acknowledgement exactly once, even when a sanction
         // or a local command handler suppresses the rest of the packet.
-        let input = self.client.owned_input(kind, &packet)?;
+        let input = if native {
+            None
+        } else {
+            self.client.owned_input(kind, &packet)?
+        };
         if let Some(chat) = input
             && chat.offset > 0
             && let Some(server) = &mut self.target.server
@@ -1661,11 +1852,14 @@ impl Play<'_> {
         }
         // Owned chat applies the canonical sanction inside dispatch. This
         // keeps a rejection in the same history as every other outcome.
-        if self.chat_input(kind, input).await? {
+        if self
+            .chat_input(kind, native_chat.or_else(|| input.map(|chat| chat.body)))
+            .await?
+        {
             return Ok(());
         }
         if let Some(reply) = self.target.gate.appeal(kind).await {
-            return self.client.link.send(limbo::status(&reply)?).await;
+            return self.client.link.status(&reply).await;
         }
         let german = self.german();
         if let Some((reply, shown)) = self
@@ -1674,7 +1868,7 @@ impl Play<'_> {
             .support(kind, german, &mut self.support)
             .await
         {
-            self.client.link.send(limbo::status(&reply)?).await?;
+            self.client.link.status(&reply).await?;
             if let Some(shown) = shown {
                 self.support.shown = Some(shown);
                 self.target.gate.support_shown(shown);
@@ -1684,10 +1878,10 @@ impl Play<'_> {
         if let Some(reason) = self
             .target
             .gate
-            .blocked(kind, self.client.state.locale())
+            .blocked(kind, self.client.link.locale(self.client.state.locale()))
             .await?
         {
-            return self.client.link.send(limbo::status(&reason)?).await;
+            return self.client.link.status(&reason).await;
         }
         if self
             .player_command(kind, input.is_some(), *mode, &packet)
@@ -1697,7 +1891,7 @@ impl Play<'_> {
         }
         if let Some(reply) = self.local_command(kind, input.is_some(), *mode).await {
             if !reply.is_empty() {
-                self.client.link.send(limbo::status(&reply)?).await?;
+                self.client.link.status(&reply).await?;
             }
             return Ok(());
         }
@@ -1723,18 +1917,15 @@ impl Play<'_> {
                     return Ok(());
                 }
                 waiting.cancel().await.map_err(|_| ProxyError::Denied)?;
-                return self
-                    .client
-                    .kick(limbo::disconnect("Cancelled")?, false)
-                    .await;
+                return self.disconnect("Cancelled").await;
             }
             ClientPacket::Command(command) => {
                 if let Some(message) = self.social_command(command).await {
-                    return self.client.link.send(limbo::status(&message)?).await;
+                    return self.client.link.status(&message).await;
                 }
                 let staff = self.proxy.config.switch_staff.contains(&self.id);
                 if let Some(message) = self.proxy.switches.command(self.id, staff, command) {
-                    return self.client.link.send(limbo::status(message)?).await;
+                    return self.client.link.status(message).await;
                 }
             }
             ClientPacket::KeepAlive(id)
@@ -1744,6 +1935,10 @@ impl Play<'_> {
                 return waiting.reply(id);
             }
             _ => {}
+        }
+        if native {
+            // Do not forward unhandled commands with a client-chosen origin.
+            return Ok(());
         }
         if let Some(server) = &mut self.target.server {
             // Pumpkin executes these as ordinary commands. A signature from
@@ -1991,6 +2186,95 @@ mod tests {
         )
         .await?;
         Ok((session, writer))
+    }
+
+    #[tokio::test]
+    async fn unavailable_reload_excludes_only_that_lobby_generation() -> anyhow::Result<()> {
+        use crate::{
+            Backend, StaticDirectory,
+            placement::Server,
+            transport::{Link, Phase, Side},
+        };
+        use std::{net::Ipv4Addr, sync::Arc};
+        use tokio::net::{TcpListener, TcpStream};
+
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let addr = listener.local_addr()?;
+        let mut proxy = queue_proxy().await?;
+        proxy.directory = Arc::new(StaticDirectory::new(vec![Backend::ready(
+            "lobby", 9, addr, 4,
+        )])?);
+        let (mut session, _writer) = queue_session(&proxy).await?;
+        let mut assignment = proxy
+            .assign(
+                proxy.route_request(session.profile.id, "", Purpose::Fallback),
+                Attempt {
+                    id: RequestId::generate(),
+                    registration: &session.registration,
+                    action: Check::Fallback,
+                    source: None,
+                    failed: &[],
+                    grant: None,
+                    evacuates: false,
+                },
+            )
+            .await?;
+        let _server = TcpStream::connect(addr).await?;
+        let mut link = Link::new(
+            listener.accept().await?.0,
+            Side::Backend,
+            &proxy.metrics.backend,
+        )?;
+        link.transition(Phase::Login)?;
+        let target = Target {
+            gate: std::mem::take(&mut assignment.gate),
+            admission: assignment.admission.take(),
+            server: Some(Box::new(Server {
+                link: link.acknowledge(None, None).await?,
+                proof: None,
+                assignment,
+                first: None,
+            })),
+        };
+        proxy.switches.start_drain();
+        assert!(!session.reload_fallback(target).await?);
+        assert_eq!(session.recent, vec![("lobby".to_owned(), 9)]);
+        Ok(())
+    }
+
+    /// Trying again would show the same refusal every eight seconds, and the
+    /// player in limbo would never read it.
+    #[tokio::test]
+    async fn a_lobby_that_refuses_a_returning_player_ends_the_visit() -> anyhow::Result<()> {
+        use crate::{Backend, StaticDirectory};
+        use atoll_wire::{FrameWriter, edge};
+        use std::{net::Ipv4Addr, sync::Arc};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let lobby = Backend::ready("lobby", 1, listener.local_addr()?, 4);
+        let mut proxy = queue_proxy().await?;
+        proxy.directory = Arc::new(StaticDirectory::new(vec![lobby])?);
+        let (mut session, _writer) = queue_session(&proxy).await?;
+        let mut waiting = Waiting::new(&proxy, true);
+        waiting.leave_game(QueueEnd::Cancelled).await?;
+        assert!(waiting.returning());
+        session.play.waiting = Some(waiting);
+        let refuse = async {
+            let mut server = FrameWriter::new(listener.accept().await?.0);
+            server
+                .write(edge::login_disconnect("Staff only today")?)
+                .await?;
+            // Keep the connection until the proxy has read the reason.
+            anyhow::Ok(server)
+        };
+        let (moved, server) = timeout(Duration::from_secs(10), async {
+            tokio::join!(session.move_to(None), refuse)
+        })
+        .await?;
+        server?;
+        assert!(matches!(moved, Err(ProxyError::Denied)), "{moved:?}");
+        Ok(())
     }
 
     #[tokio::test]

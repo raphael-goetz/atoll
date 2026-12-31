@@ -206,7 +206,9 @@ impl View {
                 let Some(figure) = self.figures.get_mut(&entity) else {
                     return;
                 };
-                let FigureData { name, text, skin } = data;
+                let FigureData {
+                    name, text, skin, ..
+                } = data;
                 if let Some(skin) = skin {
                     figure.skin = skin;
                 }

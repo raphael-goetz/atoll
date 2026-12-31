@@ -122,10 +122,13 @@ fn split(text: &str) -> (Vec<String>, Vec<String>) {
     text.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';'))
         .filter(|name| !name.is_empty())
         .map(String::from)
-        .partition(|name| atoll_types::access::is_player_name(name))
+        .partition(|name| {
+            atoll_types::access::is_player_name(name)
+                || atoll_types::access::marked_name(name, false)
+        })
 }
 
-async fn apply(client: Client, op: &str, input: &Value) -> Result<Value, ApiError> {
+pub(super) async fn apply(client: Client, op: &str, input: &Value) -> Result<Value, ApiError> {
     let plan = client.plan(op, input).await?;
     let receipt = client
         .clone()
@@ -317,7 +320,7 @@ fn Invited(guests: Guests, may_change: bool, on_changed: EventHandler<()>) -> El
 fn Names(mut value: Signal<String>, error: Signal<Option<String>>) -> Element {
     rsx! {
         TextArea { id: "joining-names", label: "Minecraft names", rows: 2, value: value(),
-            hint: "Separate several names with spaces, commas or lines.".to_owned(),
+            hint: "Separate names with spaces, commas or lines. For Bedrock, include the name mark and replace spaces with underscores.".to_owned(),
             error: error(), on_edit: move |text| value.set(text) }
     }
 }
@@ -565,9 +568,13 @@ mod tests {
 
     #[test]
     fn pasted_names_are_split_at_spaces_commas_and_lines() {
-        let (good, wrong) = split("TestBot_1, testbot_2\n\nNot-a-name  TestBot_3;tëstbot");
-        assert_eq!(good, ["TestBot_1", "testbot_2", "TestBot_3"]);
-        assert_eq!(wrong, ["Not-a-name", "tëstbot"]);
+        let (good, wrong) =
+            split("TestBot_1, testbot_2\n\nNot-a-name  TestBot_3;tëstbot .Sea_Otter !島#2 ~");
+        assert_eq!(
+            good,
+            ["TestBot_1", "testbot_2", "TestBot_3", ".Sea_Otter", "!島#2"]
+        );
+        assert_eq!(wrong, ["Not-a-name", "tëstbot", "~"]);
     }
 
     #[test]

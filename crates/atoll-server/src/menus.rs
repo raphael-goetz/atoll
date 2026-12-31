@@ -4,6 +4,7 @@
 //! Actions outside the game go to the control plane, see [`crate::network`].
 
 mod cast;
+mod player_list;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -199,6 +200,7 @@ struct State {
     given: HashMap<(PlayerId, ContentId), Instant>,
     open: BTreeMap<PlayerId, Open>,
     cast: Cast,
+    captions: player_list::Captions,
 }
 
 /// Menu runtime of one managed generation.
@@ -431,6 +433,7 @@ impl State {
             given: HashMap::new(),
             open: BTreeMap::new(),
             cast: Cast::default(),
+            captions: player_list::Captions::default(),
         }
     }
 
@@ -836,7 +839,7 @@ async fn give(
 pub(crate) fn install(
     engine: &RunningEngine,
     active: Option<&(View, ReleaseId)>,
-    staged: Option<&[u8]>,
+    staged: Option<Arc<[u8]>>,
     games: Option<Arc<MatchGames>>,
     network: Network,
     mut site: Site<'_>,
@@ -844,9 +847,9 @@ pub(crate) fn install(
     let Some((view, release)) = active else {
         return Ok(Commands::default());
     };
-    let mut state = definitions(view, *release, staged, network)?;
+    let mut state = definitions(view, *release, staged.as_deref(), network)?;
     let furniture = site.furniture.take();
-    let (cast, clicks) = cast::install(engine, view, *release, site)?;
+    let (cast, clicks) = cast::install(engine, view, *release, staged, site)?;
     state.cast = cast;
     Ok(start(engine, state, games, clicks, furniture))
 }
@@ -889,7 +892,9 @@ fn definitions(
             .filter_map(|(id, piece)| Some((id, piece.on_use.clone()?)))
             .collect(),
     };
-    Ok(State::new(content, items, huds, Some(release), network))
+    let mut state = State::new(content, items, huds, Some(release), network);
+    state.captions.load(view);
+    Ok(state)
 }
 
 /// Whether both releases have this entry with the same content.
@@ -970,6 +975,7 @@ impl Commands {
             &mut *next.bindings.lock().unwrap_or_else(PoisonError::into_inner),
         );
         state.cast.replace(&mut next.cast, release);
+        state.captions.replace(&mut next.captions);
         activate();
         Ok(true)
     }
@@ -1059,6 +1065,7 @@ fn start(
                 }
                 _ = answers.tick() => {
                     let mut state = lock(&shared);
+                    state.refresh_captions(&pump);
                     if state.network.waits() {
                         state.network.read();
                         state.answers(&pump);
@@ -1165,6 +1172,7 @@ mod tests {
     use crate::content::{self, support};
 
     mod cast;
+    mod permissions;
 
     const WAIT: Duration = Duration::from_secs(20);
 
@@ -1297,6 +1305,38 @@ mod tests {
         assert_eq!(engine.online_players().len(), count);
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn one_caption_refresh_shares_a_count_but_keeps_each_viewers_name() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let engine = engine(dir.path()).await?;
+        let (menus, _events) = engine.install_menus();
+        let first = Bot::connect(engine.local_addr(), BotOptions::named("First")).await?;
+        online(&engine, 1).await;
+        let id = PlayerId(first.uuid());
+        {
+            let frame = menus.viewer_batch();
+            let header = frame(id)?;
+            assert_eq!(header.name, "First");
+            assert_eq!(header.server_online, 1);
+            // A join between rendering the list and the sidebar must not
+            // change this frame's count or leak the first viewer's name.
+            let next = Bot::connect(engine.local_addr(), BotOptions::named("Next")).await?;
+            online(&engine, 2).await;
+            let other = PlayerId(next.uuid());
+            let sidebar = frame(other)?;
+            assert_eq!(sidebar.name, "Next");
+            assert_eq!(sidebar.server_online, header.server_online);
+            assert_eq!(menus.viewer_batch()(id)?.server_online, 2);
+            next.disconnect().await?;
+            online(&engine, 1).await;
+            assert!(matches!(frame(other), Err(MenuError::Offline)));
+        }
+        first.disconnect().await?;
+        online(&engine, 0).await;
+        engine.shutdown().await?;
+        Ok(())
+    }
+
     // A managed server's snapshot has no registry artifact of its own; the
     // verified registry of the release's Java build supplies the icons.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1347,7 +1387,7 @@ mod tests {
             ..Default::default()
         })
         .await?;
-        for (staged, known) in [(None, false), (Some(&*pack.registry), true)] {
+        for (staged, known) in [(None, false), (Some(Arc::from(pack.registry)), true)] {
             let commands = install(
                 &engine,
                 Some(&pinned),
@@ -1366,8 +1406,8 @@ mod tests {
         Ok(())
     }
 
-    /// Publish an item, two menus that show it and a kit that holds it, then
-    /// provision them as a node does: the server's own schemas, no pack.
+    /// Publish the shop, its kit and the viewer's captions. Provision them
+    /// with the server's own schemas as a node does before it receives a pack.
     async fn provision_menus(
         store: &Store,
         data: &std::path::Path,
@@ -1426,7 +1466,24 @@ mod tests {
         )?;
         let author = atoll_types::AccountId::generate();
         let draft = cms.create_draft("dev", "Shop", author)?;
-        let pins = [&item, &inner, &outer, &kit].map(|row| DraftEdit::Pin(row.reference()));
+        let board = cms.create(
+            "demo:sidebar".parse()?,
+            atoll_kraken::builtin::SIDEBAR,
+            1,
+            json!({"locales":{"network_default":"en","required":[]}, "refresh_ticks":1200,
+                "title":text("Shop"), "visible_if":{"binding":"spectator", "equals":false},
+                "lines":[{"text":text("Shopper <player>")}]}),
+        )?;
+        let roster = cms.create(
+            "demo:list".parse()?,
+            atoll_kraken::builtin::TAB_LIST,
+            1,
+            json!({"locales":{"network_default":"en","required":[]}, "refresh_ticks":1200,
+                "header":text("Welcome <player>"), "footer":text("Online <server_online:int>"),
+                "name_format":text("<player>"), "sorting_groups":[]}),
+        )?;
+        let pins = [&item, &inner, &outer, &kit, &board, &roster]
+            .map(|row| DraftEdit::Pin(row.reference()));
         let draft = cms.save_draft(draft.id, draft.edit_version, &pins)?;
         let candidate = cms.submit_draft(draft.id, draft.edit_version)?;
         let release = cms.publish(draft.id, candidate.digest, author)?;
@@ -1437,7 +1494,7 @@ mod tests {
             Grant::allow_schema,
         );
         let snapshot = grant.pinned(&cms, &grant.hello(), release.release)?;
-        assert_eq!(snapshot.entries.len(), 4);
+        assert_eq!(snapshot.entries.len(), pins.len());
         let projection = snapshot.cursor.projection;
         let cache = Cache::open(data)?;
         let mut client = Client::open(cache, grant.hello(), projection, Arc::new(compiler)).await?;
@@ -1470,11 +1527,12 @@ mod tests {
         let active = content::load(Some(settings), &data, &Default::default(), required)
             .await?
             .context("no verified release")?;
-        let engine = Engine::start(EngineConfig {
+        let (engine, address) = Engine::start_bedrock_test(EngineConfig {
             data_dir: root.path().join("engine"),
             port: 0,
             online_mode: false,
-            view_distance: 2,
+            april_fools: false,
+            view_distance: 4,
             simulation_distance: 2,
             world: WorldKind::Flat,
             ..Default::default()
@@ -1487,13 +1545,70 @@ mod tests {
         let mut commands = install(
             &engine,
             Some(&pinned),
-            Some(&*pack.registry),
+            Some(Arc::from(pack.registry.as_slice())),
             None,
             Network::default(),
             Site::default(),
         )?;
+        let huds = crate::hud::install(&engine, Some(&pinned), Some(&pack.registry))?;
+        commands.bind_captions(huds.huds().context("missing HUD runtime")?);
         let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Viewer")).await?;
         online(&engine, 1).await;
+
+        use atoll_wire::hud::HudPacket;
+        let (mut list, mut board) = (false, false);
+        bot.wait_for(
+            |event| {
+                match event {
+                    BotEvent::Hud(HudPacket::PlayerList { header, footer }) => {
+                        list |= header == "Welcome Viewer" && footer == "Online 1";
+                    }
+                    BotEvent::Hud(HudPacket::Score {
+                        display: Some(line),
+                        ..
+                    }) => {
+                        board |= line == "Shopper Viewer";
+                    }
+                    _ => {}
+                }
+                list && board
+            },
+            WAIT,
+        )
+        .await?;
+
+        // Both refresh periods exceed WAIT. A second viewer still gets their
+        // own first frame, and the original viewer sees the new count.
+        use atoll_testkit::bedrock;
+        let bed = bedrock::Bot::connect(address, bedrock::BotOptions::named("Visitor")).await?;
+        // A placeholder is a separate component. Bedrock resets style
+        // between the caption and its value without drawing a character.
+        bed.wait_until(
+            |s| {
+                s.bars
+                    .values()
+                    .any(|b| b.title.replace("§r", "") == "Welcome Visitor · Online 2")
+                    && s.scores.get("atoll_hud").is_some_and(|rows| {
+                        rows.values().any(|r| {
+                            r.label
+                                .as_deref()
+                                .is_some_and(|t| t.replace("§r", "") == "Shopper Visitor")
+                        })
+                    })
+            },
+            WAIT,
+        )
+        .await
+        .context("Bedrock visitor sees the released list captions and sidebar")?;
+        bot.wait_for(
+            |event| {
+                matches!(event, BotEvent::Hud(HudPacket::PlayerList { header, footer })
+            if header == "Welcome Viewer" && footer == "Online 2")
+            },
+            WAIT,
+        )
+        .await?;
+        bed.disconnect().await?;
 
         let command = Command::Open {
             player: PlayerId(bot.uuid()),

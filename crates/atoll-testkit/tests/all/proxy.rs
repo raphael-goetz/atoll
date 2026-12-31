@@ -1,5 +1,7 @@
-//! Loopback Java sessions crossing a real proxy and the embedded server.
+//! Loopback Java and Bedrock sessions crossing a real proxy and the embedded server.
 
+#[path = "proxy/bedrock.rs"]
+pub(crate) mod bedrock;
 #[path = "proxy/busy_store.rs"]
 mod busy_store;
 #[path = "proxy/lobby_burst.rs"]

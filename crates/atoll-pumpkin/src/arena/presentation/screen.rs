@@ -2,10 +2,7 @@
 
 use atoll_types::play::{Bar, BarColor, TitleCard};
 use pumpkin_core::entity::player::Player;
-use pumpkin_protocol::{
-    VarInt,
-    java::client::play::{BosseventAction, CBossEvent},
-};
+use pumpkin_protocol::{VarInt, java::client::play::BosseventAction};
 use pumpkin_util::text::TextComponent;
 use uuid::Uuid;
 
@@ -152,14 +149,14 @@ impl Screen {
             if let Some((id, ..)) = current.take()
                 && crate::scenes::connected(player)
             {
-                player.try_send_client_packet(&CBossEvent::new(&id, BosseventAction::Remove));
+                hud::boss(player, id, BosseventAction::Remove);
             }
             return true;
         };
         let id = current.as_ref().map_or_else(Uuid::new_v4, |(id, ..)| *id);
         let send = |action| {
             if crate::scenes::connected(player) {
-                player.try_send_client_packet(&CBossEvent::new(&id, action));
+                hud::boss(player, id, action);
             }
         };
         if let Some((_, old, _)) = current {

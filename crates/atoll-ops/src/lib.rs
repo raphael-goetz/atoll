@@ -14,6 +14,7 @@ pub mod assistant;
 pub mod audit;
 pub mod auth;
 pub mod backups;
+pub mod bedrock;
 mod blocks;
 pub mod build;
 mod cases;

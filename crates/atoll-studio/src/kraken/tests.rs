@@ -560,6 +560,7 @@ async fn pack_check_follows_draft_diagnostics_then_stages_and_publishes_only_in_
         .output;
     assert!(broken["summary"].is_null());
     assert_eq!(broken["diagnostics"][0]["entry"], id, "{broken}");
+    assert_eq!(broken["diagnostics"][0]["bedrock_only"], false);
     let (rendered, link) = super::packs::render_draft(&broken, draft).unwrap();
     assert!(rendered.contains("href="));
     let fix = View::Entry {
@@ -590,6 +591,12 @@ async fn pack_check_follows_draft_diagnostics_then_stages_and_publishes_only_in_
     assert!(checked["summary"]["bytes"].as_u64().unwrap() > 0);
     let (rendered, link) = super::packs::render_draft(&checked, draft).unwrap();
     assert!(link.is_none() && rendered.contains("Ready to build"));
+    let (main, details) = rendered.split_once("<details").unwrap();
+    assert!(!main.contains("Worth checking") && !main.contains("Bedrock"));
+    let (attributes, notes) = details.split_once('>').unwrap();
+    assert!(!attributes.contains("open"));
+    assert!(notes.contains("Bedrock compatibility"));
+    assert!(notes.contains("Bedrock fits icons") && notes.contains("href="));
     assert_eq!(checked["edit_version"], 2);
     assert_eq!(checked["pinned"], false);
     assert_eq!(checked["profile"]["playable"], true);
@@ -647,6 +654,13 @@ async fn pack_check_follows_draft_diagnostics_then_stages_and_publishes_only_in_
         .unwrap()
         .output;
     assert_eq!(report["published"], true);
+    assert!(
+        report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|issue| issue["entry"] == id && issue["bedrock_only"] == true)
+    );
     let detached = staff
         .read::<Value>("pack.sessions", &args)
         .await

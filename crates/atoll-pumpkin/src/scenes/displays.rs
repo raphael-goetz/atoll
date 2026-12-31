@@ -101,6 +101,10 @@ impl Displays {
         origin: [f64; 3],
         pieces: &[SceneDisplay],
     ) -> Result<(), SceneError> {
+        if player.client.bedrock().is_some() {
+            // A Java display is decorative and has no stock actor equivalent.
+            return Ok(());
+        }
         let java = player.client.java().ok_or(SceneError::Offline)?;
         self.replace(
             origin,

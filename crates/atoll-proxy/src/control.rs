@@ -284,6 +284,22 @@ struct Sessions {
 pub struct SwitchHandle(Arc<Mutex<Sessions>>);
 
 impl SwitchHandle {
+    pub(crate) fn same_as(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    pub(crate) fn draining(&self) -> bool {
+        self.sessions().draining
+    }
+
+    pub(crate) fn confirmed_count(&self) -> u32 {
+        self.sessions()
+            .active
+            .values()
+            .filter(|entry| entry.confirmed)
+            .count() as u32
+    }
+
     fn sessions(&self) -> MutexGuard<'_, Sessions> {
         self.0
             .lock()
@@ -818,6 +834,7 @@ impl SwitchHandle {
         );
         Ok(Registration {
             stale,
+            bedrock: None,
             notifications: Some(notifications),
             messages: Some(messages),
             identity: None,
@@ -832,6 +849,7 @@ impl SwitchHandle {
 }
 
 pub(crate) struct Registration {
+    pub(crate) bedrock: Option<Arc<crate::bedrock::Passport>>,
     pub(crate) stale: tokio::sync::watch::Receiver<bool>,
     pub(crate) notifications: Option<mpsc::Receiver<Notification>>,
     pub(crate) messages: Option<mpsc::Receiver<Mail>>,

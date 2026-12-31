@@ -283,6 +283,10 @@ impl EngineConfig {
         network.proxy.velocity.enabled = self.forwarding.is_some();
         network.java.view_distance = view;
         network.java.simulation_distance = simulation;
+        // Forwarded players use these limits even with no public listener.
+        network.bedrock.max_players = self.max_players;
+        network.bedrock.view_distance = view;
+        network.bedrock.simulation_distance = simulation;
         network.bedrock.enabled = false;
         // The key fetch on startup checks online mode independently of the listener.
         network.bedrock.online_mode = false;
@@ -323,6 +327,23 @@ mod tests {
         assert!(!advanced.update_checker.enabled);
         assert!(!advanced.fun.april_fools);
         assert!(!advanced.plugins.enabled);
+        Ok(())
+    }
+
+    #[test]
+    fn forwarded_bedrock_uses_game_limits_without_opening_a_listener() -> Result<(), EngineError> {
+        let config = EngineConfig {
+            max_players: 37,
+            view_distance: 5,
+            simulation_distance: 3,
+            ..Default::default()
+        };
+        let (_, advanced) = config.settings()?;
+        let network = advanced.networking;
+        assert!(!network.bedrock.enabled);
+        assert_eq!(network.bedrock.max_players, 37);
+        assert_eq!(network.bedrock.view_distance.get(), 5);
+        assert_eq!(network.bedrock.simulation_distance.get(), 3);
         Ok(())
     }
 

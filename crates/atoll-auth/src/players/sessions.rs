@@ -5,7 +5,7 @@ use atoll_ops::Context;
 use atoll_store::{ReadTransaction, Storage, WriteTransaction, WriteTx};
 use atoll_types::{
     ApiError, GroupId, Timestamp,
-    players::{Destination, Profile, Session, SessionEpoch, SessionTarget},
+    players::{Destination, Edition, Profile, Session, SessionEpoch, SessionTarget},
     social::{Activity, SessionEvent},
 };
 
@@ -25,21 +25,38 @@ pub struct PlayerSession {
 
 /// One fresh epoch reserved for a proxy login. Only the issuer holds the
 /// single-use value. The listener may refer to it by ID before registration.
-pub struct LoginAttempt(SessionEpoch);
+pub struct LoginAttempt {
+    epoch: SessionEpoch,
+    edition: Edition,
+}
 
 impl LoginAttempt {
     /// Reserve an identifier without opening a session or claiming a seat.
     pub fn issue() -> Self {
-        Self(SessionEpoch::generate())
+        Self {
+            epoch: SessionEpoch::generate(),
+            edition: Edition::Java,
+        }
+    }
+
+    /// The accepting proxy knows the connection's edition before admission.
+    pub fn with_edition(mut self, edition: Edition) -> Self {
+        self.edition = edition;
+        self
     }
 
     /// Identifier of this attempt, also the first epoch if it commits.
     pub fn id(&self) -> SessionEpoch {
-        self.0
+        self.epoch
     }
 }
 
 impl PlayerSession {
+    /// Edition of the active connection, never taken from a name or account.
+    pub fn edition(&self) -> Edition {
+        self.live.edition
+    }
+
     /// Player and network authenticated by the proxy.
     pub fn subject(&self) -> Subject {
         self.subject
@@ -171,7 +188,7 @@ fn start(
     subject: Subject,
     previous: Option<Session>,
     transferred_from: Option<SessionEpoch>,
-    epoch: SessionEpoch,
+    attempt: LoginAttempt,
     destination: Destination,
     now: Timestamp,
 ) -> Result<PlayerSession, ApiError> {
@@ -180,7 +197,7 @@ fn start(
         return Err(invalid("Invalid world identifier"));
     }
     let session = Session {
-        epoch,
+        epoch: attempt.id(),
         destination,
         proxy_confirmed_at: now,
         backend_confirmed_at: now,
@@ -205,7 +222,9 @@ fn start(
         now,
     )?;
     let live = LiveSession {
+        ban_offer: None,
         session,
+        edition: attempt.edition,
         transferred_from,
     };
     tx.put(LIVE, &subject, &live, None)?;
@@ -280,7 +299,7 @@ impl Authenticator {
                 upsert(tx, subject, profile, now)?;
                 let previous = tx.get(LIVE, &subject)?.map(|row| row.value.session);
                 let server = destination.backend;
-                let session = start(tx, subject, previous, None, attempt.id(), destination, now)?;
+                let session = start(tx, subject, previous, None, attempt, destination, now)?;
                 super::console::arrived(tx, subject, server, true)?;
                 record(tx, subject, "player.login")?;
                 Ok(session)
@@ -329,7 +348,7 @@ impl Authenticator {
                     subject,
                     Some(active),
                     from,
-                    SessionEpoch::generate(),
+                    LoginAttempt::issue().with_edition(previous.edition()),
                     destination,
                     Timestamp::now(),
                 )?;
@@ -520,6 +539,85 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    #[test]
+    fn sharing_bans_needs_both_current_connections_and_never_uses_an_old_offer() {
+        use crate::players::game::Command;
+        let dir = tempfile::tempdir().unwrap();
+        let auth = Authenticator::new(Store::open(dir.path()).unwrap());
+        let player = subject();
+        let java = login(&auth, player);
+        let phone = auth
+            .player_login_attempt(
+                Subject {
+                    network: player.network,
+                    player: "61746f6c-6c00-8001-8000-000000000001".parse().unwrap(),
+                },
+                Profile {
+                    name: ".Mobile".into(),
+                    skin: None,
+                },
+                java.session().destination.clone(),
+                LoginAttempt::issue().with_edition(Edition::Bedrock),
+                Arrival::New,
+            )
+            .unwrap();
+        let offer = |from: &PlayerSession, to: &str| {
+            auth.game_command(from, Command::ShareBans(to.into()))
+                .unwrap()
+        };
+        assert!(offer(&java, ".Mobile").starts_with("Bans will"));
+        let moved = auth
+            .player_transfer(&phone, java.session().destination.clone())
+            .unwrap();
+        assert!(
+            auth.game_command(&phone, Command::ShareBans("Synthetic".into()))
+                .is_err()
+        );
+        assert!(offer(&moved, "Synthetic").starts_with("Bans will"));
+        assert!(offer(&java, ".Mobile").starts_with("Accounts linked"));
+        auth.game_command(&moved, Command::Separate).unwrap();
+        assert!(offer(&moved, "Synthetic").starts_with("Bans will"));
+    }
+
+    #[test]
+    fn edition_follows_a_connection_and_stays_out_of_visit_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = Authenticator::new(Store::open(dir.path()).unwrap());
+        let subject = subject();
+        let first = auth
+            .player_login_attempt(
+                subject,
+                Profile {
+                    name: "Synthetic".into(),
+                    skin: None,
+                },
+                Destination {
+                    proxy: InstanceId::generate(),
+                    backend: InstanceId::generate(),
+                    world: "lobby".into(),
+                },
+                LoginAttempt::issue().with_edition(Edition::Bedrock),
+                Arrival::New,
+            )
+            .unwrap();
+        let mut next = first.session().destination.clone();
+        next.backend = InstanceId::generate();
+        auth.player_transfer(&first, next).unwrap();
+        let recovered = recover_edge_sessions(&auth.store, subject.network).unwrap();
+        assert_eq!(recovered[0].edition(), Edition::Bedrock);
+        assert_eq!(login(&auth, subject).edition(), Edition::Java);
+        let visits = auth.store.read(|tx| Ok(history(tx, subject)?)).unwrap();
+        assert_eq!(visits.len(), 3);
+        for visit in visits {
+            assert!(
+                serde_json::to_value(visit)
+                    .unwrap()
+                    .get("edition")
+                    .is_none()
+            );
+        }
     }
 
     #[test]

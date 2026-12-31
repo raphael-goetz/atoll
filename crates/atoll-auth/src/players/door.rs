@@ -651,7 +651,7 @@ fn missing(
     }
     let wrong: Vec<_> = names
         .iter()
-        .filter(|name| !is_player_name(name))
+        .filter(|name| !is_player_name(name) && !super::marked_name(name, false))
         .map(|name| name.chars().take(32).collect::<String>())
         .collect();
     if !wrong.is_empty() {
@@ -659,7 +659,7 @@ fn missing(
             ErrorCode::InvalidInput,
             format!("These are no Minecraft names: {}", wrong.join(", ")),
         )
-        .with_guidance("A name has 1 to 16 letters, digits and underscores."));
+        .with_guidance("Use a Java name or the marked Bedrock name shown in the player list."));
     }
     let mut missing: Vec<(Place, String)> = Vec::new();
     for name in names {

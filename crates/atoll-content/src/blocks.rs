@@ -13,6 +13,22 @@ use serde::{Deserialize, Serialize};
 
 use crate::{AssetRef, CarrierFamily, ContentId, Inspect, Kind, escape};
 
+/// Encode an authored property name or value without injecting it into Molang.
+/// Prefix the result with `atoll:` for names only. The reserved escape prefix
+/// prevents a literal name from impersonating an encoded one.
+pub fn block_state_token(value: &str) -> String {
+    if (1..=64).contains(&value.len())
+        && !value.starts_with("z_")
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+    {
+        value.to_owned()
+    } else {
+        format!("z_{}", &blake3::hash(value.as_bytes()).to_hex()[..32])
+    }
+}
+
 /// A probabilistic drop of a custom item from a block or mob.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

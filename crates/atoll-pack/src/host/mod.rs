@@ -5,7 +5,10 @@
 //! publication makes ZIPs public. Manifest and registry blobs stay private.
 //! Run these synchronous methods on a blocking worker, outside simulation ticks.
 
+mod bedrock;
 mod delivery;
+use bedrock::BedrockPin;
+pub use bedrock::{BedrockChunk, BedrockOffer, BedrockTransfer};
 mod observations;
 pub use observations::{Application, PackObservations};
 
@@ -97,10 +100,22 @@ pub struct HostedRelease {
 #[derive(Serialize, Deserialize)]
 struct Build {
     info: HostedRelease,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bedrock: Option<BedrockPin>,
     published: bool,
     /// The files were built for this earlier release with the same content.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source: Option<ReleaseId>,
+}
+
+impl Build {
+    fn downloads(&self) -> impl Iterator<Item = BlobId> + '_ {
+        self.info
+            .packs
+            .iter()
+            .map(|layer| layer.pack.blake3)
+            .chain(self.bedrock.iter().map(|pin| pin.digest))
+    }
 }
 
 // A reader needs only the public ZIP index, never a build or a user-supplied path.
@@ -121,6 +136,7 @@ const SCOPES: Table<(), BTreeSet<String>> = Table::new("packs.scopes", 1);
 pub struct PreparedBuild {
     scope: String,
     info: HostedRelease,
+    bedrock: Option<BedrockPin>,
     archives: Vec<(BlobId, Archive)>,
     source: Option<ReleaseId>,
 }
@@ -145,6 +161,7 @@ impl PreparedBuild {
             &key,
             &Build {
                 info: self.info.clone(),
+                bedrock: self.bedrock,
                 published: false,
                 source: self.source,
             },
@@ -217,16 +234,37 @@ impl PackHost {
             registry: blobs.put(&pack.registry)?,
             packs: pack.manifest.packs().collect(),
         };
+        let bedrock = match (&pack.bedrock, &pack.manifest.bedrock) {
+            (Some(resources), Some(meta)) => {
+                let index = blobs.put(&resources.index_bytes()?)?;
+                Some(BedrockPin {
+                    digest: meta.pack.blake3,
+                    index,
+                    uuid: meta.uuid,
+                    sha256: meta.sha256,
+                    size: meta.pack.size,
+                })
+            }
+            _ => None,
+        };
         let mut archives = Vec::new();
-        for (layer, bytes) in info.packs.iter().zip(pack.zips()) {
+        let downloads = info
+            .packs
+            .iter()
+            .map(|layer| &layer.pack)
+            .chain(pack.manifest.bedrock.iter().map(|meta| &meta.pack));
+        let zips = pack
+            .zips()
+            .chain(pack.bedrock.iter().map(|pack| pack.zip.as_slice()));
+        for (artifact, bytes) in downloads.zip(zips) {
             let chunks = bytes
                 .chunks(CHUNK_SIZE)
                 .map(|part| blobs.put(part))
                 .collect::<Result<_, _>>()?;
             archives.push((
-                layer.pack.blake3,
+                artifact.blake3,
                 Archive {
-                    size: layer.pack.size,
+                    size: artifact.size,
                     chunks,
                     public: false,
                 },
@@ -235,6 +273,7 @@ impl PackHost {
         Ok(PreparedBuild {
             scope: scope.to_owned(),
             info,
+            bedrock,
             archives,
             source: None,
         })
@@ -250,13 +289,14 @@ impl PackHost {
         release: ReleaseId,
         target: Target,
     ) -> Result<PreparedBuild, HostError> {
-        let (mut info, _) = self
-            .store
-            .read(|tx| Ok(Self::inspect(tx, scope, source, target)))??;
+        let Build {
+            mut info, bedrock, ..
+        } = self.build(scope, source, target)?;
         info.release = release;
         Ok(PreparedBuild {
             scope: scope.to_owned(),
             info,
+            bedrock,
             archives: Vec::new(),
             source: Some(source),
         })
@@ -328,6 +368,14 @@ impl PackHost {
         Ok((build.info, build.published))
     }
 
+    fn build(&self, scope: &str, release: ReleaseId, target: Target) -> Result<Build, HostError> {
+        Ok(self
+            .store
+            .read(|tx| tx.get(BUILDS, &(scope.to_owned(), release, target)))?
+            .ok_or(HostError::NotFound)?
+            .value)
+    }
+
     /// Recheck all retained objects outside the exclusive metadata transaction.
     /// Staging verified the full ZIP and fixed its immutable ordered chunk list.
     pub fn prepare(
@@ -336,16 +384,17 @@ impl PackHost {
         release: ReleaseId,
         target: Target,
     ) -> Result<Publication, HostError> {
-        let (info, _) = self
-            .store
-            .read(|tx| Ok(Self::inspect(tx, scope, release, target)))??;
+        let build = self.build(scope, release, target)?;
         let blobs = self.store.blobs();
-        blobs.verify(info.manifest)?;
-        blobs.verify(info.registry)?;
-        for layer in &info.packs {
+        blobs.verify(build.info.manifest)?;
+        blobs.verify(build.info.registry)?;
+        if let Some(pin) = build.bedrock {
+            blobs.verify(pin.index)?;
+        }
+        for digest in build.downloads() {
             let archive = self
                 .store
-                .read(|tx| tx.get(ARCHIVES, &layer.pack.blake3))?
+                .read(|tx| tx.get(ARCHIVES, &digest))?
                 .ok_or(BlobError::Corrupt)?
                 .value;
             for chunk in archive.chunks {
@@ -354,7 +403,7 @@ impl PackHost {
         }
         Ok(Publication {
             scope: scope.to_owned(),
-            info,
+            info: build.info,
         })
     }
 
@@ -481,8 +530,7 @@ impl Publication {
             return Err(ApiError::from(HostError::Conflict).into());
         }
         if !row.value.published {
-            for layer in &self.info.packs {
-                let id = layer.pack.blake3;
+            for id in row.value.downloads() {
                 let mut zip = tx.get(ARCHIVES, &id)?.ok_or(BlobError::Corrupt)?;
                 if !zip.value.public {
                     zip.value.public = true;
@@ -508,16 +556,16 @@ pub fn retained_blobs(tx: &impl ReadTransaction) -> atoll_store::Result<HashSet<
         for scope in scopes.value {
             let index = tx.get(INDEX, &scope)?.ok_or(BlobError::Corrupt)?;
             for (id, target) in index.value {
-                let info = tx
+                let build = tx
                     .get(BUILDS, &(scope.clone(), id, target))?
                     .ok_or(BlobError::Corrupt)?
-                    .value
-                    .info;
-                roots.extend([info.manifest, info.registry]);
-                for layer in info.packs {
-                    let zip = tx
-                        .get(ARCHIVES, &layer.pack.blake3)?
-                        .ok_or(BlobError::Corrupt)?;
+                    .value;
+                roots.extend([build.info.manifest, build.info.registry]);
+                if let Some(pin) = build.bedrock {
+                    roots.insert(pin.index);
+                }
+                for digest in build.downloads() {
+                    let zip = tx.get(ARCHIVES, &digest)?.ok_or(BlobError::Corrupt)?;
                     roots.extend(zip.value.chunks);
                 }
             }

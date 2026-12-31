@@ -686,6 +686,7 @@ fn revisiting_the_directory_restores_names_but_no_session_actions() {
     let display = desk::display_only(Listing {
         players: vec![active.clone()],
         total: 1,
+        bedrock: 0,
     });
     assert_eq!(display.players[0].name, active.name);
     assert!(display.players[0].actions.is_empty());
@@ -701,6 +702,7 @@ fn entry(session: bool, actions: &[&str]) -> Entry {
     };
     let now = Timestamp::now();
     Entry {
+        edition: Default::default(),
         reference: PlayerRef::generate(),
         name: "Diver".into(),
         server: destination.backend,

@@ -1,4 +1,4 @@
-//! Final chat gate for direct Java logins: public chat, `/me`, `/say`,
+//! Final chat gate for direct logins. Public chat, `/me`, `/say`,
 //! `/teammsg` and programmatic sends in a player's name all pass the same
 //! pipeline once. A forwarding listener delegates chat to its proxy, never
 //! starts a second pipeline and refuses chat that its commands would author.
@@ -22,6 +22,7 @@ use atoll_types::{
 };
 use pumpkin_core::{
     entity::player::{ChatMode, Player},
+    net::ClientPlatform,
     plugin::{
         BoxFuture, EventPriority, EventRwHandler,
         player::{CommandChatKind, PlayerChatEvent, PlayerCommandChatEvent},
@@ -168,12 +169,14 @@ impl Chat {
                 let Some(recipient) = view.players.get(&delivery.recipient) else {
                     return false;
                 };
-                let Some(client) = recipient.client.java() else {
-                    return false;
-                };
                 let text = style.render(name, &delivery.display.text);
-                atoll_wire::chat::deliver(&text)
-                    .is_ok_and(|bytes| client.try_enqueue_packet_data_unobserved(bytes.into()))
+                match recipient.client.as_ref() {
+                    ClientPlatform::Java(client) => atoll_wire::chat::deliver(&text)
+                        .is_ok_and(|bytes| client.try_enqueue_packet_data_unobserved(bytes.into())),
+                    ClientPlatform::Bedrock(client) => atoll_wire::bedrock::world::message(&text)
+                        .is_ok_and(|bytes| client.try_enqueue_packet_data_unobserved(bytes.into())),
+                    ClientPlatform::SimulatedPlayer(_) => false,
+                }
             },
         );
         Some(dispatch.record)
