@@ -189,13 +189,8 @@ impl State {
                 self.lists.insert(player, shown);
                 Ok(())
             }
-            Err(error) => {
-                self.network.forget(sequence);
-                match error {
-                    MenuError::NotOpen => Ok(()),
-                    error => Err(error.into()),
-                }
-            }
+            Err(MenuError::NotOpen) => Ok(()),
+            Err(error) => Err(error.into()),
         }
     }
 
@@ -219,11 +214,7 @@ impl State {
 
     /// Forget the list of a player who left it.
     pub(super) fn leave_list(&mut self, player: PlayerId) {
-        if let Some(shown) = self.lists.remove(&player)
-            && let Some(sequence) = shown.waits
-        {
-            self.network.forget(sequence);
-        }
+        self.lists.remove(&player);
     }
 
     /// Draw the current rows. A player who closed the window in the meantime

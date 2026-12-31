@@ -17,7 +17,7 @@ use atoll_control::{
     MenuClick,
 };
 use atoll_pumpkin::{SceneVisit, SceneVisitDecision};
-use atoll_types::{InstanceId, PlayerId, Timestamp, players::SessionEpoch};
+use atoll_types::{InstanceId, PlayerId, ReleaseId, Timestamp, players::SessionEpoch};
 use tracing::warn;
 
 /// Values older than this are unknown. The node asks every two seconds.
@@ -27,7 +27,8 @@ const FRESH: Duration = Duration::from_secs(15);
 const ANSWER: Duration = Duration::from_secs(45);
 /// Longest time a player looks at a list without rows.
 const ROWS: Duration = Duration::from_secs(10);
-/// Clicks one player may have under way.
+/// Clicks one player may have under way. Rows count until they are here, also
+/// when the player has left the list, or leaving it would make room for more.
 const PER_PLAYER: usize = 4;
 /// Clicks a server may have under way.
 const PER_SERVER: usize = 512;
@@ -49,11 +50,12 @@ struct Pending {
     kind: Kind,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 enum Kind {
     Click,
-    /// The rows of a list. They arrive beside the end of the request.
-    Rows,
+    /// The rows of a list in this release, opened from this menu. They arrive
+    /// beside the end of the request.
+    Rows(Option<ReleaseId>, Option<ContentId>, ListRequest),
     /// A click on a row.
     Row,
 }
@@ -79,9 +81,9 @@ pub(crate) struct Ended {
 
 impl Ended {
     fn new(sequence: u64, pending: &Pending, outcome: ClickOutcome) -> Self {
-        let reply = match (pending.kind, outcome) {
+        let reply = match (&pending.kind, outcome) {
             (Kind::Row, ClickOutcome::Done) => Reply::Taken,
-            (Kind::Rows, outcome) => Reply::NoRows(text(outcome)),
+            (Kind::Rows(..), outcome) => Reply::NoRows(text(outcome)),
             (_, outcome) => Reply::Told(text(outcome)),
         };
         Self::with(sequence, pending, reply)
@@ -174,7 +176,7 @@ impl Network {
         &mut self,
         player: PlayerId,
         arrival: Option<SessionEpoch>,
-        release: Option<atoll_types::ReleaseId>,
+        release: Option<ReleaseId>,
         (entry, page, slot): (ContentId, u8, u8),
     ) -> Result<()> {
         self.answered()?;
@@ -184,16 +186,22 @@ impl Network {
     }
 
     /// Ask for the rows of a list, or hand over a click on one of them.
-    /// Returns the number of the request.
+    /// Returns the number of the request. A player who opens the same list
+    /// again waits for the rows that are already on their way.
     pub(crate) fn list(
         &mut self,
         player: PlayerId,
         arrival: Option<SessionEpoch>,
-        release: Option<atoll_types::ReleaseId>,
+        release: Option<ReleaseId>,
         menu: Option<ContentId>,
         request: ListRequest,
     ) -> Result<u64> {
         self.answered()?;
+        let rows = Kind::Rows(release, menu, request.clone());
+        let same = |p: &Pending| p.player == player && p.arrival == arrival && p.kind == rows;
+        if let Some((sequence, _)) = self.pending.iter().find(|(_, p)| same(p)) {
+            return Ok(*sequence);
+        }
         let place = (menu, 0, DIRECT_CLICK);
         self.enqueue(player, arrival, release, place, Some(request))
     }
@@ -204,18 +212,6 @@ impl Network {
             "the control plane does not answer"
         );
         Ok(())
-    }
-
-    /// Nobody waits for these rows any more. A click on a row goes on and
-    /// still ends with a sentence if it fails.
-    pub(crate) fn forget(&mut self, sequence: u64) {
-        if self
-            .pending
-            .get(&sequence)
-            .is_some_and(|p| p.kind == Kind::Rows)
-        {
-            self.pending.remove(&sequence);
-        }
     }
 
     /// A first arrival can precede the node's first live report. Hand it
@@ -236,7 +232,7 @@ impl Network {
         &mut self,
         player: PlayerId,
         arrival: Option<SessionEpoch>,
-        release: Option<atoll_types::ReleaseId>,
+        release: Option<ReleaseId>,
         (menu, page, slot): (Option<ContentId>, u8, u8),
         list: Option<ListRequest>,
     ) -> Result<u64> {
@@ -251,7 +247,7 @@ impl Network {
         let kind = match &list {
             None => Kind::Click,
             Some(list) if list.row.is_some() => Kind::Row,
-            Some(_) => Kind::Rows,
+            Some(list) => Kind::Rows(release, menu, list.clone()),
         };
         let sequence = link.next;
         link.next += 1;
@@ -310,7 +306,7 @@ impl Network {
             let Some(pending) = self.pending.get(&sequence) else {
                 continue;
             };
-            if pending.kind == Kind::Rows && answer.outcome == ClickOutcome::Done {
+            if matches!(pending.kind, Kind::Rows(..)) && answer.outcome == ClickOutcome::Done {
                 // Many players can ask at once. The rows come a little later.
                 continue;
             }
@@ -324,10 +320,9 @@ impl Network {
             self.pending.remove(&sequence);
         }
         self.pending.retain(|&sequence, pending| {
-            let patience = if pending.kind == Kind::Rows {
-                ROWS
-            } else {
-                ANSWER
+            let patience = match pending.kind {
+                Kind::Rows(..) => ROWS,
+                _ => ANSWER,
             };
             let waits = pending.since.elapsed() < patience;
             if !waits && self.visits.remove(&sequence).is_none() {
@@ -381,5 +376,51 @@ fn text(outcome: ClickOutcome) -> &'static str {
         ClickOutcome::Failed | ClickOutcome::Expired => {
             "That did not work. Please try again later."
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn whoever_holds_the_key_waits_for_the_rows_that_are_on_their_way() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let instance = InstanceId::generate();
+        let mut network = Network::open(dir.path(), (instance, 1))?;
+        let answer = |network: &mut Network, lists: serde_json::Value| -> Result<()> {
+            let file = serde_json::json!({"at":Timestamp::now(), "values":{
+                "instance_id":instance, "generation":1, "server":"lobby-1", "group":"lobby",
+                "online":1, "group_online":1, "queue":{}, "answers":[], "lists":lists,
+            }});
+            fs::write(dir.path().join(LIVE_FILE), serde_json::to_vec(&file)?)?;
+            network.read();
+            Ok(())
+        };
+        answer(&mut network, serde_json::json!([]))?;
+        let player = PlayerId(uuid::Uuid::from_u128(7));
+        let open = |network: &mut Network, list: &str| {
+            let request = ListRequest {
+                list: list.into(),
+                locale: "en".into(),
+                row: None,
+            };
+            network.list(player, None, None, None, request)
+        };
+        let first = open(&mut network, "trail.quests")?;
+        for _ in 0..100 {
+            assert_eq!(open(&mut network, "trail.quests")?, first);
+        }
+        assert_eq!(fs::read_dir(dir.path().join(CLICKS_DIR))?.count(), 1);
+        // Other lists are requests of their own, and they have a limit.
+        for list in ["shop.offers", "shop.sales", "trail.places"] {
+            open(&mut network, list)?;
+        }
+        assert!(open(&mut network, "trail.friends").is_err());
+        let rows = serde_json::json!([{"sequence":first, "view":{"title":"Quests"}}]);
+        answer(&mut network, rows)?;
+        assert_eq!(network.answers().len(), 1);
+        assert_ne!(open(&mut network, "trail.quests")?, first);
+        Ok(())
     }
 }
