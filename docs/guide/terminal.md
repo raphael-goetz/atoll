@@ -152,6 +152,7 @@ who still miss it. Nobody is paid twice, and later events do not wait.
 Inspect the rights of the part and check the version you installed. Atoll
 gives up a delivery that fails for three days, or the oldest one when more
 than 64 wait. The part then shows how many were lost until you update it.
+Atoll keeps trying an alarm of a part until it works.
 
 If a part does not run, for example because one of its files is damaged,
 everything else keeps working except the parts that need it. Restore the
