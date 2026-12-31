@@ -3268,7 +3268,7 @@ impl Player {
         );
         // Vanilla `connection.teleport` in `ServerPlayer.startSleeping`.
         self.send_position_correction();
-        self.sync_position_to_trackers();
+        self.sync_position_to_trackers(self.get_entity().on_ground.load(Ordering::SeqCst));
 
         let world = self.world();
         if !world.can_sleep_through_nights() {
@@ -3496,18 +3496,14 @@ impl Player {
             None::<BlockPos>,
         );
         self.sleeping_bed_pos.store(None);
-        self.sync_position_to_trackers();
+        self.sync_position_to_trackers(self.get_entity().on_ground.load(Ordering::SeqCst));
     }
 
     /// Sends observers the absolute position, so their following relative moves start from it.
-    fn sync_position_to_trackers(&self) {
+    fn sync_position_to_trackers(&self, on_ground: bool) {
         let entity = self.get_entity();
-        let world = self.world();
-        let Some(tracked) = world.entity_tracker.get_tracked_entity(entity.entity_id) else {
-            return;
-        };
-        let on_ground = entity.on_ground.load(Ordering::SeqCst);
-        tracked.send_to_tracking_players(
+        self.world().send_to_tracking_players(
+            entity,
             &CEntityPositionSync::new(
                 entity.entity_id.into(),
                 entity.pos.load(),
@@ -3517,20 +3513,7 @@ impl Player {
                 entity.head_yaw.load(),
                 on_ground,
             ),
-            &world,
         );
-        if tracked.has_bedrock_watchers() {
-            // As for a large client move, follow the teleport with the head yaw.
-            for mode in [
-                CBedrockMovePlayer::MODE_TELEPORT,
-                CBedrockMovePlayer::MODE_NORMAL,
-            ] {
-                tracked.send_to_tracking_players_bedrock(
-                    &self.bedrock_move_packet(mode, on_ground, 0),
-                    &world,
-                );
-            }
-        }
     }
 
     /// Vanilla `LivingEntity.checkBedExists`.
@@ -6912,9 +6895,6 @@ impl Player {
     /// Moves the player and sends the position packet, without firing an event.
     fn send_teleport(&self, position: Vector3<f64>, yaw: Option<f32>, pitch: Option<f32>) {
         self.commit_teleport(None, position, yaw, pitch);
-        // Players send relative moves directly, outside the entity tracker tick.
-        // Set their observers' origin before the next client move.
-        self.sync_position_to_trackers();
     }
 
     pub(crate) fn finish_destination(
@@ -6950,7 +6930,7 @@ impl Player {
         yaw: Option<f32>,
         pitch: Option<f32>,
     ) -> bool {
-        let _sender = self.lock_chunk_sender();
+        let sender = self.lock_chunk_sender();
         if target.is_some_and(|(world, epoch)| !self.owns_destination(world, epoch)) {
             return false;
         }
@@ -6963,6 +6943,9 @@ impl Player {
             pitch.unwrap_or_else(|| entity.pitch.load()),
         );
         entity.set_rotation(new_yaw, new_pitch);
+        // P330: queue the new Java baseline before a confirmed move can add a delta.
+        let on_ground = entity.on_ground.load(Ordering::Relaxed);
+        self.sync_position_to_trackers(on_ground);
         match self.client.as_ref() {
             ClientPlatform::Java(client) => {
                 client.reset_flying_ticks();
@@ -6985,15 +6968,18 @@ impl Player {
                 );
                 self.send_teleport_packet(&packet);
             }
-            ClientPlatform::Bedrock(client) => {
-                self.send_bedrock_teleport(client);
-            }
+            ClientPlatform::Bedrock(_) => {}
             ClientPlatform::SimulatedPlayer(_) => {
                 *self
                     .awaiting_teleport
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
             }
+        }
+        drop(sender);
+        self.broadcast_bedrock_move(true, on_ground);
+        if let ClientPlatform::Bedrock(client) = self.client.as_ref() {
+            self.send_bedrock_teleport(client);
         }
         true
     }
@@ -10653,8 +10639,7 @@ impl EntityBase for Player {
                 self.stop_sleep_in_bed(true, true);
             }
             self.send_teleport(position, yaw, pitch);
-            let entity = self.get_entity();
-            Some(entity.pos.load())
+            Some(self.position())
         } else if cause == TeleportCause::EnderPearl && world.player_policy.get().is_some() {
             None
         } else if let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id) {

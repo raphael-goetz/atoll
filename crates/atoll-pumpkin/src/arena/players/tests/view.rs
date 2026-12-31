@@ -1,6 +1,119 @@
 use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_viewer_follows_the_round_start_and_another_jump_while_walking() -> Result {
+    use atoll_wire::PlayPacket::{EntityDelta, EntityPosition};
+
+    let f = Fixture::new().await?;
+    let mut viewer = f.bot(5.)?;
+    let (player, peer) = crate::scenes::tests::viewer_in(&f.server, &f.world)?;
+    let mut runner = Bot { player, peer };
+    let entity = runner.player.entity_id();
+    runner.player.set_client_loaded(false);
+    runner
+        .player
+        .request_teleport(Vector3::new(4.5, 65., 4.5), 0., 0.);
+    // The viewer has the chunk but has not seen this body yet.
+    assert!(viewer.read().await?.moves.is_empty());
+    f.world.add_arriving_player(&runner.player);
+    // The game assigns a start before the runner has confirmed arrival.
+    let start = [14.5, 65., 4.5];
+    assert!(f.game.teleport(&f.world, runner.id(), start));
+    assert!(viewer.read().await?.spawned.contains(&entity));
+    runner.ack_respawn(&f.server).await?;
+
+    // The viewer still tracks the runner but has not received the second chunk.
+    for destination in [start, [26., 65., 6.]] {
+        let old = runner.player.position();
+        if destination == start {
+            f.game.tick(&f.world, Some((1, 0)));
+        } else {
+            assert!(f.game.teleport(&f.world, runner.id(), destination));
+        }
+        // The client is still walking at the old location until the teleport arrives.
+        runner.step(&f.server, old.add_raw(0.25, 0., 0.))?;
+        let jump = viewer.read().await?;
+        assert!(!jump.spawned.contains(&entity) && !jump.removed.contains(&entity));
+        let [
+            EntityPosition {
+                entity_id,
+                position,
+            },
+        ] = jump.moves.as_slice()
+        else {
+            panic!("expected just the jump, got {:?}", jump.moves);
+        };
+        assert_eq!((*entity_id, *position), (entity, destination));
+
+        runner.ack_teleport(&f.server).await?;
+        let next = runner.player.position().add_raw(0.3, 0., 0.2);
+        runner.step(&f.server, next)?;
+        assert_eq!(runner.player.position(), next);
+
+        let seen = viewer.read().await?;
+        assert!(!seen.spawned.contains(&entity) && !seen.removed.contains(&entity));
+        let [EntityDelta { entity_id, delta }] = seen.moves.as_slice() else {
+            panic!("expected just the step, got {:?}", seen.moves);
+        };
+        assert_eq!(*entity_id, entity);
+        let [x, y, z] = std::array::from_fn(|i| position[i] + delta[i]);
+        assert!((Vector3::new(x, y, z) - next).length_squared() < 0.1 * 0.1);
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_jump_during_a_step_supersedes_it_and_stays_private() -> Result {
+    use pumpkin_core::{
+        entity::EntityBase,
+        plugin::{BoxFuture, EventPriority, EventRwHandler, player::player_move::PlayerMoveEvent},
+    };
+
+    struct Jump;
+    impl EventRwHandler<PlayerMoveEvent> for Jump {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PlayerMoveEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                event
+                    .player
+                    .teleport(Vector3::new(14., 65., 4.), None, None, event.player.world());
+            })
+        }
+    }
+    let f = Fixture::new().await?;
+    let runner = f.bot(4.)?;
+    let mut viewer = f.bot(5.)?;
+    let mut excluded = f.bot(6.)?;
+    let entity_id = runner.player.entity_id();
+    assert!(excluded.read().await?.spawned.contains(&entity_id));
+    f.apply(PlayerAction::Hide {
+        player: runner.id(),
+        viewer: Some(excluded.id()),
+        hidden: true,
+    });
+    assert!(excluded.read().await?.removed.contains(&entity_id));
+    assert!(viewer.read().await?.spawned.contains(&entity_id));
+    f.server
+        .plugin_manager
+        .register_blocking::<PlayerMoveEvent, _>(Arc::new(Jump), EventPriority::Normal, None);
+    runner.step(&f.server, Vector3::new(4.25, 65., 4.))?;
+    assert_eq!(runner.player.position(), Vector3::new(14., 65., 4.));
+    assert_eq!(
+        viewer.read().await?.moves,
+        [atoll_wire::PlayPacket::EntityPosition {
+            entity_id,
+            position: [14., 65., 4.],
+        }]
+    );
+    let hidden = excluded.read().await?;
+    assert!(hidden.moves.is_empty() && !hidden.spawned.contains(&entity_id));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn both_damage_and_counted_swings_need_the_selected_weapon() -> Result {
     use pumpkin_data::item::Item;
     use pumpkin_inventory::Inventory as _;
