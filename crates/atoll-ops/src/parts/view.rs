@@ -42,6 +42,8 @@ struct Summary {
 pub(super) struct Detail {
     #[serde(flatten)]
     part: Summary,
+    /// Whether part.problem.dismiss takes something of the problem away.
+    dismissible: bool,
     rights: Vec<String>,
     /// Rights that this part defines itself. Owners and administrators hold
     /// them in this network and can give them to others.
@@ -146,6 +148,22 @@ pub(crate) struct Problems(pub(crate) BTreeMap<String, String>);
 
 const FULL: &str = "This part has saved 10 million records or 4 GiB in this network. It can change and delete them, but not add more. Ask its author to keep less.";
 
+/// The part of a problem that nobody can repair any more. It is there to be
+/// read, and part.problem.dismiss takes it away.
+pub(super) fn past(health: failures::Health) -> Option<String> {
+    let waiting = failures::Health {
+        waiting: health.waiting,
+        ..Default::default()
+    };
+    if problem(health) == problem(waiting) {
+        return None;
+    }
+    problem(failures::Health {
+        waiting: 0,
+        ..health
+    })
+}
+
 fn problem(health: failures::Health) -> Option<String> {
     let mut lines = Vec::new();
     if health.waiting > 0 {
@@ -185,21 +203,27 @@ fn problem(health: failures::Health) -> Option<String> {
 impl Summary {
     // Keep changing service health out of the installation plan and its
     // digest. Only the live list and inspection read this status. Nothing is
-    // delivered to a part that is off.
+    // delivered to a part that is off. The answer says whether some of it is
+    // over and can be dismissed.
     fn show_problem(
         &mut self,
         tx: &impl ReadTransaction,
         network: NetworkId,
         known: Option<&String>,
-    ) -> atoll_store::Result<()> {
-        if self.enabled {
-            self.problem = match known {
-                Some(text) => Some(text.clone()),
-                None if records::full(tx, network, &self.id)? => Some(FULL.into()),
-                None => problem(failures::health(tx, network, &self.id)?),
-            };
+    ) -> atoll_store::Result<bool> {
+        if !self.enabled {
+            return Ok(false);
         }
-        Ok(())
+        self.problem = known.cloned();
+        if self.problem.is_none() && records::full(tx, network, &self.id)? {
+            self.problem = Some(FULL.into());
+        }
+        if self.problem.is_some() {
+            return Ok(false);
+        }
+        let health = failures::health(tx, network, &self.id)?;
+        self.problem = problem(health);
+        Ok(past(health).is_some())
     }
 }
 
@@ -227,6 +251,7 @@ pub(super) fn rows(part: &InstalledPart) -> impl Iterator<Item = Rows> {
 pub(super) fn detail(id: &str, part: &InstalledPart) -> Detail {
     Detail {
         part: summary(id, part),
+        dismissible: false,
         rights: part.grants.iter().cloned().collect(),
         defines: part.defines.iter().cloned().collect(),
         requires: part.requires.keys().cloned().collect(),
@@ -316,7 +341,7 @@ impl ReadOperation for Inspect {
                 let (_, set) = load(tx, n)?;
                 let part = set.parts.get(&input.id).ok_or_else(missing)?;
                 let mut output = detail(&input.id, part);
-                output.part.show_problem(tx, n, known.as_ref())?;
+                output.dismissible = output.part.show_problem(tx, n, known.as_ref())?;
                 Ok(output)
             })
         })

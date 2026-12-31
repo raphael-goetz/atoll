@@ -160,6 +160,62 @@ async fn beacon_quests_folder_needs_review_for_install_update_switch_and_removal
 }
 
 #[tokio::test]
+async fn a_problem_that_is_over_goes_away_when_somebody_has_seen_it() {
+    use atoll_control::settlement::failures;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let (owner, server) = serve(&store, Limits::default()).await;
+    let network = sample_network(&owner, &store).await;
+    let client = owner.clone().with_scope(Scope::Network(network));
+    let id = "test.words";
+    let manifest = r#"
+format = 1
+id = "test.words"
+version = "1.0.0"
+host = "^1"
+provide = [{id="test.words_text",kind="texts",file="en.json"}]
+"#;
+    let files = BTreeMap::from([
+        ("part.toml".into(), manifest.into()),
+        ("en.json".into(), br#"{"hello":"Hello"}"#.to_vec()),
+    ]);
+    let bytes = atoll_part::encode_folder(&files).unwrap();
+    let receipt = client.upload::<Value>("part", None, bytes).await.unwrap();
+    crate::library::change(&client, "part.install", json!({"upload":receipt["upload"]}))
+        .await
+        .unwrap();
+    let page = format!("/settings/parts?network={network}&part={id}");
+    let note = |change: &dyn Fn(&mut atoll_store::WriteTx) -> atoll_store::Result<()>| {
+        store.write(change).unwrap();
+        mount(&owner, &page)
+    };
+    // This one is not over. Atoll tries it again, so there is no button.
+    let mut dom = note(&|tx| failures::record(tx, network, id, 1, Some(1)));
+    let html = settle(&mut dom, "the waiting delivery", |html| {
+        html.contains("could not finish a delivery")
+    })
+    .await;
+    assert!(!html.contains("part-seen"));
+    drop(dom);
+
+    let mut dom = note(&|tx| failures::lose(tx, &(network, id.to_owned())));
+    let approve = review(&mut dom, "part-seen", "I have seen this").await;
+    let html = dioxus::ssr::render(&dom);
+    assert!(html.contains("Take this away from test.words."));
+    assert!(html.contains("Atoll gave up a delivery"));
+    interact(&mut dom, &approve, None);
+    settle(&mut dom, "only what still waits", |html| {
+        html.contains("Took the problem away.")
+            && html.contains("could not finish a delivery")
+            && !html.contains("gave up")
+            && !html.contains("part-seen")
+    })
+    .await;
+    server.abort();
+}
+
+#[tokio::test]
 async fn one_review_updates_the_provider_and_the_remaining_dependent_folder() {
     fn folder(name: &str, major: u32) -> BTreeMap<String, Vec<u8>> {
         let mut manifest = format!(

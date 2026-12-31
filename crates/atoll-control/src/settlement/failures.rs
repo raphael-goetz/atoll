@@ -84,11 +84,12 @@ struct Failed {
 pub struct Health {
     /// Events and alarms that wait for another try.
     pub waiting: usize,
-    /// Events that Atoll no longer tries, since the part was last updated.
+    /// Events that Atoll no longer tries. This and the next two stay until
+    /// the part is updated or somebody has seen them.
     pub given_up: u64,
     /// The last click failed. Only the player can try it again.
     pub click: bool,
-    /// What lists had to do without, since the part was last updated.
+    /// What lists had to do without.
     pub lists: Lists,
 }
 
@@ -216,14 +217,22 @@ pub fn clear(
     failures.save(tx, &key)
 }
 
-/// Forget what an earlier version of the part has lost or left out.
-pub fn updated(tx: &mut WriteTx, network: NetworkId, part: &str) -> Result<()> {
+/// Forget what a part has lost or left out, because it has another version
+/// or somebody has seen it. Whatever waits for another try stays.
+pub fn forget(tx: &mut WriteTx, network: NetworkId, part: &str) -> Result<()> {
     let key = (network, part.to_owned());
-    let mut failures = load(tx, &key)?;
-    if failures.given_up > 0 || failures.lists != Lists::default() {
-        failures.given_up = 0;
-        failures.lists = Lists::default();
-        failures.save(tx, &key)?;
+    let Failures {
+        queued,
+        direct,
+        given_up,
+        lists,
+    } = load(tx, &key)?;
+    if direct.is_some() || given_up > 0 || lists != Lists::default() {
+        let waiting = Failures {
+            queued,
+            ..Default::default()
+        };
+        waiting.save(tx, &key)?;
     }
     Ok(())
 }
@@ -346,7 +355,7 @@ mod tests {
     }
 
     #[test]
-    fn what_a_list_leaves_out_is_noted_once_until_the_part_is_updated() -> Result<()> {
+    fn what_a_list_leaves_out_is_noted_once_until_it_is_forgotten() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let store = Store::open(dir.path())?;
         let network = NetworkId::generate();
@@ -375,8 +384,14 @@ mod tests {
         list(entries)?;
         assert_eq!(noted()?, entries.and(pictures));
         store.write(|tx| {
-            updated(tx, network, "demo.first")?;
-            assert!(!failed(tx, network, "demo.first")?);
+            record(tx, network, "demo.first", 1, None)?;
+            record(tx, network, "demo.first", 1, Some(4))?;
+            forget(tx, network, "demo.first")?;
+            let waiting = Health {
+                waiting: 1,
+                ..Default::default()
+            };
+            assert_eq!(health(tx, network, "demo.first")?, waiting);
             Ok(())
         })
     }
@@ -465,7 +480,7 @@ mod tests {
             }
             // Nothing waits, and yet somebody has to know what was lost.
             assert!(failed(tx, network, "demo.full")?);
-            updated(tx, network, "demo.full")?;
+            forget(tx, network, "demo.full")?;
             assert!(!failed(tx, network, "demo.full")?);
             Ok(())
         })

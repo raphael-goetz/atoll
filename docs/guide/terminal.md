@@ -151,8 +151,13 @@ tries again by itself, at least every five minutes and only for the players
 who still miss it. Nobody is paid twice, and later events do not wait.
 Inspect the rights of the part and check the version you installed. Atoll
 gives up a delivery that fails for three days, or the oldest one when more
-than 64 wait. The part then shows how many were lost until you update it.
-Atoll keeps trying an alarm of a part until it works.
+than 64 wait, or one whose recipe is gone since an update. The part then
+shows how many were lost until you update it or press **I have seen this** on
+its page in **Settings → Parts**. Atoll keeps trying an alarm of a part until
+it works.
+
+If a list left out entries, or players saw paper because Minecraft has no
+such item, the log of Atoll names the list and the entry.
 
 If a part does not run, for example because one of its files is damaged,
 everything else keeps working except the parts that need it. Restore the

@@ -495,7 +495,7 @@ async fn a_list_shows_every_player_their_own_rows_in_their_language() -> anyhow:
     show(&own)?;
     let noted = health()?;
     assert!(noted.lists.entries && !noted.click);
-    store.write(|tx| failures::updated(tx, network, part))?;
+    store.write(|tx| failures::forget(tx, network, part))?;
     show(&own)?;
     assert_eq!(health()?, failures::Health::default());
     // Lists and clicks are apart. One that opens repairs no click.

@@ -37,6 +37,8 @@ struct Part {
 struct Description {
     #[serde(flatten)]
     part: Part,
+    #[serde(default)]
+    dismissible: bool,
     rights: Vec<String>,
     #[serde(default)]
     defines: Vec<String>,
@@ -64,6 +66,7 @@ struct Replacement {
 
 const COMMAND: &str = "part.command.set";
 pub(super) const RESET: &str = "part.recipe.reset";
+pub(super) const DISMISS: &str = "part.problem.dismiss";
 
 fn route(network: Option<NetworkId>, part: Option<String>) -> Route {
     Route::PartsSettings {
@@ -209,6 +212,7 @@ fn PartPage(description: Description, stale: bool, on_changed: EventHandler<()>)
     };
     let toggle = json!({"id":part.id});
     let reset = toggle.clone();
+    let seen = toggle.clone();
     let removal = json!({"id":part.id, "data":"keep"});
     let disabled = stale || !session.connected() || sending() || request.read().is_some();
     rsx! {
@@ -224,6 +228,12 @@ fn PartPage(description: Description, stale: bool, on_changed: EventHandler<()>)
         }
         if let Some(problem) = &part.problem {
             Alert { title:"This part has a problem", tone:AlertTone::Warning, body:problem.clone() }
+            if description.dismissible && allowed(DISMISS) {
+                Button { id:"part-seen", label:"I have seen this", disabled, on_press:move |_| {
+                    request.set(Some(Change { op:DISMISS, action:"I have seen this".into(), input:seen.clone(),
+                        summary:String::new(), destructive:false }));
+                } }
+            }
         }
         section { class:"ui-stack", h2 { "What it brings" }
             if !description.requires.is_empty() {
@@ -332,6 +342,10 @@ pub(super) fn review(op: &str, changes: &Value) -> Vec<String> {
     let part = &changes["part"];
     let id = part["id"].as_str().unwrap_or("this part");
     let version = part["version"].as_str().unwrap_or_default();
+    if op == DISMISS {
+        let problem = changes["problem"].as_str().unwrap_or_default();
+        return vec![format!("Take this away from {id}."), problem.to_owned()];
+    }
     let verb = match op {
         "part.install" => "Install",
         "part.update" => "Update",
