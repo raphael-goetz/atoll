@@ -4273,9 +4273,13 @@ impl Player {
                 let world = self.world();
                 if let Some(target) = world.get_entity_or_part(camera_id) {
                     let target_pos = target.get_entity().pos.load();
-                    let player_pos = self.living_entity.entity.pos.load();
-                    if player_pos != target_pos {
-                        self.living_entity.entity.set_pos(target_pos);
+                    let entity = self.get_entity();
+                    if entity.pos.load() != target_pos {
+                        // P335: viewers of this spectator follow the camera too.
+                        let sender = self.lock_chunk_sender();
+                        let last_pos = entity.pos.load();
+                        entity.set_pos(target_pos);
+                        self.broadcast_client_move(sender, last_pos, target_pos, false, false);
                         if let Some(p) = self.world().get_player_by_uuid(self.gameprofile.id) {
                             crate::world::chunker::update_position(&p);
                         }

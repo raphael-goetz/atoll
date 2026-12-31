@@ -509,7 +509,7 @@ impl Player {
         );
     }
 
-    fn broadcast_client_move(
+    pub(crate) fn broadcast_client_move(
         &self,
         sender: std::sync::MutexGuard<'_, crate::net::ChunkSender>,
         last_pos: Vector3<f64>,

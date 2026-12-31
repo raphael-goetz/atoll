@@ -159,6 +159,59 @@ async fn a_viewer_sees_a_rider_get_off_and_walk_on_from_there() -> Result {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_push_before_the_teleport_is_confirmed_is_undone_for_viewers() -> Result {
+    use pumpkin_core::entity::MoverType;
+
+    let f = Fixture::new().await?;
+    let mut runner = f.bot(4.)?;
+    let mut viewer = f.bot(5.)?;
+    let entity = runner.player.entity_id();
+    let start = Vector3::new(8.5, 65., 4.5);
+    runner.player.request_teleport(start, 0., 0.);
+    runner
+        .player
+        .apply_pushed_move(MoverType::Piston, Vector3::new(0.5, 0., 0.));
+    assert_ne!(runner.player.position(), start);
+    let pushed = drawn([0.; 3], entity, &viewer.read().await?.moves);
+    assert_near(pushed, &runner.player);
+
+    runner.ack_teleport(&f.server).await?;
+    assert_eq!(runner.player.position(), start);
+    let moves = viewer.read().await?.moves;
+    let seen = drawn([pushed.x, pushed.y, pushed.z], entity, &moves);
+    assert_near(seen, &runner.player);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn viewers_follow_a_player_whose_camera_moves_along_with_another() -> Result {
+    use pumpkin_core::entity::EntityBase;
+
+    let f = Fixture::new().await?;
+    let watcher = f.bot(3.)?;
+    let target = f.bot(6.)?;
+    let mut viewer = f.bot(5.)?;
+    let entity = watcher.player.entity_id();
+    assert!(viewer.read().await?.spawned.contains(&entity));
+    watcher
+        .player
+        .set_camera_entity_id(target.player.entity_id());
+    let mut seen = Vector3::new(3., 65., 4.);
+    for x in [6.5, 7.1] {
+        target
+            .player
+            .get_entity()
+            .set_pos(Vector3::new(x, 65., 4.4));
+        watcher.player.tick(&f.server);
+        assert_eq!(watcher.player.position(), target.player.position());
+        let moves = viewer.read().await?.moves;
+        seen = drawn([seen.x, seen.y, seen.z], entity, &moves);
+        assert_near(seen, &watcher.player);
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_jump_during_a_step_supersedes_it_and_stays_private() -> Result {
     use pumpkin_core::{
         entity::EntityBase,
