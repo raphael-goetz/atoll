@@ -92,6 +92,10 @@ fn drafts_report_the_field_that_a_server_could_not_place() -> TestResult {
         p["shape"]["collision_boxes"] = json!([]);
         p["shape"]["interaction_boxes"] = json!([]);
     });
+    refused("/on_use/place", |p| {
+        p["on_use"] = json!({"kind": "interact", "family": "trail.quest", "action": "accept",
+            "entry": p["item"].clone(), "place": p["item"].clone()})
+    });
     Ok(())
 }
 
