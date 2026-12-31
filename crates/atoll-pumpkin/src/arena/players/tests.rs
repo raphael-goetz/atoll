@@ -136,6 +136,7 @@ struct Observed {
     closed: Vec<i32>,
     selected: Vec<i32>,
     corrections: Vec<atoll_wire::PositionSync>,
+    moves: Vec<atoll_wire::PlayPacket>,
     sounds: Vec<String>,
     spawned: Vec<i32>,
     glow: Vec<(i32, bool)>,
@@ -157,9 +158,20 @@ impl Bot {
 
     async fn ack_respawn(&mut self, server: &Arc<Server>) -> Result {
         use pumpkin_data::packet::serverbound::play::PLAYER_LOADED;
+        use pumpkin_protocol::java::server::play::SPlayerLoaded;
+
+        self.ack_teleport(server).await?;
+        self.input(server, PLAYER_LOADED, SPlayerLoaded)?;
+        assert_eq!(self.player.position(), Vector3::new(4.5, 65., 4.5));
+        assert!(!self.player.is_awaiting_teleport());
+        assert!(!self.player.living_entity.is_dead_or_dying());
+        assert!(self.player.has_client_loaded());
+        Ok(())
+    }
+
+    async fn ack_teleport(&mut self, server: &Arc<Server>) -> Result {
         use pumpkin_protocol::{
-            MultiVersionJavaPacket, VarInt,
-            java::server::play::{SConfirmTeleport, SPlayerLoaded},
+            MultiVersionJavaPacket, VarInt, java::server::play::SConfirmTeleport,
         };
         let sync = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
@@ -183,13 +195,20 @@ impl Bot {
                 yaw,
                 pitch,
             },
-        )?;
-        self.input(server, PLAYER_LOADED, SPlayerLoaded)?;
-        assert_eq!(self.player.position(), Vector3::new(4.5, 65., 4.5));
-        assert!(!self.player.is_awaiting_teleport());
-        assert!(!self.player.living_entity.is_dead_or_dying());
-        assert!(self.player.has_client_loaded());
-        Ok(())
+        )
+    }
+
+    fn step(&self, server: &Arc<Server>, position: Vector3<f64>) -> Result {
+        use pumpkin_data::packet::serverbound::play::MOVE_PLAYER_POS;
+        use pumpkin_protocol::java::server::play::SPlayerPosition;
+        self.input(
+            server,
+            MOVE_PLAYER_POS,
+            SPlayerPosition {
+                position,
+                collision: 1,
+            },
+        )
     }
 
     fn id(&self) -> Uuid {
@@ -236,6 +255,9 @@ impl Bot {
                     client::PLAYER_COMBAT_KILL => observed.killed = true,
                     client::SYSTEM_CHAT => observed.chat = true,
                     client::ADD_ENTITY => observed.spawned.push(atoll_wire::read_varint(&mut packet)?),
+                    client::ENTITY_POSITION_SYNC | client::MOVE_ENTITY_POS | client::MOVE_ENTITY_POS_ROT => {
+                        observed.moves.push(atoll_wire::decode_play(&frame)?);
+                    }
                     client::CONTAINER_CLOSE => observed.closed.push(atoll_wire::read_varint(&mut packet)?),
                     client::SET_HELD_SLOT => observed.selected.push(atoll_wire::read_varint(&mut packet)?),
                     client::SET_ENTITY_DATA => {
