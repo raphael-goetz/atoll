@@ -121,7 +121,7 @@ values to a separate action. The host always controls confirmation.
 Studio names your part above its pages and in every window that a page
 opens. Do not ask for a password, a passphrase, a recovery code or a sign-in
 code in a title, a label or the summary of an operation. The checker refuses
-such words.
+such words, also in the messages and the command of a list for players.
 
 ## Talk with players
 
@@ -218,7 +218,7 @@ the publisher.
 | 256 parts, 32 direct dependencies, 64 rights, 64 words, 128 contributions and 64 replacements per part | Keep dependency resolution, permission review and the startup index bounded. |
 | 8 MiB per component and 256 KiB per JSON description | Match the game compilation guard and ordinary management request size. |
 | 32 KiB per page, 16 reads, 128 controls, eight levels and 32 columns per table | Keep on-demand loading, layout and keyboard traversal manageable. |
-| 32 KiB per list description, 16 looks, eight messages per look, 48 characters per title and 120 per message | Fit the window of a player in both editions. |
+| 32 KiB per list description, 16 looks, eight lines per look, 48 characters per title, 80 per line and 120 per other message | Fit the window of a player in both editions. |
 | 128 entries and 128 rows per opened list | Each entry costs one call of the function. A window shows 45 rows and turns pages without asking again. |
 | 80 characters per title or label, 200 per page message or operation summary | Keep navigation, tables and buttons readable, also on a small screen. |
 | Eight key fields, 96 bytes per text key, one page of at most 256 records | Bound index width and the host's read set. |

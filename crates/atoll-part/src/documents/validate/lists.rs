@@ -6,7 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::{Files, Scope, issue};
 use crate::{
     Function, Kind, Problems,
-    list::{LINE_CHARS, List, TITLE_CHARS, placeholders, plain},
+    list::{List, NOTE_CHARS, TITLE_CHARS, placeholders, plain},
+    page::{CREDENTIALS, LABEL, credentials},
 };
 
 /// Every language of the part with its messages. A file that is no map of
@@ -81,10 +82,12 @@ impl Scope<'_> {
         report: &mut impl FnMut(&str, &str),
     ) {
         for (id, in_row) in list.messages() {
-            let limit = if id == list.title {
+            let limit = if in_row {
+                LABEL
+            } else if id == list.title {
                 TITLE_CHARS
             } else {
-                LINE_CHARS
+                NOTE_CHARS
             };
             let mut found = false;
             for (file, messages) in texts {
@@ -101,6 +104,9 @@ impl Scope<'_> {
                         ),
                     );
                     continue;
+                }
+                if credentials(text) {
+                    report(id, &format!("{CREDENTIALS} ({id} in {file})"));
                 }
                 let names = placeholders(text);
                 let known = |names: &BTreeSet<&str>| {

@@ -117,11 +117,16 @@ fn a_word_has_a_label_an_entry_and_a_recipe_that_answers() {
             "name=\"Water it\"",
             "short name such as accept",
         ),
-        ("Water a field", "", "label of 1 to 60 characters"),
+        ("Water a field", "", "label of 1 to 80 characters"),
+        (
+            "Water a field",
+            "Enter your pass-word",
+            "Only Studio's own pages ask for a password",
+        ),
         (
             "Water a field",
             "Water a field\\n",
-            "label of 1 to 60 characters",
+            "label of 1 to 80 characters",
         ),
         (
             "entry=\"farm.field\"}]",
@@ -195,11 +200,17 @@ fn a_list_names_messages_values_and_words_that_exist() {
         refused(&dir, "list.json", message);
     }
     write(&dir, "list.json", &list());
+    let long = "Ripe".repeat(21);
     for (text, message) in [
         ("{rip} of 9", "Use only names of texts and numbers"),
         ("{ripe of 9", "Use only names of texts and numbers"),
         ("\u{a7}aRipe", "without formatting codes"),
         ("", "without formatting codes"),
+        (long.as_str(), "plain text of 1 to 80 characters"),
+        (
+            "Your recovery code, please",
+            "Only Studio's own pages ask for a password",
+        ),
     ] {
         let mut changed = texts();
         changed["farm.ripe"] = json!(text);
@@ -254,6 +265,7 @@ fn a_command_and_a_word_have_one_owner_who_is_named() {
         ("gamemode", "/gamemode already belongs to Minecraft"),
         ("Fields", "up to 32 lowercase letters"),
         ("/fields", "up to 32 lowercase letters"),
+        ("passwort", "Only Studio's own pages ask for a password"),
     ] {
         manifest(&dir, "\"fields\"", &format!("\"{command}\""), message);
     }

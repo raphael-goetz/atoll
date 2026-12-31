@@ -14,8 +14,8 @@ use crate::{name, qualified};
 pub const LIST_ENTRIES: usize = 128;
 /// Longest title, in characters. A window cuts more than this.
 pub const TITLE_CHARS: usize = 48;
-/// Longest line below a name before the numbers are filled in.
-pub const LINE_CHARS: usize = 120;
+/// Longest message for a player without rows, in characters.
+pub const NOTE_CHARS: usize = 120;
 
 /// Rows for the player who opens the list. The host calls the function once
 /// for each entry and draws the results in an ordinary menu.

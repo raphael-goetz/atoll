@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::{name, qualified};
 
 /// Characters of a title or label. Navigation, tables and buttons are narrow.
-const LABEL: usize = 80;
+pub(crate) const LABEL: usize = 80;
 /// Characters of a message, which can also say what to do next.
 pub(crate) const SENTENCE: usize = 200;
 

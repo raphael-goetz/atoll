@@ -4,7 +4,11 @@ use semver::{Version, VersionReq};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use toml::Spanned;
 
-use crate::{Problem, name, path, qualified};
+use crate::{
+    Problem, name,
+    page::{CREDENTIALS, LABEL, credentials},
+    path, qualified,
+};
 
 /// One format, also used to check the part's host requirement. The Atoll
 /// executable has its own version and may support several interfaces.
@@ -100,7 +104,7 @@ impl Word {
         name(&self.name)
             && self.name.len() <= 64
             && qualified(&self.entry)
-            && (1..=60).contains(&self.label.chars().count())
+            && (1..=LABEL).contains(&self.label.chars().count())
             && self.label.trim() == self.label
             && crate::list::plain(&self.label)
     }
@@ -343,8 +347,10 @@ pub(crate) fn read(text: &str, errors: &mut crate::Problems) -> Option<Manifest>
         if !word.valid() {
             errors.push(Problem::manifest(
                 *n,
-                "Give the word a short name such as accept, a label of 1 to 60 characters that says what the click does and the type of its entry",
+                format!("Give the word a short name such as accept, a label of 1 to {LABEL} characters that says what the click does and the type of its entry"),
             ));
+        } else if credentials(&word.label) {
+            errors.push(Problem::manifest(*n, CREDENTIALS));
         } else if !declared.insert((&word.entry, &word.name)) {
             errors.push(Problem::manifest(
                 *n,
@@ -396,6 +402,9 @@ pub(crate) fn read(text: &str, errors: &mut crate::Problems) -> Option<Manifest>
             } if !name(command) || command.len() > 32 => Some(
                 "Name the command with up to 32 lowercase letters, such as quests, without the slash",
             ),
+            Kind::List {
+                command: Some(command),
+            } if credentials(command) => Some(CREDENTIALS),
             Kind::Game {
                 settings,
                 functions,
