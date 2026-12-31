@@ -795,6 +795,66 @@ fn an_owner_holds_every_right_that_a_part_can_ask_for() {
 }
 
 #[tokio::test]
+async fn a_refusal_names_the_missing_right_and_what_helps() {
+    let password = OperationId::generate().to_string();
+    let mut n = Network::provision(tempfile::tempdir().unwrap(), &password);
+    let admin = n.second_operator(&password).await.unwrap();
+    let mut base = words("base", r#"rights = ["content.read","players.read"]"#);
+    let owner = std::mem::replace(&mut n.ctx, admin);
+    let input = n.upload(&base);
+    let reason = "test.base needs the right players.read, which you do not have in this network. An owner can make this change";
+    let plan = n.plan("part.install", &input).await;
+    assert_eq!(plan.impact.changes["denied"], json!(["players.read"]));
+    assert_eq!(plan.impact.changes["blocked"], json!([reason]));
+    let refused = n.change("part.install", input).await.unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Forbidden);
+    assert_eq!(refused.message, reason);
+    n.ctx = owner;
+    n.change("part.install", n.upload(&base)).await.unwrap();
+
+    // Nobody holds a right before the part that introduces it is installed.
+    let require = r#"require = [{id="test.base",version="^1"}]"#;
+    let client = words("client", require);
+    n.change("part.install", n.upload(&client)).await.unwrap();
+    let mut client = words(
+        "client",
+        &format!("{require}\nrights = [\"test.base.read\"]"),
+    );
+    version(&mut client, "1.1.0");
+    version(&mut base, "1.1.0");
+    let mut header = String::from_utf8(base["part.toml"].clone()).unwrap();
+    for (list, first) in [
+        ("rights = [", r#""test.base.read","#),
+        (
+            "provide = [",
+            r#"{id="test.base.opened",kind="event",file="opened.json",right="test.base.read"},"#,
+        ),
+    ] {
+        header = header.replacen(list, &format!("{list}{first}"), 1);
+    }
+    base.insert("part.toml".into(), header.into_bytes());
+    let event = json!({"version":1,"json_schema":{
+        "type":"object","properties":{},"additionalProperties":false
+    }});
+    base.insert("opened.json".into(), event.to_string().into_bytes());
+    let mut update = n.upload(&base);
+    update["id"] = json!("test.base");
+    let mut both = update.clone();
+    both["together"] = json!([n.upload(&client)["upload"]]);
+    let refused = n.change("part.update", both).await.unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Forbidden);
+    assert_eq!(
+        refused.message,
+        "test.client asks for the right test.base.read, which test.base introduces in this same change. Update test.base on its own first"
+    );
+    n.change("part.update", update).await.unwrap();
+    n.next_request();
+    let mut update = n.upload(&client);
+    update["id"] = json!("test.client");
+    n.change("part.update", update).await.unwrap();
+}
+
+#[tokio::test]
 async fn corrupt_upload_and_wrong_grants_never_replace_a_working_part() {
     let n = Network::new();
     let files = words("base", "");
@@ -803,9 +863,11 @@ async fn corrupt_upload_and_wrong_grants_never_replace_a_working_part() {
     let input = n.upload(&denied);
     let plan = n.plan("part.install", &input).await;
     assert_eq!(plan.impact.changes["denied"], json!(["auth.admin"]));
+    let refused = n.change("part.install", input).await.unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Forbidden);
     assert_eq!(
-        n.change("part.install", input).await.unwrap_err().code,
-        ErrorCode::Forbidden
+        refused.message,
+        "test.forbidden asks for the right auth.admin, which no part can have"
     );
     let mut update = files;
     version(&mut update, "1.1.0");

@@ -231,6 +231,9 @@ struct Changes {
     /// Introduced by these parts. Owners and administrators hold them.
     defines: BTreeSet<String>,
     denied: Vec<String>,
+    /// Why the first of them is missing, and what helps.
+    #[serde(skip)]
+    refusal: Option<String>,
     affected: Vec<String>,
     blocked: Vec<String>,
     coordinated: Vec<String>,
@@ -270,6 +273,28 @@ fn origin(display: &InstalledPart) -> String {
             "Uploaded folder awaiting checks".to_owned()
         }
         None => format!("Verified folder with lock digest {}", display.release),
+    }
+}
+
+/// Say which right this person cannot give to a part, and what helps.
+fn refusal(name: &str, right: &str, previous: &InstalledSet, next: &InstalledSet) -> String {
+    if !auth::delegable(right) {
+        return format!("{name} asks for the right {right}, which no part can have");
+    }
+    let provider = |set: &InstalledSet| {
+        set.parts
+            .iter()
+            .find(|(_, part)| part.defines.contains(right))
+            .map(|(id, _)| id.clone())
+    };
+    match provider(next) {
+        // Even an owner holds the right of a part only once it is installed.
+        Some(owner) if provider(previous).is_none() => format!(
+            "{name} asks for the right {right}, which {owner} introduces in this same change. Update {owner} on its own first"
+        ),
+        _ => format!(
+            "{name} needs the right {right}, which you do not have in this network. An owner can make this change"
+        ),
     }
 }
 
@@ -486,10 +511,10 @@ impl Proposal {
                         continue;
                     }
                     if !active::permitted(ctx, display, right, None) {
+                        let reason = refusal(name, right, &previous, &next);
+                        changes.refusal.get_or_insert_with(|| reason.clone());
                         changes.denied.push(right.clone());
-                        changes
-                            .blocked
-                            .push(format!("You cannot grant {right} to {name}"));
+                        changes.blocked.push(reason);
                     }
                 }
             }
@@ -723,8 +748,8 @@ impl Proposal {
     }
 
     fn apply(&self, ctx: &Context, tx: &mut WriteTx) -> Result<Switched, ApiError> {
-        if let Some(right) = self.changes.denied.first() {
-            return Err(active::denied(right));
+        if let Some(reason) = &self.changes.refusal {
+            return Err(ApiError::new(ErrorCode::Forbidden, reason.clone()));
         }
         let preview = self.review(ctx, tx)?;
         if let Some(reason) = preview.impact.warnings.first() {

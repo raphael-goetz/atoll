@@ -285,11 +285,17 @@ pub(super) fn permitted(
             || ctx.principal.authorize(right, tx).is_ok())
 }
 
-pub(super) fn denied(right: &str) -> ApiError {
-    ApiError::new(
-        ErrorCode::Forbidden,
-        format!("The installer cannot grant {right} in this network"),
-    )
+/// The account that answers for a part does not hold this right, or no
+/// longer. Only an install or an update can put another account in its place.
+fn denied(right: &str) -> ApiError {
+    let message = if auth::delegable(right) {
+        format!(
+            "Whoever approves this part needs the right {right} in this network. An owner can install or update it"
+        )
+    } else {
+        format!("No part can have the right {right}")
+    };
+    ApiError::new(ErrorCode::Forbidden, message)
 }
 
 /// The approved rights that still count, now that this account answers for
