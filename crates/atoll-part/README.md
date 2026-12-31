@@ -101,8 +101,8 @@ milliseconds. An event at or after that time is too late.
 
 A record with a player and an entry in its key keeps the version of the entry
 that it was first saved with. Clicks, lists and operations work with this
-version until the record is deleted, so the terms of a player never change
-halfway.
+version until the record is deleted or its [day or week](#every-day-or-every-week)
+is over, so the terms of a player never change halfway.
 
 A record with an entry and no player, such as the stock of a shop, belongs to
 everybody and keeps no version. Whoever uses it brings the version, which is

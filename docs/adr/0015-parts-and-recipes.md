@@ -42,8 +42,8 @@ interfaces. Add a missing capability publicly or do without it.
   its entries start over: once, every day or every week. The host alone reads
   the clock and the network's time zone, and pays once per enrolment, slot
   and period. A service can neither name nor move a period. Only the host
-  moves money, within approved prices and limits. It handles export, erasure and retention. Public events
-  carry only reviewed fields and a replay cursor.
+  moves money, within approved prices and limits. It handles export, erasure
+  and retention. Public events carry only reviewed fields and a replay cursor.
 - Give each operation its own name, schemas, risk and right in the shared
   registry. Check the intersection of caller, installation policy and part
   grants at execution. Dependencies confer no authority. An operation about
