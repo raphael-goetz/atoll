@@ -1,10 +1,10 @@
 //! Keep failed deliveries visible across a restart. Store only host outbox
-//! positions, installation generations and the opaque names of the deliveries
-//! that are still missing. Neither the payload nor any guest error belongs in
-//! these tables or the operator's summary.
+//! positions, installation generations, the opaque names of the deliveries
+//! that are still missing and the recipes they are for. Neither the payload
+//! nor any guest error belongs in these tables or the operator's summary.
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     time::Duration,
 };
 
@@ -25,9 +25,14 @@ const MAX_PENDING: usize = 64;
 const LONGEST: Duration = Duration::from_secs(3 * 24 * 60 * 60);
 const FEWEST_TRIES: u32 = 10;
 
-/// The deliveries of an event that nobody has accepted yet, by their
-/// [`super::receipts::id`].
-pub type Missing = HashSet<BlobId>;
+/// The deliveries of an event that nobody has accepted yet.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Missing {
+    /// Each by its [`super::receipts::id`].
+    pub names: HashSet<BlobId>,
+    /// The recipes they are for. An update can take one away.
+    pub recipes: BTreeSet<String>,
+}
 
 #[derive(Default, Serialize, Deserialize)]
 struct Failures {
@@ -68,7 +73,9 @@ struct Failed {
     since: Timestamp,
     tries: u32,
     /// Absent if the event could not be taken apart. Then all are missing.
-    missing: Option<Missing>,
+    missing: Option<HashSet<BlobId>>,
+    #[serde(default)]
+    recipes: BTreeSet<String>,
 }
 
 /// What an operator has to know about the deliveries of a part. It names no
@@ -167,11 +174,20 @@ pub fn keep(
     let failed = Failed {
         since,
         tries,
-        missing: missing.cloned(),
+        missing: missing.map(|missing| missing.names.clone()),
+        recipes: missing.map_or_else(BTreeSet::new, |missing| missing.recipes.clone()),
     };
     tx.put(MISSING, &row, &failed, None)?;
     failures.save(tx, part)?;
     Ok(true)
+}
+
+/// Count an event as given up for a recipe that does not hear it any more.
+/// Other recipes can still wait for it.
+pub fn lose(tx: &mut WriteTx, part: &(NetworkId, String)) -> Result<()> {
+    let mut failures = load(tx, part)?;
+    failures.given_up += 1;
+    failures.save(tx, part)
 }
 
 /// Clear only the matching position. An event with several consumers in
@@ -299,13 +315,17 @@ pub fn missing(
         return Ok(None);
     }
     let row = tx.get(MISSING, &(part.clone(), position))?;
-    Ok(Some(row.and_then(|row| row.value.missing)))
+    Ok(Some(row.and_then(|row| {
+        let recipes = row.value.recipes;
+        row.value.missing.map(|names| Missing { names, recipes })
+    })))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use atoll_store::Error;
+    use serde_json::json;
 
     #[test]
     fn a_click_that_ends_like_the_one_before_costs_no_commit() -> Result<()> {
@@ -459,9 +479,9 @@ mod tests {
         let part = (network, "demo.first".to_owned());
         let start = Timestamp::now();
         let late = start.checked_add(LONGEST).unwrap();
-        let names = |names: &[&str]| -> Missing {
-            let names = names.iter().map(|name| BlobId::digest(name.as_bytes()));
-            names.collect()
+        let names = |names: &[&str]| Missing {
+            names: names.iter().map(|n| BlobId::digest(n.as_bytes())).collect(),
+            recipes: BTreeSet::from(["demo.greet".to_owned()]),
         };
         let fail = |left: Option<&Missing>, at| store.write(|tx| keep(tx, &part, 5, 1, left, at));
         let left = || store.read(|tx| missing(tx, &part, 5));
@@ -501,6 +521,16 @@ mod tests {
         store.write(|tx| {
             row.save(tx, &part)?;
             assert_eq!(missing(tx, &part, 7)?, Some(None));
+            // The names came before the recipes.
+            let name = BlobId::digest(b"ada");
+            let earlier = json!({"since":Timestamp::now(), "tries":1, "missing":[name]});
+            let earlier: Failed = serde_json::from_value(earlier)?;
+            tx.put(MISSING, &(part.clone(), 7), &earlier, None)?;
+            let known = Missing {
+                names: HashSet::from([name]),
+                ..Default::default()
+            };
+            assert_eq!(missing(tx, &part, 7)?, Some(Some(known)));
             clear(tx, part.0, &part.1, 2, Some(7))?;
             assert!(!failed(tx, part.0, &part.1)?);
             Ok(())

@@ -158,12 +158,12 @@ fn problem(health: failures::Health) -> Option<String> {
         ));
     }
     if health.given_up > 0 {
-        let what = match health.given_up {
-            1 => "a delivery, because it".to_owned(),
-            n => format!("{n} deliveries, because they"),
+        let (what, it) = match health.given_up {
+            1 => ("a delivery".to_owned(), "it"),
+            n => (format!("{n} deliveries"), "they"),
         };
         lines.push(format!(
-            "Atoll gave up {what} failed for three days or too many were waiting. Update the part or turn it off."
+            "Atoll gave up {what}, because {it} failed for three days, too many were waiting or an update removed the recipe. Update the part or turn it off."
         ));
     }
     if health.lists.pictures {

@@ -666,7 +666,8 @@ async fn a_recipe_that_fails_does_not_keep_an_event_from_the_next_one() -> anyho
         host.dispatch(&active, "trail.beacon_quests", &event, open)
     };
     let missing = send(None)?;
-    assert_eq!(missing.len(), 1);
+    assert_eq!(missing.names.len(), 1);
+    assert_eq!(missing.recipes, ["trail.after_a".to_owned()].into());
     // The next try reaches only the recipe that is missing. The other one
     // costs no commit, also when a crash has lost the list.
     let on_disk = || std::fs::read(store.data_dir().join(atoll_store::DATABASE));
@@ -678,8 +679,11 @@ async fn a_recipe_that_fails_does_not_keep_an_event_from_the_next_one() -> anyho
         on_disk()? == before,
         "a served recipe has written to the disk"
     );
-    let stranger = failures::Missing::from([atoll_store::BlobId::digest(b"nobody")]);
-    assert!(send(Some(&stranger))?.is_empty());
+    let stranger = failures::Missing {
+        names: [atoll_store::BlobId::digest(b"nobody")].into(),
+        ..missing
+    };
+    assert_eq!(send(Some(&stranger))?, failures::Missing::default());
     let registry = atoll_auth::registry()?;
     let auth = Authenticator::new(store.clone());
     let auditor = staff(&auth, "local".into(), &["audit.read"]);
