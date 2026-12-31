@@ -87,6 +87,12 @@ impl State {
         }
     }
 
+    /// Whether the key names one entry and no player.
+    pub(super) fn alone(&self) -> bool {
+        let count = |kind| self.columns.iter().filter(|c| c.kind == kind).count();
+        count(KeyKind::Entry) == 1 && count(KeyKind::Player) == 0
+    }
+
     /// The identity under which a reward is paid once. Every day or week has
     /// its own, and a player who starts over within it gets the same again.
     pub(super) fn enrolment(&self, key: &Value, period: Option<&Period>) -> Result<String> {

@@ -265,3 +265,72 @@ fn an_overview_leaves_out_the_players_of_yesterday() -> Result<()> {
     assert_eq!(seen, today);
     Ok(())
 }
+
+#[test]
+fn a_count_of_the_entry_itself_starts_anew_with_the_day() -> Result<()> {
+    let garden = Garden::new()?;
+    let store = &garden.store;
+    let numbers = state(
+        garden.network,
+        "garden.numbers",
+        &[("plot", KeyKind::Entry)],
+        &[],
+    );
+    let numbers = numbers.paced(Pace::Day);
+    let key = json!({"plot":garden.pins.root.id});
+    let count = || -> Result<Option<Value>> { Ok(store.read(|tx| numbers.get(tx, &key))?.value) };
+    let add = |value: u64| {
+        store.write(|tx| {
+            let row = numbers.get(tx, &key)?;
+            numbers.change(
+                tx,
+                &row,
+                Some(json!(value)),
+                Some(&garden.pins),
+                Timestamp::now(),
+            )
+        })
+    };
+    garden.clock(store, -60)?;
+    add(1)?;
+    add(2)?;
+    assert_eq!(count()?, Some(json!(2)));
+    garden.clock(store, 60)?;
+    assert_eq!(count()?, None);
+    add(1)?;
+    assert_eq!(count()?, Some(json!(1)));
+    let page = store.read(|tx| numbers.page(tx, &json!({}), 256, None))?;
+    assert_eq!(page.rows.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_player_can_only_have_so_many_entries_under_way() -> Result<()> {
+    let garden = Garden::new()?;
+    let (store, visits) = (&garden.store, garden.visits());
+    let running = || store.read(|tx| visits.tally(tx, garden.player, "/phase", &json!("active")));
+    let none = running()?;
+    assert_eq!(none.count, 0);
+    garden.clock(store, -60)?;
+    garden.save(store, &visits, Some("active"))?;
+    let one = running()?;
+    assert_eq!(one.count, 1);
+    // Whoever decided with the number from before has to look again.
+    let late = store.read(|tx| none.recheck(tx));
+    assert!(matches!(late, Err(Error::Conflict { .. })));
+    store.read(|tx| one.recheck(tx))?;
+    garden.save(store, &visits, Some("ready"))?;
+    assert_eq!(running()?.count, 0);
+    garden.save(store, &visits, Some("active"))?;
+    garden.clock(store, 60)?;
+    assert_eq!(running()?.count, 0, "yesterday is over");
+    let notes = state(
+        garden.network,
+        "garden.notes",
+        &[("plot", KeyKind::Entry)],
+        &[],
+    );
+    let wrong = store.read(|tx| notes.tally(tx, garden.player, "/phase", &json!("active")));
+    assert!(wrong.is_err());
+    Ok(())
+}

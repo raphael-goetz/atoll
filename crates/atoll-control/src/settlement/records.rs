@@ -381,6 +381,10 @@ impl State {
                 (_, Some(owner), Some(pins)) if row.value.is_none() => {
                     self.period(tx, (self.group.0, owner), pins)?
                 }
+                // A stock or a count of the entry itself starts over with it.
+                (_, None, Some(_)) if row.value.is_none() && self.alone() => {
+                    Calendar::read(tx, self.group.0)?.period(self.pace)?
+                }
                 _ => None,
             };
             Some(Saved {
