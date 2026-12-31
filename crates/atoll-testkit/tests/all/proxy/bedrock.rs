@@ -29,7 +29,9 @@ use atoll_proxy::{
     Backend, BedrockConfig, DirectoryPublisher, Proxy, Snapshot, StaticDirectory, SwitchError,
     sanctions::{EdgeConfig, local_authority},
 };
-use atoll_pumpkin::{Distro, Engine, EngineConfig, LobbyConfig, ManagedArrival, RunningEngine};
+use atoll_pumpkin::{
+    Distro, Engine, EngineConfig, LobbyConfig, ManagedArrival, MatchTemplate, RunningEngine,
+};
 use atoll_store::{Storage, Store};
 use atoll_testkit::{Bot, BotEvent, BotOptions, bedrock};
 use atoll_types::{InstanceId, Timestamp};
@@ -497,6 +499,15 @@ async fn mixed_visit(
     locale: &str,
     check: impl AsyncFnOnce(&mut Pair, &Edge, &Authority, &Server, &Server, Network<'_>) -> Result,
 ) -> Result {
+    mixed_visit_to(Distro::Lobby, second_lobby, locale, check).await
+}
+
+async fn mixed_visit_to(
+    distro: Distro,
+    second_lobby: bool,
+    locale: &str,
+    check: impl AsyncFnOnce(&mut Pair, &Edge, &Authority, &Server, &Server, Network<'_>) -> Result,
+) -> Result {
     let root = tempfile::tempdir()?;
     let store = Store::open(root.path().join("control"))?;
     let (node, first, second) = assignments(&store)?;
@@ -505,7 +516,8 @@ async fn mixed_visit(
     // Both assignments are managed lobbies, so neither has a game phase.
     // Direct moves can hide the second from lobby routing. Party follow
     // needs both worlds advertised as eligible places to meet.
-    let mut game = Server::start(&root.path().join("game"), &key, second, 32).await?;
+    let folder = root.path().join("game");
+    let mut game = Server::start_in(&folder, &key, second, 32, distro.settings()).await?;
     game.backend.lobby = second_lobby;
     timeout(WAIT, report(&node, &store, [&lobby, &game])).await??;
     let seats = Authority::managed(store.clone(), node.network);
@@ -640,6 +652,58 @@ async fn bedrock_walks_past_java_and_returns_on_the_same_connection() -> Result 
         pair.walk(lobby, 2.).await?;
         Ok(())
     })
+    .await
+}
+
+// Control closes the match of a stored result while its players are still
+// inside. Java reads the text of that kick, Bedrock only its code.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_closed_match_sends_its_bedrock_player_back_to_the_lobby() -> Result {
+    mixed_visit_to(
+        Distro::Arena,
+        false,
+        "en_US",
+        async |pair, edge, seats, lobby, game, _| {
+            let id = game
+                .engine
+                .create_match(MatchTemplate {
+                    map: "courtyard".into(),
+                    map_id: None,
+                    revision: 1,
+                    snapshot: None,
+                })
+                .await?
+                .id;
+            game.engine.start_match(id)?;
+            game.engine.place_player(pair.player, id)?;
+            let mut events = pair.bed.events().resubscribe();
+            edge.switches
+                .switch(pair.player, &game.backend.replica)
+                .await
+                .context("Bedrock enters the match")?;
+            timeout(WAIT, next_spawn(&mut events))
+                .await
+                .context("spawn in the match")??;
+            pair.departed().await?;
+            let player = pair.player;
+            let (_, inside) = game
+                .engine
+                .commands()
+                .try_enqueue(move |ctx| ctx.game_actions(id).map(|g| g.recipient(player)))?
+                .wait()
+                .await?;
+            assert_eq!(inside, Some(true));
+
+            game.engine.close_match(id).await?;
+            timeout(WAIT, next_spawn(&mut events))
+                .await
+                .context("return to the lobby after the match closed")??;
+            seated(edge, seats, lobby).await?;
+            until(|| game.engine.online_players().is_empty()).await?;
+            pair.together(lobby).await?;
+            pair.walk(lobby, 1.).await
+        },
+    )
     .await
 }
 

@@ -2279,7 +2279,9 @@ impl Server {
         });
         drop(admission);
         for player in world.players.load().iter() {
-            player.kick(DisconnectReason::Kicked, reason);
+            // P331: a Bedrock proxy only reads the code. The world ended, the
+            // player did nothing wrong, so it may look for another server.
+            player.kick(DisconnectReason::Shutdown, reason);
         }
         found
     }
