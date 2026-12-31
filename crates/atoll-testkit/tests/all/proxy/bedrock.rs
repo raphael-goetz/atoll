@@ -493,7 +493,7 @@ struct Network<'a> {
 /// Run a mixed visit with two managed servers, refreshing their leases
 /// through both moves. Each scenario must bring both clients back home.
 async fn mixed_visit(
-    phase: Option<&str>,
+    second_lobby: bool,
     locale: &str,
     check: impl AsyncFnOnce(&mut Pair, &Edge, &Authority, &Server, &Server, Network<'_>) -> Result,
 ) -> Result {
@@ -502,11 +502,11 @@ async fn mixed_visit(
     let (node, first, second) = assignments(&store)?;
     let key = secret()?;
     let lobby = Server::start(&root.path().join("lobby"), &key, first, 0).await?;
+    // Both assignments are managed lobbies, so neither has a game phase.
+    // Direct moves can hide the second from lobby routing. Party follow
+    // needs both worlds advertised as eligible places to meet.
     let mut game = Server::start(&root.path().join("game"), &key, second, 32).await?;
-    // Both engines use a static world for a deterministic spawn. Only the
-    // first accepts lobby routing. The second requires an explicit move.
-    game.backend.lobby = false;
-    game.backend.phase = phase.map(str::to_owned);
+    game.backend.lobby = second_lobby;
     timeout(WAIT, report(&node, &store, [&lobby, &game])).await??;
     let seats = Authority::managed(store.clone(), node.network);
     let (mut publish, directory) =
@@ -596,7 +596,7 @@ async fn mixed_visit(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bedrock_walks_past_java_and_returns_on_the_same_connection() -> Result {
-    mixed_visit(None, "en_US", async |pair, edge, seats, lobby, game, _| {
+    mixed_visit(false, "en_US", async |pair, edge, seats, lobby, game, _| {
         // A refused admission must leave the original world usable.
         game.refuse.store(true, Ordering::SeqCst);
         assert_eq!(
