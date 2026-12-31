@@ -4,7 +4,7 @@ use serde_json::Value;
 use super::{Files, Scope, issue};
 use crate::{
     Definition, HostKind, Problems, Risk,
-    page::{Call, Field, Widget},
+    page::{Call, Field, Page, Widget},
 };
 
 struct Request<'a> {
@@ -103,7 +103,7 @@ fn fields(t: &Definition, fields: &[Field], report: &mut impl FnMut(&str, &str))
         if field.picker.is_some() && field.picker.as_deref() != t.reference_target(&field.path) {
             report(
                 &field.path,
-                "Match the picker to the field's reference type",
+                "Match the picker to the field's reference type or to the x-atoll-type of the input",
             );
         }
         if let Some(key) = &field.reorder_by
@@ -127,6 +127,34 @@ fn definition(schema: &Value) -> Definition {
     }
 }
 
+/// An operation names the type of an input beside its JSON type.
+fn arguments(schema: &Value) -> Definition {
+    let mut arguments = definition(schema);
+    for (name, field) in schema["properties"].as_object().into_iter().flatten() {
+        if let Some(ty) = field["x-atoll-type"].as_str() {
+            arguments
+                .references
+                .insert(format!("/{name}"), ty.to_owned());
+        }
+    }
+    arguments
+}
+
+/// Studio finds the choices of a picker with the part's rights.
+fn pickers(ctx: &Scope<'_>, page: &Page, report: &mut impl FnMut(&str, &str)) {
+    for (used, right, what) in [
+        (page.picks_entries(), "content.read", "entries"),
+        (page.picks_players(), "players.read", "players"),
+    ] {
+        if used && !ctx.part.rights.contains(right) {
+            report(
+                "picker",
+                &format!("Request {right} in part.toml to offer {what} in a form"),
+            );
+        }
+    }
+}
+
 pub(super) fn check(ctx: &Scope<'_>, files: &Files, errors: &mut Problems) {
     for (_, item) in &ctx.part.provide {
         let Some(page) = ctx.local.pages.get(&item.id) else {
@@ -139,6 +167,7 @@ pub(super) fn check(ctx: &Scope<'_>, files: &Files, errors: &mut Problems) {
         for call in page.reads.values() {
             ctx.call(call, true, &mut report);
         }
+        pickers(ctx, page, &mut report);
         let mut todo: Vec<_> = page.blocks.iter().collect();
         while let Some(block) = todo.pop() {
             match &block.widget {
@@ -162,7 +191,7 @@ pub(super) fn check(ctx: &Scope<'_>, files: &Files, errors: &mut Problems) {
                     fields: controls,
                 } => {
                     if let Some(schema) = ctx.authorize(operation, false, &mut report) {
-                        fields(&definition(schema), controls, &mut report);
+                        fields(&arguments(schema), controls, &mut report);
                     }
                 }
                 Widget::Section { children } | Widget::Details { children } => {

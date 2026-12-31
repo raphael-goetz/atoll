@@ -118,6 +118,11 @@ An entry form can load a `source` such as `draft.payload`. An
 `operation_form` edits fields from the operation's input schema. Bind the
 values to a separate action. The host always controls confirmation.
 
+A field with a `picker` offers the published entries of that type. In an
+`operation_form` the picker `atoll.player` finds a player by name. Give the
+input the same type with `x-atoll-type` in the operation's schema. Entries
+need the right `content.read` and players the right `players.read`.
+
 Studio names your part above its pages and in every window that a page
 opens. Do not ask for a password, a passphrase, a recovery code or a sign-in
 code in a title, a label or the summary of an operation. The checker refuses

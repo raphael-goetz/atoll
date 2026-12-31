@@ -14,7 +14,7 @@ format=1
 id="club.passes"
 version="1.0.0"
 host="^1"
-rights=["club.write","content.read","messages.send","money.move","rewards.settle"]
+rights=["club.write","content.read","messages.send","money.move","players.read","rewards.settle"]
 provide=[
   {kind="type",id="club.course",file="any.json"},
   {kind="state",id="club.pass",file="any.json",retention_days=90,key=[
@@ -24,7 +24,8 @@ provide=[
     stamp={inputs={course="club.course",member="atoll.player",note="atoll.text"},
       reads={pass={state="club.pass",key={course="course",member="member"}}},effects=["atoll.change"]}
   }},
-  {kind="operation",id="club.stamp",file="stamp.json"}
+  {kind="operation",id="club.stamp",file="stamp.json"},
+  {kind="page",id="club.staff",file="page.json"}
 ]
 "#;
 
@@ -53,6 +54,21 @@ fn stamp(about: Value) -> Value {
     operation
 }
 
+fn page() -> Value {
+    json!({
+        "version":1,"address":"passes","title":"Passes","reads":{},
+        "blocks":[
+            {"id":"who","label":"Pass","widget":{"kind":"operation_form","operation":"club.stamp","fields":[
+                {"path":"/course","label":"Course","picker":"club.course"},
+                {"path":"/member","label":"Member","picker":"atoll.player"},
+                {"path":"/note","label":"Note"}
+            ]}},
+            {"id":"send","label":"Stamp the pass","widget":{"kind":"action","call":{"operation":"club.stamp",
+                "arguments":{"course":"who.course","member":"who.member","note":"who.note"}}}}
+        ]
+    })
+}
+
 fn both() -> Value {
     json!({"player":"member","entry":"course"})
 }
@@ -66,6 +82,7 @@ fn folder() -> TempDir {
         &json!({"version":1,"json_schema":{"type":"object"}}),
     );
     write(&dir, "stamp.json", &stamp(both()));
+    write(&dir, "page.json", &page());
     dir
 }
 
@@ -145,6 +162,11 @@ fn an_operation_names_its_player_and_its_entry() {
     ] {
         write(&dir, "stamp.json", &stamp(about));
         let messages = messages(&dir);
+        // A description that nobody can read costs the page its operation.
+        let messages: Vec<_> = messages
+            .iter()
+            .filter(|message| message.starts_with("stamp.json"))
+            .collect();
         assert_eq!(messages.len(), wanted.len(), "{messages:#?}");
         for text in wanted {
             assert!(messages.iter().any(|m| m.contains(text)), "{messages:#?}");
@@ -207,4 +229,27 @@ fn whatever_belongs_to_a_player_or_an_entry_needs_them_in_about() {
         write(&dir, "stamp.json", &stamp(about));
         says(&dir, wanted);
     }
+}
+
+#[test]
+fn a_form_offers_entries_and_players_for_the_inputs_of_an_operation() {
+    let dir = folder();
+    says(&dir, &[]);
+    let draft = check_draft(dir.path(), &[]).unwrap();
+    let staff = &draft.documents.pages["club.staff"];
+    assert!(staff.picks_entries() && staff.picks_players());
+
+    for (field, picker) in [(0, "atoll.map"), (1, "club.course"), (2, "atoll.player")] {
+        let mut wrong = page();
+        wrong["blocks"][0]["widget"]["fields"][field]["picker"] = json!(picker);
+        write(&dir, "page.json", &wrong);
+        says(&dir, &["Match the picker"]);
+    }
+    write(&dir, "page.json", &page());
+    let quiet = MANIFEST.replace("\"players.read\",", "");
+    fs::write(dir.path().join("part.toml"), quiet).unwrap();
+    says(
+        &dir,
+        &["Request players.read in part.toml to offer players in a form"],
+    );
 }
