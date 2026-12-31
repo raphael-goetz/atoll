@@ -648,10 +648,17 @@ async fn turning_and_mining_a_light_changes_one_cell_for_both_players() -> Resul
         // A platform above the flat world and outside spawn protection.
         let [x, _, z] = pair.java.position().map(|n| n.floor() as i32);
         let x = x + 32;
-        let stand = [x, 99, z];
+        let north = [x, 99, z];
+        let east = [x + 2, 99, z + 2];
         let base = [x, 99, z + 2];
         let at = [x, 100, z + 2];
-        for [a, b, c] in [stand, base] {
+        // A live update for the support can arrive before the first column.
+        // That column replaces earlier updates, so receive it before editing.
+        pair.bed
+            .wait_until(|s| s.terrain.block(at) == Some(bedrock::Terrain::AIR), WAIT)
+            .await
+            .context("Bedrock received the platform chunk before the first edit")?;
+        for [a, b, c] in [north, east, base] {
             engine
                 .load_chunk(a.div_euclid(16), c.div_euclid(16), true)
                 .await?;
@@ -659,50 +666,73 @@ async fn turning_and_mining_a_light_changes_one_cell_for_both_players() -> Resul
                 .run_console_command(&format!("setblock {a} {b} {c} minecraft:stone strict"))
                 .await?;
         }
-        let platform = format!("tp @a {} 100 {}", f64::from(x) + 0.5, f64::from(z) + 0.5);
-        engine.run_console_command(&platform).await?;
-        pair.java
-            .wait_for(
-                |event| matches!(event, BotEvent::PositionSync { position, .. } if position[1] == 100.),
-                WAIT,
-            )
-            .await?;
-        pair.bed
-            .wait_until(
-                |s| {
-                    (s.position[1] - 100.).abs() < 0.1
-                        && s.terrain.block(base) == Some(2_150_698_529)
-                },
-                WAIT,
-            )
-            .await?;
-        engine.give_item(pair.player, id(0)?, 2).await?;
-        for (yaw, direction, hash, count) in [
-            (0., "north", 3_332_230_907, 2),
-            (90., "east", 1_332_411_056, 1),
+        let (sender, mut uses) = mpsc::unbounded_channel();
+        engine.subscribe_items(Arc::new(Uses(sender)));
+        let token = id(0)?;
+        engine.give_item(pair.player, token, 2).await?;
+        pair.bed.select_hotbar(0).await?;
+        for (stand, yaw, direction, hash, count) in [
+            (north, 0., "north", 3_332_230_907, 2),
+            (east, 90., "east", 1_332_411_056, 1),
         ] {
-            pair.bed
-                .wait_until(
-                    |s| {
-                        s.inventory().first().is_some_and(|i| {
-                            i.count == count && s.item_name(i) == Some("atoll:token")
-                        })
-                    },
+            // Aim at the centre of the base from two blocks away on each turn.
+            let px = f64::from(stand[0]) + 0.5;
+            let pz = f64::from(stand[2]) + 0.5;
+            let platform = format!("tp @a {px} 100 {pz}");
+            engine.run_console_command(&platform).await?;
+            pair.java
+                .wait_for(
+                    |event| matches!(event, BotEvent::PositionSync { position, .. }
+                        if *position == [px, 100., pz]),
                     WAIT,
                 )
                 .await?;
-            pair.bed.look(yaw, 30.).await?;
-            pair.bed.use_item_on(base, 0).await?;
             pair.bed
-                .wait_until(|s| s.terrain.block(at) == Some(hash), WAIT)
+                .wait_until(
+                    |s| {
+                        (s.position[0] - px).abs() < 0.1
+                            && (s.position[1] - 100.).abs() < 0.1
+                            && (s.position[2] - pz).abs() < 0.1
+                            && s.terrain.block(stand) == Some(2_150_698_529)
+                            && s.terrain.block(base) == Some(2_150_698_529)
+                            && s.inventory().get(usize::from(s.selected)).is_some_and(|i| {
+                                i.count == count && s.item_name(i) == Some("atoll:token")
+                            })
+                    },
+                    WAIT,
+                )
                 .await
-                .with_context(|| format!("Bedrock sees the {direction} light"))?;
+                .with_context(|| format!("standing {direction} of the base with {count} tokens"))?;
+            pair.bed.look(yaw, 39.).await?;
+            pair.bed.use_item_on(base, 0).await?;
+            let event = timeout(WAIT, uses.recv())
+                .await
+                .with_context(|| {
+                    let state = pair.bed.state();
+                    format!(
+                        "No {direction} placement at {at:?} from {:?}, cell {:?}, update {:?}, server {:?}",
+                        state.position, state.terrain.block(at), state.terrain.block_update(at),
+                        engine.placed_blocks()
+                    )
+                })?
+                .context("item listener closed during placement")?;
+            assert_eq!(event.player, pair.player);
+            assert_eq!(event.item, token);
+            assert_eq!(event.action, ItemActionKind::Use);
+            assert_eq!(event.refused, None);
             let placed = engine.placed_blocks();
             assert_eq!(placed.len(), 1);
             assert_eq!(placed[0].position, at);
             assert_eq!(placed[0].logical.properties["facing"], direction);
             let carrier = engine.loaded_block_state(at).context("missing carrier")?;
             assert_ne!(carrier, 0);
+            pair.bed
+                .wait_until(|s| s.terrain.block(at) == Some(hash), WAIT)
+                .await
+                .with_context(|| format!(
+                    "Bedrock expects {direction} light {hash} at {at:?}, got {:?} for Java carrier {carrier}",
+                    pair.bed.state().terrain.block(at)
+                ))?;
             java_block(&mut pair.java, at, carrier).await?;
             if count == 2 {
                 // This viewer missed the live edit. Only the subchunk palette
@@ -715,7 +745,6 @@ async fn turning_and_mining_a_light_changes_one_cell_for_both_players() -> Resul
                     },
                 )
                 .await?;
-                engine.run_console_command(&platform).await?;
                 late.wait_until(|s| s.terrain.block(at) == Some(hash), WAIT)
                     .await.context("the initial chunk carries the placed state")?;
                 late.disconnect().await?;
