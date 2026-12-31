@@ -280,6 +280,14 @@ async fn load(
             // These links point back to the menu. The figure owns the action.
             families.extend(["atoll.npc".to_owned(), "atoll.hologram".to_owned()]);
         }
+        if references::acts(id) {
+            // A click can do something with any entry that a part provides.
+            let installed = super::explorer::versions(cms).await?;
+            families.extend(installed.into_keys().filter(|f| !f.starts_with("atoll.")));
+            let mut addressed = BTreeSet::new();
+            references::addressed(&payload, &mut addressed);
+            families.extend(addressed.into_iter().map(str::to_owned));
+        }
     }
     let families = families.into_iter().collect::<Vec<_>>();
     let found = futures_util::future::try_join_all(

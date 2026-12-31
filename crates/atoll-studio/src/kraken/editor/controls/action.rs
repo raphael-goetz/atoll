@@ -12,7 +12,11 @@ use serde_json::{Value, json};
 use super::{Atlas, Faces, World, at, picker::EntryPicker, picker::use_names, problem};
 use crate::kraken::{
     Cms,
-    editor::{child, fields::Form, settle},
+    editor::{
+        child,
+        fields::{Definition, Form},
+        settle,
+    },
 };
 
 /// Kinds of the type, in the order people need them.
@@ -20,6 +24,7 @@ const KINDS: &[(&str, &str)] = &[
     ("transfer", "Go to a game or a server"),
     ("open_menu", "Open a menu"),
     ("give_kit", "Give a kit"),
+    ("interact", "Use something from a part"),
     ("run_operation", "Run a task on the network"),
     ("emit_event", "Tell the game"),
     ("give_reward", "Give a reward"),
@@ -33,8 +38,9 @@ const ENTRIES: &[(&str, &str, &str, &str)] = &[
     ("emit_event", "game", "atoll.game", "Which game"),
 ];
 
-/// A first version of an action. What is still to choose is empty.
-pub(in crate::kraken::editor) fn first(kind: &str, world: &World) -> Value {
+/// A first version of an action. What is still to choose is empty. `parts`
+/// are the kinds of content that parts bring.
+fn first(kind: &str, world: &World, parts: &[String]) -> Value {
     match kind {
         "transfer" => {
             let mut action = json!({"kind":kind,"network":"","route":""});
@@ -48,6 +54,14 @@ pub(in crate::kraken::editor) fn first(kind: &str, world: &World) -> Value {
         }
         "run_operation" => json!({"kind":kind,"operation":"","parameters":{}}),
         "emit_event" => json!({"kind":kind,"game":"","event":""}),
+        "interact" => {
+            // With one kind of entry there is nothing to choose either.
+            let family = match parts {
+                [only] => only.as_str(),
+                _ => "",
+            };
+            json!({"kind":kind,"family":family,"entry":"","action":"","place":null})
+        }
         _ => match ENTRIES.iter().find(|row| row.0 == kind) {
             Some((_, field, _, _)) => json!({"kind":kind,(*field):""}),
             None => Value::Null,
@@ -81,6 +95,11 @@ pub(in crate::kraken::editor) fn sentence(form: &Form, action: &Value) -> String
             |name| format!("gives the kit {name}"),
         ),
         Some("give_reward") => "gives a reward".into(),
+        Some("interact") => entry("entry", action["family"].as_str().unwrap_or_default())
+            .map_or_else(
+                || "uses something from a part".into(),
+                |name| format!("uses {name}"),
+            ),
         Some("run_operation") => "runs a task".into(),
         Some("emit_event") => "tells the game".into(),
         _ => "does nothing".into(),
@@ -110,6 +129,7 @@ pub(in crate::kraken::editor) fn ActionField(
     let action = at(&form, &path);
     let kind = action["kind"].as_str().unwrap_or_default().to_owned();
     let id = form.id(&path);
+    let parts = from_parts(&form.def);
     let mut options = Vec::new();
     match nothing {
         Some(words) => options.push(Choice::new("nothing", words)),
@@ -122,9 +142,14 @@ pub(in crate::kraken::editor) fn ActionField(
     options.extend(
         KINDS
             .iter()
-            // Nobody can give out rewards yet. Show the choice only where
-            // somebody already made it.
-            .filter(|(key, _)| *key != "give_reward" || kind == "give_reward")
+            .filter(|(key, _)| match *key {
+                _ if *key == kind => true,
+                // Nobody can give out rewards yet. Show the choice only where
+                // somebody already made it.
+                "give_reward" => false,
+                "interact" => !parts.is_empty(),
+                _ => true,
+            })
             .map(|(key, name)| Choice::new(*key, *name)),
     );
     // A newer host can have more kinds. Keep such an action as it is.
@@ -143,9 +168,9 @@ pub(in crate::kraken::editor) fn ActionField(
         div { class:"kr-stack ce-action",
             Select { id:"{id}-kind", label, value:selected, options,
                 on_select:{
-                    let (path,world) = (path.clone(),world.clone());
+                    let (path,world,parts) = (path.clone(),world.clone(),parts.clone());
                     move |choice:String| {
-                        let next = first(&choice,&world);
+                        let next = first(&choice,&world,&parts);
                         if on_kind.is_some_and(|on_kind|on_kind.call((choice.clone(),next.clone()))) {
                             return;
                         }
@@ -158,6 +183,7 @@ pub(in crate::kraken::editor) fn ActionField(
                 "" => rsx! {},
                 "transfer" => rsx! { ServerField { form:form.clone(), path:path.clone(), label:"Where to" } },
                 "run_operation" => rsx! { Task { form:form.clone(), path:path.clone() } },
+                "interact" => rsx! { Interact { form:form.clone(), path:path.clone() } },
                 _ => rsx! {
                     if let Some((_,field,family,question)) = ENTRIES.iter().find(|row|row.0==kind) {
                         EntryPicker { form:form.clone(), path:child(&path,field), family:*family, label:*question }
@@ -168,6 +194,123 @@ pub(in crate::kraken::editor) fn ActionField(
                     }
                     if unknown { p { class:"ui-field-help", "This action is newer than Studio. It stays as it is." } }
                 },
+            }
+        }
+    }
+}
+
+/// Kinds of content that parts bring to this network.
+fn from_parts(def: &Definition) -> Vec<String> {
+    let mut kinds = def.targets.keys().cloned().collect::<Vec<_>>();
+    kinds.retain(|family| !family.starts_with("atoll."));
+    kinds
+}
+
+/// Entries of parts that this one refers to, with their kinds. A figure can
+/// confirm a place only if the entry in question has it.
+fn places(def: &Definition, entry: &Value) -> BTreeMap<String, String> {
+    let mut found = BTreeMap::new();
+    let mut pending = vec![entry];
+    while let Some(value) = pending.pop() {
+        match value {
+            Value::Array(rows) => pending.extend(rows),
+            Value::Object(fields) => pending.extend(fields.values()),
+            Value::String(id) if id.starts_with("cnt_") => {
+                let kind = from_parts(def).into_iter().find(|family| {
+                    def.targets
+                        .get(family)
+                        .is_some_and(|rows| rows.iter().any(|row| row.id == *id))
+                });
+                found.extend(kind.map(|kind| (id.clone(), kind)));
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// Something that a part provides, such as a quest that somebody offers.
+#[component]
+fn Interact(form: Form, path: String) -> Element {
+    let mut body = form.body;
+    let faces = use_context::<Faces>().0;
+    let action = at(&form, &path);
+    let field = |name: &str| super::super::text(&action[name]);
+    let (family, entry, place) = (field("family"), field("entry"), field("place"));
+    let spots = faces
+        .read()
+        .get(&entry)
+        .map(|face| places(&form.def, &face.payload))
+        .unwrap_or_default();
+    use_names(
+        &form,
+        std::iter::once(&entry)
+            .chain(spots.keys())
+            .cloned()
+            .collect(),
+    );
+    let mut kinds = from_parts(&form.def);
+    if !kinds.contains(&family) {
+        kinds.insert(0, family.clone());
+    }
+    let kinds = kinds
+        .iter()
+        .map(|kind| {
+            let words = if kind.is_empty() {
+                "Choose what it is".to_owned()
+            } else {
+                crate::kraken::kind_name(kind)
+            };
+            Choice::new(kind, words)
+        })
+        .collect::<Vec<_>>();
+    let mut options = spots
+        .iter()
+        .map(|(id, kind)| {
+            let name = super::picker::name_of(&form, kind, id);
+            Choice::new(id, name.unwrap_or_else(|| "A place".into()))
+        })
+        .collect::<Vec<_>>();
+    options.sort_by(|a, b| a.label.cmp(&b.label));
+    if !place.is_empty() && !spots.contains_key(&place) {
+        options.insert(0, Choice::new(&place, "A place that is not here"));
+    }
+    // Menus open anywhere and furniture stands anywhere. Only a figure knows
+    // the place at which a player clicked it.
+    let figure = matches!(form.def.id(), "atoll.npc" | "atoll.hologram");
+    let offered = !place.is_empty() || (figure && !options.is_empty());
+    options.insert(0, Choice::new("", "Anywhere"));
+    let (at_action, at_place) = (child(&path, "action"), child(&path, "place"));
+    // Another entry has other places. Keep both changes in one step.
+    let choose = {
+        let (path, action) = (path.clone(), action.clone());
+        use_callback(move |(family, entry): (String, String)| {
+            let mut next = action.clone();
+            next["family"] = Value::String(family);
+            next["entry"] = Value::String(entry);
+            next["place"] = Value::Null;
+            body.write().set(&path, next);
+        })
+    };
+    let unknown = family.is_empty();
+    rsx! {
+        if unknown || kinds.len() > 1 {
+            Select { id:form.id(&child(&path,"family")), label:"What it is", value:family.clone(), options:kinds,
+                error:unknown.then(||problem(&form,&path)).flatten(),
+                on_select:move |kind:String| choose.call((kind,String::new())) }
+        }
+        if !unknown {
+            EntryPicker { form:form.clone(), path:child(&path,"entry"), family:family.clone(), label:"Which one",
+                on_select:move |entry:String| choose.call((family.clone(),entry)) }
+            TextField { id:form.id(&at_action), label:"What the player does with it", value:field("action"),
+                hint:"Write a word that the part listens for, such as accept.", error:problem(&form,&at_action),
+                on_edit:move |word:String| body.write().set(&at_action,Value::String(word)) }
+            if offered {
+                Select { id:form.id(&at_place), label:"Where it counts", value:place.clone(), options, error:problem(&form,&at_place),
+                    on_select:move |id:String| {
+                        let id = if id.is_empty() { Value::Null } else { Value::String(id) };
+                        body.write().set(&at_place,id);
+                    } }
             }
         }
     }
@@ -404,7 +547,7 @@ mod tests {
         assert_eq!(kinds, known);
         for branch in action["oneOf"].as_array().unwrap() {
             let kind = branch["properties"]["kind"]["const"].as_str().unwrap();
-            let start = first(kind, &World::default());
+            let start = first(kind, &World::default(), &[]);
             for (field, _) in branch["properties"].as_object().unwrap() {
                 assert!(start.get(field).is_some(), "{kind} has no {field}");
             }
@@ -414,16 +557,44 @@ mod tests {
     #[test]
     fn one_server_is_chosen_at_once() {
         let mut world = World::default();
-        assert_eq!(first("transfer", &world)["network"], "");
+        assert_eq!(first("transfer", &world, &[])["network"], "");
         world.servers.push(super::super::Server {
             id: "grp_1".into(),
             name: "Lobby".into(),
             ..Default::default()
         });
-        let action = first("transfer", &world);
+        let action = first("transfer", &world, &[]);
         assert_eq!(world.behind(&action), Some("grp_1"));
         world.settings = vec![("cnt_1".into(), true, json!({"routes":{"hub":"grp_1"}}))];
         let stored = json!({"kind":"transfer","network":"cnt_1","route":"hub"});
         assert_eq!(world.behind(&stored), Some("grp_1"));
+    }
+
+    #[test]
+    fn a_click_offers_the_kinds_of_parts_and_the_places_of_the_chosen_entry() {
+        let rows = |ids: &[&str]| {
+            ids.iter()
+                .map(|id| Choice::new(*id, *id))
+                .collect::<Vec<_>>()
+        };
+        let def = Definition {
+            targets: BTreeMap::from([
+                ("atoll.map".to_owned(), rows(&["cnt_harbor"])),
+                ("trail.place".to_owned(), rows(&["cnt_pier", "cnt_hill"])),
+            ]),
+            ..Default::default()
+        };
+        let parts = from_parts(&def);
+        let start = first("interact", &World::default(), &parts);
+        assert_eq!(start["family"], "trail.place");
+        assert_eq!(start["place"], Value::Null);
+        let two = ["trail.place".to_owned(), "trail.quest".to_owned()];
+        assert_eq!(first("interact", &World::default(), &two)["family"], "");
+        let quest = json!({"title":"cnt_hill, but only as a word","steps":[
+            {"map":"cnt_harbor","place":"cnt_pier"},{"map":"cnt_harbor","place":"cnt_pier"}]});
+        assert_eq!(
+            places(&def, &quest),
+            BTreeMap::from([("cnt_pier".to_owned(), "trail.place".to_owned())])
+        );
     }
 }
