@@ -9,8 +9,9 @@ Studio. It works the same on Java and Bedrock.
 
 ## Your first quest
 
-1. Download [the source of Atoll](https://github.com/raphael-goetz/atoll/archive/refs/heads/main.zip)
-   and unpack it. You only need the folder `parts/quests` in it.
+1. Open [the source of Atoll](https://github.com/raphael-goetz/atoll), choose
+   **Code** → **Download ZIP** and unpack the file. You only need the folder
+   `parts/quests` in it.
 2. In Studio open **Settings** → **Parts** → **Add a part**. Leave
    **Folder** selected, choose that folder and then **Review part**.
 3. Choose **Install**, then **Open** in the note that appears. It leads to
