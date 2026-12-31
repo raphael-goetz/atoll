@@ -1,5 +1,6 @@
-//! Samples cannot create capacity. A live activation or a failed deployment
-//! gate also changes the assignment cursor in the observation transaction.
+//! Samples cannot create capacity. A live activation, a failed deployment gate
+//! or a server that has recovered also changes the assignment cursor in the
+//! observation transaction.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -14,9 +15,12 @@ use serde_json::json;
 
 use crate::{
     Boundary, Change, Instance, Intent, Phase, Prepared, Query, RuntimeReport, RuntimeRequirements,
-    conflict, forbidden, invalid, missing, repository::Snapshot,
+    conflict, forbidden, invalid, missing,
+    repository::{HISTORY, Snapshot},
 };
 
+/// A server that has been ready for this long has all its restarts again.
+const STEADY: Duration = Duration::from_secs(10 * 60);
 const SLOTS: i64 = 30;
 const SAMPLES: Table<(NetworkId, NodeId, i64), HealthSample> = Table::new("control.health", 1);
 const LAST_CURSOR: Table<(NetworkId, NodeId), u64> = Table::new("control.health_cursor", 1);
@@ -160,7 +164,8 @@ pub struct InstanceHealth {
     pub cpu_millis: u32,
     /// Resident memory in bytes.
     pub rss_bytes: u64,
-    /// Number of launches since the last operator reconciliation.
+    /// Number of launches since an operator reconciled the server or it last
+    /// stayed ready for ten minutes.
     pub attempts: u32,
     /// The host applied hard limits to this process.
     pub limits_enforced: bool,
@@ -547,6 +552,35 @@ impl Heartbeat {
         }
         Ok(())
     }
+
+    // A server becomes ready once in a generation, so there was no break since
+    // then. One that crashes again and again never gets here in time.
+    fn renew_restarts(
+        &self,
+        tx: &impl ReadTransaction,
+        state: &mut Snapshot,
+        now: Timestamp,
+    ) -> Result<(), ApiError> {
+        for health in self.instances.iter().filter(|health| health.ready) {
+            let assignment = state.desired.assignments.get_mut(&health.instance_id);
+            let Some(a) = assignment.filter(|a| a.restarts > 0) else {
+                continue;
+            };
+            let history = tx.get(HISTORY, &(self.network_id, a.id))?;
+            let ready = history.and_then(|row| {
+                let mut steps = row.value.into_iter();
+                steps.find(|t| t.generation == a.generation && t.phase == Phase::Ready)
+            });
+            if ready
+                .and_then(|t| now.duration_since(t.at))
+                .is_some_and(|age| age >= STEADY)
+            {
+                a.restarts = 0;
+                state.dirty = true;
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Change for Heartbeat {
@@ -575,6 +609,7 @@ impl Change for Heartbeat {
         for sample in &self.instances {
             state.dirty |= state.desired.acknowledge_overlay(sample);
         }
+        self.renew_restarts(tx, &mut state, now)?;
         let pins = |state: &Snapshot| -> Vec<Option<u64>> {
             let pin = |row: &InstanceHealth| {
                 let assignment = state.desired.assignments.get(&row.instance_id)?;

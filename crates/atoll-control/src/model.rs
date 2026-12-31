@@ -182,7 +182,8 @@ pub struct Assignment {
     pub node_id: NodeId,
     /// One-based process lifetime.
     pub generation: u64,
-    /// Consecutive automatic restarts since the last operator reconciliation.
+    /// Automatic restarts since an operator reconciled the server or it last
+    /// stayed ready for ten minutes.
     #[serde(default)]
     pub restarts: u32,
     /// Ports in a row that another program had already taken. These tries have

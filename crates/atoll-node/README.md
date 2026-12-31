@@ -203,7 +203,8 @@ replacing failed children.
   not started. Every other failure of it still follows the rollback rules,
   and so does every failure of a canary. Retries and other ports wait one,
   two and four seconds by default, doubling from `backoff_ms` up to one
-  minute. Control allows at most eight retries.
+  minute. Control allows at most eight retries. A server that has been ready
+  for ten minutes without a break has all its retries again.
   Exhaustion, a cordon, insufficient startup capacity or a bad pin
   leaves the replica failed. Inspect `instance.list`, fix the cause and
   apply `group.reconcile` to restore desired capacity. Scale to zero to

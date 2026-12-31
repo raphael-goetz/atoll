@@ -1,4 +1,6 @@
-//! What uses up the automatic restarts of a server.
+//! What uses up the automatic restarts of a server, and what gives them back.
+
+use atoll_control::MAX_RESTARTS;
 
 use super::*;
 
@@ -16,6 +18,12 @@ impl Dev {
                 "reason":reason,"restart":true
             }),
         );
+    }
+
+    /// Time passes until the next report says that the server is ready.
+    fn wait(&mut self, seconds: u64) {
+        self.now = self.now.checked_add(Duration::from_secs(seconds)).unwrap();
+        self.beat();
     }
 
     /// Restarts and port tries of the server. Nothing once it stays down.
@@ -43,6 +51,39 @@ fn a_port_that_another_program_took_costs_no_restart() {
     assert_eq!(dev.counts(), Some((1, 0)));
     for _ in 0..4 {
         taken();
+    }
+    assert_eq!(dev.counts(), None);
+}
+
+#[test]
+fn ten_minutes_of_readiness_give_every_restart_back() {
+    let dir = TempDir::new().unwrap();
+    let mut dev = Dev::new(&dir, false);
+    for _ in 0..3 {
+        dev.ready();
+        dev.ends("process_exit");
+    }
+    dev.ready();
+    dev.wait(300);
+    // Its first player came and its last one left. That is no break.
+    dev.report(Intent::Run, &["allocated", "ready"]);
+    dev.wait(299);
+    assert_eq!(dev.counts(), Some((3, 0)));
+    dev.wait(1);
+    assert_eq!(dev.counts(), Some((0, 0)));
+    dev.ends("process_exit");
+    assert_eq!(dev.counts(), Some((1, 0)));
+}
+
+#[test]
+fn a_crash_loop_still_ends_when_every_run_lasts_nine_minutes() {
+    let dir = TempDir::new().unwrap();
+    let mut dev = Dev::new(&dir, false);
+    for restarts in 0..=MAX_RESTARTS {
+        assert_eq!(dev.counts(), Some((restarts, 0)));
+        dev.ready();
+        dev.wait(540);
+        dev.ends("process_exit");
     }
     assert_eq!(dev.counts(), None);
 }

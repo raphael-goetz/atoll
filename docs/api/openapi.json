@@ -34829,7 +34829,7 @@
               },
               "restarts": {
                 "default": 0,
-                "description": "Consecutive automatic restarts since the last operator reconciliation.",
+                "description": "Automatic restarts since an operator reconciled the server or it last\nstayed ready for ten minutes.",
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
@@ -38491,7 +38491,7 @@
           },
           "restarts": {
             "default": 0,
-            "description": "Consecutive automatic restarts since the last operator reconciliation.",
+            "description": "Automatic restarts since an operator reconciled the server or it last\nstayed ready for ten minutes.",
             "format": "uint32",
             "minimum": 0,
             "type": "integer"
@@ -39068,7 +39068,7 @@
               },
               "restarts": {
                 "default": 0,
-                "description": "Consecutive automatic restarts since the last operator reconciliation.",
+                "description": "Automatic restarts since an operator reconciled the server or it last\nstayed ready for ten minutes.",
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
@@ -40287,7 +40287,7 @@
           },
           "restarts": {
             "default": 0,
-            "description": "Consecutive automatic restarts since the last operator reconciliation.",
+            "description": "Automatic restarts since an operator reconciled the server or it last\nstayed ready for ten minutes.",
             "format": "uint32",
             "minimum": 0,
             "type": "integer"
@@ -75883,7 +75883,7 @@
               },
               "restarts": {
                 "default": 0,
-                "description": "Consecutive automatic restarts since the last operator reconciliation.",
+                "description": "Automatic restarts since an operator reconciled the server or it last\nstayed ready for ten minutes.",
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
@@ -76853,7 +76853,7 @@
             "description": "One supervised process, including any interval spent waiting for a retry.",
             "properties": {
               "attempts": {
-                "description": "Number of launches since the last operator reconciliation.",
+                "description": "Number of launches since an operator reconciled the server or it last\nstayed ready for ten minutes.",
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
@@ -77794,7 +77794,7 @@
             "description": "One supervised process, including any interval spent waiting for a retry.",
             "properties": {
               "attempts": {
-                "description": "Number of launches since the last operator reconciliation.",
+                "description": "Number of launches since an operator reconciled the server or it last\nstayed ready for ten minutes.",
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"

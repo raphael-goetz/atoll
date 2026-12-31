@@ -160,6 +160,10 @@ impl Dev {
 
     fn ready(&self) {
         self.report(Intent::Run, &["preparing", "starting", "ready"]);
+        self.beat();
+    }
+
+    fn beat(&self) {
         let work = self.poll();
         let a = &work.assignments[0].assignment;
         let mut runtime = RuntimeReport {
