@@ -61,9 +61,10 @@ pub use status::*;
 
 /// First version of the built-in schemas.
 pub const VERSION: u32 = 1;
-/// Version of the menu and NPC schemas. Version 1 could not name an operation
-/// and needed grants that no built-in role holds. Its entries stay valid.
-pub const INTERACTION_VERSION: u32 = 2;
+/// Version of the menu schema. Version 1 could not name an operation and
+/// needed grants that no built-in role holds. Version 3 can show the list of
+/// an installed part. Earlier entries stay valid.
+pub const INTERACTION_VERSION: u32 = 3;
 /// Version 3 adds places, a view range and slim arms, and makes the skin optional.
 pub const NPC_PACK_VERSION: u32 = 3;
 /// Version 4 lets a character turn its head towards nearby viewers.

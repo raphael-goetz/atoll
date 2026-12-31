@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     Schema,
     builtin::{
-        BindingCatalog, GAME, NETWORK_SETTINGS, NPC_VERSION, Scope, Value,
+        BindingCatalog, GAME, INTERACTION_VERSION, NETWORK_SETTINGS, NPC_VERSION, Scope, Value,
         validation::{self, Target},
     },
 };
@@ -70,6 +70,31 @@ fn documented_pages_and_conversation_check_every_binding_and_reference() {
         local(&npc, &guide, &|_| false).unwrap_err(),
         "/dialogue/0/choices/0/action/menu"
     );
+}
+
+#[test]
+fn a_menu_shows_its_own_pages_or_the_list_of_a_part() {
+    let schema = schema(&BindingCatalog::default(), MENU);
+    let pages = example(GUIDE, 1)["pages"].clone();
+    let locales = json!({"network_default":"en","required":[]});
+    let check = |menu: Json| local(&schema, &menu, &|_| true).map(|edges| edges.len());
+    let list = json!("trail.quest_list");
+    assert_eq!(check(json!({"locales":locales,"list":list})), Ok(0));
+    for (menu, path) in [
+        (json!({"locales":locales}), "/pages"),
+        (
+            json!({"locales":locales,"list":list,"pages":pages}),
+            "/pages",
+        ),
+        (json!({"locales":locales,"list":"quests"}), "/list"),
+        (json!({"locales":locales,"list":"trail."}), "/list"),
+        (
+            json!({"locales":locales,"list":"trail quest.list"}),
+            "/list",
+        ),
+    ] {
+        assert_eq!(check(menu.clone()), Err(path.into()), "{menu}");
+    }
 }
 
 #[test]
@@ -554,7 +579,7 @@ fn inherited_interactions_recheck_changed_action_targets_but_not_icons()
     menu["pages"].as_array_mut().unwrap().truncate(1);
     menu["pages"][0]["slots"][0]["item"] = json!(icon.id);
     menu["pages"][0]["slots"][0]["action"] = json!({"kind":"give_reward","reward":reward.id});
-    let menu = writer.create("hub:daily".parse()?, MENU, 2, menu)?;
+    let menu = writer.create("hub:daily".parse()?, MENU, INTERACTION_VERSION, menu)?;
     let mut npc = example(GUIDE, 2);
     npc["dialogue"][0]["choices"][0]["action"]["menu"] = json!(menu.id);
     let npc = author.create("hub:guide".parse()?, NPC, NPC_VERSION, npc)?;
@@ -593,7 +618,7 @@ fn inherited_interactions_recheck_changed_action_targets_but_not_icons()
 
     let mut updated = menu.payload.clone();
     updated["pages"][0]["slots"][0]["index"] = json!(5);
-    let menu = writer.update(menu.id, 1, 2, updated)?;
+    let menu = writer.update(menu.id, 1, INTERACTION_VERSION, updated)?;
     let draft = pin(menu.reference())?;
     let denied = writer
         .submit_draft(draft.id, draft.edit_version)

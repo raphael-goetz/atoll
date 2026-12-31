@@ -1169,7 +1169,7 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError>
 mod tests {
     use atoll_kraken::{
         ContentRevision, DraftEdit, ReleaseManifest, Schema,
-        builtin::{BLOCK, ITEM},
+        builtin::{BLOCK, INTERACTION_VERSION, ITEM},
     };
     use atoll_types::{AccountId, NetworkId};
     use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -2018,7 +2018,7 @@ mod tests {
             .create(
                 "demo:shop".parse().unwrap(),
                 MENU,
-                2,
+                INTERACTION_VERSION,
                 json!({
                     "locales":{"network_default":"en","required":["en"]},
                     "pages":[{"title":text,"rows":1,"background":{"font":font.id,"glyph":"paper"},

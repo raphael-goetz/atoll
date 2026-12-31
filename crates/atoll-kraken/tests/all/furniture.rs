@@ -162,6 +162,114 @@ fn a_review_names_furniture_that_can_hardly_be_placed() -> TestResult {
     Ok(())
 }
 
+/// A typing mistake in a word or a list has no other witness than the review.
+#[test]
+fn a_review_names_words_and_lists_that_no_part_knows() -> TestResult {
+    use atoll_store::{
+        BlobId, WriteTransaction,
+        parts::{InstalledPart, InstalledSet, Offer, PlayerList, SETS},
+    };
+
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let network = NetworkId::generate();
+    let cms = Kraken::new(store.clone(), network).with_binding_permissions(["cms.write"]);
+    cms.register_builtins(&BindingCatalog::default())?;
+    let quest = Schema::new("trail.quest", 1, json!({"type": "object"}));
+    cms.register_schema(quest)?;
+    let words = BTreeMap::from([("accept".to_owned(), "Accept a quest".to_owned())]);
+    let list = PlayerList {
+        title: "Quests".into(),
+        entry: "trail.quest".into(),
+        command: None,
+        words: Default::default(),
+    };
+    let part = InstalledPart {
+        version: "1.0.0".into(),
+        enabled: true,
+        release: BlobId::digest(b"release"),
+        git: None,
+        issuer: "installer".into(),
+        grants: Default::default(),
+        defines: Default::default(),
+        exports: Default::default(),
+        requires: Default::default(),
+        choices: Default::default(),
+        recipes: Default::default(),
+        offers: Offer {
+            words: BTreeMap::from([("trail.quest".into(), words)]),
+            lists: BTreeMap::from([("trail.quest_list".into(), list)]),
+        },
+        muted: Default::default(),
+    };
+    store.write(|tx| {
+        let set = InstalledSet {
+            generation: 1,
+            parts: BTreeMap::from([("trail.quests".into(), part)]),
+        };
+        tx.put(SETS, &network, &set, None)
+    })?;
+
+    let item = cms.create("trail:sign".parse()?, ITEM, VERSION, ticket())?;
+    let quest = cms.create("trail:first".parse()?, "trail.quest", 1, json!({}))?;
+    let locales = json!({"network_default": "en", "required": []});
+    let click = |word: &str| {
+        let action =
+            json!({"kind": "interact", "family": "trail.quest", "entry": quest.id, "action": word});
+        let label = |text: &str| json!({"translations": {}, "packaged": text});
+        json!({"locales": locales, "pages": [{"title": label("Quests"), "rows": 1,
+            "slots": [{"index": 0, "item": item.id, "label": label("Go"), "action": action}]}]})
+    };
+    let menu = |key: &str, payload: Value| -> Result<_, Box<dyn std::error::Error>> {
+        Ok(cms.create(key.parse()?, MENU, INTERACTION_VERSION, payload)?)
+    };
+    let rows = [
+        menu("trail:right", click("accept"))?,
+        menu("trail:wrong", click("accpet"))?,
+        menu(
+            "trail:shown",
+            json!({"locales": locales, "list": "trail.quest_list"}),
+        )?,
+        menu(
+            "trail:lost",
+            json!({"locales": locales, "list": "trail.list"}),
+        )?,
+    ];
+    let author = AccountId::generate();
+    let draft = cms.create_draft("dev", "Trail", author)?;
+    let pins: Vec<_> = [&item, &quest]
+        .into_iter()
+        .chain(&rows)
+        .map(|row| DraftEdit::Pin(row.reference()))
+        .collect();
+    let draft = cms.save_draft(draft.id, draft.edit_version, &pins)?;
+    let submit: Submission =
+        serde_json::from_value(json!({"draft_id": draft.id, "expected": draft.edit_version}))?;
+    let actor = Actor {
+        account: author,
+        agent: None,
+        staff: true,
+    };
+    let warnings = store.read(|tx| Ok(submit.preview(tx, &cms, actor)?.impact.warnings))?;
+    let about = |key: &str| {
+        let own = warnings.iter().filter(|text| text.starts_with(key));
+        own.cloned().collect::<Vec<_>>()
+    };
+    assert!(about("trail:right").is_empty() && about("trail:shown").is_empty());
+    let [wrong] = &about("trail:wrong")[..] else {
+        panic!("{warnings:?}");
+    };
+    assert!(
+        wrong.contains("accpet") && wrong.contains("trail.quest"),
+        "{wrong}"
+    );
+    let [lost] = &about("trail:lost")[..] else {
+        panic!("{warnings:?}");
+    };
+    assert!(lost.contains("trail.list"), "{lost}");
+    Ok(())
+}
+
 // Studio registered a shape-only version 1 by hand before the type was built in.
 #[test]
 fn a_shape_schema_registered_by_hand_does_not_block_the_install() -> TestResult {
