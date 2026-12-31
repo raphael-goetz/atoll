@@ -288,8 +288,8 @@ impl Game {
     fn resolved_map(&self, targets: &Targets) -> Result<Map, Problem> {
         let target = targets
             .get(&self.map.id)
-            .filter(|t| t.schema == MAP && t.schema_version == 1)
-            .ok_or_else(|| Problem::new("/map/id", "select a live v1 map"))?;
+            .filter(|t| t.schema == MAP && t.schema_version <= crate::builtin::MAP_VERSION)
+            .ok_or_else(|| Problem::new("/map/id", "select a live map"))?;
         if target.revision != self.map.revision {
             return Err(Problem::new(
                 "/map/revision",

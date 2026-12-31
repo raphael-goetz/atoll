@@ -71,6 +71,8 @@ pub const NPC_PACK_VERSION: u32 = 3;
 pub const NPC_VERSION: u32 = 4;
 /// Version 2 adds an optional count of players at a route's destination.
 pub const HOLOGRAM_VERSION: u32 = 2;
+/// Version 2 also describes a map without a game, such as the one of a lobby.
+pub const MAP_VERSION: u32 = 2;
 /// Permanent custom item identity.
 pub const ITEM: &str = "atoll.item";
 /// Custom block definition.
@@ -273,7 +275,7 @@ impl BindingCatalog {
             scene_schema(),
             furniture_schema(&self.actions),
             game_schema(),
-            definition::<Map>(MAP, "Released map"),
+            map_schema(),
             definition::<Kit>(KIT, "Kit"),
             definition::<Reward>(REWARD, "Reward"),
         ]);
@@ -391,6 +393,13 @@ fn game_schema() -> Schema {
     schema
         .migrations
         .insert(VERSION, "qualify-game-references".into());
+    schema
+}
+
+fn map_schema() -> Schema {
+    let mut schema = definition::<Map>(MAP, "Released map");
+    schema.version = MAP_VERSION;
+    schema.migrations.insert(VERSION, "unchanged".into());
     schema
 }
 

@@ -32,6 +32,7 @@ use serde::{Deserialize, Serialize};
 pub use definition::{BuildManifest, Candidate, ManifestEntry, TrialItems};
 pub(crate) use definition::{gate, note_publication};
 pub use open::{LaunchedGame, launched};
+pub(crate) use operations::attribution;
 pub use operations::starter;
 pub(crate) use saved_map::preview_places;
 pub use scenario::{

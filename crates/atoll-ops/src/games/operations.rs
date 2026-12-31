@@ -316,7 +316,7 @@ fn staged(
 struct Preparation(Result<Arc<Staged>, ApiError>);
 
 /// Who writes the entries, tied to the plan.
-pub(super) fn attribution(ctx: &Context) -> Result<Attribution, ApiError> {
+pub(crate) fn attribution(ctx: &Context) -> Result<Attribution, ApiError> {
     let actor = kraken::actor(ctx)?;
     let mut who = Attribution::account(actor.account);
     who.delegation = actor.agent;
@@ -342,10 +342,10 @@ pub(super) fn open_draft(
 }
 
 fn schema_version(schema: &str) -> u32 {
-    if schema == GAME {
-        atoll_kraken::builtin::GAME_VERSION
-    } else {
-        VERSION
+    match schema {
+        GAME => atoll_kraken::builtin::GAME_VERSION,
+        MAP => atoll_kraken::builtin::MAP_VERSION,
+        _ => VERSION,
     }
 }
 

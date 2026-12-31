@@ -2,6 +2,7 @@
 //! Use the audit service's store for both snapshots and the commit transaction.
 
 mod access;
+mod entry;
 mod releases;
 mod review;
 
@@ -413,6 +414,7 @@ impl ReadOperation for ReadMetadata {
 
 pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
     access::register(registry)?;
+    entry::register(registry)?;
     releases::register(registry)?;
     review::register(registry)?;
     registry.register_read(ListMaps)?;

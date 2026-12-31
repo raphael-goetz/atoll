@@ -7,7 +7,8 @@ use atoll_kraken::{
     Kraken, ReleaseManifest, RevisionMetadata,
     builtin::{
         BLOCK, FONT, FURNITURE, FURNITURE_VERSION, GAME, GAME_VERSION, HOLOGRAM, HOLOGRAM_VERSION,
-        HUD, ITEM, KIT, MAP, MENU, MESSAGE, MOB, NPC, REWARD, RIG, SOUND, SOUND_EMITTER, VERSION,
+        HUD, ITEM, KIT, MAP, MAP_VERSION, MENU, MESSAGE, MOB, NPC, REWARD, RIG, SOUND,
+        SOUND_EMITTER, VERSION,
     },
     library_file,
 };
@@ -193,6 +194,7 @@ fn incompatible(
             // menus and figures, which the switch compiles as a start does.
             // Nobody but the match host reads a game's program, map or rewards.
             GAME if row.schema_version == GAME_VERSION => continue,
+            MAP if row.schema_version == MAP_VERSION => continue,
             GAME | MAP | KIT | REWARD if row.schema_version == VERSION => continue,
             ITEM => {
                 if let (Some(a), Some(b)) = (a, b)
@@ -822,6 +824,7 @@ mod tests {
             })
         };
         assert_eq!(reasons(GAME, GAME_VERSION), [None, None, None]);
+        assert_eq!(reasons(MAP, MAP_VERSION), [None, None, None]);
         for schema in [GAME, MAP, KIT, REWARD] {
             assert_eq!(reasons(schema, VERSION), [None, None, None], "{schema}");
         }

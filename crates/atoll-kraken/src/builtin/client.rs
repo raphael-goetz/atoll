@@ -72,7 +72,9 @@ impl Compiler {
             },
         )?;
         self.register::<Game>(GAME, super::GAME_VERSION, Boundary::NextMatch)?;
-        self.register::<Map>(MAP, VERSION, Boundary::NextMatch)?;
+        for version in VERSION..=super::MAP_VERSION {
+            self.register::<Map>(MAP, version, Boundary::NextMatch)?;
+        }
         self.register::<Kit>(KIT, VERSION, Boundary::NextMatch)?;
         self.register::<Reward>(REWARD, VERSION, Boundary::NextMatch)?;
         for version in VERSION..=INTERACTION_VERSION {

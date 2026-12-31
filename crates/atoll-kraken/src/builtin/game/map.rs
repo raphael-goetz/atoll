@@ -140,8 +140,9 @@ pub struct Map {
     pub manifest: AssetHash,
     /// Digest of the map release's validation evidence.
     pub evidence: AssetHash,
-    /// Guest component from the map's verified runtime profile.
-    pub component: AssetHash,
+    /// Guest component from the map's verified runtime profile. A map without
+    /// one has places, but no game can use it.
+    pub component: Option<AssetHash>,
     /// Required pack digest, absent for a vanilla profile.
     pub pack: Option<AssetHash>,
     /// Models bound to active definitions in the map's verified registry.
@@ -276,7 +277,7 @@ impl Map {
             issue.path.insert_str(0, "/map");
             issue
         })?;
-        if self.component != game.component {
+        if self.component.as_ref() != Some(&game.component) {
             return Err(Problem::new(
                 "/component",
                 "component differs from the map profile",
@@ -411,13 +412,13 @@ impl crate::Kraken {
         release: atoll_world::MapReleaseId,
         target: MapImport,
     ) -> crate::Result<crate::ContentRevision> {
-        let schema = self.require_schema(MAP, crate::builtin::VERSION)?;
+        let schema = self.require_schema(MAP, crate::builtin::MAP_VERSION)?;
         let (id, key, parent) = match target {
             MapImport::New(key) => (ContentId::generate(), key, None),
             MapImport::Update(pin) => {
                 let current = self.current(pin.id, pin.revision)?;
-                if current.schema != MAP || current.schema_version != schema.version {
-                    return Err(Problem::new("/schema", "select a v1 map projection").api(pin.id));
+                if current.schema != MAP || current.schema_version > schema.version {
+                    return Err(Problem::new("/schema", "select a map projection").api(pin.id));
                 }
                 (pin.id, current.key, Some(pin.revision))
             }
@@ -485,9 +486,6 @@ impl crate::Kraken {
         maps.validate_published(revision, &profile)
             .map_err(failure)?;
         let metadata = maps.metadata(revision).map_err(failure)?;
-        let game = profile.game.ok_or_else(|| {
-            Problem::new("/component", "publish the map for a game component").error()
-        })?;
         let models = if let Some(registry) = profile.target.dependencies.registry {
             let bytes = self
                 .store
@@ -506,7 +504,7 @@ impl crate::Kraken {
             release: release.to_string(),
             manifest: hash(revision)?,
             evidence: hash(record.evidence.digest)?,
-            component: hash(game)?,
+            component: profile.game.map(hash).transpose()?,
             pack: profile.target.dependencies.pack.map(hash).transpose()?,
             models,
             players: PlayerBounds {

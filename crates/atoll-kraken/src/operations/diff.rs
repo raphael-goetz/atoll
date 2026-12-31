@@ -705,9 +705,9 @@ fn activation(schema: &mut Schema) -> Option<Value> {
         (MENU, builtin::VERSION..=builtin::INTERACTION_VERSION)
         | (HOLOGRAM, builtin::VERSION..=builtin::HOLOGRAM_VERSION)
         | (NPC, builtin::VERSION..=builtin::NPC_VERSION) => Some(json!("live")),
-        (GAME, builtin::GAME_VERSION) | (GAME | MAP | KIT | REWARD, builtin::VERSION) => {
-            Some(json!("next_match"))
-        }
+        (GAME, builtin::GAME_VERSION)
+        | (MAP, builtin::MAP_VERSION)
+        | (GAME | MAP | KIT | REWARD, builtin::VERSION) => Some(json!("next_match")),
         (ITEM | BLOCK | FONT | HUD | RIG | MOB | SOUND, atoll_content::SCHEMA_VERSION) => {
             Some(json!("pack_ready"))
         }

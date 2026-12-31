@@ -351,7 +351,7 @@ fn native_map_projection_requires_a_reviewed_world_in_this_network() {
     let projection = cms.map_projection("reviewer", map, release.id).unwrap();
     projection.validate().unwrap();
     assert_eq!(
-        projection.component.to_string(),
+        projection.component.as_ref().unwrap().to_string(),
         BlobId::digest(b"guest").to_string()
     );
     assert_eq!(
