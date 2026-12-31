@@ -724,7 +724,10 @@ async fn binding_a_menu_reward_also_needs_the_settlement_grant() {
         .await;
     let id = &draft["draft_id"];
     let add = |key: &str, expected: u64, schema: &str, payload: Value| {
-        let version = if schema == builtin::MENU { 2 } else { 1 };
+        let version = match schema {
+            builtin::MENU => builtin::INTERACTION_VERSION,
+            _ => 1,
+        };
         json!({"draft_id": id, "expected": expected, "key": key, "schema": schema,
             "version": version, "payload": payload})
     };
@@ -872,7 +875,7 @@ async fn binding_a_menu_reward_also_needs_the_settlement_grant() {
 
 // The state of every host that installed the menu schema before this build.
 #[tokio::test]
-async fn a_host_with_the_first_menu_schema_gets_the_second_and_keeps_its_menus() {
+async fn a_host_with_the_first_menu_schema_gets_the_current_one_and_keeps_its_menus() {
     let f = Fixture::new();
     let staff = f.client(AccountId::generate(), PrincipalKind::Staff);
     staff.change("kraken.schema.install_packs", json!({})).await;
@@ -919,11 +922,12 @@ async fn a_host_with_the_first_menu_schema_gets_the_second_and_keeps_its_menus()
     let action = json!([{"path": "/pages/0/slots/0/action", "value":
         {"kind": "run_operation", "operation": "group.scale", "parameters": {}}}]);
     let edit = |edits: &Value, version: Value| json!({"draft_id": id, "expected": 2, "id": menu, "edits": edits, "version": version});
-    // The first version has no operations, and the second is not there yet.
+    // The first version has no operations, and the current one is not there yet.
     let patch = "kraken.draft.patch";
+    let current = json!(builtin::INTERACTION_VERSION);
     let refused = staff.inspect(patch, edit(&action, Value::Null)).await;
     assert_eq!(refused.unwrap_err().code, ErrorCode::InvalidInput);
-    let refused = staff.inspect(patch, edit(&action, json!(2))).await;
+    let refused = staff.inspect(patch, edit(&action, current.clone())).await;
     assert_eq!(refused.unwrap_err().code, ErrorCode::NotFound);
 
     let install = "kraken.schema.install_interactions";
@@ -935,14 +939,14 @@ async fn a_host_with_the_first_menu_schema_gets_the_second_and_keeps_its_menus()
     assert_eq!(staff.change(install, json!({})).await["added"], json!([]));
 
     // The menu of the first version is still valid as it is. It takes the new
-    // actions once an edit moves it to the second version.
+    // actions once an edit moves it to the current version.
     let check = json!({"draft_id": id, "expected": 2});
     staff.inspect("kraken.draft.validate", check).await.unwrap();
     staff
         .inspect(patch, edit(&json!([]), Value::Null))
         .await
         .unwrap_err();
-    staff.change(patch, edit(&action, json!(2))).await;
+    staff.change(patch, edit(&action, current)).await;
     let check = json!({"draft_id": id, "expected": 3});
     staff.inspect("kraken.draft.validate", check).await.unwrap();
 }
