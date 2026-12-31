@@ -7,7 +7,7 @@ use std::{
 
 use atoll_part::{
     Definition,
-    page::{Block, Field, Widget},
+    page::{Block, Field, PLAYER, Widget},
 };
 use atoll_types::{ApiError, ErrorCode, Risk};
 use atoll_ui::Choice;
@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use super::{
     Description,
     data::{Catalog, Snapshot, invalid, missing},
+    player,
 };
 use crate::{console, kraken, workspace::Session};
 
@@ -145,6 +146,23 @@ impl Edit {
             value: self.base.as_ref().clone(),
         });
         assign(&mut draft.value, path, value);
+        if draft.value == *draft.base {
+            drafts.remove(&self.id);
+        }
+    }
+
+    /// Take a value back, as if nobody had filled in this field.
+    pub(super) fn clear(&mut self, path: &str) {
+        let mut drafts = self.drafts.write();
+        let Some(draft) = drafts.get_mut(&self.id) else {
+            return;
+        };
+        if let Some((parent, name)) = path.rsplit_once('/')
+            && let Some(object) = draft.value.pointer_mut(parent)
+            && let Some(object) = object.as_object_mut()
+        {
+            object.remove(&unescape(name));
+        }
         if draft.value == *draft.base {
             drafts.remove(&self.id);
         }
@@ -332,8 +350,13 @@ pub(super) fn prepare(
         .into_iter()
         .map(|block| {
             let form = Form::prepare(block, doc, catalog, snapshot, drafts);
-            if matches!(block.widget, Widget::OperationForm { .. }) {
-                snapshot.operation_forms.insert(block.id.clone());
+            if let Widget::OperationForm { fields, .. } = &block.widget {
+                let labels = fields.iter().map(|field| {
+                    let name = field.path.trim_start_matches('/').replace('/', ".");
+                    (name, field.label.clone())
+                });
+                let id = block.id.clone();
+                snapshot.operation_forms.insert(id, labels.collect());
             }
             let answer = form.as_ref().map_err(Clone::clone).and_then(Form::binding);
             snapshot
@@ -412,7 +435,12 @@ pub(super) async fn pickers(
         return result;
     }
     for family in families {
-        let rows = if !can("kraken.entry.search") {
+        let rows = if family == PLAYER {
+            // The field looks for the name that somebody types. A network can
+            // know more players than any list could show.
+            let open = can(player::SEARCH);
+            open.then(Vec::new).ok_or_else(|| missing(player::SEARCH))
+        } else if !can("kraken.entry.search") {
             Err(missing("kraken.entry.search"))
         } else if let Ok(changes) = &changes {
             kraken::collect(&client, "kraken.entry.search", json!({"schema":family}))

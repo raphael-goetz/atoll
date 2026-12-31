@@ -275,7 +275,9 @@ fn random<const N: usize>() -> Result<[u8; N], ApiError> {
     Ok(bytes)
 }
 
-fn resolve(
+/// The player behind a reference in this network. Repeat in the committing
+/// transaction to fence erasure.
+pub fn resolve(
     tx: &impl ReadTransaction,
     network: NetworkId,
     reference: PlayerRef,

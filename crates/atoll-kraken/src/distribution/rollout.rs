@@ -1,12 +1,14 @@
 use std::{collections::BTreeSet, num::NonZeroU32, time::Duration};
 
 use atoll_store::{BlobId, ReadTransaction, Storage, Table, WriteTransaction};
-use atoll_types::{AccountId, ApiError, ErrorCode, NetworkId, OperationId, ReleaseId, Timestamp};
+use atoll_types::{
+    AccountId, ApiError, ContentId, ErrorCode, NetworkId, OperationId, ReleaseId, Timestamp,
+};
 use serde::{Deserialize, Serialize};
 
 use super::{Acknowledgement, Grant, Hub, Phase, grant::denied};
 use crate::{
-    Candidate, DraftId, Kraken, ReleaseManifest, Result, draft,
+    Candidate, DraftId, Kraken, ReleaseManifest, Result, RevisionRef, draft,
     history::{self, Attribution},
     publish,
     release::{AUDIT, GENERATIONS, conflict, environment, release},
@@ -562,6 +564,29 @@ impl ReleaseTrial {
     }
 }
 
+fn followed(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    name: &str,
+) -> atoll_store::Result<Option<ReleaseId>> {
+    let env = environment(tx, network, name)?;
+    let scope = (network, name.to_owned());
+    let gate = Policy::load(tx, &scope)?
+        .rollout
+        .filter(|gate| gate.plan.generation <= env.generation);
+    let Some(gate) = gate else {
+        return Ok(env.active);
+    };
+    let baseline = gate.plan.generation - 1;
+    if baseline == 0 {
+        return Ok(None);
+    }
+    let row = tx
+        .get(GENERATIONS, &(network, scope.1, baseline))?
+        .ok_or_else(|| invalid("missing rollout generation"))?;
+    Ok(Some(row.value))
+}
+
 impl<S: Storage> Kraken<S> {
     /// Check the trial of a publication in this network.
     pub fn release_trial(&self, tx: &impl ReadTransaction, id: ReleaseId) -> Result<ReleaseTrial> {
@@ -573,24 +598,26 @@ impl<S: Storage> Kraken<S> {
     /// never part of a canary. It gets the candidate once the gate has ended by
     /// widening, and stays on the baseline after a recovery.
     pub fn followed_release(&self, name: &str) -> Result<Option<ReleaseId>> {
-        Ok(self.store.read(|tx| {
-            let env = environment(tx, self.network, name)?;
-            let scope = (self.network, name.to_owned());
-            let gate = Policy::load(tx, &scope)?
-                .rollout
-                .filter(|gate| gate.plan.generation <= env.generation);
-            let Some(gate) = gate else {
-                return Ok(env.active);
-            };
-            let baseline = gate.plan.generation - 1;
-            if baseline == 0 {
-                return Ok(None);
-            }
-            let row = tx
-                .get(GENERATIONS, &(self.network, scope.1, baseline))?
-                .ok_or_else(|| invalid("missing rollout generation"))?;
-            Ok(Some(row.value))
-        })?)
+        Ok(self.store.read(|tx| followed(tx, self.network, name))?)
+    }
+
+    /// The release of [Self::followed_release] in the caller's snapshot, if
+    /// it has this entry with this type.
+    pub fn followed_entry(
+        &self,
+        tx: &impl ReadTransaction,
+        name: &str,
+        family: &str,
+        id: ContentId,
+    ) -> Result<Option<(ReleaseId, RevisionRef)>> {
+        let Some(current) = followed(tx, self.network, name)? else {
+            return Ok(None);
+        };
+        let content = release(tx, self.network, current)?.content;
+        let row = content
+            .get(&id)
+            .filter(|row| row.schema == family && !row.tombstone);
+        Ok(row.map(|row| (current, row.reference())))
     }
 }
 

@@ -201,6 +201,19 @@ impl Occurrence<'_> {
 }
 
 impl Host {
+    /// Send the messages of a saved delivery. Best effort while connected.
+    /// Never replay a payment or roll back a receipt because the player moved.
+    pub(super) fn show(&self, active: &ActiveSet, player: PlayerId, messages: &[String]) {
+        for key in messages {
+            if let Some((id, name)) = key.split_once(':')
+                && let Some(owner) = active.part(id)
+                && let Ok(text) = effects::message(owner, name)
+            {
+                self.switches.tell(player.0, text);
+            }
+        }
+    }
+
     fn settle(
         &self,
         active: &ActiveSet,
@@ -223,16 +236,7 @@ impl Host {
                 Err(error) => return Err(error),
                 Ok((answer, first)) => {
                     if first && let Some(player) = recipient {
-                        for key in &answer.messages {
-                            if let Some((id, name)) = key.split_once(':')
-                                && let Some(owner) = active.part(id)
-                                && let Ok(text) = effects::message(owner, name)
-                            {
-                                // Best effort while connected. Never replay a payment
-                                // or roll back a receipt because the player moved.
-                                self.switches.tell(player.0, text);
-                            }
-                        }
+                        self.show(active, player, &answer.messages);
                     }
                     return Ok(answer);
                 }

@@ -234,3 +234,149 @@ provide = [{{id="test.{name}_text",kind="texts",file="en.json"}}]
     );
     server.abort();
 }
+
+async fn install_quests(client: &Client) {
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/parts/beacon-quests");
+    let bytes = atoll_part::encode_folder(&atoll_part::read_folder(&root).unwrap()).unwrap();
+    let receipt = client.upload::<Value>("part", None, bytes).await.unwrap();
+    crate::library::change(client, "part.install", json!({"upload":receipt["upload"]}))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_page_of_a_part_finds_one_player_by_the_beginning_of_a_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let (owner, server) = serve(&store, Limits::default()).await;
+    let network = sample_network(&owner, &store).await;
+    let client = owner.clone().with_scope(Scope::Network(network));
+    let auth = Authenticator::new(store.clone());
+    for (number, name) in ["Visitor", "Vision", "Grimbert"].into_iter().enumerate() {
+        let subject = atoll_auth::players::Subject {
+            network,
+            player: format!("00000000-0000-4000-8000-00000000000{number}")
+                .parse()
+                .unwrap(),
+        };
+        let profile = atoll_types::players::Profile {
+            name: name.into(),
+            skin: None,
+        };
+        let lobby = atoll_types::players::Destination {
+            proxy: atoll_types::InstanceId::generate(),
+            backend: atoll_types::InstanceId::generate(),
+            world: "lobby".into(),
+        };
+        auth.player_login(subject, profile, lobby).unwrap();
+    }
+    install_quests(&client).await;
+    let mut dom = mount(&owner, &format!("/parts/quest_help?network={network}"));
+    let field = format!("part-field-who-{}", blake3::hash(b"/player").to_hex());
+    settle(&mut dom, "the empty form", |html| {
+        ready(html, &field) && html.contains("Fill in Player first.")
+    })
+    .await;
+    interact(&mut dom, &field, Some("nob"));
+    settle(&mut dom, "nobody", |html| {
+        html.contains("Nobody with this name has been on this network.")
+    })
+    .await;
+    interact(&mut dom, &field, Some("Vis"));
+    let html = settle(&mut dom, "both names", |html| {
+        html.contains("Visitor") && html.contains("Vision")
+    })
+    .await;
+    assert!(!html.contains("Grimbert"));
+    let player = client
+        .read::<Value>("player.lookup", &json!({"name":"Visitor"}))
+        .await
+        .unwrap()
+        .output;
+    let choice = format!("{field}-{}", player.as_str().unwrap());
+    interact(&mut dom, &choice, None);
+    // The name takes the place of the search, and the next question is open.
+    settle(&mut dom, "the chosen player", |html| {
+        html.contains("value=\"Visitor\"")
+            && !html.contains("Vision")
+            && html.contains("Fill in Quest first.")
+    })
+    .await;
+    interact(&mut dom, &field, Some("Visi"));
+    settle(&mut dom, "another choice", |html| {
+        html.contains("Vision") && html.contains("Fill in Player first.")
+    })
+    .await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn an_older_network_gets_the_types_for_a_list_where_it_makes_the_menu() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let (owner, server) = serve(&store, Limits::default()).await;
+    let network = sample_network(&owner, &store).await;
+    // All types, but the menu as it was before it could show a list.
+    let cms = atoll_kraken::Kraken::new(store.clone(), network);
+    let mut version = 0;
+    for mut schema in atoll_kraken::builtin::BindingCatalog::default().schemas() {
+        if schema.id == "atoll.menu" {
+            version = schema.version - 1;
+            schema.version = version;
+            schema.migrations.retain(|from, _| *from < version);
+            let fields = schema.json_schema["properties"].as_object_mut().unwrap();
+            fields.remove("list").unwrap();
+        }
+        cms.register_schema(schema).unwrap();
+    }
+    let make = |key: &str, schema: &str, version: u32, payload: Value| {
+        let entry = cms.create(key.parse().unwrap(), schema, version, payload);
+        entry.unwrap().id.to_string()
+    };
+    let apple = json!({"material":"minecraft:apple","display_name":[{"text":"Apple"}]});
+    let apple = make("hub:apple", "atoll.item", 1, apple);
+    let words = json!({"translations":{},"packaged":"Shop"});
+    let pages = json!({
+        "locales":{"network_default":"en","required":[]},
+        "pages":[{"title":words,"rows":1,"slots":[{"index":4,"item":apple,"label":words}]}],
+    });
+    let shop = make("hub:shop", "atoll.menu", version, pages);
+    install_quests(&owner.clone().with_scope(Scope::Network(network))).await;
+
+    let content = crate::Route::kraken(Some(network));
+    let mut types = content.clone();
+    if let crate::Route::Kraken { screen, .. } = &mut types {
+        *screen = Some("types".into());
+    }
+    let mut dom = mount(&owner, &types.to_string());
+    settle(&mut dom, "the types", |html| ready(html, "kr-install")).await;
+    drop(dom);
+    let mut dom = mount(&owner, &content.to_string());
+    settle(&mut dom, "the content", |html| ready(html, "kr-new")).await;
+    interact(&mut dom, "kr-new", None);
+    settle(&mut dom, "the kinds", |html| html.contains("kr-kind-menu")).await;
+    interact(&mut dom, "kr-kind-menu", None);
+    let html = settle(&mut dom, "the offer", |html| {
+        html.contains("needs the current built-in types") && ready(html, "kr-install")
+    })
+    .await;
+    assert!(!html.contains("for each player"));
+    interact(&mut dom, "kr-install", None);
+    let html = settle(&mut dom, "the list of the part", |html| {
+        html.contains("Quests · for each player") && html.contains("Built-in types installed.")
+    })
+    .await;
+    assert!(!html.contains("kr-install"));
+    drop(dom);
+
+    // A menu from before the update opens as it was.
+    let page = crate::Route::content_entry(Some(network), "dev", "atoll.menu", version, &shop);
+    let mut dom = mount(&owner, &page.to_string());
+    let html = settle(&mut dom, "the older menu", |html| {
+        html.contains("This menu is older than the lists of installed parts.")
+    })
+    .await;
+    assert!(html.contains("ce-cell") && !html.contains("kr-shows"));
+    server.abort();
+}

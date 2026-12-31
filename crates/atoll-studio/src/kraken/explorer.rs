@@ -568,7 +568,7 @@ fn Library(
         if importing() {
             ImportMap { on_close: move |_| importing.set(false) }
         } else if creating() {
-            create::New { data, kinds:creatable, starter,draft:target(), replace:create, direct:!f.schema.is_empty(), faces, on_close:close }
+            create::New { data, kinds:creatable, starter,draft:target(), replace:create, direct:!f.schema.is_empty(), faces, on_refresh, on_close:close }
         }
     }
 }

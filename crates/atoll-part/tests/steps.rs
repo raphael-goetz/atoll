@@ -27,7 +27,6 @@ fn quests(guard: bool) -> Files {
         1,
     );
     if guard {
-        header = header.replacen("rights = [", "rights = [\n    \"trail.progress.write\",", 1);
         for name in ["qualify", "advance", "turn_in", "participation"] {
             header = header.replacen(
                 &format!("        {name}={{"),

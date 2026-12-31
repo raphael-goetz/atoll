@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "address": "quest_help",
+  "title": "Quests of a player",
+  "area": "players",
+  "reads": {},
+  "blocks": [
+    {"id": "who", "label": "Player and quest", "widget": {
+      "kind": "operation_form", "operation": "trail.reset",
+      "fields": [
+        {"path": "/player", "label": "Player", "picker": "atoll.player"},
+        {"path": "/quest", "label": "Quest", "picker": "trail.quest"}
+      ]
+    }},
+    {"id": "reset", "label": "Start this quest over", "widget": {
+      "kind": "action", "primary": true,
+      "call": {"operation": "trail.reset", "arguments": {"player": "who.player", "quest": "who.quest"}}
+    }}
+  ]
+}

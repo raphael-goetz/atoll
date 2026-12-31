@@ -48,8 +48,13 @@ fn completes(event: &BotEvent, wanted: bool) -> bool {
 }
 
 /// Offer one quest: a win on the course, then the sign in the lobby. Returns
-/// the release.
-async fn publish(staff: &Client, course: &Value, hall: &Value, lobby: &Value) -> Result<String> {
+/// the release and the quest.
+async fn publish(
+    staff: &Client,
+    course: &Value,
+    hall: &Value,
+    lobby: &Value,
+) -> Result<(String, Value)> {
     let text = |line: &str| json!({"translations": {}, "packaged": line});
     let locales = json!({"network_default": "en", "required": []});
     let prize = |_: &[Value]| {
@@ -76,7 +81,25 @@ async fn publish(staff: &Client, course: &Value, hall: &Value, lobby: &Value) ->
         ("hub:light", "trail.quest", &quest),
         ("hub:sign", "atoll.hologram", &sign),
     ];
-    Ok(publish_entries(staff, &entries).await?.0)
+    let (release, ids) = publish_entries(staff, &entries).await?;
+    Ok((release, ids[2].clone()))
+}
+
+/// Staff let one player start the quest over. The player reads about it.
+async fn start_over(staff: &Client, bot: &mut Bot, quest: &Value) -> Result<()> {
+    let input = json!({"prefix": "visitor", "limit": 8});
+    let found = staff.read::<Value>("player.list", &input).await?.output;
+    let player = &found["items"][0];
+    ensure!(player["name"] == "Visitor", "{found}");
+    let input = json!({"player": player["reference"], "quest": quest});
+    let done = change(staff, "trail.reset", input.clone()).await?;
+    ensure!(done == json!({"reset": true}), "{done}");
+    until(bot, |seen| told(seen, "One of your quests starts over."))
+        .await
+        .context("waiting for the message about the reset")?;
+    let again = change(staff, "trail.reset", input).await?;
+    ensure!(again == json!({"reset": false}), "{again}");
+    Ok(())
 }
 
 /// The list on a phone, as soon as its first button reads like this.
@@ -168,7 +191,7 @@ async fn a_player_finds_a_quest_with_a_command_and_finishes_it_in_the_lobby() ->
         .await?
         .output;
     let template = &template_named(&templates, "lobby")?["id"];
-    let release = publish(&staff, &course, &saved["entry"], template).await?;
+    let (release, quest) = publish(&staff, &course, &saved["entry"], template).await?;
     ready.serving_release(&staff, &release).await?;
     let lobby = move_in(&ready, &staff, &map.id, &world).await?;
     open_course(&ready, &staff, &release).await?;
@@ -189,11 +212,16 @@ async fn a_player_finds_a_quest_with_a_command_and_finishes_it_in_the_lobby() ->
         .await
         .context("waiting for the command")?;
     town.home().await?;
-    let (window, state) = quests(&mut bot, "2 steps").await?;
-    bot.click_window(window, state, 0, 0, ClickMode::Pickup)
-        .await?;
-    let (window, _) = row(&mut bot, "0 of 2 steps done").await?;
-    bot.close_window(window).await?;
+    for visit in 0..2 {
+        let (window, state) = quests(&mut bot, "2 steps").await?;
+        bot.click_window(window, state, 0, 0, ClickMode::Pickup)
+            .await?;
+        let (window, _) = row(&mut bot, "0 of 2 steps done").await?;
+        bot.close_window(window).await?;
+        if visit == 0 {
+            start_over(&staff, &mut bot, &quest).await?;
+        }
+    }
 
     let wire = bot.events().resubscribe();
     bot.command("/play course").await?;

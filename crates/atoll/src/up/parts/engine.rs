@@ -9,12 +9,12 @@ use atoll_ops::{
     audit::{AuditMetadata, AuditRow, Outcome},
 };
 use atoll_part::{ActiveSet, Kind};
-use atoll_store::{Result, Storage, WriteTx};
-use atoll_types::{OperationId, Timestamp};
+use atoll_store::{Result, Storage, Store, WriteTx};
+use atoll_types::{ApiError, ErrorCode, OperationId, Timestamp};
 use serde_json::{Value, json};
 
 use super::{
-    Access, Host, Reads, Turn, access, denied,
+    Access, Host, Reads, Turn, about, access, denied,
     effects::{self, Effects, Settling},
     guest_error, invalid,
     reads::Inputs,
@@ -22,6 +22,7 @@ use super::{
 };
 
 struct Prepared {
+    store: Store,
     context: Context,
     active: ActiveSet,
     access: Access,
@@ -41,7 +42,20 @@ impl Prepared {
             tx,
             self.request.network,
             self.request.generation,
-        )
+        )?;
+        // The player can be erased, and a new version can be published or
+        // started by a click, while the component runs.
+        if self.operation {
+            let now = about::resolve(&self.store, tx, &self.active, &self.request)?;
+            if now.subject != self.request.subject || now.pins != self.request.pins {
+                return Err(ApiError::new(
+                    ErrorCode::Conflict,
+                    "This entry has another version for the player now. Look at it again",
+                )
+                .into());
+            }
+        }
+        Ok(())
     }
 
     fn evaluate(&mut self, inputs: &Inputs<'_>, host: &Host, turn: Turn) -> Result<Value> {
@@ -129,6 +143,7 @@ impl Host {
         let operation = owner.documents.operations.get(&item.id);
         let read_only = operation.is_some_and(|op| op.risk == Risk::Read);
         let mut plan = Prepared {
+            store: self.store.clone(),
             context: self.context.clone(),
             active: active.clone(),
             access: Access::resolve(active, request)?,
@@ -190,7 +205,7 @@ impl PreparedDelivery for Prepared {
     }
 
     fn observed(&self) -> Value {
-        self.reads.observed()
+        json!([self.request.pins, self.reads.observed()])
     }
 
     fn commit(self: Box<Self>, tx: &mut WriteTx) -> Result<Answer> {

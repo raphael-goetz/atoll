@@ -28,7 +28,8 @@ use crate::{Context, Operation, ReadOperation, Risk, WriteServices};
 const SEE_PARTS: &str = "parts.read";
 const WRITE_CONTENT: &str = "cms.write";
 /// Studio asks these for the names in a picker. A page does not declare them.
-const PICKERS: [&str; 2] = ["kraken.entry.search", "kraken.draft.diff"];
+const ENTRIES: [&str; 2] = ["kraken.entry.search", "kraken.draft.diff"];
+const PLAYERS: [&str; 2] = ["player.list", "player.lookup"];
 
 /// One generation of the parts and what this caller can use in it.
 #[derive(Clone)]
@@ -53,8 +54,11 @@ impl Directory {
             .into_iter()
             .map(str::to_owned)
             .collect::<BTreeSet<_>>();
-        if page.picks_entries() {
-            let pickers = PICKERS.into_iter().filter(|name| allowed(name));
+        for (picks, names) in [
+            (page.picks_entries(), ENTRIES),
+            (page.picks_players(), PLAYERS),
+        ] {
+            let pickers = names.into_iter().filter(|name| picks && allowed(name));
             operations.extend(pickers.map(str::to_owned));
         }
         (!operations.is_empty()).then_some((page, operations))

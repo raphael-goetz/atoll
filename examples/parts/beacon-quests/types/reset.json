@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "summary": "Let one player start a quest over. A finished quest stays as it is.",
+  "about": {"player": "player", "entry": "quest"},
+  "uses": "trail.quests.reset",
+  "right": "trail.progress.write",
+  "risk": "write",
+  "input": {
+    "type": "object", "additionalProperties": false,
+    "required": ["player", "quest"],
+    "properties": {
+      "player": {"type": "string", "x-atoll-type": "atoll.player"},
+      "quest": {"type": "string", "x-atoll-type": "trail.quest"}
+    }
+  },
+  "output": {
+    "type": "object", "additionalProperties": false,
+    "required": ["reset"],
+    "properties": {"reset": {"type": "boolean"}}
+  }
+}

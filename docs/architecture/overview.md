@@ -68,11 +68,14 @@ run another operation fail the whole proposal.
 
 Studio loads permitted navigation first and a page description on demand.
 The host registers each contributed operation under its own name with the
-same checks as built-in operations. An operation cannot act on one entry or
-one player yet, for example when staff want to reset a player's quest. For
-that the host still needs an input that names both, and a check that the
-entry is released, the player belongs to the network and the caller may
-change that record.
+same checks as built-in operations. An operation can be
+[about one player and one entry](../../crates/atoll-part/README.md#help-one-player),
+for example when staff let a player start a quest over. It names both, and
+the [host](../../crates/atoll/src/up/parts/about.rs) looks for the player in
+this network and for the entry in the current content. Whoever has started
+an entry keeps the version from that time. The host looks again when it
+saves the change. The audit log names the player, and the player reads what
+was changed. On a page of a part, staff find the player by name.
 
 A part can ask for a right of another part only once that part is installed,
 so a new right and its first user take two changes. Parts installed by an

@@ -8,8 +8,8 @@ use atoll_game_sdk::service::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-/// Entry point for the quest recipes, the list of players and the
-/// participation read.
+/// Entry point for the quest recipes, the list of players and the two
+/// operations of the staff.
 pub struct Quests;
 
 #[cfg(target_arch = "wasm32")]
@@ -162,6 +162,26 @@ fn participation(input: &Delivery) -> Result<Proposal, String> {
     })))
 }
 
+/// Staff let one player start over. A finished quest stays, because the host
+/// pays its reward only once.
+fn reset(input: &Delivery) -> Result<Proposal, String> {
+    let [state] = input.state.as_slice() else {
+        return Err("Select one player's quest".into());
+    };
+    let progress = state.value.as_deref().map(read::<Progress>).transpose()?;
+    let started = progress.is_some_and(|p| !matches!(p.status, Status::Completed));
+    let mut proposal = output(json!({"reset":started}));
+    if started {
+        proposal.changes.push(Change {
+            handle: state.handle.clone(),
+            expected: state.version,
+            value: None,
+        });
+        proposal.effects.push(Effect::Notify("trail.reset".into()));
+    }
+    Ok(proposal)
+}
+
 impl Guest for Quests {
     fn handle(input: Delivery) -> Result<Proposal, String> {
         for s in &input.state {
@@ -172,6 +192,7 @@ impl Guest for Quests {
         match input.function.as_str() {
             "participation" => return participation(&input),
             "overview" => return overview(&input),
+            "reset" => return reset(&input),
             _ => {}
         }
         let [state] = input.state.as_slice() else {

@@ -1409,7 +1409,7 @@ mod tests {
         let first = f.publish(draft);
         assert!(crate::follow::needs_pack(&f.store, f.network, first)?);
         let release = f.cms.release(first)?;
-        assert_eq!(release.content.len(), 13);
+        assert_eq!(release.content.len(), 14);
         let bindings = part_files(&release.artifacts);
         assert_eq!(bindings.len(), 1);
         let original = bindings["part/trail.beacon_quests/trail/lang/en_us.json"];

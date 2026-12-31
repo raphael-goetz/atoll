@@ -78,6 +78,10 @@ pub trait PartRuntime: Send + Sync + 'static {
     ) -> Result<Value, ApiError> {
         Err(unavailable())
     }
+
+    /// The effects are saved. Runs once, with the context of [Self::prepare],
+    /// and not again for a repeated request.
+    fn committed(&self, _: &Context) {}
 }
 
 fn unavailable() -> ApiError {
@@ -282,6 +286,12 @@ impl Action for Binding {
 
     fn apply(&self, ctx: &Context, input: Value, tx: &mut WriteTx) -> Response {
         self.output(self.runtime()?.apply(ctx, self.call(), &input, tx)?)
+    }
+
+    fn committed(&self, ctx: &Context) {
+        if let Some(runtime) = &self.runtime {
+            runtime.committed(ctx);
+        }
     }
 
     fn target(&self, _: &Value, impact: &crate::Impact) -> String {
@@ -489,6 +499,18 @@ impl Catalog<'_> {
 
 pub(super) fn entry<'a>(index: &'a Option<Arc<Index>>, name: &str) -> Option<Entry<'a>> {
     index.as_ref()?.operations.get(name).map(Binding::entry)
+}
+
+/// The player that the arguments of a part's operation name, for the record
+/// of a call that only reads or that was refused.
+pub(super) fn player_target(
+    index: &Option<Arc<Index>>,
+    name: &str,
+    input: &Value,
+) -> Option<String> {
+    let binding = index.as_ref()?.operations.get(name)?;
+    let player = network::affected(&binding.operation, input)?;
+    Some(crate::audit::resource_target(&[player.to_string()]))
 }
 
 #[cfg(test)]
