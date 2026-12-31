@@ -400,6 +400,24 @@ in every environment that uses them. To set a local recipe
 choice, call `part.replace` with `id`, `recipe`, `step` and `with` (the
 inner recipe ID). Omit `with` to restore the folder's choice.
 
+`part.recipe.save` changes more than one step. Send `id`, `recipe`, the
+`generation` you read it from and the whole `document`. Only steps and
+connections can differ from the part's own recipe. `impact.changes` lists
+each one that is added, changed or removed. The installed folder keeps the
+original, so saving the original again undoes your version. An update
+carries your changes over by the IDs of steps and connections. If the new
+version changes the same one, `blocked` names it. All recipes of your own
+share 1 MiB per network. A step that another part fills stays with that part.
+
+An editor starts with `part.studio.list` and `network.read`. It returns the
+`generation`, the pages you can use at least one control of and, with
+`parts.read`, the recipes. Each page lists the operations behind it. Pass
+the same `generation` to `part.studio.get` with the `address` of a page or
+the ID of a `recipe`. A page comes without the controls that are closed to
+you, and with the `definitions` its forms need. A recipe comes as `saved`
+and `original`, with the `signatures` of the steps that fit. If the active
+set changed since the list, the answer is a conflict. List again.
+
 Each switch requires staff confirmation. An MCP client must keep its
 `approval_token` and wait for a person to confirm the exact plan with
 `plan.approve`. The confirming account sets the ceiling for the part's

@@ -70,8 +70,7 @@ Other events can use intervening cursor numbers. After a disconnect, get a
 new ticket using your saved cursor. The server resumes strictly after it.
 
 A part service must publish through the host's checked outbox in the same
-transaction as its effects. Registration alone produces no events. The
-service runtime is still pending in this build.
+transaction as its effects. Registration alone produces no events.
 
 ## Verify a delivery
 

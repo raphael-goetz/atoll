@@ -93,12 +93,11 @@ with `--quest` and the network scope. Use `ops call` for nested inputs or
 when a local command already uses that name. Pass the returned
 `next_cursor` as `--cursor` with the same arguments.
 
-Discovery checks your rights and any condition the part sets on the caller.
-Installing a part does not give its rights to your account. The host needs a
-service runtime to answer calls or check those conditions. This build has
-the registration interface only. A call without its service reports that the
-service is unavailable. After the active parts change, review a fresh plan
-before applying any change to that network.
+The list only names operations that your rights allow. Owners and
+administrators of the network hold the rights that an installed part
+defines, and can give them to others in a role or a token. The host runs the
+part's service when you call its operation. After the active parts change,
+review a fresh plan before applying any change to that network.
 
 To update, use `part update` followed by the installed ID and the new
 folder. For either command you can replace the folder with `--git <url>

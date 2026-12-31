@@ -49,7 +49,11 @@ run another operation fail the whole proposal.
 
 Studio loads permitted navigation first and a page description on demand.
 The host registers each contributed operation under its own name with the
-same checks as built-in operations. Reserve three places for future recipes.
+same checks as built-in operations. An operation cannot act on one entry or
+one player yet, for example when staff want to reset a player's quest. For
+that the host still needs an input that names both, and a check that the
+entry is released, the player belongs to the network and the caller may
+change that record. Reserve three places for future recipes.
 Release placement follows verification and precedes deployment. Matchmaking
 facts and ranking feed the seat allocator. Staff stages and escalation
 surround protected case decisions. The host retains authority over
