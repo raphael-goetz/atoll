@@ -29,6 +29,7 @@ struct Prepared {
     reads: Reads,
     effects: Effects,
     output: Value,
+    operation: bool,
     read_only: bool,
     replay: bool,
 }
@@ -166,6 +167,7 @@ impl Host {
             reads: Reads::default(),
             effects: Effects::after(history),
             output: Value::Null,
+            operation: matches!(item.kind, Kind::Operation {}),
             read_only,
             replay: false,
         };
@@ -194,7 +196,7 @@ impl Host {
         // The registry can display a write preview without committing it.
         // Recheck before releasing that output too. Erasure may have
         // removed the saved answer while this snapshot was open.
-        if matches!(item.kind, Kind::Operation {}) {
+        if plan.operation {
             self.store.write(|tx| {
                 plan.check(tx)?;
                 if plan.replay && receipts::replay(tx, request)?.is_none() {
@@ -257,6 +259,10 @@ impl Prepared {
             .effects
             .apply(tx, request, &self.reads, now, self.output, approval)?;
         receipts::save(tx, request, &answer, now)?;
+        // The registry records an operation itself, with its real caller.
+        if self.operation {
+            return Ok(answer);
+        }
         AuditLog.access(
             tx,
             AuditRow {

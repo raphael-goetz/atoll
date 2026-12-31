@@ -21,16 +21,18 @@ use atoll_control::settlement::{
     ledger::{self, Account, Owner},
     receipts, records,
 };
-use atoll_ops::{Principal, auth::PartAuthority};
-use atoll_store::{Error, EventStream, ReadTransaction, Result, Storage, Store, View};
+use atoll_ops::{
+    Authority, Call, Context, Mode, Plan, Principal, PrincipalKind, Registry, auth::PartAuthority,
+};
+use atoll_store::{Error, EventStream, ReadTransaction, Result, Storage, Store, View, WriteTx};
 use atoll_types::{
-    ApiError, ErrorCode, InstanceId, NetworkId, PlayerId,
+    AccountId, ApiError, ErrorCode, InstanceId, NetworkId, PlayerId, TokenId,
     players::{Destination, PlayerRef, Profile},
 };
 use serde_json::{Value, json};
 
 use super::{Host, effects};
-use fixture::{Quest, Reviewer};
+use fixture::{Files, Quest, Reviewer};
 
 type Job = Box<dyn PreparedDelivery>;
 
@@ -47,6 +49,27 @@ fn worker(store: &Store, network: NetworkId) -> (Host, Arc<Reviewer>) {
         Host::new(store.clone(), network, context, Default::default()),
         reviewer,
     )
+}
+
+// The rights are the part's own. Only the roles decide who receives them.
+struct Granted;
+
+impl Authority for Granted {
+    fn check(
+        &self,
+        _: &Principal,
+        _: &str,
+        _: Option<&WriteTx>,
+    ) -> std::result::Result<(), ApiError> {
+        Ok(())
+    }
+}
+
+fn staff(auth: &Authenticator, scope: String, rights: &[&str]) -> Context {
+    let mut principal = Principal::new(AccountId::generate().to_string(), rights.iter().copied())
+        .authenticated(PrincipalKind::Staff, TokenId::generate(), Granted);
+    principal.scope = scope;
+    auth.context(principal)
 }
 
 fn prepare(host: &Host, request: &DeliveryRequest) -> Result<Job> {
@@ -303,7 +326,7 @@ async fn beacon_quests_retries_conflicting_rounds_and_replays_one_payment_after_
             lobby.clone(),
         )?;
         let player = store.read(|tx| Ok(reference(tx, subject)?))?;
-        let quest = Quest::install(&store, network, player).await?;
+        let quest = Quest::install(&store, network, player, fixture::folder()).await?;
         let (host, reviewer) = worker(&store, network);
         enrol(&host, &quest, subject)?;
         let moved = auth.player_transfer(&session, arena.clone())?;
@@ -373,5 +396,129 @@ async fn beacon_quests_retries_conflicting_rounds_and_replays_one_payment_after_
     let expired = store.write(|tx| replay.commit(tx)).unwrap_err();
     assert_eq!(ApiError::from(expired).code, ErrorCode::Conflict);
     assert_eq!(tokens(&store, &quest)?, 10);
+    Ok(())
+}
+
+// A reviewed change over the shipped component. It depends on one record of
+// the player, which only the plan sees: a write cannot use a bounded page.
+fn with_survey(mut files: Files) -> anyhow::Result<Files> {
+    files.remove("part.lock");
+    let header = std::str::from_utf8(&files["part.toml"])?.replacen(
+        "provide = [",
+        r#"provide = [
+    { kind="operation", id="trail.survey", file="survey.json" },
+    { kind="service", id="trail.surveys", file="components/quests.wasm", definitions=[],
+      functions={participation={
+        inputs={quest="trail.quest", player="atoll.player"},
+        outputs={active="atoll.number", completed="atoll.number", steps="atoll.list", next_cursor="atoll.text"},
+        facts={done={fact="trail.finished", key={quest="quest", player="player"}}}
+      }}
+    },"#,
+        1,
+    );
+    files.insert("part.toml".into(), header.into_bytes());
+    let mut survey: Value = serde_json::from_slice(&files["types/participation.json"])?;
+    survey["risk"] = json!("write");
+    survey["uses"] = json!("trail.surveys.participation");
+    survey["input"] = json!({
+        "type":"object", "additionalProperties":false, "required":["quest","player"],
+        "properties":{
+            "quest":{"type":"string","x-atoll-type":"trail.quest"},
+            "player":{"type":"string","x-atoll-type":"atoll.player"}
+        }
+    });
+    files.insert("survey.json".into(), serde_json::to_vec(&survey)?);
+    Ok(files)
+}
+
+async fn read(
+    registry: &Registry,
+    ctx: &Context,
+    name: &str,
+    input: Value,
+) -> std::result::Result<Value, ApiError> {
+    let call = Call {
+        input,
+        ..Default::default()
+    };
+    registry.dispatch(&ctx.fresh(), name, call).await
+}
+
+async fn plan(
+    registry: &Registry,
+    ctx: &Context,
+    input: &Value,
+) -> anyhow::Result<(Plan, Context, Call)> {
+    let mut call = Call {
+        mode: Mode::Plan,
+        input: input.clone(),
+        plan_id: None,
+    };
+    let output = registry
+        .dispatch(&ctx.fresh(), "trail.survey", call.clone())
+        .await?;
+    let plan: Plan = serde_json::from_value(output)?;
+    call.mode = Mode::Apply;
+    call.plan_id = Some(plan.plan_id);
+    let approved = ctx.fresh().with_approval(&plan, &ctx.principal);
+    Ok((plan, approved, call))
+}
+
+#[tokio::test]
+async fn the_registry_reaches_the_component_and_settles_an_operation_once() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let network = NetworkId::generate();
+    let files = with_survey(fixture::folder())?;
+    let quest = Quest::install(&store, network, PlayerRef::generate(), files).await?;
+    let host = Arc::new(worker(&store, network).0);
+    let auth = Authenticator::new(store.clone()).with_part_service(host.clone());
+    let registry = atoll_auth::registry()?;
+    let scope = format!("network:{network}");
+    let ctx = staff(&auth, scope.clone(), &["trail.progress.read"]);
+    let input = json!({"quest":quest.pins.root.id});
+    let empty = read(&registry, &ctx, "trail.participation", input.clone()).await?;
+    assert_eq!(
+        empty,
+        json!({"active":0,"completed":0,"steps":[],"next_cursor":null})
+    );
+    let stranger = staff(&auth, scope.clone(), &["trail.completed.read"]);
+    let denied = read(&registry, &stranger, "trail.participation", input.clone()).await;
+    assert_eq!(denied.unwrap_err().code, ErrorCode::Forbidden);
+
+    let survey = json!({"quest":quest.pins.root.id,"player":quest.player});
+    let (review, approved, call) = plan(&registry, &ctx, &survey).await?;
+    assert_eq!(review.impact.changes, json!({"effects":[],"result":empty}));
+    let first = registry
+        .dispatch(&approved, "trail.survey", call.clone())
+        .await?;
+    assert_eq!(first, empty);
+
+    // The next plan is bound to a record that its result does not show.
+    let (_, late, stale) = plan(&registry, &ctx, &survey).await?;
+    deliver(&host, &quest.interaction("accept"))?;
+    let error = registry.dispatch(&late, "trail.survey", stale).await;
+    assert!(atoll_ops::is_stale_plan(&error.unwrap_err()));
+    // A lost response comes from the receipt, not from the new state.
+    let replay = registry.dispatch(&approved, "trail.survey", call).await?;
+    assert_eq!(replay, first);
+    let output = read(&registry, &ctx, "trail.participation", input).await?;
+    assert_eq!(
+        output["steps"],
+        json!([{"step":"lighthouse","waiting":1,"abandoned":0}])
+    );
+
+    // The registry names who ran the operation. The host records only the
+    // recipe, which nobody called.
+    let auditor = staff(&auth, "local".into(), &["audit.read"]);
+    let filter = json!({"scope":scope,"outcome":"success","limit":100});
+    let page = read(&registry, &auditor, "audit.query", filter).await?;
+    let rows = page["items"].as_array().unwrap();
+    let actors = |operation: &str| -> Vec<_> {
+        let named = rows.iter().filter(|row| row["operation"] == operation);
+        named.map(|row| row["actor"].clone()).collect()
+    };
+    assert_eq!(actors("trail.survey"), [json!(ctx.principal.id)]);
+    assert_eq!(actors("part.deliver"), [json!("local")]);
     Ok(())
 }

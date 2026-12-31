@@ -19,7 +19,7 @@ use atoll_types::{
 };
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -49,6 +49,14 @@ impl PartAuthority for Reviewer {
     }
 }
 
+pub(super) type Files = BTreeMap<String, Vec<u8>>;
+
+/// The example as an author hands it over.
+pub(super) fn folder() -> Files {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/parts/beacon-quests");
+    atoll_part::read_folder(&path).unwrap()
+}
+
 pub(super) struct Quest {
     pub(super) network: NetworkId,
     pub(super) player: PlayerRef,
@@ -63,6 +71,7 @@ impl Quest {
         store: &Store,
         network: NetworkId,
         player: PlayerRef,
+        files: Files,
     ) -> anyhow::Result<Self> {
         let auth = Authenticator::new(store.clone());
         let password = OperationId::generate().to_string();
@@ -75,9 +84,6 @@ impl Quest {
         )?;
         let ctx = auth.context(staff);
         let registry = atoll_auth::registry()?;
-        let folder =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/parts/beacon-quests");
-        let files = atoll_part::read_folder(&folder).unwrap();
         let bytes = atoll_part::encode_folder(&files)?;
         let upload = Uploads::default().receive(
             store,
