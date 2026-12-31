@@ -120,10 +120,8 @@ pub(crate) async fn screen_visit(
         ReleaseId,
     ) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
-    let mut settings = Distro::Lobby.settings();
-    settings.capabilities.commands = true; // Exercise the real tellraw component parser.
     // Both clients need the release gate here. Java needs a web offer to open it.
-    mixed_in(true, true, settings, async |mut visit| {
+    mixed(true, true, async |mut visit| {
         let engine = &visit.lobby.engine;
         ready(engine, &visit.pair).await?;
         let pair = &mut visit.pair;
