@@ -771,6 +771,7 @@ mod tests {
                 node_id,
                 generation: 1,
                 restarts: 0,
+                port_tries: 0,
                 port: 1,
                 intent: Intent::Run,
                 template_id: TemplateId::generate(),

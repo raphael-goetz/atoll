@@ -394,16 +394,13 @@ impl crate::Desired {
     }
 }
 
-/// How often a replacement may ask for another port.
-const PORT_TRIES: u32 = 3;
-
 /// Lifetimes of a running rollout never restart automatically. A failure
 /// rolls back instead. Only a replacement whose port was taken before its
-/// server started gets a few more tries. That says nothing about the revision,
+/// server started may try another one. That says nothing about the revision,
 /// and nothing has opened its world.
 pub(crate) fn blocks_restart(group: &Group, a: &Assignment, port_taken: bool) -> bool {
     group.rollout.as_ref().is_some_and(|r| {
-        let again = port_taken && r.strategy != Strategy::Live && a.restarts < PORT_TRIES;
+        let again = port_taken && r.strategy != Strategy::Live;
         (r.replacement(a) && !again)
             || r.restoring(a)
             || r.needs_game_launch()
@@ -757,6 +754,7 @@ fn restart_writer(
             .checked_add(1)
             .ok_or_else(|| conflict("Instance generation exhausted"))?,
         restarts: 0,
+        port_tries: 0,
         intent: Intent::Run,
         revision: to,
         ..old.clone()
@@ -2178,6 +2176,7 @@ mod tests {
             node_id: node,
             generation: 1,
             restarts: 0,
+            port_tries: 0,
             port: 27000 + u16::from(n),
             intent: Intent::Run,
             template_id: TemplateId::generate(),

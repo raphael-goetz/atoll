@@ -996,6 +996,7 @@ mod tests {
                 node_id: atoll_types::NodeId::generate(),
                 generation,
                 restarts: 0,
+                port_tries: 0,
                 port,
                 intent: Intent::Run,
                 template_id: atoll_types::TemplateId::generate(),

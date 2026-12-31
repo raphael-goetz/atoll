@@ -1352,11 +1352,16 @@ impl Change for Report {
         let port_taken = self.reason == "port_busy" && self.failed_before_start(phase);
         let candidate = trial.as_ref().is_some_and(|c| c.matches(a))
             || crate::rollout::blocks_restart(group, a, port_taken);
+        let again = if port_taken {
+            a.port_tries < PORT_TRIES
+        } else {
+            a.restarts < MAX_RESTARTS
+        };
         let canary_group = a.group_id;
         let reported = a.clone();
         let mut replacement = if self.restart
             && !candidate
-            && a.restarts < MAX_RESTARTS
+            && again
             && crate::planner::can_restart(tx, now, &s.desired, &s.observed, a)?
         {
             Some(Assignment {
@@ -1364,7 +1369,8 @@ impl Change for Report {
                     .generation
                     .checked_add(1)
                     .ok_or_else(|| conflict("Instance generation exhausted"))?,
-                restarts: a.restarts + 1,
+                restarts: a.restarts + u32::from(!port_taken),
+                port_tries: if port_taken { a.port_tries + 1 } else { 0 },
                 port: if port_taken {
                     Self::spare_port(&s, a, None).unwrap_or(a.port)
                 } else {
@@ -1524,6 +1530,10 @@ impl Change for Report {
 
 /// Safety ceiling for automatic retries before an operator must reconcile.
 pub const MAX_RESTARTS: u32 = 8;
+
+/// How many other ports a server gets in a row when each one was taken. That
+/// says nothing about the server, so it costs none of its restarts.
+const PORT_TRIES: u32 = 3;
 
 #[cfg(test)]
 mod tests {

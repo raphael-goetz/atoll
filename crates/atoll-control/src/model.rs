@@ -182,9 +182,13 @@ pub struct Assignment {
     pub node_id: NodeId,
     /// One-based process lifetime.
     pub generation: u64,
-    /// Consecutive automatic replacements since the last operator reconciliation.
+    /// Consecutive automatic restarts since the last operator reconciliation.
     #[serde(default)]
     pub restarts: u32,
+    /// Ports in a row that another program had already taken. These tries have
+    /// a limit of their own and do not count as restarts.
+    #[serde(default)]
+    pub port_tries: u32,
     /// Exclusive port reservation for this lifetime.
     pub port: u16,
     /// Current instruction.

@@ -575,7 +575,9 @@ as the Rust wire types. Authenticate as the node on both operations.
    and retry policy allows, control atomically assigns a fresh generation
    on the same host and port. The new `restarts` count and `observed_at`
    timestamp preserve backoff across reconnects. An operator reconciliation
-   after terminal failure resets the count. The terminal transition retains
+   after terminal failure resets the count. A failure with `port_busy` before
+   the process started raises `port_tries` instead and leads to another port,
+   three times in a row at most. The terminal transition retains
    the runtime's `outcome` when available. A saved outcome includes the
    verified checkpoint digest and the world writer generation, which can
    differ from the process generation. A forced exit without a receipt
