@@ -441,8 +441,17 @@ async fn a_daily_quest_is_new_after_midnight_and_a_changed_one_ends_as_accepted(
     more["steps"][1]["goal"] = json!(9);
     town.cms.update(walk, 1, 1, with(first(), more))?;
     town.publish(&[walk])?;
-    let retired = fixture::publish(&town.cms, "No quests", &[DraftEdit::Remove(walk)])?;
+    // Whoever begins after that gets the new version, and both are counted.
+    let late = fixture::visitor(&store, town.network)?;
+    town.click(late, walk, "accept")?;
+    town.figure(late, mill)?;
+    let goal = |player| town.list(player, "en").remove(0).lines.remove(2);
+    assert_eq!(goal(late), "Win rounds: 0 of 9");
     town.figure(player, mill)?;
+    assert_eq!(goal(player), "Win rounds: 0 of 2");
+    let numbers = town.ask("reef.quest_overview", json!({}))?;
+    assert_eq!(numbers["quests"][0]["following"], 2);
+    let retired = fixture::publish(&town.cms, "No quests", &[DraftEdit::Remove(walk)])?;
     for _ in 0..2 {
         town.round(player, &json!({"outcome": "win"}))?;
     }

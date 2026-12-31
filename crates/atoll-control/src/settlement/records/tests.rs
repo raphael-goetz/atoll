@@ -478,6 +478,28 @@ fn a_record_for_everybody_gives_up_the_version_that_an_earlier_build_saved() -> 
 }
 
 #[test]
+fn a_count_of_all_players_goes_on_when_its_entry_changes() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let store = Store::open(temp.path())?;
+    let network = NetworkId::generate();
+    let count = state(network, "garden.count", &[("plot", KeyKind::Entry)], &[]);
+    let pins = publish(&store, network)?;
+    let mut next = pins.clone();
+    next.root.revision += 1;
+    let key = json!({"plot":pins.root.id});
+    store.write(|tx| {
+        for (n, pins) in [&pins, &next, &pins].into_iter().enumerate() {
+            let row = count.get(tx, &key)?;
+            count.change(tx, &row, Some(json!(n)), Some(pins), Timestamp::now())?;
+            assert_eq!(count.get(tx, &key)?.pins, None);
+        }
+        // It keeps no old version alive either.
+        assert!(retained_releases(tx, network)?.is_empty());
+        Ok(())
+    })
+}
+
+#[test]
 fn an_id_outside_the_key_and_the_marked_fields_is_never_saved() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = Store::open(temp.path())?;
