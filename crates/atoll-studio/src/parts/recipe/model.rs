@@ -1,8 +1,8 @@
 //! Keep the author's JSON, including omitted defaults. A step's position is
-//! presentation only. Edits and three-way merges address stable IDs.
+//! presentation only. Edits address stable IDs, as does the host's merge.
 use std::collections::{BTreeMap, BTreeSet};
 
-use atoll_part::recipe::{Recipe, Signature};
+use atoll_part::recipe::{Recipe, Signature, rebase};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -43,60 +43,10 @@ impl File {
         if self.owner != base.owner {
             return Err("Another part now supplies this recipe.".into());
         }
-        let mut next = self.saved.clone();
-        for list in ["steps", "connections"] {
-            let before = rows(&base.saved, list);
-            let edited = rows(local, list);
-            let current = rows(&self.saved, list);
-            for (id, old) in &before {
-                let edit = edited.get(id);
-                if edit == Some(old) || edit == current.get(id) {
-                    continue;
-                }
-                if current.get(id) != Some(old) {
-                    return Err(format!("The part also changed {id}."));
-                }
-                let rows = next[list]
-                    .as_array_mut()
-                    .ok_or_else(|| format!("Missing {list}."))?;
-                if let Some(value) = edit {
-                    if let Some(row) = rows.iter_mut().find(|row| row["id"] == *id) {
-                        *row = (*value).clone();
-                    }
-                } else {
-                    rows.retain(|row| row["id"] != *id);
-                }
-            }
-            // Added wires have no old row. Preserve their order and never
-            // steal a new ID from an unrelated change in the incoming part.
-            for row in local[list].as_array().into_iter().flatten() {
-                let Some(id) = row["id"].as_str() else {
-                    return Err("Missing step or connection ID.".into());
-                };
-                if before.contains_key(id) || current.get(id) == Some(&row) {
-                    continue;
-                }
-                if current.contains_key(id) {
-                    return Err(format!("The part now uses the name {id}."));
-                }
-                next[list]
-                    .as_array_mut()
-                    .ok_or_else(|| format!("Missing {list}."))?
-                    .push(row.clone());
-            }
-        }
+        let next = rebase(&base.saved, local, &self.saved)?;
         self.check(&next)?;
         Ok(next)
     }
-}
-
-fn rows<'a>(document: &'a Value, list: &str) -> BTreeMap<&'a str, &'a Value> {
-    document[list]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|row| Some((row["id"].as_str()?, row)))
-        .collect()
 }
 
 pub(super) fn step<'a>(doc: &'a Value, id: &str) -> Option<&'a Value> {

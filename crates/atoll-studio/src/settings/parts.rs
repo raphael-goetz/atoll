@@ -5,7 +5,7 @@ mod source;
 use atoll_types::NetworkId;
 use atoll_ui::{
     Button, ButtonVariant, Checkbox,
-    page::{Details, Mood, Row, StateText, Waiting},
+    page::{Details, Mood, PageLink, Row, StateText, Waiting},
 };
 use dioxus::prelude::*;
 use serde::Deserialize;
@@ -17,7 +17,7 @@ use super::{
     kept::{RefreshNotice, use_kept},
     offers,
 };
-use crate::{Route, instances::read, workspace::Session};
+use crate::{Route, RouteName, instances::read, workspace::Session};
 
 #[derive(Clone, Deserialize)]
 struct List {
@@ -42,6 +42,8 @@ struct Description {
     requires: Vec<String>,
     contributions: Vec<Contribution>,
     replacements: Vec<Replacement>,
+    #[serde(default)]
+    own_recipes: Vec<String>,
 }
 
 #[derive(Clone, PartialEq, Deserialize)]
@@ -222,8 +224,14 @@ fn PartPage(description: Description, stale: bool, on_changed: EventHandler<()>)
                 Row { key:"{item.id}", title:title(&item.id), detail:format!("{} · {}", item.kind, item.id) }
             }
         }
-        if !description.replacements.is_empty() {
+        if !description.replacements.is_empty() || !description.own_recipes.is_empty() {
             section { class:"settings-block ui-stack", h2 { "Recipe changes" }
+                for recipe in &description.own_recipes {
+                    p { "{recipe} runs in your own version. "
+                        PageLink { href:Route::RecipeEditor { name:RouteName(recipe.clone()),
+                            network:session.network.map(|id| id.to_string()) }.to_string(), "Open recipe" }
+                    }
+                }
                 for change in &description.replacements {
                     p { "{change.recipe} uses {change.with} for the step {change.step}." }
                 }
@@ -301,21 +309,7 @@ pub(super) fn review(op: &str, changes: &Value) -> Vec<String> {
         }
         _ => format!("{verb} {id} · {version}."),
     }];
-    let group = |keys: &[(&str, &str)]| {
-        let mut sentences = Vec::new();
-        for &(key, label) in keys {
-            let items = changes[key]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .collect::<Vec<_>>();
-            if !items.is_empty() {
-                sentences.push(format!("{label} {}.", items.join(", ")));
-            }
-        }
-        sentences.join(" ")
-    };
+    let group = |keys: &[(&str, &str)]| crate::parts::lists(changes, keys);
     if let Some(network) = changes["network"].as_str() {
         lines[0].push_str(&format!(" Network {network}."));
     }

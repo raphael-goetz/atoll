@@ -11,6 +11,23 @@ use crate::{Route, confirm::Confirm, instances::failure, workspace::Session};
 pub(super) const SAVE: &str = "part.recipe.save";
 pub(super) const REPLACE: &str = "part.replace";
 
+/// Lists of a plan in the words of this review, each in one sentence.
+pub(crate) fn lists(changes: &Value, keys: &[(&str, &str)]) -> String {
+    let mut sentences = Vec::new();
+    for &(key, label) in keys {
+        let items = changes[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>();
+        if !items.is_empty() {
+            sentences.push(format!("{label} {}.", items.join(", ")));
+        }
+    }
+    sentences.join(" ")
+}
+
 /// Keep credential entry in the dedicated settings surface. All other
 /// writes must support the standard plan and explicit apply flow.
 pub(super) fn available(op: &OperationDescriptor) -> bool {
@@ -191,6 +208,19 @@ pub(super) fn Review(
         let step = change.input["step"].as_str().unwrap_or_default();
         let target = change.input["with"].as_str().unwrap_or("the original step");
         sentences.push(format!("In {recipe}, use {target} for {step}."));
+    }
+    if change.operation == SAVE {
+        // The review leaves out an empty line.
+        let changes = &plan.impact.changes;
+        sentences.push(lists(
+            changes,
+            &[
+                ("added", "Adds"),
+                ("changed", "Changes"),
+                ("removed", "Removes"),
+            ],
+        ));
+        sentences.push(lists(changes, &[("affected", "This affects")]));
     }
     sentences.extend(plan.impact.recovery.iter().cloned());
     rsx! {

@@ -10,6 +10,7 @@ use atoll_ui::{
 };
 use dioxus::prelude::*;
 pub(crate) use index::{Index, Target, use_directory};
+pub(crate) use review::lists;
 use serde_json::Value;
 use std::collections::BTreeSet;
 
