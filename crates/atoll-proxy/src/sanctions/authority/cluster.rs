@@ -730,14 +730,12 @@ impl Cluster {
                 lease.pending_order = order;
                 result(claim)
             }
-            Operation::AbandonHold {
-                player,
-                epoch,
-                order,
-            } => {
+            Operation::AbandonHold { player, order, .. } => {
                 // A timed-out request may still be waiting for this lock.
                 // Fence that attempt even if its hold is not visible yet.
-                let Ok(lease) = state.current(proxy, player, epoch) else {
+                // The player can have a newer epoch by the time of a retry. The
+                // order alone names the hold, as a listener never repeats one.
+                let Some(lease) = state.owners.get_mut(&player).filter(|l| l.proxy == proxy) else {
                     return result(());
                 };
                 if order == 0 {
@@ -746,7 +744,6 @@ impl Cluster {
                 lease.cancelled_through = lease.cancelled_through.max(order);
                 if lease.pending_order == Some(order)
                     && let Some(claim) = &lease.pending
-                    && claim.member.epoch == epoch
                 {
                     match seats.status(claim)? {
                         Status::Held => seats.release(claim)?,

@@ -421,6 +421,81 @@ fn a_lost_reservation_reply_frees_only_its_hold_and_fences_a_late_request() {
 }
 
 #[test]
+fn a_late_retry_frees_a_hold_even_after_the_session_moved_on() {
+    use atoll_routing::{Purpose, RouteRequest};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let network = NetworkId::generate();
+    let edge = InstanceId::generate();
+    let seats = Authority::standalone();
+    let [backend, game] = [("lobby", 25565), ("game", 25566)].map(|(name, port)| Backend {
+        group: Some(GroupId::generate()),
+        instance: Some(InstanceId::generate()),
+        ..Backend::ready(name, 1, (Ipv4Addr::LOCALHOST, port).into(), 2)
+    });
+    let handle = cluster_authority(
+        atoll_auth::Authenticator::new(store.clone()),
+        store,
+        network,
+        [(TokenId::generate(), edge)].into(),
+        seats.clone(),
+        Arc::new(StaticDirectory::new(vec![backend.clone(), game.clone()]).unwrap()),
+    )
+    .unwrap()
+    .1;
+    let host = &handle.0;
+    let player = PlayerId(Uuid::from_u128(42));
+    let (claim, _, lobby) = occupy(host, &backend, edge, player);
+    let reserve = |member, order| {
+        let op = Operation::Reserve {
+            order: Some(order),
+            id: RequestId::generate(),
+            member,
+            route: Box::new(RouteRequest {
+                purpose: Purpose::StaffMove,
+                ..Default::default()
+            }),
+            target: game.candidate().target(),
+            reclaim: false,
+            budget: Duration::ZERO,
+        };
+        run(host, edge, op)
+    };
+    let abandon = |edge, order| {
+        let op = Operation::AbandonHold {
+            player,
+            epoch: lobby.epoch,
+            order,
+        };
+        run(host, edge, op).unwrap()
+    };
+    // The answer was lost, and the player is back in limbo before the retry.
+    reserve(lobby, 2).unwrap();
+    let limbo = menu_move(network, lobby, edge);
+    host.respond(Principal::new("fixture", [READ]), edge, limbo, None)
+        .unwrap();
+    let limbo = member(host, player);
+    assert_ne!(limbo.epoch, lobby.epoch);
+    let left = Retirement {
+        claim,
+        end: End::Release,
+        at: Timestamp::now(),
+    };
+    run(host, edge, Operation::Retire(left)).unwrap();
+    assert_eq!(reserve(limbo, 3), Err(SeatError::Conflict));
+
+    abandon(InstanceId::generate(), 2);
+    assert_eq!(seats.inspect().unwrap().held, 1);
+    abandon(edge, 2);
+    assert_eq!(seats.inspect().unwrap().held, 0);
+    reserve(limbo, 4).unwrap();
+    // The same retry once more leaves the newer hold alone.
+    abandon(edge, 2);
+    assert_eq!(seats.inspect().unwrap().held, 1);
+}
+
+#[test]
 fn a_waiting_player_can_leave_while_the_seat_authority_is_closed() {
     use atoll_store::{ReadTransaction, Table, WriteTransaction};
     use serde_json::Value;
