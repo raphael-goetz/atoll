@@ -2,8 +2,8 @@
 //! availability again on the machine that will actually run the server.
 
 use std::{
-    io,
     net::{Ipv4Addr, TcpListener},
+    ops::Range,
 };
 
 use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction};
@@ -18,55 +18,61 @@ use super::{
 // operator choice. Only a failed upgrade should try again on the next boot.
 const CHECKED: Table<NodeId, ()> = Table::new("up.local_ports", 1);
 
+/// Where new networks find their ports. Systems hand out the ones above for
+/// connections, Linux from 32768 and macOS from 49152. Any program, also our
+/// own proxy, could hold such a port just when a server needs it. Kubernetes
+/// uses the ones from 30000.
+const POOL: Range<u16> = 26_000..30_000;
+
 fn count(capacity: Resources) -> usize {
     let available = capacity.memory_mib.saturating_sub(HEADROOM.memory_mib);
     (available / STEADY_MEMORY_MIB).clamp(4, 32) as usize
 }
 
+/// The whole pool, from a place that belongs to this network. Installations
+/// on one machine cannot see which ports the others keep for servers that
+/// are off, so they should not all begin with the same ones.
+fn places(network: NetworkId) -> impl Iterator<Item = u16> {
+    let length = u128::from(POOL.end - POOL.start);
+    let start = POOL.start + (network.into_ulid().random() % length) as u16;
+    (start..POOL.end).chain(POOL.start..start)
+}
+
 pub(super) fn local_ports(
+    network: NetworkId,
     existing: &[PortRange],
     capacity: Resources,
 ) -> Result<Vec<PortRange>, ApiError> {
-    let target = count(capacity);
-    let mut listeners = Vec::with_capacity(target);
-    // Keep every probe open, even if the OS picks one of the idle ports
-    // already recorded by an earlier installation.
-    allocate(existing, target, || {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-        let port = listener.local_addr()?.port();
-        listeners.push(listener);
-        Ok(port)
-    })
+    let free = |port: &u16| TcpListener::bind((Ipv4Addr::LOCALHOST, *port)).is_ok();
+    allocate(existing, count(capacity), places(network).filter(free))
 }
 
 fn allocate(
     existing: &[PortRange],
     target: usize,
-    mut probe: impl FnMut() -> io::Result<u16>,
+    free: impl Iterator<Item = u16>,
 ) -> Result<Vec<PortRange>, ApiError> {
     let mut ports = existing.to_vec();
-    while ports.len() < target {
-        let port = match probe() {
-            Ok(port) => port,
-            Err(error) if existing.is_empty() && ports.len() >= 2 => {
-                tracing::warn!(allocated = ports.len(), requested = target, %error,
-                    "Could not reserve more local game ports. Continuing with the ports already found.");
-                break;
-            }
-            // A failed migration keeps the original pair and retries later.
-            Err(_) => {
-                return Err(ApiError::new(
-                    ErrorCode::Unavailable,
-                    "Cannot allocate local game ports",
-                ));
-            }
-        };
-        if !existing.iter().any(|r| (r.first..=r.last).contains(&port)) {
-            ports.push(PortRange {
-                first: port,
-                last: port,
-            });
+    let known = |port: &u16| existing.iter().any(|r| (r.first..=r.last).contains(port));
+    let more = target.saturating_sub(ports.len());
+    let fresh = free.filter(|port| !known(port)).take(more);
+    ports.extend(fresh.map(|port| PortRange {
+        first: port,
+        last: port,
+    }));
+    if ports.len() < target {
+        // A failed migration keeps the original pair and retries later.
+        if !existing.is_empty() || ports.len() < 2 {
+            return Err(ApiError::new(
+                ErrorCode::Unavailable,
+                "Cannot allocate local game ports",
+            ));
         }
+        tracing::warn!(
+            allocated = ports.len(),
+            requested = target,
+            "Could not reserve more local game ports. Continuing with the ports already found."
+        );
     }
     Ok(ports)
 }
@@ -92,7 +98,7 @@ pub(super) async fn upgrade(
             SetNodePorts {
                 network_id,
                 node_id: node.id,
-                ports: local_ports(&node.ports, capacity)?,
+                ports: local_ports(network_id, &node.ports, capacity)?,
             },
         )
         .await?;
@@ -106,18 +112,15 @@ pub(super) async fn upgrade(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use super::super::{Authenticator, Principal, json, provision_on, read, widen};
     use super::*;
 
     #[test]
     fn a_new_installation_can_keep_a_partial_port_pool_after_two_probes() {
         for available in [0, 1, 2, 3, 4] {
-            let mut candidates = (24580..24584).take(available);
-            let result = allocate(&[], 4, || {
-                candidates
-                    .next()
-                    .ok_or(io::ErrorKind::AddrNotAvailable.into())
-            });
+            let result = allocate(&[], 4, (24580..24584).take(available));
             if available < 2 {
                 assert_eq!(result.unwrap_err().code, ErrorCode::Unavailable);
             } else {
@@ -133,6 +136,7 @@ mod tests {
     fn loopback_ports_follow_steady_memory_within_bounds() -> anyhow::Result<()> {
         for (memory_mib, expected) in [(0, 4), (2_816, 5), (5_375, 9), (65_536, 32)] {
             let mut ports = local_ports(
+                NetworkId::generate(),
                 &[],
                 Resources {
                     cpu_millis: 3_000,
@@ -143,6 +147,38 @@ mod tests {
             ports.dedup();
             assert_eq!(ports.len(), expected);
             assert!(ports.iter().all(|r| r.first > 0 && r.first == r.last));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_new_network_keeps_free_ports_that_no_system_hands_out() -> anyhow::Result<()> {
+        let start = |network| places(network).next();
+        let starts: HashSet<_> = (0..20).map(|_| start(NetworkId::generate())).collect();
+        assert!(starts.len() > 1, "installations begin at different places");
+
+        let network = NetworkId::generate();
+        let all: HashSet<_> = places(network).collect();
+        assert_eq!(all, POOL.collect::<HashSet<_>>());
+        // If another program has these already, they are taken as well.
+        let taken: Vec<_> = places(network).take(3).collect();
+        let hold = |port: &u16| TcpListener::bind((Ipv4Addr::LOCALHOST, *port));
+        let _held: Vec<_> = taken.iter().map(hold).collect();
+        let capacity = Resources {
+            cpu_millis: 3_000,
+            memory_mib: 0,
+        };
+        // An installation from before keeps what the system gave it.
+        let old = |port| PortRange {
+            first: port,
+            last: port,
+        };
+        for existing in [vec![], vec![old(50_123), old(50_124)]] {
+            let ports = local_ports(network, &existing, capacity)?;
+            let (kept, new) = ports.split_at(existing.len());
+            assert_eq!((kept, ports.len()), (existing.as_slice(), 4));
+            let free = |port| POOL.contains(&port) && !taken.contains(&port);
+            assert!(new.iter().all(|r| r.first == r.last && free(r.first)));
         }
         Ok(())
     }
