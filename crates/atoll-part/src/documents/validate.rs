@@ -15,7 +15,11 @@ use serde_json::Value;
 
 use super::{Definition, Documents, Operation};
 use crate::{
-    Contribution, Kind, Manifest, Problem, authority::Names, page::Page, qualified, recipe::Recipe,
+    Contribution, Kind, Manifest, Problem,
+    authority::Names,
+    page::{self, Page},
+    qualified,
+    recipe::Recipe,
     resolve::ordered,
 };
 
@@ -200,6 +204,9 @@ pub(crate) fn documents(
                 let mut report = issue(item, data, errors);
                 if op.version == 0 || op.summary.trim().is_empty() {
                     report("version", "Give the operation a version and summary");
+                }
+                if page::credentials(&op.summary) {
+                    report("summary", page::CREDENTIALS);
                 }
                 if !part.rights.contains(&op.right) {
                     report("right", "Request this right in part.toml");

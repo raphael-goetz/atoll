@@ -217,6 +217,30 @@ fn all(blocks: &[Block]) -> Vec<&Block> {
     found
 }
 
+/// Studio asks for these on its own pages only. Compare letters and digits, so
+/// that neither a hyphen nor an invisible character hides a word.
+pub(crate) fn credentials(text: &str) -> bool {
+    const WORDS: [&str; 12] = [
+        "password",
+        "passphrase",
+        "passcode",
+        "recoverycode",
+        "signincode",
+        "logincode",
+        "onetimecode",
+        "verificationcode",
+        "passwort",
+        "kennwort",
+        "wiederherstellungscode",
+        "anmeldecode",
+    ];
+    let letters = text.chars().filter(|c| c.is_alphanumeric());
+    let plain: String = letters.flat_map(char::to_lowercase).collect();
+    WORDS.iter().any(|word| plain.contains(word))
+}
+
+pub(crate) const CREDENTIALS: &str = "Choose other words. Only Studio's own pages ask for a password, a passphrase, a recovery code or a sign-in code";
+
 fn remaining(
     blocks: &[Block],
     sources: &BTreeSet<String>,
@@ -271,6 +295,26 @@ impl Page {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Every text that the page puts on the screen, with its control.
+    fn texts(&self) -> Vec<(&str, &str)> {
+        let mut texts = vec![("title", self.title.as_str())];
+        texts.extend(self.states.labels().map(|text| ("states", text)));
+        for block in all(&self.blocks) {
+            let id = block.id.as_str();
+            texts.push((id, &block.label));
+            match &block.widget {
+                Widget::Table { columns, .. } => {
+                    texts.extend(columns.iter().map(|column| (id, column.label.as_str())));
+                }
+                Widget::Form { fields, .. } | Widget::OperationForm { fields, .. } => {
+                    texts.extend(fields.iter().map(|field| (id, field.label.as_str())));
+                }
+                _ => {}
+            }
+        }
+        texts
     }
 
     /// Whether a form lists other entries to choose from.
@@ -355,6 +399,11 @@ impl Page {
                 "states",
                 "Give each custom state a label or omit it to use Studio's text",
             );
+        }
+        for (id, text) in self.texts() {
+            if credentials(text) {
+                issue(id, CREDENTIALS);
+            }
         }
         // Keep the first render small and prevent a request per row.
         if self.blocks.is_empty() || self.reads.len() > 16 {

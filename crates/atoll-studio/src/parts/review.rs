@@ -158,6 +158,10 @@ pub(super) fn Review(
     // Observe revocation without resubmitting the plan on each heartbeat.
     let active = directory.data.read();
     let catalog = session.catalog.read();
+    let asks = active
+        .value
+        .as_ref()
+        .and_then(|index| index.find(&route)?.asks());
     let allowed = active.error.is_none()
         && active
             .value
@@ -179,11 +183,15 @@ pub(super) fn Review(
         Some(Ok(Answer::Plan(plan))) => plan.as_ref().clone(),
         Some(Ok(Answer::Read(output))) => {
             let text = serde_json::to_string_pretty(output).unwrap_or_default();
-            return rsx! { Modal { id:"part-answer", title:op.summary.clone(), on_dismiss:close, pre { "{text}" } } };
+            return rsx! { Modal { id:"part-answer", title:op.summary.clone(), on_dismiss:close,
+                if let Some(asks) = asks { p { "{asks}" } }
+                pre { "{text}" }
+            } };
         }
         other => {
             return rsx! {
                 Modal { id:"part-request", title:op.summary.clone(), on_dismiss:close,
+                    if let Some(asks) = asks { p { "{asks}" } }
                     if let Some(Err(problem)) = other {
                         p { role:"alert", {failure(problem)} }
                         Button { label:"Try again", on_press:move |_| result.restart() }
@@ -196,7 +204,9 @@ pub(super) fn Review(
     };
     let mut scope = session.scope();
     scope.target.clone_from(&op.name);
-    let mut sentences = vec![op.summary.clone()];
+    // The part can write the summary of its own operation, but not this.
+    let mut sentences = Vec::from_iter(asks);
+    sentences.push(op.summary.clone());
     if !plan.impact.resources.is_empty() {
         sentences.push(format!(
             "Affected scope · {}",
@@ -265,11 +275,16 @@ mod tests {
     #[test]
     fn a_review_needs_both_current_grants_and_the_same_generation() {
         let mut index: Index = serde_json::from_value(json!({"generation":9,"items":[
-            {"kind":"page","address":"orders","title":"Orders","operations":["garden.order"]},
-            {"kind":"page","address":"stock","title":"Stock","operations":["garden.count"]}
+            {"kind":"page","part":"garden.shop","address":"orders","title":"Orders","operations":["garden.order"]},
+            {"kind":"page","part":"garden.shop","address":"stock","title":"Stock","operations":["garden.count"]}
         ]}))
         .unwrap();
         let route = "/parts/orders".parse::<Route>().unwrap();
+        let asks = index.find(&route).unwrap().asks();
+        assert_eq!(
+            asks.as_deref(),
+            Some("A page of the part garden.shop asks for this.")
+        );
         let change = Request {
             generation: 9,
             operation: "garden.order".into(),

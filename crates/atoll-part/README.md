@@ -117,6 +117,11 @@ An entry form can load a `source` such as `draft.payload`. An
 `operation_form` edits fields from the operation's input schema. Bind the
 values to a separate action. The host always controls confirmation.
 
+Studio names your part above its pages and in every window that a page
+opens. Do not ask for a password, a passphrase, a recovery code or a sign-in
+code in a title, a label or the summary of an operation. The checker refuses
+such words.
+
 ## Replace and share
 
 ```toml

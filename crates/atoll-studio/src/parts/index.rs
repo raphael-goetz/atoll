@@ -22,6 +22,8 @@ pub(crate) struct Index {
 
 #[derive(Clone, Deserialize)]
 pub(crate) struct Listing {
+    /// Installed part behind this page or recipe.
+    pub part: String,
     pub title: String,
     #[serde(flatten)]
     pub target: Target,
@@ -50,6 +52,20 @@ fn segment(name: &str) -> bool {
 }
 
 impl Listing {
+    /// Studio's own words above everything that the part wrote.
+    pub(super) fn origin(&self) -> String {
+        match &self.target {
+            Target::Page { .. } => format!("This page comes from the part {}.", self.part),
+            Target::Recipe { .. } => format!("This recipe belongs to the part {}.", self.part),
+        }
+    }
+
+    /// The same for a window. Studio asks itself about a recipe.
+    pub(super) fn asks(&self) -> Option<String> {
+        matches!(self.target, Target::Page { .. })
+            .then(|| format!("A page of the part {} asks for this.", self.part))
+    }
+
     pub(crate) fn route(&self, network: NetworkId) -> Route {
         let network = Some(network.to_string());
         match &self.target {
@@ -186,8 +202,8 @@ mod tests {
     #[test]
     fn a_new_page_round_trips_by_address_and_disappears_on_revocation() {
         let mut index: Index = serde_json::from_value(json!({"generation":4, "items":[
-            {"kind":"page","address":"islands","title":"Islands","operations":["island.list"]},
-            {"kind":"page","address":"../games","title":"Invalid","operations":["island.list"]}
+            {"kind":"page","part":"sky.islands","address":"islands","title":"Islands","operations":["island.list"]},
+            {"kind":"page","part":"sky.islands","address":"../games","title":"Invalid","operations":["island.list"]}
         ]}))
         .unwrap();
         let op = serde_json::from_value(json!({

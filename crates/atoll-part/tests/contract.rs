@@ -545,6 +545,53 @@ fn a_form_can_edit_a_named_read_but_missing_sources_and_read_cycles_are_errors()
 }
 
 #[test]
+fn no_text_of_a_page_can_ask_for_a_password_or_a_sign_in_code() {
+    let page = |words: [&str; 5]| -> page::Page {
+        let [title, label, column, field, empty] = words;
+        serde_json::from_value(serde_json::json!({
+            "version":1,"title":title,"address":"shop","states":{"empty":empty},
+            "reads":{"goods":{"operation":"example.list"}},
+            "blocks":[
+                {"id":"goods","label":label,"widget":{"kind":"table","read":"goods","rows":null,
+                 "columns":[{"id":"price","label":column,"field":"price"}]}},
+                {"id":"order","label":"Order","widget":{"kind":"operation_form",
+                 "operation":"example.order","fields":[{"path":"/code","label":field}]}}
+            ]
+        }))
+        .unwrap()
+    };
+    let refused = |page: page::Page| {
+        let mut refused = Vec::new();
+        page.validate(&mut |id, reason| refused.push(format!("{id}: {reason}")));
+        refused
+    };
+    // Players pay with tokens here, and doors in a game have codes.
+    let honest = ["Tokens", "Door codes", "Price in tokens", "Code", "Signs"];
+    assert_eq!(refused(page(honest)), [""; 0]);
+    for (place, id) in [
+        (0, "title"),
+        (1, "goods"),
+        (2, "goods"),
+        (3, "order"),
+        (4, "states"),
+    ] {
+        for words in [
+            "Your Password",
+            "Pass\u{200b}phrase",
+            "Recovery codes",
+            "Enter the sign-in code",
+            "Passwort eingeben",
+        ] {
+            let mut texts = honest;
+            texts[place] = words;
+            let refused = refused(page(texts));
+            assert_eq!(refused.len(), 1, "{words}: {refused:?}");
+            assert!(refused[0].starts_with(&format!("{id}: Choose other words.")));
+        }
+    }
+}
+
+#[test]
 fn a_read_cannot_hide_a_mutation_and_a_picker_must_match_its_reference() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

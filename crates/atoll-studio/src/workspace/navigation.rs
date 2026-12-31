@@ -526,9 +526,9 @@ mod tests {
             let network = NetworkId::generate();
             let index:crate::parts::Index=serde_json::from_value(serde_json::json!({
                 "generation":2,"items":[
-                    {"kind":"page","address":"islands","title":"Islands","operations":["island.list"]},
-                    {"kind":"recipe","recipe":"island.arrive","title":"Arrival"},
-                    {"kind":"recipe","recipe":"island.leave","title":"Departure"}
+                    {"kind":"page","part":"sky.islands","address":"islands","title":"Islands","operations":["island.list"]},
+                    {"kind":"recipe","part":"sky.islands","recipe":"island.arrive","title":"Arrival"},
+                    {"kind":"recipe","part":"sky.islands","recipe":"island.leave","title":"Departure"}
                 ]
             })).unwrap();
             let route = index.items[2].route(network);
@@ -557,7 +557,7 @@ mod tests {
     fn a_contribution_joins_its_place_and_search_without_an_extra_rail_entry() {
         let network = NetworkId::generate();
         let index: crate::parts::Index = serde_json::from_value(serde_json::json!({
-            "generation":3, "items":[{"kind":"page","address":"arrivals",
+            "generation":3, "items":[{"kind":"page","part":"sky.islands","address":"arrivals",
               "title":"Arrivals","area":"home","operations":["island.list"]}]
         }))
         .unwrap();

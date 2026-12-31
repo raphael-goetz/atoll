@@ -45,6 +45,7 @@ pub(crate) fn Open() -> Element {
     // Drop every private result immediately if this page loses a grant.
     let key = format!("{route}/{operations:?}");
     rsx! {
+        p { class:"ui-page-summary", {item.origin()} }
         if let Some(last_success) = state.stale_since() {
             live::RefreshNotice { last_success, on_retry:directory.refresh }
         }

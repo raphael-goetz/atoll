@@ -120,6 +120,13 @@ async fn beacon_quests_folder_needs_review_for_install_update_switch_and_removal
             && html.contains("could not finish a delivery")
     })
     .await;
+    let mut page = mount(&owner, &format!("/parts/quests?network={network}"));
+    settle(&mut page, "the page with its origin", |html| {
+        html.contains("Beacon quests")
+            && html.contains("This page comes from the part trail.beacon_quests.")
+    })
+    .await;
+    drop(page);
     files.remove("part.lock");
     let manifest = String::from_utf8(files.remove("part.toml").unwrap()).unwrap();
     files.insert(
