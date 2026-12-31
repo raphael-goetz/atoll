@@ -21,6 +21,9 @@ pub(super) struct Reads {
     pub rows: Vec<Row>,
     pages: Vec<Page>,
     balances: BTreeMap<ledger::Account, ledger::Balance>,
+    /// The version of the entry that a saved record keeps, when the request
+    /// asked for another one. Nothing can be read with that request.
+    pub kept: Option<Pins>,
 }
 
 impl Reads {
@@ -275,6 +278,9 @@ impl Inputs<'_> {
                 if let Some(saved) = &row.pins
                     && pins != Some(saved)
                 {
+                    let same =
+                        |pins: &&Pins| pins.root.id == saved.root.id && pins.family == saved.family;
+                    reads.kept = pins.filter(same).map(|_| saved.clone());
                     return Err(denied());
                 }
                 state.push(snapshot(&row, alias, item, schema, alias.clone()));

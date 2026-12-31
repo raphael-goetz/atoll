@@ -3,6 +3,7 @@
 
 mod fixture;
 mod reset;
+mod stock;
 
 use std::{
     sync::{

@@ -3,7 +3,7 @@
 use atoll_auth::AuditLog;
 use atoll_control::settlement::ledger::Approval;
 use atoll_control::settlement::publication::History;
-use atoll_control::settlement::{Answer, DeliveryRequest, PreparedDelivery, receipts};
+use atoll_control::settlement::{Answer, DeliveryRequest, Pins, PreparedDelivery, receipts};
 use atoll_ops::{
     AuditSink, Context, PrincipalKind, Risk,
     audit::{AuditMetadata, AuditRow, Outcome},
@@ -138,8 +138,34 @@ impl Host {
         {
             return Err(denied());
         }
-        let (owner, item) = active.contribution(&request.consumer).ok_or_else(invalid)?;
+        let (owner, _) = active.contribution(&request.consumer).ok_or_else(invalid)?;
         let _permit = self.gate.enter(&owner.manifest.id, turn)?;
+        let mut kept = None;
+        let prepared = self.prepare_version(active, request, history, turn, &mut kept);
+        let Some(pins) = kept else {
+            return prepared;
+        };
+        // A saved record comes before the version that the player started and
+        // the one of today, as it does for an operation. Otherwise a record
+        // of the entry alone, such as the stock of a shop, would be out of
+        // reach after the next publication. Start again, so that every step
+        // sees this version. Records of two versions still do not go together.
+        let request = DeliveryRequest {
+            pins: Some(pins),
+            ..request.clone()
+        };
+        self.prepare_version(active, &request, history, turn, &mut None)
+    }
+
+    fn prepare_version(
+        &self,
+        active: &ActiveSet,
+        request: &DeliveryRequest,
+        history: &History,
+        turn: Turn,
+        kept: &mut Option<Pins>,
+    ) -> Result<Box<dyn PreparedDelivery>> {
+        let (owner, item) = active.contribution(&request.consumer).ok_or_else(invalid)?;
         let operation = owner.documents.operations.get(&item.id);
         let read_only = operation.is_some_and(|op| op.risk == Risk::Read);
         let mut plan = Prepared {
@@ -161,7 +187,7 @@ impl Host {
         if let Some(op) = operation {
             effects::validate(&op.input, &request.arguments)?;
         }
-        self.store.read(|tx| {
+        let evaluated = self.store.read(|tx| {
             let inputs = Inputs {
                 store: &self.store,
                 tx,
@@ -175,7 +201,9 @@ impl Host {
                 plan.output = plan.evaluate(&inputs, self, turn)?;
             }
             Ok(())
-        })?;
+        });
+        *kept = plan.reads.kept.take();
+        evaluated?;
         if read_only && !plan.effects.empty() {
             return Err(denied());
         }

@@ -240,15 +240,24 @@ impl Host {
         let mut rows = self.store.read(|tx| {
             let mut rows = Vec::new();
             // The player can have started another entry since the first look.
-            for request in entries(tx)?.into_iter().map(&request) {
-                let inputs = Inputs {
-                    store: &self.store,
-                    tx,
-                    request: &request,
-                    active,
+            for mut request in entries(tx)?.into_iter().map(&request) {
+                let load = |request: &DeliveryRequest, reads: &mut Reads| {
+                    let inputs = Inputs {
+                        store: &self.store,
+                        tx,
+                        request,
+                        active,
+                    };
+                    inputs.load(reads, &list.uses, &request.arguments)
                 };
-                let (delivery, _) =
-                    inputs.load(&mut Reads::default(), &list.uses, &request.arguments)?;
+                let mut reads = Reads::default();
+                let mut loaded = load(&request, &mut reads);
+                // The version that a click on this row would work with.
+                if let Some(pins) = reads.kept.take() {
+                    request.pins = Some(pins);
+                    loaded = load(&request, &mut reads);
+                }
+                let (delivery, _) = loaded?;
                 let proposal = budget.handle(&bytes, &delivery).map_err(guest_error)?;
                 if !proposal.changes.is_empty() || !proposal.effects.is_empty() {
                     return Err(denied());
