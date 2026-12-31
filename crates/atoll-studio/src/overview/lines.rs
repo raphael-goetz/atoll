@@ -207,6 +207,7 @@ const LINES: &[(&str, &str)] = &[
     ("observe.stop", "stopped watching a player"),
     ("pack.build", "built a resource pack"),
     ("pack.publish", "published a resource pack"),
+    ("part.command.set", "turned a chat command on or off"),
     ("part.disable", "turned off a part"),
     ("part.enable", "turned on a part"),
     ("part.install", "installed a part"),

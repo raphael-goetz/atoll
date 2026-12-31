@@ -4,7 +4,7 @@ mod source;
 
 use atoll_types::NetworkId;
 use atoll_ui::{
-    Button, ButtonVariant, Checkbox,
+    Button, ButtonVariant, Checkbox, Switch,
     page::{Details, Mood, PageLink, Row, StateText, Waiting},
 };
 use dioxus::prelude::*;
@@ -17,7 +17,7 @@ use super::{
     kept::{RefreshNotice, use_kept},
     offers,
 };
-use crate::{Route, RouteName, instances::read, workspace::Session};
+use crate::{Route, RouteName, instances::read, parts::Rows, workspace::Session};
 
 #[derive(Clone, Deserialize)]
 struct List {
@@ -44,6 +44,8 @@ struct Description {
     replacements: Vec<Replacement>,
     #[serde(default)]
     own_recipes: Vec<String>,
+    #[serde(default)]
+    lists: Vec<Rows>,
 }
 
 #[derive(Clone, PartialEq, Deserialize)]
@@ -58,6 +60,8 @@ struct Replacement {
     step: String,
     with: String,
 }
+
+const COMMAND: &str = "part.command.set";
 
 fn route(network: Option<NetworkId>, part: Option<String>) -> Route {
     Route::PartsSettings {
@@ -224,6 +228,26 @@ fn PartPage(description: Description, stale: bool, on_changed: EventHandler<()>)
                 Row { key:"{item.id}", title:title(&item.id), detail:format!("{} · {}", item.kind, item.id) }
             }
         }
+        if part.enabled && !description.lists.is_empty() {
+            section { class:"settings-block ui-stack", h2 { "For players" }
+                p { "Menus, characters, floating text and items can open these lists. Choose the list when you make a menu in Content." }
+                for row in &description.lists {
+                    div { key:"{row.list}", class:"ui-stack",
+                        strong { "{row.title}" }
+                        if let Some(command) = &row.command {
+                            Switch { id:"part-command-{command}", label:"Players can type /{command}", checked:row.on,
+                                disabled:disabled || !allowed(COMMAND),
+                                on_toggle:{
+                                    let input = json!({"id":part.id, "list":row.list, "on":!row.on});
+                                    let action = if row.on { "Turn off the command" } else { "Turn on the command" };
+                                    move |_| request.set(Some(Change { op:COMMAND, action:action.into(), input:input.clone(),
+                                        summary:String::new(), destructive:false }))
+                                } }
+                        }
+                    }
+                }
+            }
+        }
         if !description.replacements.is_empty() || !description.own_recipes.is_empty() {
             section { class:"settings-block ui-stack", h2 { "Recipe changes" }
                 for recipe in &description.own_recipes {
@@ -301,6 +325,7 @@ pub(super) fn review(op: &str, changes: &Value) -> Vec<String> {
         "part.update" => "Update",
         "part.enable" => "Turn on",
         "part.disable" => "Turn off",
+        COMMAND => "Change the commands of",
         _ => "Remove",
     };
     let mut lines = vec![match changes["previous_version"].as_str() {
@@ -385,5 +410,21 @@ mod tests {
             assert!(text.contains(phrase), "{text}");
         }
         assert!(!text.contains("not part of the summary"));
+    }
+
+    #[test]
+    fn a_command_is_named_in_its_own_review() {
+        let changes = json!({"part":{"id":"trail.beacon_quests","version":"1.0.0"},
+            "changed":["the command /quests to off"]});
+        let text = review(COMMAND, &changes).join(" ");
+        assert!(
+            text.contains("Change the commands of trail.beacon_quests"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Changes the command /quests to off."),
+            "{text}"
+        );
+        assert!(!text.contains("Remove"), "{text}");
     }
 }

@@ -207,6 +207,7 @@ pub(crate) fn Save(
                                     "part.update" => "Updated the part.",
                                     "part.enable" => "Turned on the part.",
                                     "part.disable" => "Turned off the part.",
+                                    "part.command.set" => "Changed the command.",
                                     "part.remove" => "Removed the part and kept its data.",
                                     crate::retention::CHANGE => "Updated data retention.",
                                     _ => "Saved settings.",
