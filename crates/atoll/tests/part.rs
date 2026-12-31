@@ -206,10 +206,13 @@ file="member.json"
     )
     .unwrap();
     let result = report(&mut check(&root, &[]));
+    assert_eq!(result["pending"], json!([]));
     assert_eq!(
-        result["pending"],
+        result["available"],
         json!([
+            "Check the folder and verify file digests",
             "Evaluate facts from permitted records",
+            "Install, update and remove parts",
             "Store and update records by key"
         ])
     );

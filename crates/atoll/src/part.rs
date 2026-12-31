@@ -120,9 +120,9 @@ pub(super) fn run(
     Ok(ExitCode::SUCCESS)
 }
 
-// Keep the gap visible until the corresponding host path actually works.
+// Name a gap until the host path behind it works. Everything else a folder
+// uses belongs in the first list.
 fn support(checked: &Checked) -> Value {
-    const FACTS: &str = "Evaluate facts from permitted records";
     const ALARMS: &str = "Schedule and cancel named alarms";
     const MATCH_STEPS: &str = "Run reusable steps in a match";
     let mut available = BTreeSet::from([
@@ -130,81 +130,70 @@ fn support(checked: &Checked) -> Value {
         "Install, update and remove parts",
     ]);
     let mut pending = BTreeSet::new();
-    let mut records = None;
     for (_, item) in &checked.manifest.provide {
         if let Kind::Service { functions, .. } | Kind::Game { functions, .. } = &item.kind {
             for f in functions.values() {
+                let uses = |effect: &str| f.effects.contains(effect);
                 if f.reads.values().any(|read| read.limit.is_some()) {
-                    pending.insert("Read records in bounded pages");
+                    available.insert("Read records in bounded pages");
                 }
-                if !f.facts.is_empty() {
-                    pending.insert(FACTS);
+                if uses("atoll.wake") {
+                    available.insert(ALARMS);
                 }
-                if f.effects.contains("atoll.wake") {
-                    pending.insert(ALARMS);
+                if uses("atoll.transfer") || uses("atoll.reverse") {
+                    available
+                        .insert("Move money between accounts and reverse transfers by receipt");
                 }
-                if f.effects.contains("atoll.transfer") || f.effects.contains("atoll.reverse") {
-                    pending.insert("Move money between accounts and reverse transfers by receipt");
+                if uses("atoll.pay") {
+                    available.insert("Settle rewards once per enrolment");
                 }
-                if f.effects.contains("atoll.pay") {
-                    records = Some("Store progress and settle rewards once per enrolment");
+                // A debit needs the player's own approval of the order.
+                if uses("atoll.transfer") {
+                    pending.insert("Let players approve a payment from their account");
+                }
+                if uses("atoll.request") {
+                    pending.insert("Run another operation for a service");
                 }
             }
         }
-        let gap = match &item.kind {
-            Kind::Type {} => {
-                available.insert("Check content schemas and reference paths");
-                available.insert("Deliver custom types and nested references to servers");
-                pending.insert("Deliver custom types to running games and services");
-                continue;
-            }
-            Kind::State { .. } => {
-                records.get_or_insert("Store and update records by key");
-                continue;
-            }
-            Kind::Fact {} => FACTS,
-            Kind::Service { .. } => {
-                available.insert("Check service component exports");
-                "Run services on network events"
-            }
-            Kind::Event { .. } => {
-                available.insert("Subscribe to declared public events by name");
-                "Publish events from running services"
-            }
-            Kind::Operation {} => {
-                available.insert("Register operations from parts");
-                "Run operations with part services"
-            }
-            Kind::Page {} => {
-                available.insert("Check Studio page descriptions");
-                "Open contributed pages and forms in Studio"
-            }
-            Kind::Recipe {} => {
-                available.insert("Check recipe connections");
-                "Run recipes"
-            }
+        let lines: &[&str] = match &item.kind {
+            Kind::Type {} => &[
+                "Check content schemas and reference paths",
+                "Deliver custom types and nested references to servers, games and services",
+            ],
+            Kind::State { .. } => &["Store and update records by key"],
+            Kind::Fact {} => &["Evaluate facts from permitted records"],
+            Kind::Service { .. } => &[
+                "Check service component exports",
+                "Run services on network events",
+            ],
+            Kind::Event { .. } => &[
+                "Publish events from running services",
+                "Subscribe to declared public events by name",
+            ],
+            Kind::Operation {} => &["Run operations with part services"],
+            Kind::Page {} => &["Open contributed pages and forms in Studio"],
+            Kind::Recipe {} => &["Check recipe connections"],
+            Kind::Texts {} | Kind::Pack { .. } => &["Load texts and pack files from parts"],
             Kind::Game { .. } => {
-                pending.insert(MATCH_STEPS);
-                "Launch games from parts"
-            }
-            Kind::Texts {} | Kind::Pack { .. } => {
-                available.insert("Load texts and pack files from parts");
-                continue;
+                pending.extend(["Launch games from parts", MATCH_STEPS]);
+                &[]
             }
         };
-        pending.insert(gap);
+        available.extend(lines);
     }
-    pending.extend(records);
     for recipe in checked.documents.recipes.values() {
         if recipe.scope == Execution::Match {
             pending.insert(MATCH_STEPS);
+            continue;
         }
+        available.insert("Run recipes on network events");
         if recipe
             .on
             .as_ref()
             .is_some_and(|on| on.event == "atoll.clock.wake")
         {
-            pending.insert(ALARMS);
+            available.insert(ALARMS);
         }
     }
     json!({
