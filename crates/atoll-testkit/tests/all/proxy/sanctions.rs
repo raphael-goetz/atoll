@@ -72,6 +72,7 @@ struct Control {
     cluster: Option<ClusterHandle>,
     partition: Arc<AtomicBool>,
     lost_logins: Arc<AtomicU64>,
+    lose_hold: Arc<AtomicBool>,
     registry: Registry,
     staff: Context,
     shutdown: oneshot::Sender<()>,
@@ -173,15 +174,20 @@ impl Control {
         let lost = partition.clone();
         let lost_logins = Arc::new(AtomicU64::new(0));
         let losses = lost_logins.clone();
+        let lose_hold = Arc::new(AtomicBool::new(false));
+        let hold = lose_hold.clone();
         let router = router.layer(from_fn(move |request: Request, next: Next| {
             let cursor = cursor.clone();
             let losses = losses.clone();
+            let hold = hold.clone();
             let unavailable = lost.load(SeqCst);
             async move {
                 if unavailable {
                     return StatusCode::SERVICE_UNAVAILABLE.into_response();
                 }
-                if (cursor.load(SeqCst) != u64::MAX && losses.load(SeqCst) == 0)
+                if (cursor.load(SeqCst) != u64::MAX
+                    && losses.load(SeqCst) == 0
+                    && !hold.load(SeqCst))
                     || request.uri().path() != "/sanctions"
                 {
                     return next.run(request).await;
@@ -191,15 +197,20 @@ impl Control {
                     return StatusCode::BAD_REQUEST.into_response();
                 };
                 let mut login = false;
+                let mut reserve = false;
                 if let Ok(input) = serde_json::from_slice::<Value>(&bytes) {
                     if let Some(after) = input["read"]["after"].as_u64() {
                         let _ = cursor.compare_exchange(u64::MAX, after, SeqCst, SeqCst);
                     }
                     login = input["login"].is_object();
+                    reserve = input["cluster"]["reserve"].is_object();
                 }
                 let response = next
                     .run(Request::from_parts(parts, Body::from(bytes)))
                     .await;
+                if reserve && response.status().is_success() && hold.swap(false, SeqCst) {
+                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                }
                 if login
                     && response.status().is_success()
                     && losses
@@ -226,6 +237,7 @@ impl Control {
                 cluster,
                 partition,
                 lost_logins,
+                lose_hold,
                 registry,
                 staff,
                 shutdown,
@@ -1366,6 +1378,43 @@ async fn two_proxies_recover_and_cancel_lost_login_answers() -> Result {
     b.stop().await;
     control.stop().await?;
     lobby.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_lost_remote_seat_reply_keeps_the_source_and_releases_the_destination() -> Result {
+    let dir = tempfile::tempdir()?;
+    let key = secret()?;
+    let trusted = Ipv4Addr::LOCALHOST.into();
+    let first = forwarded_engine(&dir.path().join("first"), &key, trusted).await?;
+    let second = forwarded_engine(&dir.path().join("second"), &key, trusted).await?;
+    let routes = StaticDirectory::new(vec![route("first", &first), route("second", &second)])?;
+    let ledger = atoll_control::admission::Authority::standalone();
+    let (control, [config]) =
+        Control::open_with::<1>(dir.path(), Some(Arc::new(routes)), |_, _| ledger.clone()).await?;
+    let cluster = control.cluster.as_ref().ok_or("missing cluster")?;
+    let edge = Gateway::open(config, &key, vec![], None, true).await?;
+    let mut bot = edge.connect("Visitor").await?;
+    wait_for_players(cluster, 1).await?;
+    let id = bot.uuid();
+    assert!(matches!(&*first.online_players(), [p] if p.uuid == id));
+    control.lose_hold.store(true, SeqCst);
+    assert_eq!(
+        timeout(WAIT, edge.switches.quick_join(id, "second")).await?,
+        Err(SwitchError::Unavailable)
+    );
+    assert!(!control.lose_hold.load(SeqCst));
+    let seats = ledger.inspect()?;
+    assert_eq!((seats.held, seats.occupied), (0, 1));
+    assert_eq!(cluster.counts()?.playing, 1);
+    assert!(second.online_players().is_empty());
+    chat_echo(&mut bot, "still in the first lobby").await?;
+    drop(bot);
+    wait_for_players(cluster, 0).await?;
+    edge.stop().await;
+    control.stop().await?;
+    first.shutdown().await?;
+    second.shutdown().await?;
     Ok(())
 }
 

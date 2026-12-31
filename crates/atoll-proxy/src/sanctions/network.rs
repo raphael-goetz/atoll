@@ -20,6 +20,8 @@ struct Inner {
     remote: Remote,
     managed: bool,
     failed: AtomicU64,
+    next_hold: AtomicU64,
+    receipts: AtomicBool,
     directory: Mutex<(u64, DirectoryPublisher)>,
     counts: Mutex<Counts>,
     own_commands: AtomicBool,
@@ -28,6 +30,7 @@ struct Inner {
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Close {
+    Hold(PlayerId, SessionEpoch, u64),
     Attempt(PlayerId, SessionEpoch),
     Visit(PlayerId, SessionEpoch),
 }
@@ -81,6 +84,8 @@ impl Proxy {
             remote,
             managed: initial.managed,
             failed: AtomicU64::default(),
+            next_hold: AtomicU64::new(1),
+            receipts: AtomicBool::new(initial.receipts),
             directory: Mutex::new((revision, publisher)),
             counts: Mutex::new(initial.counts),
             own_commands: AtomicBool::new(initial.own_commands),
@@ -123,6 +128,21 @@ impl Network {
         self.0.failed.fetch_add(1, Ordering::AcqRel);
     }
 
+    pub(crate) fn receipts(&self) -> bool {
+        self.0.receipts.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn hold_order(&self) -> Result<Option<u64>, SeatError> {
+        if !self.receipts() {
+            return Ok(None);
+        }
+        self.0
+            .next_hold
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .map(Some)
+            .map_err(|_| SeatError::Unavailable)
+    }
+
     pub(crate) async fn call<T: DeserializeOwned>(&self, op: Operation) -> Result<T, SeatError> {
         if self.0.failed.load(Ordering::Acquire) != 0
             && !matches!(
@@ -135,6 +155,14 @@ impl Network {
         {
             return Err(SeatError::Unavailable);
         }
+        let hold = match &op {
+            Operation::Reserve {
+                member,
+                order: Some(order),
+                ..
+            } => Some(Close::Hold(member.player, member.epoch, *order)),
+            _ => None,
+        };
         let result = self
             .0
             .remote
@@ -143,6 +171,9 @@ impl Network {
             .unwrap_or(Err(SeatError::Unavailable));
         if matches!(result, Err(SeatError::Unavailable)) {
             self.failed();
+            if let Some(close) = hold {
+                self.finish(close).await;
+            }
         }
         result
     }
@@ -156,11 +187,34 @@ impl Network {
     }
 
     async fn finish(&self, close: Close) {
-        let request = match close {
-            Close::Visit(player, epoch) => Request::Disconnect { player, epoch },
-            Close::Attempt(player, attempt) => Request::CancelLogin { player, attempt },
+        let remote = &self.0.remote;
+        let sent = match close {
+            Close::Visit(player, epoch) => {
+                remote
+                    .request::<()>(Request::Disconnect { player, epoch })
+                    .await
+            }
+            Close::Attempt(player, attempt) => {
+                remote
+                    .request::<()>(Request::CancelLogin { player, attempt })
+                    .await
+            }
+            Close::Hold(player, epoch, order) => {
+                let op = Operation::AbandonHold {
+                    player,
+                    epoch,
+                    order,
+                };
+                match remote
+                    .request::<Result<(), SeatError>>(Request::Cluster(Box::new(op)))
+                    .await
+                {
+                    Ok(Ok(()) | Err(SeatError::Stale)) => Ok(()),
+                    Ok(Err(_)) => Err(Failure::Unavailable),
+                    Err(error) => Err(error),
+                }
+            }
         };
-        let sent = self.0.remote.request::<()>(request).await;
         let mut pending = self
             .0
             .closing
@@ -236,6 +290,7 @@ impl Network {
             slot.0 = revision;
         }
         *self.0.counts.lock().map_err(|_| SeatError::Unavailable)? = survey.counts;
+        self.0.receipts.store(survey.receipts, Ordering::Relaxed);
         self.0
             .own_commands
             .store(survey.own_commands, Ordering::Relaxed);

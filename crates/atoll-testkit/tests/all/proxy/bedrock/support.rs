@@ -6,7 +6,7 @@ use atoll_types::{AccountId, OperationId};
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bedrock_support_follows_the_player_and_stays_private_from_java() -> Result {
     mixed_visit(
-        None,
+        false,
         "en_US",
         async |pair, edge, seats, lobby, game, network| {
             let player = edge
@@ -167,7 +167,7 @@ async fn localized_instructions(pair: &mut Pair) -> Result {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn german_bedrock_and_english_java_keep_their_language_across_moves() -> Result {
-    mixed_visit(None, "de_DE", async |pair, edge, seats, lobby, game, _| {
+    mixed_visit(false, "de_DE", async |pair, edge, seats, lobby, game, _| {
         localized_instructions(pair).await?;
         pair.travel(edge, seats, lobby, game).await?;
         localized_instructions(pair).await?;

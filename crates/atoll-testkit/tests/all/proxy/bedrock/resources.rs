@@ -1048,7 +1048,12 @@ async fn the_waiting_room_sends_the_network_tables_before_a_lobby_exists() -> Re
     let (edge, address) = listen(proxy, root.path()).await?;
     let java = Bot::connect(edge.addr, BotOptions::named("First")).await?;
     let phone = bedrock::Bot::connect(address, bedrock::BotOptions::named("Second")).await?;
-    until(|| seats.inspect_queues().is_ok_and(|q| q.queued == 2)).await?;
+    until(|| seats.inspect_queues().is_ok_and(|q| q.queued == 2))
+        .await
+        .map_err(|error| {
+            format!("Waiting for both clients to enter the packed waiting room failed ({error})")
+        })?;
+    let before = seats.inspect_queues()?.tickets;
     let index = &pack.bedrock.as_ref().context("missing companion")?.index;
     {
         let state = phone.state();
@@ -1062,7 +1067,23 @@ async fn the_waiting_room_sends_the_network_tables_before_a_lobby_exists() -> Re
     }
     phone.disconnect().await?;
     java.disconnect().await?;
-    until(|| seats.inspect_queues().is_ok_and(|q| q.tickets.is_empty())).await
+    // Both clients left without /cancel. Their places stay in reconnect
+    // grace, which lasts as long as the test's entire wait budget.
+    until(|| {
+        seats
+            .inspect_queues()
+            .is_ok_and(|q| q.retained == 2 && q.queued == 0 && q.connecting == 0)
+    })
+    .await
+    .map_err(|error| format!("Waiting for both reconnect places failed ({error})"))?;
+    let after = seats.inspect_queues()?.tickets;
+    assert_eq!(after.len(), 2);
+    for (old, retained) in before.iter().zip(&after) {
+        assert_eq!(old.ticket, retained.ticket);
+        assert_eq!(old.sequence, retained.sequence);
+        assert!(retained.detached);
+    }
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

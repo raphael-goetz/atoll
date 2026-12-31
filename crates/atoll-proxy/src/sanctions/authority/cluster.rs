@@ -78,6 +78,9 @@ pub(crate) struct Survey {
     /// The servers answer `/play` and `/lobby` themselves.
     #[serde(default)]
     pub own_commands: bool,
+    /// Ordered holds and acknowledged queue attachments are supported.
+    #[serde(default)]
+    pub receipts: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -111,12 +114,21 @@ pub(crate) enum Operation {
     Grant(Member),
     Pressure(Member),
     Reserve {
+        // The listener orders attempts independently of the durable request
+        // ID, which can be shared by a party or several routing candidates.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        order: Option<u64>,
         id: RequestId,
         member: Member,
         route: Box<RouteRequest>,
         target: Target,
         reclaim: bool,
         budget: Duration,
+    },
+    AbandonHold {
+        player: PlayerId,
+        epoch: SessionEpoch,
+        order: u64,
     },
     Redeem(Claim),
     Confirm {
@@ -126,17 +138,29 @@ pub(crate) enum Operation {
     Retire(Retirement),
     Enqueue {
         member: Member,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        receipt: bool,
         // Address requests keep their original wire representation.
         #[serde(rename = "host")]
         entrance: Entrance,
         permissions: Vec<String>,
         facts: Facts,
     },
+    AcceptQueue {
+        member: Member,
+        key: Attachment,
+    },
     Positions(Vec<(Attachment, bool)>),
     Leave {
         key: Attachment,
         retain: bool,
     },
+}
+
+struct QueueAttachment {
+    epoch: SessionEpoch,
+    key: Attachment,
+    accepted: bool,
 }
 
 struct Lease {
@@ -149,6 +173,9 @@ struct Lease {
     until: Timestamp,
     occupied: Option<Claim>,
     pending: Option<Claim>,
+    pending_order: Option<u64>,
+    cancelled_through: u64,
+    attachment: Option<QueueAttachment>,
     queued: bool,
 }
 
@@ -162,6 +189,9 @@ impl Lease {
             until,
             occupied: None,
             pending: None,
+            pending_order: None,
+            cancelled_through: 0,
+            attachment: None,
             queued: false,
         }
     }
@@ -464,6 +494,14 @@ impl Cluster {
             self.seats
                 .edge_lost_at(claim, lease.until.min(Timestamp::now()))?;
         }
+        // Enqueue and disconnect run under the same owner lock. An enqueue
+        // that won the race may never have reached the listener. Only a
+        // delivered place earns reconnect grace. Leave can also arrive first.
+        if let Some(queue) = &lease.attachment
+            && queue.epoch == lease.epoch
+        {
+            self.seats.leave_queue(queue.key, queue.accepted)?;
+        }
         Ok(())
     }
 
@@ -590,6 +628,7 @@ impl Cluster {
             op,
             Operation::Survey { .. }
                 | Operation::Renew { .. }
+                | Operation::AbandonHold { .. }
                 | Operation::Retire(_)
                 | Operation::Leave { .. }
         ) {
@@ -604,6 +643,7 @@ impl Cluster {
                 }
                 result(Survey {
                     counts,
+                    receipts: true,
                     managed: seats.is_managed(),
                     own_commands: state.aside.own_commands,
                     directory: (after != Some(view.revision())).then(|| Directory {
@@ -644,6 +684,7 @@ impl Cluster {
                 result(seats.pressure(member.player)?)
             }
             Operation::Reserve {
+                order,
                 id,
                 member,
                 route,
@@ -653,6 +694,9 @@ impl Cluster {
             } => {
                 member_ok(member)?;
                 let lease = state.current(proxy, member.player, member.epoch)?;
+                if order.is_some_and(|n| n <= lease.cancelled_through) {
+                    return Err(SeatError::Stale);
+                }
                 let view = self.directory.snapshot();
                 let backend = view
                     .backends()
@@ -676,7 +720,37 @@ impl Cluster {
                     .checked_add(PREPARING)
                     .ok_or(SeatError::Unavailable)?;
                 lease.pending = Some(claim.clone());
+                lease.pending_order = order;
                 result(claim)
+            }
+            Operation::AbandonHold {
+                player,
+                epoch,
+                order,
+            } => {
+                // A timed-out request may still be waiting for this lock.
+                // Fence that attempt even if its hold is not visible yet.
+                let Ok(lease) = state.current(proxy, player, epoch) else {
+                    return result(());
+                };
+                if order == 0 {
+                    return Err(SeatError::Stale);
+                }
+                lease.cancelled_through = lease.cancelled_through.max(order);
+                if lease.pending_order == Some(order)
+                    && let Some(claim) = &lease.pending
+                    && claim.member.epoch == epoch
+                {
+                    match seats.status(claim)? {
+                        Status::Held => seats.release(claim)?,
+                        Status::Released => {}
+                        // Only the normal retirement path has proof of
+                        // departure after a server redeemed this claim.
+                        _ => return result(()),
+                    }
+                    lease.pending = None;
+                }
+                result(())
             }
             Operation::Redeem(claim) => {
                 let lease = state.current(proxy, claim.member.player, claim.member.epoch)?;
@@ -710,6 +784,7 @@ impl Cluster {
                 seats.confirm(&claim, epoch)?;
                 lease.occupied = Some(claim);
                 lease.pending = None;
+                lease.attachment = None;
                 lease.queued = false;
                 lease.until = Timestamp::now()
                     .checked_add(LEASE)
@@ -736,6 +811,7 @@ impl Cluster {
             }
             Operation::Enqueue {
                 member,
+                receipt,
                 entrance,
                 permissions,
                 facts,
@@ -750,11 +826,26 @@ impl Cluster {
                 }
                 let lease = state.current(proxy, member.player, member.epoch)?;
                 let ticket = seats.enqueue_at(member, &entrance, &permissions, facts)?;
+                lease.attachment = Some(QueueAttachment {
+                    epoch: member.epoch,
+                    key: ticket.0,
+                    accepted: !receipt || matches!(entrance, Entrance::Resume { .. }),
+                });
                 lease.queued = true;
                 lease.until = Timestamp::now()
                     .checked_add(LEASE)
                     .ok_or(SeatError::Unavailable)?;
                 result(ticket)
+            }
+            Operation::AcceptQueue { member, key } => {
+                let lease = state.current(proxy, member.player, member.epoch)?;
+                let queue = lease
+                    .attachment
+                    .as_mut()
+                    .filter(|q| q.epoch == member.epoch && q.key == key)
+                    .ok_or(SeatError::Stale)?;
+                queue.accepted = true;
+                result(())
             }
             Operation::Positions(keys) => {
                 if keys.len() > BATCH {
@@ -798,6 +889,11 @@ impl Cluster {
                     return Err(SeatError::Stale);
                 }
                 seats.leave_queue(key, retain)?;
+                if let Some(lease) = state.owners.get_mut(&key.player())
+                    && lease.attachment.as_ref().is_some_and(|q| q.key == key)
+                {
+                    lease.attachment = None;
+                }
                 result(())
             }
         }

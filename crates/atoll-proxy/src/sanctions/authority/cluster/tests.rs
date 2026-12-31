@@ -313,6 +313,7 @@ fn occupy(
     let original = member(host, player);
     let id = RequestId::generate();
     let reserve = || Operation::Reserve {
+        order: Some(1),
         id,
         member: original,
         route: Box::default(),
@@ -355,6 +356,68 @@ fn occupy(
     )
     .unwrap();
     (claim, original, current)
+}
+
+#[test]
+fn a_lost_reservation_reply_frees_only_its_hold_and_fences_a_late_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let edge = InstanceId::generate();
+    let seats = Authority::standalone();
+    let backend = Backend::ready("test", 1, (Ipv4Addr::LOCALHOST, 25565).into(), 1);
+    let handle = startup(
+        Store::open(dir.path()).unwrap(),
+        NetworkId::generate(),
+        [edge],
+        seats.clone(),
+        backend.clone(),
+    );
+    let host = &handle.0;
+    let player = PlayerId(Uuid::from_u128(42));
+    login(host, edge, player).unwrap();
+    let member = member(host, player);
+    let reserve = |order| {
+        run(
+            host,
+            edge,
+            Operation::Reserve {
+                order: Some(order),
+                id: RequestId::generate(),
+                member,
+                route: Box::default(),
+                target: backend.candidate().target(),
+                reclaim: false,
+                budget: Duration::ZERO,
+            },
+        )
+    };
+    let lost = |order| {
+        run(
+            host,
+            edge,
+            Operation::AbandonHold {
+                player,
+                epoch: member.epoch,
+                order,
+            },
+        )
+        .unwrap()
+    };
+
+    // The coordinator committed before the connection broke. The proxy
+    // has no claim to retire, only its own attempt number.
+    reserve(1).unwrap();
+    assert_eq!(seats.inspect().unwrap().held, 1);
+    lost(1);
+    assert_eq!(seats.inspect().unwrap().held, 0);
+    // The cancellation for the next request reaches control first.
+    lost(2);
+    assert_eq!(reserve(2), Err(SeatError::Stale));
+    let fallback: Claim = serde_json::from_value(reserve(3).unwrap()).unwrap();
+    lost(1);
+    assert_eq!(seats.status(&fallback).unwrap(), Status::Held);
+    run(host, edge, Operation::Redeem(fallback.clone())).unwrap();
+    lost(3);
+    assert_eq!(seats.status(&fallback).unwrap(), Status::Redeemed);
 }
 
 #[test]
@@ -676,6 +739,7 @@ fn a_menu_enrolls_only_the_new_limbo_epoch_even_if_the_lobby_retires_late() {
     let player = PlayerId(Uuid::from_u128(42));
     let (claim, _, lobby) = occupy(host, &backend, edge, player);
     let enqueue = |member| Operation::Enqueue {
+        receipt: false,
         member,
         entrance: Entrance::Menu { group: game },
         permissions: Vec::new(),
@@ -709,6 +773,68 @@ fn a_menu_enrolls_only_the_new_limbo_epoch_even_if_the_lobby_retires_late() {
 }
 
 #[test]
+fn disconnect_reclaims_an_unanswered_enqueue_but_preserves_a_delivered_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let edge = InstanceId::generate();
+    let seats = Authority::standalone();
+    let handle = startup(
+        Store::open(dir.path()).unwrap(),
+        NetworkId::generate(),
+        [edge],
+        seats.clone(),
+        Backend::ready("test", 1, (Ipv4Addr::LOCALHOST, 25565).into(), 2),
+    );
+    let host = &handle.0;
+    let player = PlayerId(Uuid::from_u128(42));
+    let enqueue = |who| {
+        let op = Operation::Enqueue {
+            receipt: true,
+            member: who,
+            entrance: Entrance::Address("local".into()),
+            permissions: Vec::new(),
+            facts: Facts::default(),
+        };
+        let (key, _): (Attachment, atoll_control::queues::Position) =
+            serde_json::from_value(run(host, edge, op).unwrap()).unwrap();
+        key
+    };
+    let close = |who: Member| {
+        host.respond(
+            Principal::new("fixture", [READ]),
+            edge,
+            Request::Disconnect {
+                player,
+                epoch: who.epoch,
+            },
+            None,
+        )
+    };
+    login(host, edge, player).unwrap();
+    let first = member(host, player);
+    let lost = enqueue(first);
+    assert_eq!(seats.inspect_queues().unwrap().queued, 1);
+    // The listener has neither the reply nor an attachment to send in Leave.
+    close(first).unwrap();
+    assert!(seats.inspect_queues().unwrap().tickets.is_empty());
+
+    login(host, edge, player).unwrap();
+    let second = member(host, player);
+    let key = enqueue(second);
+    let accept = |member, key| run(host, edge, Operation::AcceptQueue { member, key });
+    assert_eq!(accept(first, lost), Err(SeatError::Stale));
+    assert_eq!(accept(second, lost), Err(SeatError::Stale));
+    assert!(matches!(close(first), Err(StatusCode::CONFLICT)));
+    accept(second, key).unwrap();
+    let original = seats.inspect_queues().unwrap().tickets[0].ticket;
+    // Disconnect can beat the asynchronous leave of a delivered ticket.
+    close(second).unwrap();
+    run(host, edge, Operation::Leave { key, retain: true }).unwrap();
+    let view = seats.inspect_queues().unwrap();
+    assert_eq!((view.queued, view.retained), (0, 1));
+    assert_eq!(view.tickets[0].ticket, original);
+}
+
+#[test]
 fn one_departure_does_not_suspend_other_tickets() {
     use atoll_control::queues::{Position, QueuePulse};
     let dir = tempfile::tempdir().unwrap();
@@ -726,6 +852,7 @@ fn one_departure_does_not_suspend_other_tickets() {
         login(host, edge, player).unwrap();
         let member = member(host, player);
         let op = Operation::Enqueue {
+            receipt: false,
             member,
             entrance: Entrance::Address("local".into()),
             permissions: Vec::new(),
@@ -768,6 +895,7 @@ fn a_queue_lease_cannot_be_cancelled_or_renewed_by_another_listener() {
     let player = PlayerId(Uuid::from_u128(42));
     login(host, edges[0], player).unwrap();
     let enqueue = || Operation::Enqueue {
+        receipt: false,
         member: member(host, player),
         entrance: Entrance::Address("local".into()),
         permissions: Vec::new(),
@@ -853,6 +981,7 @@ fn three_edges_contend_for_the_last_two_destination_or_one_global_seat() {
                                 host,
                                 edge,
                                 Operation::Reserve {
+                                    order: Some(1),
                                     id: RequestId::generate(),
                                     member,
                                     route: Box::default(),
@@ -901,6 +1030,7 @@ async fn migration_preserves_one_queue_ticket_and_fences_old_or_mismatched_cooki
     login(host, source, player).unwrap();
     let session = member(host, player);
     let enqueue = || Operation::Enqueue {
+        receipt: false,
         member: member(host, player),
         entrance: Entrance::Address(virtual_host.into()),
         permissions: Vec::new(),
@@ -1127,6 +1257,7 @@ fn exercise_migration_grant(replace_grant: bool) {
     .unwrap();
     let session = member(host, player);
     let reserve = || Operation::Reserve {
+        order: Some(1),
         member: session,
         id: RequestId::generate(),
         route: Box::new(RouteRequest {
@@ -1205,6 +1336,7 @@ fn exercise_migration_grant(replace_grant: bool) {
         assert_eq!(replacement.target, claim.target);
         assert_eq!(run(host, target, reserve()), Err(SeatError::Stale));
         let fallback = || Operation::Reserve {
+            order: Some(1),
             member: session,
             id: RequestId::generate(),
             route: Box::new(RouteRequest {
