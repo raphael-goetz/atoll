@@ -97,24 +97,28 @@ async fn hud_lines(server: &RunningEngine, address: SocketAddr) -> Result<()> {
     )
     .await?;
     java.wait_for(|e| matches!(e,BotEvent::Hud(HudPacket::Score{display:Some(t),..}) if t.contains("Kills 3")), WAIT).await?;
+    // Text and number are separate HUD runs. The formatting reset after
+    // each run has no width on the phone. Keep every visible character.
+    let visible = |line: &str| line.replace("§r", "");
     bed.wait_until(
         |s| {
-            s.titles.actionbar.contains("Münzen 3")
-                && s.titles.title.contains("Willkommen 3")
-                && s.titles.subtitle.contains("Viel Spaß 3")
-                && s.bars.values().any(|b| b.title.contains("Endgegner 3"))
+            visible(&s.titles.actionbar) == "Münzen 3"
+                && visible(&s.titles.title) == "Willkommen 3"
+                && visible(&s.titles.subtitle) == "Viel Spaß 3"
+                && s.bars.values().any(|b| visible(&b.title) == "Endgegner 3")
                 && s.sidebar.is_some()
                 && s.scores.get("atoll_hud").is_some_and(|rows| {
                     rows.values().any(|r| {
                         r.label
                             .as_deref()
-                            .is_some_and(|t| t.contains("Abschüsse 3"))
+                            .is_some_and(|t| visible(t) == "Abschüsse 3")
                     })
                 })
         },
         WAIT,
     )
-    .await?;
+    .await
+    .context("initial German HUD on all five Bedrock surfaces")?;
     let (bar, row) = {
         let state = bed.state();
         (
@@ -137,18 +141,19 @@ async fn hud_lines(server: &RunningEngine, address: SocketAddr) -> Result<()> {
             s.bars.len() == 1
                 && s.bars
                     .get(&bar)
-                    .is_some_and(|b| b.title.contains("Endgegner 8"))
+                    .is_some_and(|b| visible(&b.title) == "Endgegner 8")
                 && s.scores.get("atoll_hud").is_some_and(|rows| {
                     rows.len() == 1
                         && rows
                             .get(&row)
                             .and_then(|r| r.label.as_deref())
-                            .is_some_and(|t| t.contains("Abschüsse 8"))
+                            .is_some_and(|t| visible(t) == "Abschüsse 8")
                 })
         },
         WAIT,
     )
-    .await?;
+    .await
+    .context("Bedrock updates the same boss bar and sidebar row")?;
     // A released template shares the objective with live handles. Only the
     // changing line should receive a new value, including after a row hides.
     let board = |online: u8| {
