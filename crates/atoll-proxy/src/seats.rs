@@ -40,6 +40,20 @@ pub(super) struct Seats {
     hosted: bool,
 }
 
+struct Writer(Seats, PlayerId);
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        let mut pending = self.0.pending();
+        if let Some(sender) = pending.writers.get(&self.1) {
+            sender.send_modify(|count| *count -= 1);
+            if *sender.borrow() == 0 {
+                pending.writers.remove(&self.1);
+            }
+        }
+    }
+}
+
 impl Seats {
     pub(super) fn new(authority: Authority, limit: usize) -> Self {
         Self {
@@ -131,6 +145,30 @@ impl Seats {
         self.pending
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn writer(&self, player: PlayerId) -> Writer {
+        self.pending()
+            .writers
+            .entry(player)
+            .or_insert_with(|| watch::channel(0).0)
+            .send_modify(|count| *count += 1);
+        Writer(self.clone(), player)
+    }
+
+    /// Dropping the relay detaches the worker. Keep the writer with the
+    /// result, after the seat in drop order, so fallback never sees a gap
+    /// between the outstanding reservation and retirement of a late seat.
+    async fn own_reservation(
+        &self,
+        player: PlayerId,
+        work: impl Future<Output = Result<Seat, SeatError>> + Send + 'static,
+    ) -> Result<Seat, SeatError> {
+        let writer = self.writer(player);
+        let (result, _writer) = tokio::spawn(async move { (work.await, writer) })
+            .await
+            .map_err(|_| SeatError::Unavailable)?;
+        result
     }
 
     /// Retry exact failed departures before presenting this listener's
@@ -242,26 +280,32 @@ impl Proxy {
             .as_ref()
             .filter(|_| backend.release.is_some())
             .map_or(std::time::Duration::ZERO, |packs| packs.timeout);
-        if let Some(network) = &seats.network {
-            let claim: Claim = network
-                .call(Operation::Reserve {
-                    id,
-                    member,
-                    route: Box::new(route.clone()),
-                    target: backend.candidate().target(),
-                    reclaim,
-                    budget,
+        if let Some(network) = seats.network.clone() {
+            let target = backend.candidate().target();
+            let request = Operation::Reserve {
+                order: network.hold_order()?,
+                id,
+                member,
+                route: Box::new(route.clone()),
+                target: target.clone(),
+                reclaim,
+                budget,
+            };
+            let owner = seats.clone();
+            return seats
+                .own_reservation(member.player, async move {
+                    let claim: Claim = network.call(request).await?;
+                    if claim.member != member || claim.target != target {
+                        return Err(SeatError::Stale);
+                    }
+                    Ok(Seat {
+                        release: Some(slot),
+                        seats: owner,
+                        claim,
+                        end: End::Release,
+                    })
                 })
-                .await?;
-            if claim.member != member || claim.target != backend.candidate().target() {
-                return Err(SeatError::Stale);
-            }
-            return Ok(Seat {
-                release: Some(slot),
-                seats,
-                claim,
-                end: End::Release,
-            });
+                .await;
         }
         let route = route.clone();
         let replica = backend.candidate();
@@ -437,30 +481,19 @@ impl Drop for Seat {
         };
         let player = self.claim.member.player;
         let job = retirement.clone();
+        let writer = seats.writer(player);
         let cleanup = move |result: Result<(), SeatError>| {
-            let mut pending = seats.pending();
             if let Err(reason) = result {
-                pending.failed.insert(retirement.key(), retirement);
+                seats.pending().failed.insert(retirement.key(), retirement);
                 tracing::warn!(?reason, "Seat retirement requires reconciliation");
             }
-            if let Some(sender) = pending.writers.get(&player) {
-                sender.send_modify(|count| *count -= 1);
-                if *sender.borrow() == 0 {
-                    pending.writers.remove(&player);
-                }
-            }
+            drop(writer);
         };
         if !self.seats.managed() && self.seats.network.is_none() {
             cleanup(job.apply(&self.seats.authority));
             return;
         }
 
-        self.seats
-            .pending()
-            .writers
-            .entry(player)
-            .or_insert_with(|| watch::channel(0).0)
-            .send_modify(|count| *count += 1);
         self.seats.cleanup(
             self.release.take(),
             Operation::Retire(job.clone()),
@@ -483,6 +516,52 @@ mod tests {
     use serde_json::Value;
     use std::net::Ipv4Addr;
     use uuid::Uuid;
+
+    #[tokio::test]
+    async fn fallback_waits_for_a_cancelled_reservation_and_its_late_release() -> anyhow::Result<()>
+    {
+        let seats = Seats::new(Authority::standalone(), 1);
+        let member = Member {
+            player: PlayerId(Uuid::from_u128(42)),
+            epoch: SessionEpoch::generate(),
+            reference: None,
+        };
+        let replica = Backend::ready("test", 1, (Ipv4Addr::LOCALHOST, 25565).into(), 1).candidate();
+        let reserve = || {
+            seats.authority.reserve(
+                RequestId::generate(),
+                member,
+                &RouteRequest::default(),
+                &replica,
+                false,
+            )
+        };
+        let late = Seat {
+            release: Some(seats.release_slot()?),
+            seats: seats.clone(),
+            claim: reserve()?,
+            end: End::Release,
+        };
+        let (started, committed) = tokio::sync::oneshot::channel();
+        let (reply, receive) = tokio::sync::oneshot::channel();
+        let work = async move {
+            let _ = started.send(());
+            receive.await.map_err(|_| SeatError::Unavailable)?;
+            Ok(late)
+        };
+        // The old server dies while the new reservation is in flight.
+        tokio::select! {
+            _ = seats.own_reservation(member.player, work) => panic!("early reservation reply"),
+            result = committed => result?,
+        }
+        assert!(seats.pending().writers.contains_key(&member.player));
+        assert_eq!(seats.authority.inspect()?.held, 1);
+        assert!(reply.send(()).is_ok());
+        seats.settled(member.player).await?;
+        assert_eq!(seats.authority.inspect()?.held, 0);
+        seats.authority.release(&reserve()?)?;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn stalled_cleanup_holds_its_slot_until_the_write_ends() -> anyhow::Result<()> {

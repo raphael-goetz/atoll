@@ -154,19 +154,20 @@ pub(super) async fn enqueue(
             .map_err(|_| SeatError::Unavailable)?;
         return tokio::spawn(async move {
             let _permit = permit;
+            let receipt = slot.is_some() && network.receipts();
             let place = network
                 .call(Operation::Enqueue {
                     member,
+                    receipt,
                     entrance: local,
                     permissions: route.permissions,
                     facts,
                 })
                 .await?;
-            let fresh = slot.is_some();
             let place = Place::new(seats, place, slot);
             // Until this receipt the authority can reclaim a lost reply on
             // disconnect. A renewal already has a confirmed owner.
-            if fresh {
+            if receipt {
                 network
                     .call::<()>(Operation::AcceptQueue {
                         member,
