@@ -71,6 +71,45 @@ fn overview(mut input: Delivery) -> Delivery {
     input
 }
 
+#[test]
+fn the_list_shows_every_quest_at_the_step_of_this_player() {
+    let row = |mut input: Delivery| -> Value {
+        input.function = "overview".into();
+        input.trigger.kind = "trail.quest_list".into();
+        let proposal = Quests::handle(input).unwrap();
+        assert!(proposal.changes.is_empty() && proposal.effects.is_empty());
+        read(&proposal.output).unwrap()
+    };
+    let title = "Light the beacon";
+    assert_eq!(
+        row(delivery()),
+        json!({"look":"open","name":title,"done":0,"of":2})
+    );
+    assert_eq!(
+        row(round()),
+        json!({"look":"active","name":title,"done":0,"of":2})
+    );
+    let mut at_beacon = at_beacon();
+    assert_eq!(
+        row(at_beacon.clone()),
+        json!({"look":"ready","name":title,"done":1,"of":2})
+    );
+    let finish = Quests::handle(at_beacon.clone()).unwrap();
+    apply(&mut at_beacon, &finish);
+    assert_eq!(
+        row(at_beacon),
+        json!({"look":"done","name":title,"done":2,"of":2})
+    );
+    let mut left = round();
+    left.function = "abandon".into();
+    left.trigger = delivery().trigger;
+    left.trigger.id = "leave".into();
+    left.trigger.body = json!({"action":"abandon","entry":"beacon"}).to_string();
+    let leave = Quests::handle(left.clone()).unwrap();
+    apply(&mut left, &leave);
+    assert_eq!(row(left)["look"], "");
+}
+
 fn apply(input: &mut Delivery, proposal: &Proposal) {
     let state = &mut input.state[0];
     assert_eq!(proposal.changes.len(), 1);

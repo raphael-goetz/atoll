@@ -4,7 +4,7 @@
 
 use std::{fs, path::Path};
 
-use atoll_part::{Manifest, check, page, parse, recipe, resolve};
+use atoll_part::{Manifest, check, list, page, parse, recipe, resolve};
 
 fn header(id: &str) -> String {
     format!("format = 1\nid = \"{id}\"\nversion = \"1.0.0\"\nhost = \"^1\"\n")
@@ -352,6 +352,7 @@ fn json_schemas_match_the_public_rust_types_and_the_authors_documents() {
     for (name, folder, schema) in [
         ("page", "studio", page::schema()),
         ("recipe", "recipes", recipe::schema()),
+        ("list", "lists", list::schema()),
     ] {
         let file = root.join(format!("schema/{name}.json"));
         let encoded = serde_json::to_string_pretty(&schema).unwrap() + "\n";

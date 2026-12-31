@@ -73,6 +73,10 @@ pub struct Subscription {
     pub event: String,
     /// Exact event schema.
     pub version: u32,
+    /// Declared word that a click has to carry. Clicks need one, and no
+    /// other event has any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub word: Option<String>,
 }
 
 /// A versioned public signature and its replaceable implementation.

@@ -351,7 +351,40 @@ pub(super) fn check(
                     ),
                 );
             }
+            if let Some(on) = &recipe.on {
+                match &on.word {
+                    None if on.event == crate::CLICK => report(
+                        &on.event,
+                        "Name the declared word of the clicks that start this recipe",
+                    ),
+                    Some(_) if on.event != crate::CLICK => report(
+                        "word",
+                        "Only clicks carry a word. Remove it from this event",
+                    ),
+                    Some(word) if !ctx.word(word, None) => report(
+                        "word",
+                        &format!("Declare the word {word} here or in a direct dependency"),
+                    ),
+                    _ => {}
+                }
+            }
             recipe.validate(|name| ctx.step(name), &mut report);
+        }
+    }
+    for (line, word) in &ctx.part.words {
+        if !ctx.local.recipes.values().any(|recipe| {
+            recipe
+                .on
+                .as_ref()
+                .is_some_and(|on| on.word.as_ref() == Some(&word.name))
+        }) {
+            errors.push(Problem::manifest(
+                *line,
+                format!(
+                    "Nothing happens on {} yet. Add a recipe that starts with this word",
+                    word.name
+                ),
+            ));
         }
     }
     ctx.replacements(dependencies, errors);

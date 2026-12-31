@@ -2,5 +2,14 @@
   "trail.accepted": "Quest accepted. Win a round on the marked map.",
   "trail.abandoned": "You left the quest.",
   "trail.advanced": "Step complete. Check your next destination.",
-  "trail.completed": "You lit the beacon. Your reward is ready."
+  "trail.completed": "You lit the beacon. Your reward is ready.",
+  "trail.list.title": "Quests",
+  "trail.list.ready": "Return to the beacon for your reward",
+  "trail.list.progress": "{done} of {of} steps done",
+  "trail.list.leave": "Click to give up",
+  "trail.list.steps": "{of} steps",
+  "trail.list.accept": "Click to accept",
+  "trail.list.done": "Completed",
+  "trail.list.empty": "There are no quests right now. Look in again later.",
+  "trail.list.failed": "Your quests cannot be shown right now. Try again in a moment."
 }

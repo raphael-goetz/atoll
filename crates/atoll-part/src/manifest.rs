@@ -81,6 +81,31 @@ pub struct StandIn {
     pub version: Version,
 }
 
+/// A word that a click can send to this part, together with one entry. Every
+/// place where players click offers the declared words by their label.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Word {
+    /// Sent with the click, such as accept.
+    pub name: String,
+    /// What the click does, in words for the person who builds a menu.
+    pub label: String,
+    /// Type of the entry that the click belongs to.
+    pub entry: String,
+}
+
+impl Word {
+    /// Keep the whole label readable in one line of a picker.
+    fn valid(&self) -> bool {
+        name(&self.name)
+            && self.name.len() <= 64
+            && qualified(&self.entry)
+            && (1..=60).contains(&self.label.chars().count())
+            && self.label.trim() == self.label
+            && crate::list::plain(&self.label)
+    }
+}
+
 /// Where a file attaches. The host checks the requested rights again on use.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -133,6 +158,12 @@ pub enum Kind {
     Operation {},
     /// Studio description, including forms.
     Page {},
+    /// Rows that a player opens in the game, such as their own quests.
+    List {
+        /// Chat command that also opens it, without the slash.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<String>,
+    },
     /// Saved connections and optional event subscription.
     Recipe {},
 }
@@ -162,6 +193,8 @@ pub struct Manifest {
     pub stands_in: Option<StandIn>,
     /// Requested capabilities. Installation must grant them separately.
     pub rights: BTreeSet<String>,
+    /// Words that clicks can send to this part, with their manifest lines.
+    pub words: Vec<(usize, Word)>,
     /// Direct dependencies with their manifest lines.
     pub require: Vec<(usize, Dependency)>,
     /// Exports with their manifest lines.
@@ -185,6 +218,8 @@ struct Raw {
     stands_in: Option<StandIn>,
     #[serde(default)]
     rights: Vec<Spanned<toml::Value>>,
+    #[serde(default)]
+    words: Vec<Spanned<toml::Value>>,
     #[serde(default)]
     require: Vec<Spanned<toml::Value>>,
     #[serde(default)]
@@ -269,13 +304,14 @@ pub(crate) fn read(text: &str, errors: &mut crate::Problems) -> Option<Manifest>
 
     // Bound the permission review, graph fan-out, index and replacement diff.
     if raw.rights.len() > 64
+        || raw.words.len() > 64
         || raw.require.len() > 32
         || raw.provide.len() > 128
         || raw.replace.len() > 64
     {
         errors.push(Problem::manifest(
             1,
-            "Use at most 64 rights, 32 dependencies, 128 contributions and 64 replacements",
+            "Use at most 64 rights, 64 words, 32 dependencies, 128 contributions and 64 replacements",
         ));
         return None;
     }
@@ -298,9 +334,24 @@ pub(crate) fn read(text: &str, errors: &mut crate::Problems) -> Option<Manifest>
             "Stand in for a different part with a dotted ID",
         ));
     }
+    let words = rows::<Word>(raw.words, line, errors);
     let require = rows::<Dependency>(raw.require, line, errors);
     let provide = rows::<Contribution>(raw.provide, line, errors);
     let replace = rows::<Replacement>(raw.replace, line, errors);
+    let mut declared = BTreeSet::new();
+    for (n, word) in &words {
+        if !word.valid() {
+            errors.push(Problem::manifest(
+                *n,
+                "Give the word a short name such as accept, a label of 1 to 60 characters that says what the click does and the type of its entry",
+            ));
+        } else if !declared.insert((&word.entry, &word.name)) {
+            errors.push(Problem::manifest(
+                *n,
+                format!("Declare {} once for {}", word.name, word.entry),
+            ));
+        }
+    }
     let mut seen = BTreeSet::new();
     for (n, dep) in &require {
         if !qualified(&dep.id) || !seen.insert(&dep.id) {
@@ -340,6 +391,11 @@ pub(crate) fn read(text: &str, errors: &mut crate::Problems) -> Option<Manifest>
             Kind::Pack { target } if !path(target) || !target.contains('/') => {
                 Some("Name the pack namespace and path")
             }
+            Kind::List {
+                command: Some(command),
+            } if !name(command) || command.len() > 32 => Some(
+                "Name the command with up to 32 lowercase letters, such as quests, without the slash",
+            ),
             Kind::Game {
                 settings,
                 functions,
@@ -387,6 +443,7 @@ pub(crate) fn read(text: &str, errors: &mut crate::Problems) -> Option<Manifest>
         host: host.unwrap_or(VersionReq::STAR),
         stands_in: raw.stands_in,
         rights,
+        words,
         require,
         provide,
         replace,

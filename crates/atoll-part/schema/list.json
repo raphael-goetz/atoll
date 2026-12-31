@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "List",
+  "description": "Rows for the player who opens the list. The host calls the function once\nfor each entry and draws the results in an ordinary menu.",
+  "type": "object",
+  "properties": {
+    "empty": {
+      "description": "Message for a player without any row.",
+      "type": "string"
+    },
+    "entry": {
+      "description": "Type of the entries. Each of them can have one row.",
+      "type": "string"
+    },
+    "failed": {
+      "description": "Message when the rows cannot be read at the moment.",
+      "type": "string"
+    },
+    "looks": {
+      "description": "Ways to draw a row, in the order in which the rows appear.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Look"
+      }
+    },
+    "title": {
+      "description": "Message above the rows.",
+      "type": "string"
+    },
+    "uses": {
+      "description": "Service function that describes one entry for one player.",
+      "type": "string"
+    },
+    "version": {
+      "description": "Positive contract revision.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 1
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "entry",
+    "uses",
+    "title",
+    "looks",
+    "empty",
+    "failed"
+  ],
+  "$defs": {
+    "Look": {
+      "description": "One way to draw a row. The function chooses it by its ID.",
+      "type": "object",
+      "properties": {
+        "click": {
+          "description": "Declared word that a click sends with the entry of the row.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "id": {
+          "description": "Permanent within the list, such as active.",
+          "type": "string"
+        },
+        "lines": {
+          "description": "Messages below the name. {done} stands for that output of the function.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "picture": {
+          "description": "Item of Minecraft that stands for the row.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "picture"
+      ]
+    }
+  }
+}

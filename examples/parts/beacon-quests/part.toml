@@ -8,6 +8,12 @@ rights = [
     "players.read", "rewards.settle", "events.publish", "messages.send"
 ]
 
+words = [
+    { name="accept", label="Accept a quest", entry="trail.quest" },
+    { name="abandon", label="Give up a quest", entry="trail.quest" },
+    { name="turn_in", label="Turn in a finished quest", entry="trail.quest" }
+]
+
 provide = [
     { kind="type", id="trail.quest", file="types/quest.json" },
     { kind="type", id="trail.place", file="types/place.json" },
@@ -47,9 +53,14 @@ provide = [
             inputs={quest="trail.quest"},
             outputs={active="atoll.number", completed="atoll.number", steps="atoll.list", next_cursor="atoll.text"},
             reads={progress={state="trail.progress", key={quest="quest"}, limit=128}}
+        },
+        overview={
+            outputs={look="atoll.text", name="atoll.text", done="atoll.number", of="atoll.number"},
+            reads={progress={state="trail.progress", key={quest="list.entry", player="caller"}}}
         }
       }
     },
+    { kind="list", id="trail.quest_list", file="lists/quests.json", command="quests" },
     { kind="operation", id="trail.participation", file="types/participation.json" },
 
     { kind="recipe", id="trail.accept", file="recipes/accept.json" },

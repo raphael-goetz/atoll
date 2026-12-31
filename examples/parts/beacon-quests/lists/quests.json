@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "entry": "trail.quest",
+  "uses": "trail.quests.overview",
+  "title": "trail.list.title",
+  "looks": [
+    {"id": "ready", "picture": "minecraft:emerald", "lines": ["trail.list.ready"]},
+    {"id": "active", "picture": "minecraft:compass", "lines": ["trail.list.progress", "trail.list.leave"], "click": "abandon"},
+    {"id": "open", "picture": "minecraft:writable_book", "lines": ["trail.list.steps", "trail.list.accept"], "click": "accept"},
+    {"id": "done", "picture": "minecraft:nether_star", "lines": ["trail.list.done"]}
+  ],
+  "empty": "trail.list.empty",
+  "failed": "trail.list.failed"
+}

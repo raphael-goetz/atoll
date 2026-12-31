@@ -46,8 +46,8 @@ fn subscriptions_and_actions_check_the_name_kind_version_and_right() {
     use atoll_part::check;
     use std::fs;
     let dir = tempfile::tempdir().unwrap();
-    let part = "format=1\nid='demo.parts'\nversion='1.0.0'\nhost='^1'\nrights=['messages.send','interactions.read']\n[[provide]]\nkind='recipe'\nid='demo.hello'\nfile='hello.json'";
-    let recipe = r#"{"version":1,"on":{"event":"atoll.interaction.accepted","version":1},
+    let part = "format=1\nid='demo.parts'\nversion='1.0.0'\nhost='^1'\nrights=['content.read','messages.send','interactions.read']\nwords=[{name='greet',label='Say hello',entry='atoll.map'}]\n[[provide]]\nkind='recipe'\nid='demo.hello'\nfile='hello.json'";
+    let recipe = r#"{"version":1,"on":{"event":"atoll.interaction.accepted","version":1,"word":"greet"},
         "inputs":{},"outputs":{},"connections":[],
         "steps":[{"id":"show","uses":"atoll.notify","constants":{"message":"Hello"}}]}"#;
     let inspect = |source: &str, body: &str| {

@@ -9,6 +9,9 @@ use crate::{
     recipe::{Execution, Ports, Signature},
 };
 
+/// Bound by the host to each entry of a list in turn.
+const LIST_ENTRY: &str = "list.entry";
+
 fn state_key<'a>(owner: &'a Manifest, state: &str) -> Option<&'a [Key]> {
     owner.provide.iter().find_map(|(_, item)| match &item.kind {
         Kind::State { key, .. } if item.id == state => Some(key.as_slice()),
@@ -79,6 +82,7 @@ fn bound(key: &Key, source: &str, inputs: &Ports) -> bool {
         "subject" | "caller" => key.kind == KeyKind::Player,
         "event.subject" => event && key.kind == KeyKind::Player,
         "event.entry" => event && key.kind == KeyKind::Entry,
+        LIST_ENTRY => key.kind == KeyKind::Entry,
         _ => match source.strip_prefix("event.body.") {
             Some(field) => event && name(field),
             None => inputs
@@ -157,6 +161,28 @@ impl super::Scope<'_> {
         Ok(())
     }
 
+    fn lists_entries(&self, function: &Function, family: &str) -> bool {
+        let matches = |owner: &Manifest, state: &str, bindings: &Ports| {
+            bindings
+                .iter()
+                .filter(|(_, source)| *source == LIST_ENTRY)
+                .all(|(field, _)| {
+                    state_key(owner, state)
+                        .into_iter()
+                        .flatten()
+                        .any(|key| key.name == *field && key.definition.as_deref() == Some(family))
+                })
+        };
+        function
+            .reads
+            .values()
+            .all(|read| matches(self.part, &read.state, &read.key))
+            && function.facts.values().all(|usage| {
+                self.fact(&usage.fact)
+                    .is_none_or(|(owner, _, fact)| matches(owner, &fact.state, &usage.key))
+            })
+    }
+
     fn selections(&self, id: &str, function: &Function, mut report: impl FnMut(&str, &str)) {
         let mut exact = BTreeSet::new();
         let mut pages = 0;
@@ -196,6 +222,27 @@ impl super::Scope<'_> {
                 "effects",
                 "Select an exact record before proposing a change or an enrolment payment",
             );
+        }
+        let listed = self.local.lists.values().find(|list| list.uses == id);
+        if let Some(list) = listed {
+            if !function.inputs.is_empty()
+                || !function.effects.is_empty()
+                || !function.accounts.is_empty()
+                || function.reads.values().any(|read| read.cutoff.is_some())
+            {
+                report(
+                    "inputs",
+                    "Let the function of a list only read. Remove its inputs, accounts, effects and cutoffs",
+                );
+            }
+            if !self.lists_entries(function, &list.entry) {
+                report(
+                    LIST_ENTRY,
+                    &format!("Bind list.entry only to a key for {}", list.entry),
+                );
+            }
+        } else if entries(function) {
+            report(LIST_ENTRY, "Use list.entry only in the function of a list");
         }
         if function.effects.contains("atoll.transfer") && function.accounts.len() < 2 {
             report("accounts", "Supply both account handles for a transfer");
@@ -240,6 +287,15 @@ fn players(definition: &Definition) -> bool {
     })
 }
 
+/// Whether a function needs the entries of a list.
+fn entries(function: &Function) -> bool {
+    let reads = function.reads.values().map(|read| &read.key);
+    let facts = function.facts.values().map(|usage| &usage.key);
+    reads
+        .chain(facts)
+        .any(|key| key.values().any(|source| source == LIST_ENTRY))
+}
+
 fn paged(function: &Function) -> bool {
     function.reads.values().any(|r| r.limit.is_some())
 }
@@ -280,11 +336,17 @@ pub(super) fn check(ctx: &super::Scope<'_>, errors: &mut Problems) {
             if operation.risk != Risk::Read && ctx.function(&operation.uses).is_some_and(paged) {
                 report("Use a bounded page only in a read operation");
             }
+            if ctx.function(&operation.uses).is_some_and(entries) {
+                report("Call the function of a list only through that list");
+            }
         }
         if let Some(recipe) = local.recipes.get(id) {
             for step in &recipe.steps {
                 if ctx.function(&step.uses).is_some_and(paged) {
                     report("Use a bounded page only in a read operation, outside recipes");
+                }
+                if ctx.function(&step.uses).is_some_and(entries) {
+                    report("Call the function of a list only through that list");
                 }
                 if let Some((_, _, fact)) = ctx.fact(&step.uses)
                     && !part.rights.contains(&fact.right)

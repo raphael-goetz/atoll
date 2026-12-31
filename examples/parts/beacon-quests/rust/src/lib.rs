@@ -8,7 +8,8 @@ use atoll_game_sdk::service::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-/// Entry point for the quest recipes and participation read.
+/// Entry point for the quest recipes, the list of players and the
+/// participation read.
 pub struct Quests;
 
 #[cfg(target_arch = "wasm32")]
@@ -16,6 +17,7 @@ atoll_game_sdk::service::export!(Quests);
 
 #[derive(Deserialize)]
 struct Quest {
+    title: String,
     steps: Vec<Step>,
     reward: String,
 }
@@ -88,6 +90,44 @@ fn confirmed(event: &Event) -> bool {
             .all(|key| data[key].as_u64().is_some_and(|n| n > 0))
 }
 
+fn pin<'a>(input: &'a Delivery, kind: &str, id: &str) -> Result<&'a str, String> {
+    input
+        .definitions
+        .iter()
+        .find(|d| d.kind == kind && d.id == id && d.schema == 1)
+        .map(|d| d.value.as_str())
+        .ok_or_else(|| format!("Pin {kind} with schema version 1"))
+}
+
+/// One quest in the list of the player who opened it. An empty look leaves
+/// the quest out.
+fn overview(input: &Delivery) -> Result<Proposal, String> {
+    let [state] = input.state.as_slice() else {
+        return Err("Select one quest".into());
+    };
+    let entry = state.entry.as_deref().ok_or("Select one quest")?;
+    let quest: Quest = read(pin(input, "trail.quest", entry)?)?;
+    let steps = quest.steps.len();
+    let (look, done) = match state.value.as_deref().map(read::<Progress>).transpose()? {
+        None => ("open", 0),
+        Some(progress) => match progress.status {
+            Status::Completed => ("done", steps),
+            Status::Abandoned => ("", 0),
+            Status::Active => {
+                let done = quest
+                    .steps
+                    .iter()
+                    .position(|step| step.id == progress.step)
+                    .ok_or("Find the player's step in the quest")?;
+                (if done + 1 == steps { "ready" } else { "active" }, done)
+            }
+        },
+    };
+    Ok(output(
+        json!({"look":look,"name":quest.title,"done":done,"of":steps}),
+    ))
+}
+
 const PAGE_LIMIT: usize = 128;
 
 fn participation(input: &Delivery) -> Result<Proposal, String> {
@@ -129,8 +169,10 @@ impl Guest for Quests {
                 return Err("Supply quest progress version 1".into());
             }
         }
-        if input.function == "participation" {
-            return participation(&input);
+        match input.function.as_str() {
+            "participation" => return participation(&input),
+            "overview" => return overview(&input),
+            _ => {}
         }
         let [state] = input.state.as_slice() else {
             return Err("Select one enrolment".into());
@@ -151,15 +193,7 @@ impl Guest for Quests {
             return Err("Supply progress for this player and quest".into());
         }
 
-        let pin = |kind: &str, id: &str| {
-            input
-                .definitions
-                .iter()
-                .find(|d| d.kind == kind && d.id == id && d.schema == 1)
-                .map(|d| d.value.as_str())
-                .ok_or_else(|| format!("Pin {kind} with schema version 1"))
-        };
-        let quest: Quest = read(pin("trail.quest", entry)?)?;
+        let quest: Quest = read(pin(&input, "trail.quest", entry)?)?;
         let (last, wins) = quest.steps.split_last().ok_or("Add quest steps")?;
         let mut ids = BTreeSet::new();
         if last.condition != "return"
@@ -169,9 +203,9 @@ impl Guest for Quests {
         {
             return Err("Use distinct steps with one or more wins and a final return".into());
         }
-        pin("atoll.reward", &quest.reward)?;
+        pin(&input, "atoll.reward", &quest.reward)?;
         let place = last.place.as_deref().ok_or("Choose a return place")?;
-        if read::<Value>(pin("trail.place", place)?)?["map"] != last.map {
+        if read::<Value>(pin(&input, "trail.place", place)?)?["map"] != last.map {
             return Err("Choose a return place on the final map".into());
         }
 
@@ -179,8 +213,7 @@ impl Guest for Quests {
         let interaction = event.kind == "atoll.interaction.accepted"
             && matches!(input.caller.kind, CallerKind::Player)
             && input.caller.id == event.subject
-            && body["entry"] == entry
-            && body["action"] == input.function;
+            && body["entry"] == entry;
         let progress = state.value.as_deref().map(read::<Progress>).transpose()?;
         let current = progress
             .as_ref()

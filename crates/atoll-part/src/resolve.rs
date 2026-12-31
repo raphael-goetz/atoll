@@ -44,11 +44,41 @@ pub(crate) fn for_parts(parts: &[&Manifest]) -> Result<Resolution, Vec<Problem>>
         .map(|(id, _)| id.replace('.', "_"))
         .collect();
     let mut public_names: BTreeSet<_> = host.keys().cloned().collect();
+    let mut words = BTreeMap::new();
+    let mut commands = BTreeMap::new();
     for part in parts {
         if available.insert(&part.id, &part.version).is_some() {
             errors.push(problem(part, 1, "Choose one version of this part"));
         }
+        for (line, word) in &part.words {
+            if let Some(owner) = words.insert((&word.entry, &word.name), &part.id)
+                && *owner != part.id
+            {
+                errors.push(problem(
+                    part,
+                    *line,
+                    format!(
+                        "The word {} for {} already belongs to {owner}. Choose another word",
+                        word.name, word.entry
+                    ),
+                ));
+            }
+        }
         for (line, item) in &part.provide {
+            if let Kind::List {
+                command: Some(command),
+            } = &item.kind
+                && let Some(owner) = crate::command_owner(command)
+                    .or_else(|| commands.insert(command, part.id.as_str()))
+            {
+                errors.push(problem(
+                    part,
+                    *line,
+                    format!(
+                        "The command /{command} already belongs to {owner}. Choose another name"
+                    ),
+                ));
+            }
             if item.id.starts_with("atoll.") || !public_names.insert(item.id.clone()) {
                 errors.push(problem(
                     part,
@@ -165,6 +195,9 @@ pub(crate) fn for_parts(parts: &[&Manifest]) -> Result<Resolution, Vec<Problem>>
                 errors.push(problem(part, n, message));
             }
         };
+        for (n, word) in &part.words {
+            check(*n, &word.entry, "type");
+        }
         for (n, item) in &part.provide {
             match &item.kind {
                 Kind::State { key, .. } => {

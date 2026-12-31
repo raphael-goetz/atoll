@@ -51,6 +51,7 @@ not belong to another part or lie under that part's names.
 | `game` | A [match component](../atoll-game-sdk/wit/game.wit) with typed `settings`, `functions`, separate `start` and `end` functions and named `capabilities`. |
 | `operation` | JSON with `version`, `summary`, the function it `uses`, `right`, `risk` and self-contained `input` and `output` schemas. A condition on the caller in `requires` is not available yet. |
 | `page` | [Page JSON Schema](schema/page.json). Bind named reads and actions to controls. Content and the standard loading, empty, stale and error messages are defaults. |
+| `list` | [List JSON Schema](schema/list.json) for rows that a player opens in the game, with an optional chat `command`. |
 | `recipe` | [Recipe JSON Schema](schema/recipe.json). Connect named ports of the same type. A recipe with `on` subscribes to an event. Omit it on an inner recipe. |
 | `texts` | JSON map of message IDs to text for one locale. Name the file after the locale, such as `texts/en.json`. |
 | `pack` | An asset with a namespaced `target` relative to the pack's assets directory. |
@@ -109,6 +110,61 @@ An entry form can load a `source` such as `draft.payload`. An
 `operation_form` edits fields from the operation's input schema. Bind the
 values to a separate action. The host always controls confirmation.
 
+## Talk with players
+
+A click carries a word and one entry. Declare each word that your part
+answers, with a label for the person who builds a menu, a character or a
+sign. The label appears there under **When a player clicks it**, followed
+by the entries of that type.
+
+```toml
+words = [{ name="accept", label="Accept a quest", entry="trail.quest" }]
+```
+
+A recipe names the word that starts it in `on`, such as
+`{"event":"atoll.interaction.accepted","version":1,"word":"accept"}`. Every
+word needs such a recipe in the part that declares it. Another part can
+answer the word as well if it depends on yours. Two parts cannot declare
+the same word for the same type.
+
+A `list` shows a player one row for each entry of a type. It has a format
+of its own instead of using a page, because a page is made of operations,
+rights and forms, and a player has none of them. A list only needs a title,
+rows and words, so both stay easy to read.
+
+```toml
+{ kind="list", id="trail.quest_list", file="lists/quests.json", command="quests" }
+```
+
+[The quest list](../../examples/parts/beacon-quests/lists/quests.json) names
+the type of its entries, one function of this part and messages from its
+`texts`. The host calls the function once for each entry in the current
+content of the player's server, and for each entry that the player has
+already started. The function has no inputs and can only read. Bind the
+entry of a record key to `list.entry` and its player to `caller`.
+
+```toml
+overview = {
+    outputs={look="atoll.text", name="atoll.text", done="atoll.number", of="atoll.number"},
+    reads={progress={state="trail.progress", key={quest="list.entry", player="caller"}}}
+}
+```
+
+Each call returns one row. `name` is its first line, and `look` picks one of
+the `looks` in the file. An empty `look` leaves the entry out. A look has a
+picture, messages below the name and the word that a click sends together
+with the entry. Write `{done}` in a message for the output of that name. An
+output `picture` of the type `atoll.item` can replace the picture. Rows
+follow the order of the looks and then of the names. Texts are shown as they
+are, without colours or other codes, in the player's language if your part
+has a file for it and in `en.json` otherwise.
+
+A menu in Content can show a list instead of its own pages, so buttons,
+characters, floating texts and items open it like any other menu. The
+optional `command` opens it from the chat. A command that Atoll, Minecraft
+or another part already uses is refused at installation. The owner of the
+network can switch it off.
+
 ## Replace and share
 
 ```toml
@@ -146,9 +202,11 @@ the publisher.
 | 96 bytes per ID, 240 bytes and 12 levels per path | Portable names and bounded traversal. Absolute paths, aliases, links and case collisions are rejected. |
 | 1,024 entries and 32 MiB per folder, including its lock | Limit directory work and bytes read in one check. The root Git metadata and the lock itself are excluded from the digest list. |
 | 64 KiB of TOML and 1 MiB for the lock | Bound parsing and allow a path and digest per file. |
-| 256 parts, 32 direct dependencies, 64 rights, 128 contributions and 64 replacements per part | Keep dependency resolution, permission review and the startup index bounded. |
+| 256 parts, 32 direct dependencies, 64 rights, 64 words, 128 contributions and 64 replacements per part | Keep dependency resolution, permission review and the startup index bounded. |
 | 8 MiB per component and 256 KiB per JSON description | Match the game compilation guard and ordinary management request size. |
 | 32 KiB per page, 16 reads, 128 controls, eight levels and 32 columns per table | Keep on-demand loading, layout and keyboard traversal manageable. |
+| 32 KiB per list description, 16 looks, eight messages per look, 48 characters per title and 120 per message | Fit the window of a player in both editions. |
+| 128 entries and 128 rows per opened list | Each entry costs one call of the function. A window shows 45 rows and turns pages without asking again. |
 | Eight key fields, 96 bytes per text key, one page of at most 256 records | Bound index width and the host's read set. |
 | 128 functions per component, 128 inputs and 128 outputs per signature | Keep function lookup and argument review manageable. |
 | 128 steps, 512 connections and 1,024 total ports or constants per recipe | Bound planning, graph traversal and review. Execution needs its own host budgets. |

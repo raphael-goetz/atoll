@@ -1,5 +1,6 @@
 mod bindings;
 mod events;
+mod lists;
 mod pages;
 mod records;
 mod references;
@@ -15,7 +16,8 @@ use serde_json::Value;
 
 use super::{Definition, Documents, Operation};
 use crate::{
-    Contribution, Kind, Manifest, Problem, page::Page, qualified, recipe::Recipe, resolve::ordered,
+    Contribution, Kind, Manifest, Problem, list::List, page::Page, qualified, recipe::Recipe,
+    resolve::ordered,
 };
 
 type Files = BTreeMap<String, Vec<u8>>;
@@ -140,7 +142,7 @@ pub(crate) fn documents(
         let limit = match item.kind {
             Kind::Pack { .. } => continue,
             Kind::Game { .. } | Kind::Service { .. } => 8 * 1024 * 1024,
-            Kind::Page {} => 32 * 1024,
+            Kind::Page {} | Kind::List { .. } => 32 * 1024,
             _ => 256 * 1024,
         };
         if data.is_empty() || data.len() > limit {
@@ -228,6 +230,13 @@ pub(crate) fn documents(
                 }
                 local.pages.insert(id.to_owned(), page);
             }
+            Kind::List { .. } => {
+                let Some(list) = json::<List>(&item.file, data, errors) else {
+                    continue;
+                };
+                list.validate(&mut issue(item, data, errors));
+                local.lists.insert(id.to_owned(), list);
+            }
             Kind::Recipe {} => {
                 let Some(recipe) = json::<Recipe>(&item.file, data, errors) else {
                     continue;
@@ -269,6 +278,7 @@ pub(crate) fn documents(
     records::check(&scope, errors);
     bindings::check(&scope, dependencies, files, errors);
     pages::check(&scope, files, errors);
+    lists::check(&scope, files, errors);
     let rights = rights::check(&scope, dependencies, errors);
     cycles(part, &local, dependencies, errors);
     local.rights = rights;
@@ -293,6 +303,16 @@ impl Scope<'_> {
             h.right
                 .as_ref()
                 .is_none_or(|right| self.part.rights.contains(right))
+        })
+    }
+
+    /// Whether this part or a direct dependency declares the word, for this
+    /// type of entry if one is given.
+    fn word(&self, name: &str, entry: Option<&str>) -> bool {
+        self.owners().any(|(part, _)| {
+            part.words
+                .iter()
+                .any(|(_, w)| w.name == name && entry.is_none_or(|entry| w.entry == entry))
         })
     }
 

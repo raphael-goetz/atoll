@@ -18,6 +18,8 @@ pub struct Documents {
     pub recipes: BTreeMap<String, crate::recipe::Recipe>,
     /// Pages and forms.
     pub pages: BTreeMap<String, crate::page::Page>,
+    /// Lists that players open in the game.
+    pub lists: BTreeMap<String, crate::list::List>,
     /// Rights that this part defines for its own operations, events and
     /// facts. Those of Atoll and of a direct dependency are not among them.
     pub rights: BTreeSet<String>,

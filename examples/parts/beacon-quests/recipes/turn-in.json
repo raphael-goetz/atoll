@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "on": {"event": "atoll.interaction.accepted", "version": 1},
+  "on": {"event": "atoll.interaction.accepted", "version": 1, "word": "turn_in"},
   "inputs": {"event": "atoll.delivery"},
   "outputs": {"result": "atoll.proposal"},
   "steps": [{"id": "redeem", "uses": "trail.quests.turn_in"}],
