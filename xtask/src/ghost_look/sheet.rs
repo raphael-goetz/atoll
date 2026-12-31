@@ -82,10 +82,11 @@ pub(super) fn write(dir: &Path) -> Result<()> {
             PANEL
         }
     });
-    let fist = Image::draw(32, 32, |x, y| {
-        if y < 5 {
+    let width = 4 * view::HAND_ZOOM;
+    let fist = Image::draw(width, width, |x, y| {
+        if y < 4 {
             rgb(0x526078)
-        } else if x < 6 {
+        } else if x < 5 {
             rgb(0x414d64)
         } else {
             rgb(0x303a51)
@@ -93,7 +94,7 @@ pub(super) fn write(dir: &Path) -> Result<()> {
     });
     for ((key, model), x) in gear().into_iter().zip([296, 704, 1112]) {
         textures.extend(model.textures().into_values());
-        let img = view::item(&model, 240, 20., 12., 12.);
+        let img = view::item(&model, key, 224);
         sheet.stamp(&img, x, 408, 1);
         sheet.label(x, 526, key);
         let y = slots.len() as i32 * 240 + 120;
@@ -108,7 +109,7 @@ pub(super) fn write(dir: &Path) -> Result<()> {
                 hands.stamp(&fist, x, y, 1);
             }
         }
-        slots.push(view::item(&model, 16, 0., 0., 1.));
+        slots.push(view::item(&model, key, 16));
     }
     png("hands", &hands)?;
     for (i, (_, _, tile)) in POWERS.iter().enumerate() {
