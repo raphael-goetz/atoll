@@ -144,6 +144,7 @@ const LINES: &[(&str, &str)] = &[
     ("map.comment", "commented on a map"),
     ("map.create", "created a map"),
     ("map.dependencies.update", "changed what a map needs"),
+    ("map.entry.save", "made a map available in the content"),
     ("map.import", "started a map import"),
     ("map.metadata.update", "changed a map’s markers or details"),
     ("map.pictures.configure", "changed the map picture settings"),

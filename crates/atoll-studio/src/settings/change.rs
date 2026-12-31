@@ -203,6 +203,7 @@ pub(crate) fn Save(
                                     "map.create" => "Created a map.",
                                     "map.clone" => "Copied the map.",
                                     "map.candidate.submit" => "Submitted the map for review.",
+                                    "map.entry.save" => "Added the map to your changes in Content.",
                                     "part.install" => "Installed the part.",
                                     "part.update" => "Updated the part.",
                                     "part.enable" => "Turned on the part.",

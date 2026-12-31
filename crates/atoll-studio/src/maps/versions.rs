@@ -3,6 +3,9 @@ use super::*;
 use crate::integrations::settings::change::{Change, Save};
 use atoll_ui::ControlSize;
 
+/// Makes the map of a lobby an entry that places and quests can point to.
+const ENTRY: &str = "map.entry.save";
+
 #[derive(Clone, Deserialize)]
 struct Index {
     candidates: BTreeMap<String, Candidate>,
@@ -169,6 +172,15 @@ pub(super) fn Versions(selection: Selection, record: Record, editable: bool) -> 
                         }
                     }
                 }
+            }
+            if let Some(release) = versions.releases.last().filter(|_| allowed(session, ENTRY)) {
+                p { "Quests and other content can only use places on maps that are in Content." }
+                Button { id:"map-entry", label:"Add to Content", disabled:!session.connected(), on_press:{
+                    let input = json!({"map":selection.map, "release":release});
+                    move |_| review.set(Some(Change { action:"Add to Content".into(), op:ENTRY,
+                        summary:"Add the newest published version of this map to your changes in Content. Other content can use its places as soon as you publish it there.".into(),
+                        input:input.clone(), destructive:false }))
+                } }
             }
             if let Some(key) = candidate.filter(|key| key.matches(&selection)) {
                 if allowed(session, "map.candidate.playtest") {
