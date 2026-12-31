@@ -46,7 +46,7 @@ impl Directory {
                 .get(name)
                 .is_some_and(|right| rights.contains(right))
         };
-        let page = page.only(&allowed)?;
+        let page = page.only(allowed)?;
         let mut operations = page
             .operations()
             .into_iter()

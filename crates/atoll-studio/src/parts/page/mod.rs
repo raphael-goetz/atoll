@@ -134,7 +134,7 @@ fn View(
     };
     let catalog = use_hook(|| Rc::new(data::permitted(&session.catalog.peek(), &operations)));
     let mut report = use_signal(|| Snapshot::from_route(&route));
-    let mut request = use_signal(|| None::<Request>);
+    let request = use_signal(|| None::<Request>);
     let mut options = use_signal(forms::Options::new);
     let submitted = use_signal(BTreeSet::<String>::new);
     let mut saved = use_signal(|| false);
