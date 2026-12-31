@@ -90,7 +90,7 @@ async fn register_publish_promote_and_evolve_a_custom_schema_from_studio() {
     interact(&mut dom, "kr-schema-register", None);
     wait_for(&mut dom, &["Added Game quest · Version 1", "New"]).await;
     interact(&mut dom, "kr-new", None);
-    wait_for(&mut dom, &["New Game quest", "Name"]).await;
+    wait_for(&mut dom, &["New quest", "Name"]).await;
     drop(dom);
 
     let new_entry = View::Entry {
@@ -102,7 +102,7 @@ async fn register_publish_promote_and_evolve_a_custom_schema_from_studio() {
     open(
         &base,
         &new_entry.route(Some(n), "dev").to_string(),
-        &["New Game quest", "Title", "Technical details"],
+        &["New quest", "Title", "Technical details"],
     )
     .await;
     let draft = change(
