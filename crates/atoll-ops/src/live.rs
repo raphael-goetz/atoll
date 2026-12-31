@@ -8,7 +8,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use atoll_part::{ActiveSet, Operation};
+use atoll_part::{ActivePart, ActiveSet, Operation};
 use atoll_store::{ReadTransaction, Storage, View, WriteTx};
 use atoll_types::{ApiError, ErrorCode, NetworkId};
 use serde_json::{Value, json};
@@ -17,7 +17,7 @@ use crate::{
     Call, Context, Contract, Descriptor, Entry, HandlerResult, Preview, ReadAccess, Registry,
     Response, ReviewRules, Risk, WriteServices, kraken, mutation,
     mutation::action::{Action, Identity},
-    parts,
+    parts::{self, Loaded},
 };
 
 mod network;
@@ -304,7 +304,9 @@ pub(super) struct Cache(Mutex<Option<Arc<Index>>>);
 pub(super) struct Index {
     directory: PathBuf,
     network: NetworkId,
-    pub(super) active: ActiveSet,
+    pub(super) loaded: Loaded,
+    /// Parts that run without their operations, each with the reason.
+    unbound: BTreeMap<String, String>,
     operations: BTreeMap<String, Arc<Binding>>,
 }
 
@@ -337,45 +339,77 @@ impl Registry {
         if let Some(index) = &*cache
             && index.network == network
             && index.directory == store.data_dir()
-            && index.active.generation() == generation
+            && index.loaded.current(generation)
         {
             return Ok(Some(index.clone()));
         }
-        let active = parts::active(store, network)?;
+        let loaded = parts::loaded(store, network)?;
+        let mut unbound = BTreeMap::new();
         let mut operations = BTreeMap::new();
-        for part in active.parts() {
-            for (name, operation) in &part.documents.operations {
-                // The resolver already checks other providers and the offline
-                // catalogue. Also protect operations registered by this host.
-                if self.tools.contains_key(&name.replace('.', "_")) {
-                    return Err(ApiError::new(
-                        ErrorCode::Conflict,
-                        "A part uses an operation name already registered on this host",
-                    ));
+        for part in loaded.active.parts() {
+            match self.bind(network, &loaded.active, part) {
+                Ok(bound) => operations.extend(bound),
+                // The other parts and the built-in operations stay.
+                Err(error) => {
+                    unbound.insert(part.manifest.id.clone(), error.message);
                 }
-                operations.insert(
-                    name.clone(),
-                    Arc::new(Binding {
-                        network,
-                        active: active.clone(),
-                        owner: part.manifest.id.clone(),
-                        name: name.clone(),
-                        operation: operation.clone(),
-                        input: validator(&operation.input)?,
-                        output: validator(&operation.output)?,
-                        runtime: self.part_runtime.clone(),
-                    }),
-                );
             }
         }
         let index = Arc::new(Index {
             directory: store.data_dir().to_owned(),
             network,
-            active,
+            loaded,
+            unbound,
             operations,
         });
         *cache = Some(index.clone());
         Ok(Some(index))
+    }
+
+    /// All operations of one part, or the reason why it can offer none.
+    fn bind(
+        &self,
+        network: NetworkId,
+        active: &ActiveSet,
+        part: &ActivePart,
+    ) -> Result<Vec<(String, Arc<Binding>)>, ApiError> {
+        let bind = |(name, operation): (&String, &Operation)| {
+            // The resolver already checks other providers and the offline
+            // catalogue. Also protect operations registered by this host.
+            if self.tools.contains_key(&name.replace('.', "_")) {
+                return Err(ApiError::new(
+                    ErrorCode::Conflict,
+                    format!("This host has an operation {name} of its own"),
+                ));
+            }
+            let binding = Binding {
+                network,
+                active: active.clone(),
+                owner: part.manifest.id.clone(),
+                name: name.clone(),
+                operation: operation.clone(),
+                input: validator(&operation.input)?,
+                output: validator(&operation.output)?,
+                runtime: self.part_runtime.clone(),
+            };
+            Ok((name.clone(), Arc::new(binding)))
+        };
+        part.documents.operations.iter().map(bind).collect()
+    }
+
+    /// Parts of this network that do not run or lack their operations.
+    pub(super) fn part_problems(&self, ctx: &Context) -> Result<parts::Problems, ApiError> {
+        let Some(index) = self.index(ctx)? else {
+            return Ok(parts::Problems::default());
+        };
+        let unbound = index.unbound.iter().map(|(id, reason)| {
+            let text =
+                format!("The operations of this part are missing. {reason}. Update the part.");
+            (id.clone(), text)
+        });
+        let broken = index.loaded.broken.iter();
+        let broken = broken.map(|(id, why)| (id.clone(), why.text()));
+        Ok(parts::Problems(unbound.chain(broken).collect()))
     }
 
     /// Snapshot of the authorized operation list in this request's network.
@@ -420,7 +454,7 @@ impl Catalog<'_> {
     pub(super) fn directory(&self) -> parts::Directory {
         let operations = self.descriptors();
         parts::Directory {
-            active: self.index.as_ref().map(|index| index.active.clone()),
+            active: self.index.as_ref().map(|index| index.loaded.active.clone()),
             operations: Arc::new(
                 operations
                     .iter()

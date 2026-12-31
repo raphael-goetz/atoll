@@ -106,6 +106,7 @@ impl Host {
         let mut rights = atoll_part::check(&path).unwrap().manifest.rights.clone();
         rights.extend([
             "parts.manage".into(),
+            "parts.read".into(),
             "ops.production".into(),
             "webhooks.manage".into(),
             "webhooks.read".into(),
@@ -287,6 +288,51 @@ async fn part_writes_recheck_grants_confirmation_and_receipts() {
     // A receipt answers only while its caller may still run the operation.
     host.right.store(false, Ordering::SeqCst);
     assert_eq!(apply().await.unwrap_err().code, ErrorCode::Forbidden);
+}
+
+#[tokio::test]
+async fn an_operation_name_of_this_host_costs_the_part_only_its_own_operations() {
+    struct Taken;
+    impl crate::Operation for Taken {
+        type Input = Value;
+        type Output = Value;
+        const NAME: &'static str = READ;
+        const SUMMARY: &'static str = "Read the host's own report";
+        const DESCRIPTION: &'static str = "Read the host's own report.";
+        const CAPABILITY: &'static str = "webhooks.read";
+        const RISK: Risk = Risk::Read;
+        const IDEMPOTENT: bool = true;
+    }
+    impl crate::ReadOperation for Taken {
+        async fn execute(&self, _: &Context, _: Value) -> Response {
+            Ok(json!("host"))
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let mut host = Host::new(&store);
+    host.registry.register_read(Taken).unwrap();
+    host.install(&store).await;
+    let read = async |name: &str, input: Value| {
+        let call = Call {
+            input,
+            ..Default::default()
+        };
+        let result = host.registry.dispatch(&host.ctx.fresh(), name, call).await;
+        result.unwrap()
+    };
+    assert_eq!(read(READ, json!({})).await, json!("host"));
+    let catalog = host.registry.catalog(&host.ctx).unwrap();
+    assert!(
+        catalog
+            .descriptors()
+            .iter()
+            .any(|op| op.name == "part.list")
+    );
+    assert!(catalog.part_tool("trail_archive").is_none());
+    let list = read("part.list", json!({})).await;
+    let problem = list["items"][0]["problem"].as_str().unwrap();
+    assert!(problem.contains(READ), "{problem}");
 }
 
 #[tokio::test]

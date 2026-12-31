@@ -418,6 +418,15 @@ you, and with the `definitions` its forms need. A recipe comes as `saved`
 and `original`, with the `signatures` of the steps that fit. If the active
 set changed since the list, the answer is a conflict. List again.
 
+`part.list` and `part.inspect` name the `problem` of a part that does not
+run or could not finish a delivery. If a part fails its checks, for example
+because a file is damaged, it stays out together with the parts that need
+it. All other parts and the built-in operations keep working. Restore the
+file, update exactly this part or switch it off. The same folder is enough
+if only a file was lost. New parts and updates of other parts have to wait
+until then, and `blocked` names the part. Switching off and removing always
+work, starting with what needs the broken part.
+
 Each switch requires staff confirmation. An MCP client must keep its
 `approval_token` and wait for a person to confirm the exact plan with
 `plan.approve`. The confirming account sets the ceiling for the part's

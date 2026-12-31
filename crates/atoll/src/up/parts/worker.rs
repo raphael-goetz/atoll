@@ -12,6 +12,7 @@ use atoll_control::{
     ROUND_CONFIRMED,
     settlement::{clock, failures},
 };
+use atoll_ops::parts::RECHECK;
 use atoll_part::{ActiveSet, recipe::Execution};
 use atoll_store::{
     Error, Event, EventStream, ReadTransaction, Result, Storage, WriteTransaction,
@@ -326,15 +327,16 @@ impl Host {
         let host = self.clone();
         // Take the tail first. A switch racing index construction is either
         // reflected in this index or will force another rebuild below.
-        let (tail, active) = spawn_blocking(move || {
+        let (tail, loaded) = spawn_blocking(move || {
             let tail = host.store.read(|tx| tx.outbox_tail())?;
-            host.active().map(|active| (tail, active))
+            host.loaded().map(|loaded| (tail, loaded))
         })
         .await??;
+        let active = &loaded.active;
         let slots = Arc::new(Semaphore::new(4));
         let mut jobs = JoinSet::new();
         let mut routes = BTreeMap::<Source, Vec<watch::Sender<u64>>>::new();
-        for (part, sources) in subscriptions(&active) {
+        for (part, sources) in subscriptions(active) {
             let (send, recv) = watch::channel(tail);
             for source in &sources {
                 routes.entry(source.clone()).or_default().push(send.clone());
@@ -345,8 +347,20 @@ impl Host {
         }
         let mut stream = self.store.subscribe_from(tail);
         let network = serde_json::to_value(self.network)?;
+        let recheck = sleep(RECHECK);
+        tokio::pin!(recheck);
         loop {
             tokio::select! {
+                // A part that stays out can come back without a switch. The
+                // events of the meantime wait before its cursor.
+                () = &mut recheck, if !loaded.broken.is_empty() => {
+                    let host = self.clone();
+                    let now = spawn_blocking(move || host.loaded()).await??;
+                    if now.broken.keys().ne(loaded.broken.keys()) {
+                        return Ok(());
+                    }
+                    recheck.as_mut().reset(Instant::now() + RECHECK);
+                }
                 item=stream.recv()=>{
                     let event=item?.ok_or_else(unavailable)?;
                     if event.payload["network"]!=network {continue}

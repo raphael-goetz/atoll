@@ -217,6 +217,23 @@ impl PartTypes {
         Ok(types)
     }
 
+    /// Leave the types of these parts as they are. They are switched on, but
+    /// this checked set had to do without them.
+    pub fn keep(
+        &mut self,
+        tx: &impl ReadTransaction,
+        network: NetworkId,
+        parts: &BTreeSet<String>,
+    ) -> Result<()> {
+        let owners = type_owners(tx, network)?;
+        for (family, version) in versions(tx, network)? {
+            if owners.get(&family).is_some_and(|part| parts.contains(part)) {
+                self.versions.entry(family).or_insert(version);
+            }
+        }
+        Ok(())
+    }
+
     /// Check every version the network still uses, including provisional
     /// entries and frozen reviews. A named migration is a single direct step,
     /// just like an explicit draft patch. Never infer one from a similar shape.

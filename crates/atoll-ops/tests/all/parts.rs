@@ -12,6 +12,7 @@ use atoll_store::{BlobId, ReadTransaction, Storage, Store, WriteTx, parts};
 use atoll_types::{ApiError, ErrorCode, NetworkId, OperationId};
 use serde_json::{Value, json};
 
+mod health;
 mod records;
 mod studio;
 
@@ -1733,7 +1734,7 @@ async fn backup_reopens_offline_and_refuses_a_missing_part_file()
         n.store.backup(&repo, &options),
         Err(BackupError::DamagedSource(_))
     ));
-    assert!(active(&n.store, n.network).is_err());
+    assert!(active(&n.store, n.network)?.part("test.book").is_none());
     let target = tempfile::tempdir().unwrap();
     let path = target.path().join("restored");
     repo.restore(Some(&backup.id), &key, &path).unwrap();

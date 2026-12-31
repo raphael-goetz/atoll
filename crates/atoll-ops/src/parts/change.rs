@@ -464,8 +464,13 @@ impl Proposal {
             }
         }
         if changes.blocked.is_empty() {
-            match folders.resolve(ctx, tx, network, &previous, &mut next) {
-                Ok(checked) => providers = Some(checked),
+            let gains = grant.then_some(id.as_str());
+            match folders.resolve(ctx, tx, network, &previous, &mut next, gains) {
+                Ok(checked) => {
+                    providers = Some(checked);
+                    let out = folders.broken.iter();
+                    changes.affected.extend(out.map(|(id, why)| why.line(id)));
+                }
                 Err(error) if error.code == ErrorCode::InvalidInput => {
                     changes.blocked.push(error.message)
                 }
@@ -616,12 +621,10 @@ impl Proposal {
                     .filter(|name| *name != &id)
                     .map(String::as_str),
             );
-            Some(PartContent::prepare_many(
-                network,
-                origins,
-                publish.then(|| store.blobs()),
-                &active,
-            )?)
+            let blobs = publish.then(|| store.blobs());
+            let mut content = PartContent::prepare_many(network, origins, blobs, &active)?;
+            content.keep(tx, &folders.broken.into_keys().collect())?;
+            Some(content)
         } else {
             None
         };

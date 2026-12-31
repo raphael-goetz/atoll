@@ -134,8 +134,13 @@ pub(super) fn carry(
         if let Some(file) = file {
             // The check of the folder names the line of an unreadable file.
             if let Ok(incoming) = serde_json::from_slice::<Value>(file) {
-                let base = active::supplied(store, tx, network, old, name)?;
-                match rebase(&base, own, &incoming) {
+                // Without a readable original there is nothing to compare.
+                // Your version then has to fit the new folder as it is.
+                let merged = match active::supplied(store, tx, network, old, name) {
+                    Ok(base) => rebase(&base, own, &incoming),
+                    Err(_) => Ok(own.clone()),
+                };
+                match merged {
                     Ok(document) if document == incoming => continue,
                     Ok(document) => next = document,
                     Err(reason) => conflicts.push(format!(

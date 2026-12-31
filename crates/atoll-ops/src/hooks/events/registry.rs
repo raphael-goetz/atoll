@@ -232,18 +232,16 @@ impl Registry {
             .collect();
         if let Some(index) = self.index(ctx)? {
             let network = kraken::network(ctx)?;
-            for part in index.active.parts() {
+            for part in index.loaded.active.parts() {
                 for (_, item) in &part.manifest.provide {
-                    if !matches!(item.kind, Kind::Event { .. }) {
-                        continue;
-                    }
-                    if item.id == TEST
+                    // A name of this host stays with the host, and the other
+                    // events stay available.
+                    if !matches!(item.kind, Kind::Event { .. })
+                        || item.id == TEST
                         || self.descriptor(&item.id).is_some()
                         || catalog.contains_key(&item.id)
                     {
-                        return Err(conflict(
-                            "A part uses an event name already registered on this host",
-                        ));
+                        continue;
                     }
                     catalog.insert(
                         item.id.clone(),

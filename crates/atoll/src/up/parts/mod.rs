@@ -13,11 +13,11 @@ mod worker;
 #[cfg(test)]
 mod tests;
 
-use std::sync::{OnceLock, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use atoll_control::settlement::{DeliveryRequest, PreparedDelivery, Service};
 use atoll_game_host::service::{Sandbox, ServiceError};
-use atoll_ops::Context;
+use atoll_ops::{Context, parts::Loaded};
 use atoll_part::{ActiveSet, Kind};
 use atoll_proxy::SwitchHandle;
 use atoll_store::{Error, ReadTransaction, Result, Storage, Store, parts::SETS};
@@ -60,7 +60,7 @@ pub(super) struct Host {
     network: NetworkId,
     context: Context,
     switches: SwitchHandle,
-    index: RwLock<Option<ActiveSet>>,
+    index: RwLock<Option<Arc<Loaded>>>,
     sandbox: OnceLock<std::result::Result<Sandbox, ServiceError>>,
     gate: Gate,
 }
@@ -84,25 +84,29 @@ impl Host {
     }
 
     fn active(&self) -> Result<ActiveSet> {
+        Ok(self.loaded()?.active.clone())
+    }
+
+    fn loaded(&self) -> Result<Arc<Loaded>> {
         let generation = self.store.read(|tx| {
             Ok(tx
                 .get(SETS, &self.network)?
                 .map_or(0, |r| r.value.generation))
         })?;
-        if let Some(set) = self.index.read().map_err(|_| unavailable())?.as_ref()
-            && set.generation() == generation
+        if let Some(loaded) = self.index.read().map_err(|_| unavailable())?.as_ref()
+            && loaded.current(generation)
         {
-            return Ok(set.clone());
+            return Ok(loaded.clone());
         }
-        let set = atoll_ops::parts::active(&self.store, self.network)?;
+        let loaded = Arc::new(atoll_ops::parts::loaded(&self.store, self.network)?);
         let mut cache = self.index.write().map_err(|_| unavailable())?;
         if cache
             .as_ref()
-            .is_none_or(|old| old.generation() <= set.generation())
+            .is_none_or(|old| old.active.generation() <= loaded.active.generation())
         {
-            *cache = Some(set.clone());
+            *cache = Some(loaded.clone());
         }
-        Ok(set)
+        Ok(loaded)
     }
 
     fn sandbox(&self) -> Result<&Sandbox> {

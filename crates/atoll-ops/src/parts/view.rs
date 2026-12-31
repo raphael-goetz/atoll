@@ -125,6 +125,10 @@ fn summary(id: &str, part: &InstalledPart) -> Summary {
     }
 }
 
+/// Parts that do not run or lack their operations, each with what helps.
+#[derive(Default)]
+pub(crate) struct Problems(pub(crate) BTreeMap<String, String>);
+
 fn problem(health: failures::Health) -> Option<String> {
     let text = match health {
         failures::Health { stuck: true, .. } => {
@@ -153,9 +157,13 @@ impl Summary {
         &mut self,
         tx: &impl ReadTransaction,
         network: NetworkId,
+        known: Option<&String>,
     ) -> atoll_store::Result<()> {
         if self.enabled {
-            self.problem = problem(failures::health(tx, network, &self.id)?);
+            self.problem = match known {
+                Some(text) => Some(text.clone()),
+                None => problem(failures::health(tx, network, &self.id)?),
+            };
         }
         Ok(())
     }
@@ -223,6 +231,7 @@ impl Operation for List {
 impl ReadOperation for List {
     async fn execute(&self, ctx: &Context, _: Empty) -> Result<ListOutput, ApiError> {
         let n = super::network(ctx)?;
+        let known = ctx.service::<Problems>()?.0.clone();
         let store = ctx.service::<WriteServices>()?.store.clone();
         Ok(tokio::task::spawn_blocking(move || {
             store.read(|tx| {
@@ -232,7 +241,7 @@ impl ReadOperation for List {
                     items: set.parts.iter().map(|(id, p)| summary(id, p)).collect(),
                 };
                 for part in &mut output.items {
-                    part.show_problem(tx, n)?;
+                    part.show_problem(tx, n, known.get(&part.id))?;
                 }
                 Ok(output)
             })
@@ -256,13 +265,14 @@ impl Operation for Inspect {
 impl ReadOperation for Inspect {
     async fn execute(&self, ctx: &Context, input: Target) -> Result<Detail, ApiError> {
         let n = super::network(ctx)?;
+        let known = ctx.service::<Problems>()?.0.get(&input.id).cloned();
         let store = ctx.service::<WriteServices>()?.store.clone();
         Ok(tokio::task::spawn_blocking(move || {
             store.read(|tx| {
                 let (_, set) = load(tx, n)?;
                 let part = set.parts.get(&input.id).ok_or_else(missing)?;
                 let mut output = detail(&input.id, part);
-                output.part.show_problem(tx, n)?;
+                output.part.show_problem(tx, n, known.as_ref())?;
                 Ok(output)
             })
         })
