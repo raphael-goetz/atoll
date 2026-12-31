@@ -529,7 +529,8 @@ async fn a_player_enters_a_hosted_engine_and_local_commands_never_reach_a_backen
         assert_eq!(reply, message(&format!("{player} list")));
         network.client.send(actions::command("/help")?).await?;
         assert_eq!(network.old.receive().await?, actions::command("/help")?);
-        assert!(!network.switches.tell(uuid::Uuid::nil(), "Nobody".into()));
+        let nobody = uuid::Uuid::nil();
+        assert!(!network.switches.tell(nobody, "Nobody".to_owned()));
 
         let instance = InstanceId::generate();
         network.directory.replace(Snapshot::new(
@@ -553,7 +554,7 @@ async fn a_player_enters_a_hosted_engine_and_local_commands_never_reach_a_backen
         requested.await??;
         assert!(network.switches.occupied().is_empty());
 
-        assert!(network.switches.tell(player, "Build ready".into()));
+        assert!(network.switches.tell(player, "Build ready".to_owned()));
         let told = decode_play(&network.client.receive().await?)?;
         assert_eq!(told, message("Build ready"));
         network
