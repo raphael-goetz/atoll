@@ -2,7 +2,7 @@
 //! socket that owned the UUID when it was submitted, even across reconnects.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeSet, HashMap, VecDeque},
     sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
@@ -275,6 +275,8 @@ struct Sessions {
     active: HashMap<Uuid, Entry>,
     // Classification only. A recent disconnect never grants a seat or access.
     disconnected: VecDeque<(Uuid, Instant)>,
+    // What the game servers answer, for clients whose commands end here.
+    commands: Arc<BTreeSet<String>>,
 }
 
 /// Trusted runtime hook for moves to a named replica on this listener.
@@ -286,6 +288,20 @@ pub struct SwitchHandle(Arc<Mutex<Sessions>>);
 impl SwitchHandle {
     pub(crate) fn same_as(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    /// Name the chat commands of installed parts, without the slash. The game
+    /// servers answer them. A Bedrock client finds them in its command list
+    /// from its next server on, a Java client learns them from the server.
+    pub fn offer_commands(&self, names: BTreeSet<String>) {
+        let mut sessions = self.sessions();
+        if *sessions.commands != names {
+            sessions.commands = Arc::new(names);
+        }
+    }
+
+    pub(crate) fn commands(&self) -> Arc<BTreeSet<String>> {
+        self.sessions().commands.clone()
     }
 
     pub(crate) fn draining(&self) -> bool {

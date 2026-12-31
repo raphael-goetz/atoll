@@ -187,6 +187,7 @@ impl Host {
         // reflected in this index or will force another rebuild below.
         let (tail, active) = spawn_blocking(move || {
             let tail = host.store.read(|tx| tx.outbox_tail())?;
+            host.offer_commands()?;
             host.active().map(|active| (tail, active))
         })
         .await??;

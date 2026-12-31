@@ -16,7 +16,7 @@ use atoll_part::{
     ActivePart, ActiveSet, Kind,
     list::{LIST_ENTRIES, List, item},
 };
-use atoll_store::{ReadTransaction, Result, Snapshot, Storage};
+use atoll_store::{ReadTransaction, Result, Snapshot, Storage, parts::SETS};
 use atoll_types::ErrorCode;
 use serde_json::{Value, json};
 
@@ -133,6 +133,16 @@ fn row(
 }
 
 impl Host {
+    /// Tell the proxy which commands the game servers answer. A Bedrock client
+    /// sends every command to the proxy, and it forwards no other one.
+    pub(super) fn offer_commands(&self) -> Result<()> {
+        let set = self.store.read(|tx| tx.get(SETS, &self.network))?;
+        let names = set.iter().flat_map(|row| row.value.commands());
+        let names = names.map(|(name, _)| name.to_owned()).collect();
+        self.switches.offer_commands(names);
+        Ok(())
+    }
+
     // Several players open a list at the same moment. Let them wait for a
     // place instead of showing that something is wrong.
     fn seat<'a>(&'a self, part: &'a str) -> Result<Permit<'a>> {

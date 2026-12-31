@@ -307,10 +307,16 @@ Both editions join the same chat service. The proxy accepts literal player
 text and external commands, discards any claimed sender or filter result
 and applies the same length limits, audience, filter, mute, quota and
 reporting rules. A listener without the chat service drops Bedrock chat.
-No player chat or command reaches the private game stream. The proxy
-sends the approved display as player text and sends notices separately.
-A local Xbox sender's verified ID accompanies the display. Java senders
-and messages relayed from another proxy have no Xbox ID attached.
+No player chat and no command packet of a client reaches the private game
+stream. The proxy sends the approved display as player text and sends notices
+separately. A local Xbox sender's verified ID accompanies the display. Java
+senders and messages relayed from another proxy have no Xbox ID attached.
+
+There is one exception for commands. The game server answers those of
+[installed parts](hud-menu-runtime.md#lists-of-parts), so the proxy writes a
+packet of its own with nothing but the name, and only for a name that is
+switched on. The game server compares each command with that form byte for byte
+and ends the visit for any other one.
 
 Minecraft receives a command list after the seat is established. Player
 arguments use the client's visible targets. Social actions, pending party

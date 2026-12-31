@@ -92,6 +92,7 @@ impl Proxy {
             closing: Mutex::default(),
         }));
         self.seats.network = Some(network);
+        self.switches.offer_commands(initial.part_commands);
         edge.shared_seats = true;
         Ok(self)
     }
@@ -303,6 +304,7 @@ impl Network {
         self.0
             .own_commands
             .store(survey.own_commands, Ordering::Relaxed);
+        switches.offer_commands(survey.part_commands);
         self.0
             .failed
             .compare_exchange(failures, 0, Ordering::AcqRel, Ordering::Acquire)

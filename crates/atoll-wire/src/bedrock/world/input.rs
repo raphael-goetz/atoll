@@ -124,6 +124,32 @@ pub fn command(packet: &[u8]) -> io::Result<Option<&str>> {
     }
 }
 
+/// Run a command of the game server without anything from the client's own
+/// packet. A client can claim any origin, and the connection already names
+/// the player.
+pub fn run_command(name: &str) -> io::Result<Vec<u8>> {
+    let mut packet = Vec::new();
+    VarUInt(SCommandRequest::PACKET_ID as u32).write(&mut packet)?;
+    format!("/{name}").write(&mut packet)?;
+    "player".write(&mut packet)?;
+    packet.extend([0; 16]);
+    "".write(&mut packet)?;
+    0i64.write(&mut packet)?;
+    false.write(&mut packet)?;
+    "latest".write(&mut packet)?;
+    Ok(packet)
+}
+
+/// Whether this is a command exactly as [`run_command`] writes it. A game
+/// server takes no other one, so nothing that a client wrote gets through.
+pub fn edge_command(packet: &[u8]) -> bool {
+    command(packet).is_ok_and(|command| {
+        command
+            .and_then(|command| command.strip_prefix('/'))
+            .is_some_and(|name| run_command(name).is_ok_and(|own| own == packet))
+    })
+}
+
 /// Forward only known play input. Login, split-screen, resource packs, cache,
 /// chat, commands and the one-time load acknowledgement belong to the edge.
 pub fn play_input(packet: &[u8]) -> bool {

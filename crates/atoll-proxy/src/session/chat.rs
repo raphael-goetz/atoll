@@ -49,6 +49,7 @@ impl Play<'_> {
         };
         let games = self.games.suggestions();
         let invitations = self.notices.invitations();
+        let parts = self.proxy.switches().commands();
         let mut commands = Vec::new();
         if self.proxy.answers_players() {
             let play = if games.is_empty() {
@@ -60,6 +61,9 @@ impl Play<'_> {
         }
         if self.waiting.is_some() {
             commands.push(("cancel", Empty));
+        }
+        if self.target.server.is_some() {
+            commands.extend(parts.iter().map(|name| (name.as_str(), Empty)));
         }
         if self.proxy.sanctions.is_some() {
             commands.extend([

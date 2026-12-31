@@ -338,6 +338,14 @@ fn an_authenticated_link_only_carries_play_input() -> io::Result<()> {
         line.extend_from_slice(tail);
         assert_eq!(command(&line).is_ok(), valid);
     }
+    let own = run_command("quests")?;
+    assert_eq!(command(&own)?, Some("/quests"));
+    assert!(edge_command(&own) && !play_input(&own));
+    let mut claimed = vec![SCommandRequest::PACKET_ID as u8];
+    "/quests".write(&mut claimed)?;
+    claimed.extend_from_slice(tail);
+    assert_eq!(command(&claimed)?, Some("/quests"));
+    assert!(!edge_command(&claimed));
     request.push(0);
     assert!(command(&request).is_err());
     Ok(())

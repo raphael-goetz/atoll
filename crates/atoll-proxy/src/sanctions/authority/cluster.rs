@@ -2,7 +2,7 @@
 //! Missing heartbeats fence admission. They never prove a socket closed.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
@@ -17,7 +17,7 @@ use atoll_routing::{
     matchmaking::Facts,
     seats::{Claim, Member, RequestId, ReservationId, SeatError, Status},
 };
-use atoll_store::{Storage, Store};
+use atoll_store::{ReadTransaction, Storage, Store, parts::SETS};
 use atoll_types::{InstanceId, NetworkId, PlayerId, Timestamp, TokenId, players::SessionEpoch};
 use axum::{Router, http::StatusCode, response::Response};
 use serde::{Deserialize, Serialize};
@@ -78,6 +78,10 @@ pub(crate) struct Survey {
     /// The servers answer `/play` and `/lobby` themselves.
     #[serde(default)]
     pub own_commands: bool,
+    /// Chat commands of installed parts, without the slash. The servers
+    /// answer them. Java clients learn them from there.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub part_commands: BTreeSet<String>,
     /// Ordered holds and acknowledged queue attachments are supported.
     #[serde(default)]
     pub receipts: bool,
@@ -209,10 +213,11 @@ struct State {
 }
 
 /// Facts from the store that a survey passes on.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct Aside {
     concealed: u32,
     own_commands: bool,
+    part_commands: BTreeSet<String>,
 }
 
 impl Aside {
@@ -221,13 +226,17 @@ impl Aside {
         let help = host
             .store
             .read(|tx| Ok(atoll_control::lobby_help(tx, host.network)?));
-        if concealed.is_err() || help.is_err() {
+        let installed = host.store.read(|tx| tx.get(SETS, &host.network));
+        if concealed.is_err() || help.is_err() || installed.is_err() {
             // A survey must not fail because of them. It keeps admission open.
-            tracing::warn!("Concealed players or the queue settings could not be read");
+            tracing::warn!("Concealed players, queue settings or parts could not be read");
         }
+        let installed = installed.ok().flatten();
+        let names = installed.iter().flat_map(|row| row.value.commands());
         Self {
             concealed: concealed.unwrap_or_default(),
             own_commands: help.is_ok_and(|help| !help.commands),
+            part_commands: names.map(|(name, _)| name.to_owned()).collect(),
         }
     }
 }
@@ -653,6 +662,7 @@ impl Cluster {
                     receipts: true,
                     managed: seats.is_managed(),
                     own_commands: state.aside.own_commands,
+                    part_commands: state.aside.part_commands.clone(),
                     directory: (after != Some(view.revision())).then(|| Directory {
                         revision: view.revision(),
                         policy: view.policy_revision(),

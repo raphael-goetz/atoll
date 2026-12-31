@@ -41,8 +41,9 @@ pub mod resources;
 pub use chat::{incoming_chat, player_chat};
 pub use commands::{Arguments, command_list, is_command_list};
 pub use input::{
-    command, disconnected, initialize, initialized, keep_alive, latency, message, pack_response,
-    play_input, player_kick, player_refusal, radius, request_radius, spawned, transfer,
+    command, disconnected, edge_command, initialize, initialized, keep_alive, latency, message,
+    pack_response, play_input, player_kick, player_refusal, radius, request_radius, run_command,
+    spawned, transfer,
 };
 pub use limbo::{limbo, limbo_chunks, limbo_spawn, limbo_with, login, pack_stack};
 
