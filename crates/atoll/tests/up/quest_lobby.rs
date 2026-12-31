@@ -9,7 +9,7 @@ use super::{
 };
 use atoll_testkit::{
     InteractionChange,
-    bedrock::{Bot as Phone, BotOptions as PhoneOptions},
+    bedrock::{Bot as Phone, BotOptions as PhoneOptions, State},
 };
 use atoll_wire::menus::{ClickMode, WindowPacket};
 use tokio::sync::broadcast::error::RecvError;
@@ -102,24 +102,19 @@ async fn start_over(staff: &Client, bot: &mut Bot, quest: &Value) -> Result<()> 
     Ok(())
 }
 
-/// The list on a phone, as soon as its first button reads like this.
-pub(super) async fn button(phone: &Phone, line: &str) -> Result<u32> {
-    let shown = |form: &Value| {
-        let text = form["buttons"][0]["text"].as_str();
-        text.is_some_and(|text| text.contains(line))
+/// The list on a phone and the place of the button that reads like this.
+pub(super) async fn button(phone: &Phone, line: &str) -> Result<(u32, Value)> {
+    let shown = |seen: &State| {
+        let form = seen.form.as_ref()?;
+        let mut buttons = form.content["buttons"].as_array()?.iter();
+        let reads = |button: &Value| button["text"].as_str().is_some_and(|b| b.contains(line));
+        Some((form.id, json!(buttons.position(reads)?)))
     };
     phone
-        .wait_until(
-            |seen| {
-                let form = seen.form.as_ref();
-                form.is_some_and(|form| shown(&form.content))
-            },
-            WAIT,
-        )
+        .wait_until(|seen| shown(seen).is_some(), WAIT)
         .await
         .with_context(|| format!("waiting for {line:?} on the phone"))?;
-    let form = phone.state().form.as_ref().map(|form| form.id);
-    form.context("the form is gone")
+    shown(&phone.state()).context("the form is gone")
 }
 
 /// A Bedrock player accepts the quest and leaves.
@@ -138,8 +133,8 @@ async fn visit_with_a_phone(staff: &Client) -> Result<()> {
         );
     }
     phone.command("/quests").await?;
-    let offered = button(&phone, "2 steps").await?;
-    phone.answer_form(offered, Some(&json!(0))).await?;
+    let (offered, place) = button(&phone, "2 steps").await?;
+    phone.answer_form(offered, Some(&place)).await?;
     button(&phone, "0 of 2 steps done").await?;
     phone.disconnect().await?;
     Ok(())

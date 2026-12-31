@@ -13,7 +13,7 @@ use atoll_kraken::Kraken;
 use atoll_store::Storage;
 use atoll_testkit::{
     InteractionChange,
-    bedrock::{Bot as Phone, BotOptions as PhoneOptions},
+    bedrock::{Bot as Phone, BotOptions as PhoneOptions, State},
 };
 use atoll_wire::{
     figures::FigurePacket,
@@ -154,7 +154,7 @@ async fn greet_with_a_phone(address: SocketAddr) -> Result<()> {
         ..PhoneOptions::named("Pocket")
     };
     let mut phone = Phone::connect(address, options).await?;
-    let named = |seen: &atoll_testkit::bedrock::State| {
+    let named = |seen: &State| {
         let mut entities = seen.entities.iter();
         entities.find_map(|(id, entity)| entity.name.contains("Keeper").then_some(*id))
     };
@@ -167,9 +167,9 @@ async fn greet_with_a_phone(address: SocketAddr) -> Result<()> {
         .context("waiting for the command and the keeper on the phone")?;
     let keeper = named(&phone.state()).context("the keeper is gone")?;
     phone.command("/quests").await?;
-    let new = button(&phone, "Daily greeting").await?;
-    phone.answer_form(new, Some(&json!(0))).await?;
-    let accepted = button(&phone, "Talk to somebody: 0 of 1").await?;
+    let (new, place) = button(&phone, "Daily greeting").await?;
+    phone.answer_form(new, Some(&place)).await?;
+    let (accepted, _) = button(&phone, "Talk to somebody: 0 of 1").await?;
     phone.answer_form(accepted, None).await?;
     phone.look(0., 0.).await?;
     phone.interact(keeper).await?;
@@ -184,8 +184,8 @@ async fn greet_with_a_phone(address: SocketAddr) -> Result<()> {
     };
     hears(GREETED).await?;
     phone.command("/quests").await?;
-    let ready = button(&phone, COLLECT).await?;
-    phone.answer_form(ready, Some(&json!(0))).await?;
+    let (ready, place) = button(&phone, COLLECT).await?;
+    phone.answer_form(ready, Some(&place)).await?;
     hears("Reward collected: Daily greeting").await?;
     phone.disconnect().await?;
     Ok(())

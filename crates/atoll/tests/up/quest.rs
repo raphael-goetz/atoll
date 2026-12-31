@@ -301,9 +301,9 @@ pub(super) async fn win(bot: &mut Bot, result: &str) -> Result<()> {
 }
 
 /// How many deliveries of the parts are in the audit log.
-async fn deliveries(staff: &Client) -> Result<usize> {
+async fn deliveries(owner: &Client) -> Result<usize> {
     let filter = json!({"operation": "part.deliver", "limit": 100});
-    let page = staff.read::<Value>("audit.query", &filter).await?.output;
+    let page = owner.read::<Value>("audit.query", &filter).await?.output;
     Ok(page["items"].as_array().context("no audit entries")?.len())
 }
 
@@ -524,10 +524,8 @@ async fn beacon_quests_survives_transfer_restart_and_a_lost_receipt() -> Result<
     network.hard_stop().await?;
     drop((bot, fixture));
     let (network, ready, _fixture) = game_network(data, home.path(), ports, &guests).await?;
-    let staff = ready
-        .studio(&password)
-        .await?
-        .with_scope(Scope::Network(ready.network_id));
+    let owner = ready.studio(&password).await?;
+    let staff = owner.clone().with_scope(Scope::Network(ready.network_id));
     let lobby = ready
         .until(
             &staff,
@@ -556,10 +554,10 @@ async fn beacon_quests_survives_transfer_restart_and_a_lost_receipt() -> Result<
     let sign = town.enter(&mut bot).await?;
     // The part has nothing to say about another click, so the player reads
     // nothing. The audit log shows that it has dealt with it.
-    let before = deliveries(&staff).await?;
+    let before = deliveries(&owner).await?;
     bot.interact(sign).await?;
     timeout(WAIT, async {
-        while deliveries(&staff).await? == before {
+        while deliveries(&owner).await? == before {
             sleep(Duration::from_millis(200)).await;
         }
         anyhow::Ok(())
