@@ -147,9 +147,12 @@ words = [{ name="accept", label="Accept a quest", entry="trail.quest" }]
 
 A recipe names the word that starts it in `on`, such as
 `{"event":"atoll.interaction.accepted","version":1,"word":"accept"}`. Every
-word needs such a recipe in the part that declares it. Another part can
-answer the word as well if it depends on yours. Two parts cannot declare
-the same word for the same type.
+word needs such a recipe in the part that declares it. Two parts cannot
+declare the same word for the same type, but they can use it for types of
+their own. A click only starts recipes of the part that declares the word
+for the type of the clicked entry, and of parts that directly depend on it.
+If your part knows the word for several types, give a recipe an input of the
+type that it is for.
 
 A `list` shows a player one row for each entry of a type. It has a format
 of its own instead of using a page, because a page is made of operations,

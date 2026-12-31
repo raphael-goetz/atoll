@@ -267,7 +267,8 @@ impl Host {
         let mut groups = BTreeMap::<String, Vec<String>>::new();
         let event = &click.event;
         let word = event.body["action"].as_str();
-        for consumer in recipe::listeners(&active, &event.kind, event.version, word) {
+        let clicked = word.map(|word| (word, pins.family.as_str()));
+        for consumer in recipe::listeners(&active, &event.kind, event.version, clicked) {
             let (owner, _) = active.contribution(&consumer).ok_or_else(invalid)?;
             groups
                 .entry(owner.manifest.id.clone())
