@@ -63,6 +63,13 @@ pub trait PartRuntime: Send + Sync + 'static {
         Err(unavailable())
     }
 
+    /// Finish everything that cannot run inside the operation's writer. Only
+    /// an apply with a valid plan and no receipt gets here. [Self::preview]
+    /// and [Self::apply] receive the returned context in that writer.
+    fn prepare(&self, ctx: &Context, _: PartCall<'_>, _: &Value) -> Result<Context, ApiError> {
+        Ok(ctx.clone())
+    }
+
     /// Describe the proposal and pin every read in the private observation.
     fn preview(
         &self,
@@ -274,6 +281,8 @@ impl Action for Binding {
     type Output = Value;
     // Only explicit public declarations may expose a part's activity.
     const DOMAIN_EVENT_ONLY: bool = true;
+    // Neither a lost response nor an old plan may run the component again.
+    const CHECK_BEFORE_PREPARE: bool = true;
 
     fn identity(&self) -> Identity<'_> {
         Identity {
@@ -295,6 +304,10 @@ impl Action for Binding {
 
     fn rules(&self, _: &Context, _: &Value, _: View<'_>) -> Result<ReviewRules, ApiError> {
         Ok(ReviewRules::default())
+    }
+
+    fn prepare(&self, ctx: &Context, input: &Value) -> Result<Context, ApiError> {
+        self.runtime()?.prepare(ctx, self.call(), input)
     }
 
     fn inspect(&self, ctx: &Context, input: &Value, tx: View<'_>) -> Result<Preview, ApiError> {
