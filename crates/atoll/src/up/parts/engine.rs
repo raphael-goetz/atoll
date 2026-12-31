@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use super::{
     Access, Host, Reads, access, denied,
-    effects::{self, Effects},
+    effects::{self, Effects, Settling},
     guest_error, invalid,
     reads::{self, Inputs},
     recipe, unavailable,
@@ -23,6 +23,7 @@ use super::{
 
 struct Prepared {
     context: Context,
+    active: ActiveSet,
     access: Access,
     request: DeliveryRequest,
     authorization: Reads,
@@ -161,6 +162,7 @@ impl Host {
             .is_some_and(|op| op.risk == Risk::Read);
         let mut plan = Prepared {
             context: self.context.clone(),
+            active: active.clone(),
             access: Access::resolve(active, request)?,
             request: request.clone(),
             authorization: Reads::default(),
@@ -255,9 +257,14 @@ impl Prepared {
             });
         }
         let now = Timestamp::now();
-        let answer = self
-            .effects
-            .apply(tx, request, &self.reads, now, self.output, approval)?;
+        let settling = Settling {
+            context: &self.context,
+            active: &self.active,
+            request,
+            reads: &self.reads,
+            approval,
+        };
+        let answer = self.effects.apply(tx, &settling, self.output, now)?;
         receipts::save(tx, request, &answer, now)?;
         // The registry records an operation itself, with its real caller.
         if self.operation {

@@ -10,9 +10,10 @@ use atoll_kraken::{
     Kraken, Schema,
     builtin::{REWARD, Reward},
 };
-use atoll_part::{ActivePart, Kind};
+use atoll_ops::Context;
+use atoll_part::{ActivePart, ActiveSet, Kind};
 use atoll_store::{Result, WriteTransaction, WriteTx};
-use atoll_types::{OperationId, Timestamp};
+use atoll_types::Timestamp;
 use serde_json::{Value, json};
 
 use super::{
@@ -47,9 +48,17 @@ enum Action {
     Publish {
         history: History,
         kind: String,
-        version: u32,
         body: Value,
     },
+}
+
+/// What the writer needs besides the proposal itself.
+pub(super) struct Settling<'a> {
+    pub context: &'a Context,
+    pub active: &'a ActiveSet,
+    pub request: &'a DeliveryRequest,
+    pub reads: &'a Reads,
+    pub approval: Option<&'a ledger::Approval>,
 }
 
 #[derive(Default)]
@@ -237,7 +246,6 @@ impl Effects {
                     Action::Publish {
                         history: self.history.including(&event.kind)?,
                         kind: event.kind,
-                        version: event.version,
                         body,
                     }
                 }
@@ -253,12 +261,17 @@ impl Effects {
     pub(super) fn apply(
         self,
         tx: &mut WriteTx,
-        request: &DeliveryRequest,
-        reads: &Reads,
-        now: Timestamp,
+        settling: &Settling<'_>,
         output: Value,
-        approval: Option<&ledger::Approval>,
+        now: Timestamp,
     ) -> Result<Answer> {
+        let Settling {
+            context,
+            active,
+            request,
+            reads,
+            approval,
+        } = *settling;
         let network = request.network;
         if approval.is_some() && !self.actions.iter().any(|(_, action)| {
             matches!(action, Action::Transfer { from, .. } if matches!(from.owner, ledger::Owner::Player(_)))
@@ -309,9 +322,19 @@ impl Effects {
                 Action::Publish {
                     history,
                     kind,
-                    version,
                     body,
                 } => {
+                    // One occurrence, two readers. Listeners outside get the
+                    // public record. Recipes also need the cycle guard.
+                    let public = atoll_ops::publish_event(
+                        context,
+                        tx,
+                        network,
+                        active,
+                        part,
+                        kind,
+                        body.clone(),
+                    )?;
                     tx.append(
                         PUBLISHED,
                         Published {
@@ -319,11 +342,11 @@ impl Effects {
                             consumer: request.consumer.clone(),
                             history: history.clone(),
                             source: part.clone(),
-                            id: OperationId::generate(),
+                            id: public.envelope.id,
                             occurred_at: ms,
                             kind: kind.clone(),
-                            version: *version,
-                            body: body.clone(),
+                            version: public.version,
+                            body: public.body,
                         },
                     )?;
                 }

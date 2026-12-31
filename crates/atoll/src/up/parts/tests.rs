@@ -42,8 +42,11 @@ fn worker(store: &Store, network: NetworkId) -> (Host, Arc<Reviewer>) {
         auth: auth.clone(),
         revoked: AtomicBool::new(false),
     });
+    // Like the installation's own identity, which works in one network.
+    let mut principal = Principal::anonymous();
+    principal.scope = format!("network:{network}");
     let context = auth
-        .context(Principal::anonymous())
+        .context(principal)
         .with_service(reviewer.clone() as Arc<dyn PartAuthority>);
     (
         Host::new(store.clone(), network, context, Default::default()),
@@ -373,11 +376,34 @@ async fn beacon_quests_retries_conflicting_rounds_and_replays_one_payment_after_
     assert_eq!(tokens(&store, &quest)?, 10);
     check_reads(&host, &quest)?;
     assert_eq!(store.read(ReadTransaction::outbox_tail)?, after);
+    let listener = staff(
+        &Authenticator::new(store.clone()),
+        format!("network:{network}"),
+        &["trail.completed.read"],
+    );
+    let public = atoll_auth::registry()?
+        .public_events(&listener)?
+        .remove("trail.completed")
+        .unwrap();
     let mut events = store.subscribe_from(before);
     let mut completed = 0;
+    // One occurrence. Listeners and recipes have to agree on its ID.
+    let mut ids = Vec::new();
     for _ in before..after {
         let event = events.recv().await?.unwrap();
+        if let Some(seen) = public.delivery(&listener, &event)? {
+            assert_eq!(seen.version, 1);
+            assert_eq!(seen.body, json!({"outcome":"completed"}));
+            assert!(
+                !event
+                    .payload
+                    .to_string()
+                    .contains(&quest.player.to_string())
+            );
+            ids.push(json!(seen.envelope.id));
+        }
         if event.topic == effects::PUBLISHED {
+            ids.push(event.payload["id"].clone());
             assert_eq!(event.payload["kind"], "trail.completed");
             assert_eq!(event.payload["body"], json!({"outcome":"completed"}));
             assert!(
@@ -390,6 +416,8 @@ async fn beacon_quests_retries_conflicting_rounds_and_replays_one_payment_after_
         }
     }
     assert_eq!(completed, 1);
+    assert_eq!(ids.len(), 2);
+    assert_eq!(ids[0], ids[1]);
     // A prepared replay cannot recover a private answer erased in flight.
     let replay = prepare(&host, &turn)?;
     store.write(|tx| receipts::erase(tx, network, quest.player))?;
