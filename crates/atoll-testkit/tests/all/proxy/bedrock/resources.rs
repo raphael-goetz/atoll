@@ -631,7 +631,8 @@ async fn java_block(bot: &mut Bot, at: [i32; 3], expected: u16) -> Result {
         },
         WAIT,
     )
-    .await?;
+    .await
+    .with_context(|| format!("Java sees block state {expected} at {at:?}"))?;
     Ok(())
 }
 
@@ -749,16 +750,27 @@ async fn turning_and_mining_a_light_changes_one_cell_for_both_players() -> Resul
                     .await.context("the initial chunk carries the placed state")?;
                 late.disconnect().await?;
             }
+            // Aim at the light's top face, one block above the original hit.
+            // After teleport the placement input supplied the downward motion.
+            // This input confirms the floor collision before we start mining.
+            pair.bed.look(yaw, 17.).await?;
             // Finishing without a matching start must correct the prediction
             // to the custom state, including its orientation.
             let before = pair.bed.state().terrain.block_update(at);
             pair.bed.finish_break(at).await?;
-            pair.bed.wait_until(|s| s.terrain.block_update(at) > before, WAIT).await?;
+            pair.bed.wait_until(|s| s.terrain.block_update(at) > before, WAIT)
+                .await.context("Bedrock receives the correction for an unstarted break")?;
             assert_eq!(pair.bed.state().terrain.block(at), Some(hash));
             assert_eq!(engine.loaded_block_state(at), Some(carrier));
+            let mut events = pair.bed.events().resubscribe();
             pair.bed.break_block(at, 0).await?;
-            // Let the server's mining clock, including slow ticks on CI,
-            // reach the authored bare-hand duration (0.5 * 30 ticks).
+            // Start the clock when the server reports BlockStartBreak.
+            timeout(WAIT, async {
+                while !matches!(events.recv().await?, bedrock::Event::Level(3600)) {}
+                Ok::<_, broadcast::error::RecvError>(())
+            })
+            .await.context("Bedrock receives the start of mining")??;
+            // The authored bare-hand duration is 0.5 * 30 ticks.
             let start = engine.sample_runtime_metrics().await?.tick_count;
             timeout(WAIT, async {
                 while engine.sample_runtime_metrics().await?.tick_count < start + 16 {
@@ -770,7 +782,8 @@ async fn turning_and_mining_a_light_changes_one_cell_for_both_players() -> Resul
             pair.bed.finish_break(at).await?;
             pair.bed
                 .wait_until(|s| s.terrain.block(at) == Some(bedrock::Terrain::AIR), WAIT)
-                .await?;
+                .await
+                .context("Bedrock sees the mined light disappear")?;
             java_block(&mut pair.java, at, 0).await?;
             assert!(engine.placed_blocks().is_empty());
         }
