@@ -82,6 +82,8 @@ atoll part inspect trail.beacon_quests --scope '{"network":"<id>"}'
 
 Read what the part adds and which rights it requests. Install any missing
 dependencies first. A staff member with those rights must confirm the plan.
+Beacon Quests asks for `players.read`, which administrators do not have, so
+an owner has to install it. If you lack a right, the plan names it.
 The host keeps the checked files, so the folder can go away after upload.
 The offline check lists which features the host can run today.
 
@@ -95,9 +97,10 @@ when a local command already uses that name. Pass the returned
 
 The list only names operations that your rights allow. Owners and
 administrators of the network hold the rights that an installed part
-defines, and can give them to others in a role or a token. The host runs the
-part's service when you call its operation. After the active parts change,
-review a fresh plan before applying any change to that network.
+defines, and can give them to others in a role or a token. A token for all
+networks cannot carry such a right, so create it for one network. The host
+runs the part's service when you call its operation. After the active parts
+change, review a fresh plan before applying any change to that network.
 
 To update, use `part update` followed by the installed ID and the new
 folder. For either command you can replace the folder with `--git <url>

@@ -423,6 +423,8 @@ Each switch requires staff confirmation. An MCP client must keep its
 `plan.approve`. The confirming account sets the ceiling for the part's
 rights. A service that needs verified results requires a person with
 `players.read`. The agent gets no access to the player directory.
+An owner holds every right that a part can ask for, an administrator does
+not. `denied` lists the missing rights and `blocked` says what helps.
 
 `impact.changes.rights` names what a part asks for and `defines` what it
 introduces for its own operations, events and facts. Owners and
