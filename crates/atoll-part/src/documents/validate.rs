@@ -5,6 +5,7 @@ mod lists;
 mod pages;
 mod records;
 mod references;
+mod rhythm;
 mod rights;
 
 pub(crate) use bindings::{step, steps};
@@ -323,6 +324,7 @@ pub(crate) fn documents(
         names: Names::new(std::iter::once((part, &local)).chain(set)),
     };
     records::check(&scope, errors);
+    rhythm::check(&scope, files, errors);
     bindings::check(&scope, dependencies, files, errors);
     pages::check(&scope, files, errors);
     let titles = lists::check(&scope, files, errors);

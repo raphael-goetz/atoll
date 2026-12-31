@@ -153,7 +153,7 @@ pub(super) fn accepted(
 impl Visit {
     /// Test the node credential, assignment and authenticated visit again
     /// after guest execution. A return to the same server is a new visit.
-    fn recheck(
+    pub(super) fn recheck(
         &self,
         tx: &WriteTx,
         network: NetworkId,

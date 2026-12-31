@@ -121,7 +121,7 @@ fn each_participant_gets_one_stable_outcome_that_erasure_invalidates() -> atoll_
     store.write(|tx| Ok(pending.commit(tx)?))?;
     let round = store.read(|tx| load(tx, notice))?.unwrap();
     let map = ContentId::generate();
-    let calls = round.deliveries(notice, map);
+    let calls = round.deliveries(notice, (map, None));
     assert_eq!(calls.len(), 2);
     let win = &calls[0];
     let loss = &calls[1];
@@ -137,7 +137,14 @@ fn each_participant_gets_one_stable_outcome_that_erasure_invalidates() -> atoll_
         })
     );
     let retried = store.read(|tx| load(tx, notice))?.unwrap();
-    assert_eq!(retried.deliveries(notice, map)[0].event, win.event);
+    assert_eq!(retried.deliveries(notice, (map, None))[0].event, win.event);
+    let game = ContentId::generate();
+    let named = &round.deliveries(notice, (map, Some(game)))[0];
+    assert_eq!(
+        named.event.body,
+        json!({"map": map, "game": game, "outcome": "win"})
+    );
+    store.read(|tx| Ok(verify_round(tx, named)?))?;
     store.write(|tx| {
         verify_round(tx, win)?;
         verify_round(tx, loss)?;
@@ -207,10 +214,34 @@ fn the_map_must_uniquely_match_the_verified_world_and_component() -> atoll_store
     let alias = projection(pin.release, build)?;
     let entries = [wrong_build, wrong_release, correct.clone()];
     assert_eq!(
-        projected_map(&store, &round, entries.into_iter())?,
+        projected_map(&store, &round, entries.iter())?,
         Some(correct.id)
     );
-    let conflict = projected_map(&store, &round, [correct, alias].into_iter()).unwrap_err();
+    let conflict = projected_map(&store, &round, [&correct, &alias].into_iter()).unwrap_err();
     assert_eq!(conflict.code, ErrorCode::Conflict);
+
+    // The game is the entry with the same program on this map.
+    let game = |map: ContentId, component: &str| -> atoll_store::Result<RevisionMetadata> {
+        let mut game = projection(pin.release, component)?;
+        game.schema = builtin::GAME.into();
+        game.dependencies.push(atoll_kraken::Dependency {
+            path: "/map/id".into(),
+            id: map,
+            schema: builtin::MAP.into(),
+        });
+        Ok(game)
+    };
+    let capture = game(correct.id, build)?;
+    let entries = [
+        correct.clone(),
+        game(ContentId::generate(), build)?,
+        game(correct.id, &"e".repeat(64))?,
+        capture.clone(),
+    ];
+    let found =
+        |entries: &[RevisionMetadata]| projected_game(&store, &round, correct.id, entries.iter());
+    assert_eq!(found(&entries)?, Some(capture.id));
+    assert_eq!(found(&entries[..3])?, None);
+    assert_eq!(found(&[capture, game(correct.id, build)?])?, None);
     Ok(())
 }

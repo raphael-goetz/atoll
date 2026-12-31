@@ -16,6 +16,7 @@ fn writer_restart_reacquires_the_port_and_the_target_startup_peak() {
         node_id: NodeId::generate(),
         generation: 1,
         restarts: 0,
+        port_tries: 0,
         port: 30000,
         intent: Intent::Drain,
         template_id: TemplateId::generate(),

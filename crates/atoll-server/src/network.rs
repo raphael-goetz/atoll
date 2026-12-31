@@ -47,17 +47,22 @@ struct Pending {
     player: PlayerId,
     arrival: Option<SessionEpoch>,
     since: Instant,
-    kind: Kind,
+    purpose: Purpose,
 }
 
 #[derive(PartialEq, Eq)]
-enum Kind {
+pub(crate) enum Purpose {
     Click,
     /// The rows of a list in this release, opened from this menu. They arrive
     /// beside the end of the request.
     Rows(Option<ReleaseId>, Option<ContentId>, ListRequest),
     /// A click on a row.
     Row,
+    /// A word for a part, which says itself what happened.
+    Word,
+    /// A click on a figure for the entries of parts that name it. Nobody
+    /// asked for an answer.
+    Named,
 }
 
 /// How a request of a player ended.
@@ -80,13 +85,14 @@ pub(crate) struct Ended {
 }
 
 impl Ended {
-    fn new(sequence: u64, pending: &Pending, outcome: ClickOutcome) -> Self {
-        let reply = match (&pending.kind, outcome) {
-            (Kind::Row, ClickOutcome::Done) => Reply::Taken,
-            (Kind::Rows(..), outcome) => Reply::NoRows(text(outcome)),
+    fn new(sequence: u64, pending: &Pending, outcome: ClickOutcome) -> Option<Self> {
+        let reply = match (&pending.purpose, outcome) {
+            (Purpose::Word, ClickOutcome::Done) | (Purpose::Named, _) => return None,
+            (Purpose::Row, ClickOutcome::Done) => Reply::Taken,
+            (Purpose::Rows(..), outcome) => Reply::NoRows(text(outcome)),
             (_, outcome) => Reply::Told(text(outcome)),
         };
-        Self::with(sequence, pending, reply)
+        Some(Self::with(sequence, pending, reply))
     }
 
     fn with(sequence: u64, pending: &Pending, reply: Reply) -> Self {
@@ -178,10 +184,11 @@ impl Network {
         arrival: Option<SessionEpoch>,
         release: Option<ReleaseId>,
         (entry, page, slot): (ContentId, u8, u8),
+        purpose: Purpose,
     ) -> Result<()> {
         self.answered()?;
         let place = (Some(entry), page, slot);
-        self.enqueue(player, arrival, release, place, None)
+        self.enqueue(player, arrival, release, place, purpose, None)
             .map(|_| ())
     }
 
@@ -197,13 +204,17 @@ impl Network {
         request: ListRequest,
     ) -> Result<u64> {
         self.answered()?;
-        let rows = Kind::Rows(release, menu, request.clone());
-        let same = |p: &Pending| p.player == player && p.arrival == arrival && p.kind == rows;
+        let rows = Purpose::Rows(release, menu, request.clone());
+        let same = |p: &Pending| p.player == player && p.arrival == arrival && p.purpose == rows;
         if let Some((sequence, _)) = self.pending.iter().find(|(_, p)| same(p)) {
             return Ok(*sequence);
         }
         let place = (menu, 0, DIRECT_CLICK);
-        self.enqueue(player, arrival, release, place, Some(request))
+        let purpose = match &request.row {
+            Some(_) => Purpose::Row,
+            None => rows,
+        };
+        self.enqueue(player, arrival, release, place, purpose, Some(request))
     }
 
     fn answered(&self) -> Result<()> {
@@ -222,6 +233,7 @@ impl Network {
             visit.arrival,
             Some(visit.release),
             (Some(visit.scene), 0, DIRECT_CLICK),
+            Purpose::Click,
             None,
         )?;
         self.visits.insert(sequence, visit.answer);
@@ -234,6 +246,7 @@ impl Network {
         arrival: Option<SessionEpoch>,
         release: Option<ReleaseId>,
         (menu, page, slot): (Option<ContentId>, u8, u8),
+        purpose: Purpose,
         list: Option<ListRequest>,
     ) -> Result<u64> {
         let Some(link) = &mut self.link else {
@@ -244,11 +257,6 @@ impl Network {
             own < PER_PLAYER && self.pending.len() < PER_SERVER,
             "too many clicks under way"
         );
-        let kind = match &list {
-            None => Kind::Click,
-            Some(list) if list.row.is_some() => Kind::Row,
-            Some(list) => Kind::Rows(release, menu, list.clone()),
-        };
         let sequence = link.next;
         link.next += 1;
         let click = MenuClick {
@@ -275,7 +283,7 @@ impl Network {
                 player,
                 arrival,
                 since: Instant::now(),
-                kind,
+                purpose,
             },
         );
         Ok(sequence)
@@ -306,7 +314,8 @@ impl Network {
             let Some(pending) = self.pending.get(&sequence) else {
                 continue;
             };
-            if matches!(pending.kind, Kind::Rows(..)) && answer.outcome == ClickOutcome::Done {
+            if matches!(pending.purpose, Purpose::Rows(..)) && answer.outcome == ClickOutcome::Done
+            {
                 // Many players can ask at once. The rows come a little later.
                 continue;
             }
@@ -315,18 +324,18 @@ impl Network {
                     let _ = done.send(decision);
                 }
             } else {
-                ended.push(Ended::new(sequence, pending, answer.outcome));
+                ended.extend(Ended::new(sequence, pending, answer.outcome));
             }
             self.pending.remove(&sequence);
         }
         self.pending.retain(|&sequence, pending| {
-            let patience = match pending.kind {
-                Kind::Rows(..) => ROWS,
+            let patience = match pending.purpose {
+                Purpose::Rows(..) => ROWS,
                 _ => ANSWER,
             };
             let waits = pending.since.elapsed() < patience;
             if !waits && self.visits.remove(&sequence).is_none() {
-                ended.push(Ended::new(sequence, pending, ClickOutcome::Expired));
+                ended.extend(Ended::new(sequence, pending, ClickOutcome::Expired));
             }
             waits
         });

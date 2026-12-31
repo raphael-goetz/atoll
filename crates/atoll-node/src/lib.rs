@@ -902,7 +902,7 @@ impl Agent {
             let elapsed = Timestamp::now()
                 .duration_since(work.observed_at)
                 .unwrap_or_default();
-            if elapsed < self.config.supervision.delay(a.restarts) {
+            if elapsed < self.config.supervision.delay(a.restarts + a.port_tries) {
                 return Ok(false);
             }
             // Ask before staging, so even a rollout can switch ports without
@@ -969,19 +969,21 @@ impl Agent {
                 // A lost monitor is reported only after a confirmed exit.
                 let interrupted = self.local_forwarding.is_some()
                     && matches!(reason.as_str(), "graceful_stop" | "cancelled");
-                let retry = a.restarts < self.config.supervision.restart_limit
-                    && (interrupted
-                        || matches!(
-                            reason.as_str(),
-                            "process_exit"
-                                | "engine_failed"
-                                | "startup_timeout"
-                                | "health_timeout"
-                                | "spawn_failed"
-                                | "secret_handoff_failed"
-                                | "port_busy"
-                                | MONITOR_LOST
-                        ));
+                // Another port is no restart. Control limits these tries itself.
+                let port_taken = reason == "port_busy";
+                let retry = port_taken
+                    || a.restarts < self.config.supervision.restart_limit
+                        && (interrupted
+                            || matches!(
+                                reason.as_str(),
+                                "process_exit"
+                                    | "engine_failed"
+                                    | "startup_timeout"
+                                    | "health_timeout"
+                                    | "spawn_failed"
+                                    | "secret_handoff_failed"
+                                    | MONITOR_LOST
+                            ));
                 if retry
                     && self.recovering.contains(&a.id)
                     && reason == MONITOR_LOST
@@ -995,9 +997,7 @@ impl Agent {
                 let outcome = status.runtime.and_then(|r| r.outcome);
                 // A failed final bind can have control pick a spare for
                 // the retry without telling us which one until we repoll.
-                if retry && reason == "port_busy" {
-                    ports.moved = true;
-                }
+                ports.moved |= port_taken;
                 let sent = self
                     .report(work, Phase::Failed, &reason, retry, outcome)
                     .await?;

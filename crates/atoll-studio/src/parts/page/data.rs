@@ -170,6 +170,20 @@ impl Snapshot {
             .update(Ok(Rc::new(value)));
     }
 
+    /// The player whom staff chose above the page. It stays in this page and
+    /// in no link.
+    pub(super) fn select_player(&mut self, player: Option<&str>) {
+        let selection = self.sources.get("selection");
+        let known = selection.and_then(|kept| kept.value.as_deref().cloned());
+        let mut selected = known.unwrap_or_else(|| json!({}));
+        if let Some(fields) = selected.as_object_mut() {
+            fields.remove("player");
+            fields.extend(player.map(|id| ("player".to_owned(), json!(id))));
+        }
+        self.put("selection", selected);
+        self.windows.clear();
+    }
+
     pub(super) fn value(&self, path: &str) -> Result<&Value, ApiError> {
         let (root, rest) = path
             .split_once('.')
@@ -189,6 +203,7 @@ impl Snapshot {
                 if root == "selection" {
                     invalid(match name {
                         "draft_id" | "edit_version" => "Select a draft first.",
+                        "player" => "Choose a player first.",
                         _ => "Select an entry first.",
                     })
                 } else if let Some(label) = self.operation_forms.get(root).and_then(|f| f.get(name))

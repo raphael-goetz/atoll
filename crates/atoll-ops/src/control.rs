@@ -419,6 +419,7 @@ macro_rules! contracts {
         pub fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
             registry.register_read(join::Join)?;
             crate::bedrock::register(registry)?;
+            crate::time_zone::register(registry)?;
             results::register(registry)?;
             registry.register_read(Artifact)?;
             registry.register_read_hidden(crate::secrets::Bootstrap, None)?;

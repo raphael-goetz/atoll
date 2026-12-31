@@ -325,9 +325,9 @@ else from the client's packet.
 
 | Limit | Value |
 | --- | --- |
-| Entries per list | 128 |
+| Entries per list, first those that the player has taken up | 256 |
 | Rows per page | 45 |
-| Size of a list for one player | 48 KiB |
+| Size of a list for one player | 96 KiB |
 | Reads per player in a minute | 40 |
 | Lists read at the same time | 4, at most 2 of one part |
 | Time of the part for one list | 2 seconds |
@@ -490,6 +490,14 @@ figure itself. A click that arrives after the figure is gone has no effect.
 After a [live switch](content-delivery.md#the-live-boundary) a click runs the
 action of the new release. An open dialogue continues only if its NPC did not
 change.
+
+An entry of an installed part can name a figure, such as a quest that asks a
+player to talk to somebody. The network tells the servers which ones with their
+live values (`crates/atoll-auth/src/players/menus/figures.rs`), and a hologram
+without an action gets a box to click then. A click on such a figure is
+reported with the slot 254 beside whatever the figure does itself. It reaches
+every entry that names the figure and that this player has taken up. Nobody
+waits for an answer to it.
 
 | Limit | Value |
 | --- | --- |

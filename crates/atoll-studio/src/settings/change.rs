@@ -218,7 +218,14 @@ pub(crate) fn Save(
                                 if change.op.starts_with("part.")
                                     && let Some(publication) = receipt.output["publication"].as_str()
                                 {
-                                    let follow = receipt.output["draft_id"].as_str()
+                                    let draft = receipt.output["draft_id"].as_str();
+                                    // The note opens the draft, so nobody has to find it by its ID.
+                                    let publication = if change.op == "part.install" && draft.is_some() {
+                                        "What it brings waits for you in Content. Open it and publish it."
+                                    } else {
+                                        publication
+                                    };
+                                    let follow = draft
                                         .map(|id| crate::Route::content_review(session.network, "dev", id))
                                         .unwrap_or(destination);
                                     feedback.saved(format!("{summary} {publication}"), follow);

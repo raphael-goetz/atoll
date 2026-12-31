@@ -1,25 +1,40 @@
-use atoll_kraken::{DraftEdit, Kraken, Schema};
+use atoll_kraken::{DraftEdit, Kraken, RevisionRef, Schema};
 use atoll_store::{Storage, Store};
 use atoll_types::AccountId;
 use serde_json::json;
 
 use super::*;
 
-fn publish(store: &Store, network: NetworkId) -> Result<Pins> {
-    let cms = Kraken::new(store.clone(), network);
-    let family = "garden.plot";
-    cms.register_schema(Schema::new(family, 1, json!({"type":"object"})))?;
+mod rhythm;
+
+const PLOT: &str = "garden.plot";
+
+fn release(cms: &Kraken, root: RevisionRef) -> Result<Pins> {
     let author = AccountId::generate();
-    let plot = cms.create("garden:test".parse().unwrap(), family, 1, json!({}))?;
     let draft = cms.create_draft("dev", "Planting", author)?;
-    let draft = cms.save_draft(draft.id, 0, &[DraftEdit::Pin(plot.reference())])?;
+    let draft = cms.save_draft(draft.id, 0, &[DraftEdit::Pin(root)])?;
     let candidate = cms.submit_draft(draft.id, draft.edit_version)?;
     let manifest = cms.publish(draft.id, candidate.digest, author)?;
     Ok(Pins {
         release: manifest.release,
-        root: plot.reference(),
-        family: family.into(),
+        root,
+        family: PLOT.into(),
     })
+}
+
+fn publish(store: &Store, network: NetworkId) -> Result<Pins> {
+    let cms = Kraken::new(store.clone(), network);
+    cms.register_schema(Schema::new(PLOT, 1, json!({"type":"object"})))?;
+    let plot = cms.create("garden:test".parse().unwrap(), PLOT, 1, json!({}))?;
+    release(&cms, plot.reference())
+}
+
+/// Publish the same plot with other terms.
+fn revise(store: &Store, network: NetworkId, old: &Pins) -> Result<Pins> {
+    let cms = Kraken::new(store.clone(), network);
+    let RevisionRef { id, revision } = old.root;
+    let plot = cms.update(id, revision, 1, json!({"rent":2}))?;
+    release(&cms, plot.reference())
 }
 
 fn state(network: NetworkId, name: &str, columns: &[(&str, KeyKind)], players: &[&str]) -> State {
@@ -32,7 +47,7 @@ fn state(network: NetworkId, name: &str, columns: &[(&str, KeyKind)], players: &
                 .map(|&(name, kind)| Key {
                     name: name.into(),
                     kind,
-                    definition: (kind == KeyKind::Entry).then(|| "garden.plot".into()),
+                    definition: (kind == KeyKind::Entry).then(|| PLOT.into()),
                 })
                 .collect(),
             retention_days: 1,
@@ -309,7 +324,9 @@ fn several_records_share_one_enrolment_and_keep_its_first_release() -> Result<()
     };
     store.write(|tx| change(tx, &record, &a, &pins))?;
     store.read(|tx| {
-        assert!(record.page(tx, &json!({}), 128, None).is_err());
+        // Without an entry it lists the records of all of them.
+        let all = record.page(tx, &json!({}), 128, None)?;
+        assert!(all.rows.iter().any(|row| row.key == key), "{all:?}");
         let page = record.page(tx, &json!({"plot":pins.root.id}), 128, None)?;
         assert_eq!(page.rows.len(), 1);
         assert_eq!(page.rows[0].key, key);
@@ -375,30 +392,108 @@ fn a_round_from_before_does_not_count_for_an_entry_taken_up_later() -> Result<()
 }
 
 #[test]
-fn a_non_player_record_holds_its_graph_until_expiry() -> Result<()> {
+fn a_record_for_everybody_goes_on_under_the_version_of_whoever_acts() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = Store::open(temp.path())?;
     let network = NetworkId::generate();
-    let record = state(network, "garden.stock", &[("plot", KeyKind::Entry)], &[]);
+    let columns = [("plot", KeyKind::Entry), ("owner", KeyKind::Player)];
+    let stock = state(network, "garden.stock", &columns[..1], &[]);
+    let harvest = state(network, "garden.harvest", &columns, &[]);
     let now = Timestamp::now();
-    let pins = publish(&store, network)?;
-    let key = json!({"plot":pins.root.id});
+    let old = publish(&store, network)?;
+    let new = revise(&store, network, &old)?;
+    let key = json!({"plot":old.root.id});
+    let own = |player: PlayerRef| json!({"plot":old.root.id, "owner":player});
+    let held = |tx: &WriteTx| retained_releases(tx, network);
+    let [early, late] = [PlayerRef::generate(), PlayerRef::generate()];
     store.write(|tx| {
-        let initial = record.get(tx, &key)?;
-        assert!(initial.enrolment.is_empty());
-        record.change(tx, &initial, Some(json!(1)), Some(&pins), now)?;
-        let saved = record.get(tx, &key)?;
-        record.change(tx, &saved, Some(json!(2)), None, now)?;
+        for (n, (player, pins)) in [(early, &old), (late, &new), (early, &old)]
+            .into_iter()
+            .enumerate()
+        {
+            let row = harvest.get(tx, &own(player))?;
+            harvest.change(tx, &row, Some(json!(n)), Some(pins), now)?;
+            let row = stock.get(tx, &key)?;
+            assert!(row.pins.is_none() && row.enrolment.is_empty());
+            stock.change(tx, &row, Some(json!(n)), Some(pins), now)?;
+        }
+        let row = stock.get(tx, &key)?;
+        assert_eq!(row.value, Some(json!(2)));
+        assert_eq!(harvest.get(tx, &own(late))?.pins.as_ref(), Some(&new));
+
+        // It keeps no version, but never belongs to an unknown entry.
+        let mut other = new.clone();
+        other.root.id = atoll_types::ContentId::generate();
+        for pins in [None, Some(&other)] {
+            assert!(stock.change(tx, &row, Some(json!(9)), pins, now).is_err());
+        }
+        Ok(())
+    })?;
+    // Only the players need the old release and the new one.
+    store.write(|tx| {
         assert!(retained_releases(tx, NetworkId::generate())?.is_empty());
-        assert_eq!(
-            retained_releases(tx, network)?,
-            BTreeSet::from([pins.release])
-        );
+        assert_eq!(held(tx)?, BTreeSet::from([old.release, new.release]));
+        erase(tx, network, early)?;
+        assert_eq!(held(tx)?, BTreeSet::from([new.release]));
+        erase(tx, network, late)?;
+        assert!(held(tx)?.is_empty());
+        assert_eq!(stock.get(tx, &key)?.value, Some(json!(2)));
         Ok(())
     })?;
     let deadline = now.checked_add(Duration::from_secs(86_400)).unwrap();
     store.write(|tx| {
         assert_eq!(retain(tx, deadline)?, 1);
+        assert_eq!(stock.get(tx, &key)?.value, None);
+        Ok(())
+    })
+}
+
+#[test]
+fn a_record_for_everybody_gives_up_the_version_that_an_earlier_build_saved() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let store = Store::open(temp.path())?;
+    let network = NetworkId::generate();
+    let stock = state(network, "garden.stock", &[("plot", KeyKind::Entry)], &[]);
+    let now = Timestamp::now();
+    let old = publish(&store, network)?;
+    let new = revise(&store, network, &old)?;
+    let key = json!({"plot":old.root.id});
+    store.write(|tx| {
+        let row = stock.get(tx, &key)?;
+        stock.change(tx, &row, Some(json!(1)), Some(&old), now)?;
+        let mut saved = tx.get(RECORDS, &row.address)?.unwrap().value;
+        saved.pins = Some(old.clone());
+        tx.put(RECORDS, &row.address, &saved, None)?;
+        tx.put(index::RELEASES, &(network, old.release), &1, None)?;
+        Ok(())
+    })?;
+    store.write(|tx| {
+        let row = stock.get(tx, &key)?;
+        assert_eq!((&row.pins, &row.value), (&None, &Some(json!(1))));
+        stock.change(tx, &row, Some(json!(2)), Some(&new), now)?;
+        assert!(retained_releases(tx, network)?.is_empty());
+        let row = stock.get(tx, &key)?;
+        stock.change(tx, &row, None, None, now)
+    })
+}
+
+#[test]
+fn a_count_of_all_players_goes_on_when_its_entry_changes() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let store = Store::open(temp.path())?;
+    let network = NetworkId::generate();
+    let count = state(network, "garden.count", &[("plot", KeyKind::Entry)], &[]);
+    let pins = publish(&store, network)?;
+    let mut next = pins.clone();
+    next.root.revision += 1;
+    let key = json!({"plot":pins.root.id});
+    store.write(|tx| {
+        for (n, pins) in [&pins, &next, &pins].into_iter().enumerate() {
+            let row = count.get(tx, &key)?;
+            count.change(tx, &row, Some(json!(n)), Some(pins), Timestamp::now())?;
+            assert_eq!(count.get(tx, &key)?.pins, None);
+        }
+        // It keeps no old version alive either.
         assert!(retained_releases(tx, network)?.is_empty());
         Ok(())
     })

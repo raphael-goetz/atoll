@@ -9,6 +9,8 @@ use atoll_types::{ApiError, NetworkId, PlayerId, ReleaseId, players::PlayerRef};
 use super::{Pins, Trigger};
 use crate::ListView;
 
+pub use atoll_part::FIGURE as FIGURE_CLICKED;
+
 /// Revalidate the source and visit in the writer that commits the proposal.
 pub type VisitCheck = dyn Fn(&WriteTx) -> Result<(), ApiError> + Send + Sync;
 

@@ -47,6 +47,12 @@ fn offers(found: &atoll_part::Checked) -> Offer {
             );
         }
     }
+    let mut events = found
+        .documents
+        .recipes
+        .values()
+        .filter_map(|r| r.on.as_ref());
+    offers.figures = events.any(|on| on.event == atoll_part::FIGURE);
     offers
 }
 

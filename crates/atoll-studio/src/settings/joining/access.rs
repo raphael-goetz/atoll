@@ -128,7 +128,11 @@ fn split(text: &str) -> (Vec<String>, Vec<String>) {
         })
 }
 
-pub(super) async fn apply(client: Client, op: &str, input: &Value) -> Result<Value, ApiError> {
+pub(in crate::integrations::settings) async fn apply(
+    client: Client,
+    op: &str,
+    input: &Value,
+) -> Result<Value, ApiError> {
     let plan = client.plan(op, input).await?;
     let receipt = client
         .clone()

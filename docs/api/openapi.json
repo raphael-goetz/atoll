@@ -34820,9 +34820,16 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "port_tries": {
+                "default": 0,
+                "description": "Ports in a row that another program had already taken. These tries have\na limit of their own and do not count as restarts.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
               "restarts": {
                 "default": 0,
-                "description": "Consecutive automatic replacements since the last operator reconciliation.",
+                "description": "Automatic restarts since an operator reconciled the server or it last\nstayed ready for ten minutes.",
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
@@ -34844,6 +34851,7 @@
               "node_id",
               "generation",
               "restarts",
+              "port_tries",
               "port",
               "intent",
               "template_id",
@@ -38474,9 +38482,16 @@
             "minimum": 0,
             "type": "integer"
           },
+          "port_tries": {
+            "default": 0,
+            "description": "Ports in a row that another program had already taken. These tries have\na limit of their own and do not count as restarts.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
           "restarts": {
             "default": 0,
-            "description": "Consecutive automatic replacements since the last operator reconciliation.",
+            "description": "Automatic restarts since an operator reconciled the server or it last\nstayed ready for ten minutes.",
             "format": "uint32",
             "minimum": 0,
             "type": "integer"
@@ -38498,6 +38513,7 @@
           "node_id",
           "generation",
           "restarts",
+          "port_tries",
           "port",
           "intent",
           "template_id",
@@ -39043,9 +39059,16 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "port_tries": {
+                "default": 0,
+                "description": "Ports in a row that another program had already taken. These tries have\na limit of their own and do not count as restarts.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
               "restarts": {
                 "default": 0,
-                "description": "Consecutive automatic replacements since the last operator reconciliation.",
+                "description": "Automatic restarts since an operator reconciled the server or it last\nstayed ready for ten minutes.",
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
@@ -39109,6 +39132,7 @@
               "node_id",
               "generation",
               "restarts",
+              "port_tries",
               "port",
               "intent",
               "template_id",
@@ -40254,9 +40278,16 @@
             "minimum": 0,
             "type": "integer"
           },
+          "port_tries": {
+            "default": 0,
+            "description": "Ports in a row that another program had already taken. These tries have\na limit of their own and do not count as restarts.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
           "restarts": {
             "default": 0,
-            "description": "Consecutive automatic replacements since the last operator reconciliation.",
+            "description": "Automatic restarts since an operator reconciled the server or it last\nstayed ready for ten minutes.",
             "format": "uint32",
             "minimum": 0,
             "type": "integer"
@@ -40278,6 +40309,7 @@
           "node_id",
           "generation",
           "restarts",
+          "port_tries",
           "port",
           "intent",
           "template_id",
@@ -74063,6 +74095,86 @@
         "title": "Network",
         "type": "object"
       },
+      "network.time_zone.get.Input": {
+        "additionalProperties": false,
+        "title": "Empty",
+        "type": "object"
+      },
+      "network.time_zone.get.Output": {
+        "$defs": {
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "Answer of `network.time_zone.get`.",
+        "properties": {
+          "choices": {
+            "description": "Every name that the network can choose.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "next_day": {
+            "$ref": "#/components/schemas/network.time_zone.get.Output/$defs/Timestamp",
+            "description": "When the next day begins for this network."
+          },
+          "zone": {
+            "description": "Name of the time zone, such as `Europe/Berlin`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "zone",
+          "next_day",
+          "choices"
+        ],
+        "title": "TimeZoneView",
+        "type": "object"
+      },
+      "network.time_zone.set.Input": {
+        "additionalProperties": false,
+        "description": "Request of `network.time_zone.set`.",
+        "properties": {
+          "zone": {
+            "description": "Name of a place, such as `Europe/Berlin`, or `UTC`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "zone"
+        ],
+        "title": "SetTimeZone",
+        "type": "object"
+      },
+      "network.time_zone.set.Output": {
+        "$defs": {
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "Answer of `network.time_zone.set`.",
+        "properties": {
+          "next_day": {
+            "$ref": "#/components/schemas/network.time_zone.set.Output/$defs/Timestamp",
+            "description": "When the next day begins for this network."
+          },
+          "zone": {
+            "description": "Name of the time zone.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "zone",
+          "next_day"
+        ],
+        "title": "TimeZoneSaved",
+        "type": "object"
+      },
       "node.access.Input": {
         "$defs": {
           "ConsoleCursor": {
@@ -75842,9 +75954,16 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "port_tries": {
+                "default": 0,
+                "description": "Ports in a row that another program had already taken. These tries have\na limit of their own and do not count as restarts.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
               "restarts": {
                 "default": 0,
-                "description": "Consecutive automatic replacements since the last operator reconciliation.",
+                "description": "Automatic restarts since an operator reconciled the server or it last\nstayed ready for ten minutes.",
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
@@ -75894,6 +76013,7 @@
               "node_id",
               "generation",
               "restarts",
+              "port_tries",
               "port",
               "intent",
               "template_id",
@@ -76813,7 +76933,7 @@
             "description": "One supervised process, including any interval spent waiting for a retry.",
             "properties": {
               "attempts": {
-                "description": "Number of launches since the last operator reconciliation.",
+                "description": "Number of launches since an operator reconciled the server or it last\nstayed ready for ten minutes.",
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
@@ -77754,7 +77874,7 @@
             "description": "One supervised process, including any interval spent waiting for a retry.",
             "properties": {
               "attempts": {
-                "description": "Number of launches since the last operator reconciliation.",
+                "description": "Number of launches since an operator reconciled the server or it last\nstayed ready for ten minutes.",
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
@@ -78733,7 +78853,7 @@
                 "type": "integer"
               },
               "slot": {
-                "description": "Slot on that page, zero-based reply of that node, or 255 for the NPC,\nthe hologram or the piece of furniture itself.",
+                "description": "Slot on that page, zero-based reply of that node, or 255 for the NPC,\nthe hologram or the piece of furniture itself. 254 stands for an NPC or\na hologram too, for entries of parts that name it.",
                 "format": "uint8",
                 "maximum": 255,
                 "minimum": 0,
@@ -78809,7 +78929,7 @@
             "type": "array"
           },
           "commands": {
-            "description": "This agent reads the chat commands of parts. An earlier version refuses\nevery answer that names them.",
+            "description": "This agent reads what parts add to an answer, their chat commands and\nthe figures they listen to. An earlier version refuses such an answer.",
             "type": "boolean"
           },
           "network_id": {
@@ -78964,7 +79084,7 @@
                 "type": "string"
               },
               "picture": {
-                "description": "Item of Minecraft that stands for it.",
+                "description": "Item of Minecraft that stands for it, such as `minecraft:compass`, or\nthe ID of an item of the release.",
                 "type": "string"
               }
             },
@@ -79039,6 +79159,14 @@
                   }
                 },
                 "type": "object"
+              },
+              "figures": {
+                "description": "NPCs and holograms of the server's release that entries of parts name.\nThose parts want to hear about a click on them. Only for an agent that\nasks for the commands.",
+                "items": {
+                  "$ref": "#/components/schemas/node.live.Output/$defs/ContentId"
+                },
+                "type": "array",
+                "uniqueItems": true
               },
               "generation": {
                 "description": "Process lifetime the values are for.",
@@ -83748,7 +83876,7 @@
               },
               {
                 "additionalProperties": false,
-                "description": "Rows from a single batched read.",
+                "description": "Rows from a single batched read. A column whose field holds an entry,\nmarked with `x-atoll-type` in the output of the operation, shows its\nname and leads to it.",
                 "properties": {
                   "columns": {
                     "description": "Visible columns in order.",
@@ -83756,6 +83884,13 @@
                       "$ref": "#/components/schemas/part.studio.get.Output/$defs/Column"
                     },
                     "type": "array"
+                  },
+                  "entries": {
+                    "description": "Show every entry of this type, with its state and a button for a\nnew one, instead of only the rows of the read. The field of the\nfirst column says which entry a row of the read is about. An entry\nwithout a row has zero in every column of numbers.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
                   },
                   "kind": {
                     "const": "table",
@@ -129631,6 +129766,222 @@
           }
         ],
         "summary": "Set the network's CPU and memory budget and headroom while keeping all server reservations",
+        "x-capability": "network.write",
+        "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/network.time_zone.get": {
+      "post": {
+        "description": "Read the time zone of this network, the moment of its next midnight and the names to choose from. Quests and other content that starts over every day or every week go by it.",
+        "operationId": "network.time_zone.get",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/network.time_zone.get.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/network.time_zone.get.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Show in which time zone a new day begins",
+        "x-capability": "network.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/network.time_zone.set": {
+      "post": {
+        "description": "Content that starts over every day or every week does so at midnight in this time zone, with weeks from Monday. What a player has already taken up keeps the end that it had.",
+        "operationId": "network.time_zone.set",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/network.time_zone.set.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/network.time_zone.set.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Choose in which time zone a new day begins",
         "x-capability": "network.write",
         "x-idempotent": true,
         "x-risk": "write",

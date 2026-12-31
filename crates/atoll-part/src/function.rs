@@ -75,14 +75,25 @@ pub struct Fact {
     pub right: String,
 }
 
-/// One permitted fact about an exact record.
+/// One permitted fact about an exact record, or the number of entries for
+/// which it holds.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct FactUse {
     /// Public name of the private projection.
     pub fact: String,
-    /// Complete key. A player used for authorization must be the caller.
+    /// Complete key. A player used for authorization must be the caller. An
+    /// entry can also come from a reference of the addressed entry, such as
+    /// `event.entry/after`. Without that reference the fact is null. Leave the
+    /// entry out to count the entries of the player for which a fact with
+    /// `equals` holds.
     pub key: BTreeMap<String, String>,
+}
+
+/// The addressed entry and the reference that a key source follows from it.
+pub fn followed(source: &str) -> Option<(&str, &str)> {
+    let (root, path) = source.split_at(source.find('/')?);
+    matches!(root, "event.entry" | "list.entry").then_some((root, path))
 }
 
 /// Named function in the service or match component. The component ID and

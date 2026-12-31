@@ -2,7 +2,7 @@
 use super::{denied, invalid};
 use atoll_control::settlement::{
     Caller, DeliveryRequest, Pins, ledger,
-    records::{Page, Row, State},
+    records::{Page, Row, State, Tally},
 };
 use atoll_game_host::service as wit;
 use atoll_kraken::{
@@ -10,7 +10,9 @@ use atoll_kraken::{
     builtin::{Reward, RewardGrant},
     distribution::{ConsumerKind, Grant},
 };
-use atoll_part::{ActivePart, ActiveSet, Contribution, Function, KeyKind, Kind};
+use atoll_part::{
+    ActivePart, ActiveSet, Contribution, FactUse, Function, KeyKind, Kind, Pace, followed,
+};
 use atoll_store::{ReadTransaction, Result, Snapshot, Store};
 use atoll_types::{NetworkId, ReleaseId, players::PlayerRef};
 use serde_json::{Value, json};
@@ -20,6 +22,7 @@ use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 pub(super) struct Reads {
     pub rows: Vec<Row>,
     pages: Vec<Page>,
+    tallies: Vec<Tally>,
     balances: BTreeMap<ledger::Account, ledger::Balance>,
     /// The version of the entry that a saved record keeps, when the request
     /// asked for another one. Nothing can be read with that request.
@@ -40,7 +43,8 @@ impl Reads {
             .iter()
             .map(|(account, balance)| (account, balance.version))
             .collect();
-        json!([rows, pages, balances])
+        let tallies: Vec<_> = self.tallies.iter().map(Tally::observed).collect();
+        json!([rows, pages, balances, tallies])
     }
 
     pub(super) fn check(&self, tx: &impl ReadTransaction, network: NetworkId) -> Result<()> {
@@ -49,6 +53,9 @@ impl Reads {
         }
         for page in &self.pages {
             page.recheck(tx)?;
+        }
+        for tally in &self.tallies {
+            tally.recheck(tx)?;
         }
         for (account, expected) in &self.balances {
             let actual = ledger::balance(tx, network, account)?;
@@ -72,7 +79,19 @@ impl Reads {
     ) -> Result<Value> {
         let (owner, _) = active.contribution(name).ok_or_else(invalid)?;
         let fact = owner.documents.facts.get(name).ok_or_else(invalid)?;
-        let (state, ..) = declaration(owner, network, &fact.state)?;
+        let (state, item, _) = declaration(owner, network, &fact.state)?;
+        if let (Kind::State { key: columns, .. }, Some(fields)) = (&item.kind, key.as_object())
+            && fields.len() < columns.len()
+        {
+            // The checker lets a part leave out the entry and nothing else.
+            let player = fields.values().next().cloned().ok_or_else(invalid)?;
+            let equals = fact.equals.as_ref().ok_or_else(invalid)?;
+            let player = serde_json::from_value(player)?;
+            let tally = state.tally(tx, player, &fact.field, equals)?;
+            let count = tally.count;
+            self.tallies.push(tally);
+            return Ok(json!(count));
+        }
         let row = state.get(tx, key)?;
         let field = row.value.as_ref().and_then(|v| v.pointer(&fact.field));
         let result = match &fact.equals {
@@ -96,11 +115,19 @@ pub(super) fn declaration<'a>(
         .find(|(_, item)| item.id == id)
         .ok_or_else(denied)?;
     let schema = owner.documents.definitions.get(id).ok_or_else(invalid)?;
-    Ok((
-        State::new(network, &owner.manifest.id, item, schema)?,
-        item,
-        schema.version,
-    ))
+    let mut state = State::new(network, &owner.manifest.id, item, schema)?;
+    // The checker ties such a fact to one type and to a state of this part.
+    let mut rhythms = owner.documents.definitions.values();
+    let waiting = rhythms.find_map(|definition| {
+        let name = definition.rhythm.as_ref()?.keep_while.as_ref()?;
+        let facts = &owner.documents.facts;
+        facts.get(name).filter(|fact| fact.state == id)
+    });
+    if let Some(fact) = waiting {
+        let holds = fact.equals.clone().unwrap_or(Value::Bool(true));
+        state = state.kept_while(fact.field.clone(), holds);
+    }
+    Ok((state, item, schema.version))
 }
 
 pub(super) fn key(
@@ -223,6 +250,51 @@ fn trigger(request: &DeliveryRequest) -> wit::Event {
 }
 
 impl Inputs<'_> {
+    /// How often the selected version of the entry starts over.
+    pub(super) fn pace(&self) -> Result<Pace> {
+        let Some(pins) = &self.request.pins else {
+            return Ok(Pace::Once);
+        };
+        let owner = self.active.contribution(&pins.family);
+        let definition = owner.and_then(|(owner, _)| owner.documents.definitions.get(&pins.family));
+        let Some(rhythm) = definition.and_then(|definition| definition.rhythm.as_ref()) else {
+            return Ok(Pace::Once);
+        };
+        rhythm.pace(&self.entry()?).ok_or_else(invalid)
+    }
+
+    /// A fact about the addressed entry, about another one that it refers to,
+    /// or about how many entries the player has. Without the reference there
+    /// is nothing to say.
+    fn fact(&self, reads: &mut Reads, usage: &FactUse, args: &Value) -> Result<Value> {
+        let mut bound = json!({});
+        for (field, source) in &usage.key {
+            bound[field] = match followed(source) {
+                None => binding(self.request, args, source)?,
+                Some((_, path)) => match self.entry()?.pointer(path) {
+                    None | Some(Value::Null) => return Ok(Value::Null),
+                    Some(entry) => entry.clone(),
+                },
+            };
+        }
+        reads.fact(
+            self.tx,
+            self.active,
+            self.request.network,
+            &usage.fact,
+            &bound,
+        )
+    }
+
+    /// The addressed entry, in the version that counts for this player.
+    fn entry(&self) -> Result<Value> {
+        let pins = self.request.pins.as_ref().ok_or_else(invalid)?;
+        let cms = Kraken::new(self.store.clone(), self.request.network);
+        let entry = cms.get(pins.root.id, Some(pins.root.revision))?;
+        let entry = entry.filter(|entry| entry.schema == pins.family);
+        Ok(entry.ok_or_else(denied)?.payload)
+    }
+
     fn definitions(
         &self,
         service: &Contribution,
@@ -311,8 +383,7 @@ impl Inputs<'_> {
         check_cutoffs(f, &definitions, request, args)?;
         let mut facts = Vec::new();
         for (alias, usage) in &f.facts {
-            let bound = key(request, args, &usage.key)?;
-            let value = reads.fact(self.tx, self.active, request.network, &usage.fact, &bound)?;
+            let value = self.fact(reads, usage, args)?;
             facts.push(wit::Fact {
                 name: alias.clone(),
                 value: value.to_string(),

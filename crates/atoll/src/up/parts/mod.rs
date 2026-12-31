@@ -2,6 +2,7 @@
 //! between deliveries. The host resolves capabilities and the current set.
 mod about;
 mod access;
+mod day;
 mod deliver;
 mod effects;
 mod engine;

@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "summary": "How many players follow each quest and how many have finished it. A quest for every day or every week counts from its start.",
+  "uses": "reef.quest_rules.numbers",
+  "right": "reef.quests.read",
+  "risk": "read",
+  "input": {
+    "type": "object", "additionalProperties": false,
+    "properties": {"cursor": {"type": "string"}}
+  },
+  "output": {
+    "type": "object", "additionalProperties": false,
+    "required": ["quests", "next_cursor"],
+    "properties": {
+      "quests": {
+        "type": "array",
+        "items": {
+          "type": "object", "additionalProperties": false,
+          "required": ["quest", "following", "finished"],
+          "properties": {
+            "quest": {"type": "string", "x-atoll-type": "reef.quest"},
+            "following": {"type": "integer", "minimum": 0},
+            "finished": {"type": "integer", "minimum": 0}
+          }
+        }
+      },
+      "next_cursor": {"type": ["string", "null"]}
+    }
+  }
+}

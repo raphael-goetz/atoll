@@ -53,11 +53,16 @@ pub(super) async fn publish_course(staff: &Client) -> Result<[Value; 2]> {
     Ok([entry["id"].clone(), map["id"].clone()])
 }
 
-/// Install the unchanged folder, then review and publish what it brings.
-pub(super) async fn install(staff: &Client) -> Result<()> {
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/parts/beacon-quests");
+/// The folder of the example.
+pub(super) const TRAIL: &str = "examples/parts/beacon-quests";
+
+/// Install an unchanged folder, then review and publish what it brings.
+pub(super) async fn install(staff: &Client, folder: &str) -> Result<()> {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(folder);
     let files =
-        atoll_part::read_folder(&folder).map_err(|_| anyhow::anyhow!("read the quest folder"))?;
+        atoll_part::read_folder(&folder).map_err(|_| anyhow::anyhow!("read the part's folder"))?;
     let bytes = atoll_part::encode_folder(&files)?;
     let receipt: Value = staff.upload("part", None, bytes).await?;
     let input = json!({"upload": receipt["upload"]});
@@ -167,7 +172,7 @@ impl Town<'_> {
             ..collector("Visitor")
         };
         let bot = Bot::connect(self.ready.public, options).await?;
-        self.home().await?;
+        self.home(1).await?;
         Ok(bot)
     }
 
@@ -198,17 +203,19 @@ impl Town<'_> {
         result.with_context(|| format!("waiting for {what}, last seen {last}"))?
     }
 
-    /// Wait until the visitor stands in the lobby and no round is left.
-    pub(super) async fn home(&self) -> Result<()> {
+    /// Wait until every visitor stands in the lobby and no round is left.
+    pub(super) async fn home(&self, visitors: usize) -> Result<()> {
         self.wait_for("the lobby", |seats, queue| {
-            let seated = seats["reservations"].as_array().is_some_and(|rows| {
-                rows.iter().any(|row| {
-                    row["status"] == "occupied"
-                        && row["target"]["replica"] == self.lobby["id"]
-                        && row["target"]["generation"] == self.lobby["generation"]
-                })
+            let rows = seats["reservations"].as_array().into_iter().flatten();
+            let seated = rows.filter(|row| {
+                row["status"] == "occupied"
+                    && row["target"]["replica"] == self.lobby["id"]
+                    && row["target"]["generation"] == self.lobby["generation"]
             });
-            seated && seats["occupied"] == 1 && seats["held"] == 0 && queue["matches"] == json!([])
+            seated.count() == visitors
+                && seats["occupied"] == visitors
+                && seats["held"] == 0
+                && queue["matches"] == json!([])
         })
         .await
     }
@@ -241,7 +248,7 @@ impl Town<'_> {
 
     /// Start a round, face the sign at the beacon and return its click box.
     async fn enter(&self, bot: &mut Bot) -> Result<i32> {
-        self.home().await?;
+        self.home(1).await?;
         // The sign of an earlier round is among the old events.
         forget(bot);
         bot.command("/play course").await?;
@@ -274,22 +281,30 @@ pub(super) fn forget(bot: &mut Bot) {
     *bot.events() = next;
 }
 
-/// Run the course once, over the checkpoints of the template.
-pub(super) async fn win(bot: &mut Bot) -> Result<()> {
+/// Run the course once, over the checkpoints of the template, until the part
+/// says what the round has changed.
+pub(super) async fn win(bot: &mut Bot, result: &str) -> Result<()> {
     for ([x, y, z], answer) in [
         ([11.5, 64.0, 1.5], "checkpoint 1 at"),
         ([19.5, 65.0, 1.5], "checkpoint 2 at"),
-        ([28.0, 66.0, 1.5], "Visitor finished in"),
+        ([28.0, 66.0, 1.5], " finished in"),
     ] {
         bot.move_to(x, y, z).await?;
         until(bot, |seen| told(seen, answer))
             .await
             .with_context(|| format!("waiting for {answer:?}"))?;
     }
-    until(bot, |seen| told(seen, "Step complete."))
+    until(bot, |seen| told(seen, result))
         .await
         .context("waiting for the result of the round")?;
     Ok(())
+}
+
+/// How many deliveries of the parts are in the audit log.
+async fn deliveries(owner: &Client) -> Result<usize> {
+    let filter = json!({"operation": "part.deliver", "limit": 100});
+    let page = owner.read::<Value>("audit.query", &filter).await?.output;
+    Ok(page["items"].as_array().context("no audit entries")?.len())
 }
 
 /// A ready server with this release in another process than before.
@@ -304,10 +319,10 @@ fn started(release: &str, before: &Value) -> impl Fn(&Value, &Value) -> bool {
 }
 
 /// The directory that one server shares with its node.
-struct Exchange(PathBuf);
+pub(super) struct Exchange(PathBuf);
 
 impl Exchange {
-    async fn of(data: &Path, server: &Value) -> Result<Self> {
+    pub(super) async fn of(data: &Path, server: &Value) -> Result<Self> {
         let id = server["id"].as_str().context("missing instance")?;
         let exchange = Self(data.join("node/dev/instances").join(id));
         // A server without fresh values from the network refuses every click.
@@ -346,7 +361,7 @@ impl Exchange {
     }
 
     /// Wait until the node has sent every click and has read the answer.
-    async fn sent(&self) -> Result<()> {
+    pub(super) async fn sent(&self) -> Result<()> {
         timeout(WAIT, async {
             while self.click()?.is_some() {
                 sleep(Duration::from_millis(50)).await;
@@ -359,11 +374,15 @@ impl Exchange {
 
     /// Click while the node stands still, and return its copy of the click.
     /// The node deletes a click only once it has the answer.
-    async fn hold(&self, node: u32, bot: &Bot, sign: i32) -> Result<(PathBuf, Vec<u8>)> {
+    pub(super) async fn hold(
+        &self,
+        node: u32,
+        click: impl AsyncFnOnce() -> Result<()>,
+    ) -> Result<(PathBuf, Vec<u8>)> {
         let node = Pid::from_u32(node);
         signal(node, Signal::Stop)?;
         let click = timeout(Duration::from_secs(5), async {
-            bot.interact(sign).await?;
+            click().await?;
             loop {
                 if let Some(path) = self.click()? {
                     let bytes = fs::read(&path)?;
@@ -374,7 +393,17 @@ impl Exchange {
         })
         .await;
         signal(node, Signal::Continue)?;
-        click.context("waiting for the click on the sign")?
+        click.context("waiting for the click in the spool")?
+    }
+
+    /// Put the click back. The node has never had an answer then, so it asks
+    /// again.
+    pub(super) async fn repeat(&self, (path, click): (PathBuf, Vec<u8>)) -> Result<()> {
+        self.sent().await?;
+        let copy = path.with_extension("copy");
+        fs::write(&copy, click)?;
+        fs::rename(copy, path)?;
+        self.sent().await
     }
 }
 
@@ -435,7 +464,7 @@ async fn beacon_quests_survives_transfer_restart_and_a_lost_receipt() -> Result<
         change(&staff, &format!("kraken.schema.{schemas}"), json!({})).await?;
     }
     let course = publish_course(&staff).await?;
-    install(&staff).await?;
+    install(&staff, TRAIL).await?;
     let (release, [quest, menu]) = publish_quest(&staff, &course).await?;
     let lobby = ready.serving_release(&staff, &release).await?;
     let (arena, first) = open_course(&ready, &staff, &release).await?;
@@ -470,7 +499,7 @@ async fn beacon_quests_survives_transfer_restart_and_a_lost_receipt() -> Result<
         .output;
     town.accept(&mut bot, &menu).await?;
     town.enter(&mut bot).await?;
-    win(&mut bot).await?;
+    win(&mut bot, "Step complete.").await?;
     ensure!(progress(&guide, &quest).await? == [1, 0]);
 
     town.enter(&mut bot).await?;
@@ -484,25 +513,19 @@ async fn beacon_quests_survives_transfer_restart_and_a_lost_receipt() -> Result<
         .await?;
     let exchange = Exchange::of(data, &second).await?;
     let sign = town.enter(&mut bot).await?;
-    let (path, click) = exchange.hold(ready.node_pid, &bot, sign).await?;
+    let light = async || Ok(bot.interact(sign).await?);
+    let click = exchange.hold(ready.node_pid, light).await?;
     until(&mut bot, |seen| told(seen, "You lit the beacon."))
         .await
         .context("waiting for the reward")?;
-    exchange.sent().await?;
-    // With the file back the node has never had an answer, so it asks again.
-    let copy = path.with_extension("copy");
-    fs::write(&copy, click)?;
-    fs::rename(copy, path)?;
-    exchange.sent().await?;
+    exchange.repeat(click).await?;
     ensure!(progress(&guide, &quest).await? == [0, 1]);
 
     network.hard_stop().await?;
     drop((bot, fixture));
     let (network, ready, _fixture) = game_network(data, home.path(), ports, &guests).await?;
-    let staff = ready
-        .studio(&password)
-        .await?
-        .with_scope(Scope::Network(ready.network_id));
+    let owner = ready.studio(&password).await?;
+    let staff = owner.clone().with_scope(Scope::Network(ready.network_id));
     let lobby = ready
         .until(
             &staff,
@@ -529,11 +552,18 @@ async fn beacon_quests_survives_transfer_restart_and_a_lost_receipt() -> Result<
     };
     let mut bot = town.visitor().await?;
     let sign = town.enter(&mut bot).await?;
-    // The answer comes after the part has dealt with the click.
+    // The part has nothing to say about another click, so the player reads
+    // nothing. The audit log shows that it has dealt with it.
+    let before = deliveries(&owner).await?;
     bot.interact(sign).await?;
-    until(&mut bot, |seen| told(seen, "Done."))
-        .await
-        .context("waiting for the answer to another click")?;
+    timeout(WAIT, async {
+        while deliveries(&owner).await? == before {
+            sleep(Duration::from_millis(200)).await;
+        }
+        anyhow::Ok(())
+    })
+    .await
+    .context("waiting for the part to deal with another click")??;
     ensure!(progress(&staff, &quest).await? == [0, 1]);
     bot.disconnect().await?;
     network.shutdown().await?;

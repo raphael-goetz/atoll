@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "on": {"event": "atoll.figure.clicked", "version": 1},
+  "inputs": {"event": "atoll.delivery"},
+  "outputs": {"result": "atoll.proposal"},
+  "steps": [{"id": "advance", "uses": "reef.quest_rules.advance"}],
+  "connections": [
+    {"id": "event", "from": "input.event", "to": "advance.event"},
+    {"id": "result", "from": "advance.result", "to": "output.result"}
+  ]
+}

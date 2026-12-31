@@ -104,6 +104,11 @@ impl Claim {
                 &player.to_string(),
                 &self.reward,
             )?;
+            if movements.is_empty() {
+                // They got it from another button or on another day. Nobody
+                // reads that it worked when nothing moves.
+                return Ok(ClickOutcome::Failed);
+            }
             let answer = Answer {
                 output: Value::Null,
                 messages: Vec::new(),

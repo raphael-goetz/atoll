@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "state": "reef.quest_progress",
+  "field": "/phase",
+  "equals": "running",
+  "right": "reef.quests.read"
+}

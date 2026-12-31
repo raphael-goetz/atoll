@@ -12,6 +12,8 @@ use super::{Budget, Delivery, Effect, Proposal, ServiceError};
 const COMPONENT_BYTES: usize = 8 << 20;
 const INPUT_BYTES: usize = 1 << 20;
 const OUTPUT_BYTES: usize = 256 << 10;
+/// A row of a list is a small answer.
+const ROW_FUEL: u64 = 2_000_000;
 
 pub(super) struct Remaining {
     pub(super) time: Duration,
@@ -38,6 +40,16 @@ impl Default for Remaining {
 }
 
 impl Remaining {
+    /// Room for one call about each entry of a list.
+    pub(super) fn list(entries: usize) -> Self {
+        let one = Self::default();
+        Self {
+            calls: one.calls.max(entries),
+            fuel: one.fuel.max(ROW_FUEL.saturating_mul(entries as u64)),
+            ..one
+        }
+    }
+
     pub(super) fn component(&mut self, size: usize) -> Result<(), ServiceError> {
         charge(&mut self.components, 1)?;
         charge(&mut self.code, size)

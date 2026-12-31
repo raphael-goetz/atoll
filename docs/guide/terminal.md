@@ -154,7 +154,7 @@ gives up a delivery that fails for three days, or the oldest one when more
 than 64 wait, or one whose recipe is gone since an update. The part then
 shows how many were lost until you update it or press **I have seen this** on
 its page in **Settings → Parts**. Atoll keeps trying an alarm of a part until
-it works.
+it works. It gives up an alarm only when its recipe is gone since an update.
 
 If a list left out entries, or players saw paper because Minecraft has no
 such item, the log of Atoll names the list and the entry.

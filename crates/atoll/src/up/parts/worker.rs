@@ -901,13 +901,13 @@ provide = [{{id="idle.words_{i}", kind="texts", file="en.json"}}]
         for (name, item) in events.filter(|(name, _)| name.starts_with("atoll.")) {
             // Clicks and alarms arrive through calls of their own.
             assert!(
-                ["atoll.interaction.accepted", clock::EVENT].contains(&name.as_str())
+                [atoll_part::CLICK, atoll_part::FIGURE, clock::EVENT].contains(&name.as_str())
                     || Source::subscription(name, item.version).is_some(),
                 "{name}"
             );
             names.push(name);
         }
-        assert_eq!(names.len(), 5, "{names:?}");
+        assert_eq!(names.len(), 6, "{names:?}");
     }
 
     #[tokio::test]

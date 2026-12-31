@@ -438,7 +438,7 @@ async fn a_replacement_tries_three_more_ports_before_its_rollout_ends() {
             let a = all.iter().find(|a| a["revision"] == to).unwrap();
             let new = json!({"instance":a["id"],"generation":a["generation"]});
             assert_eq!(group["rollout"]["slots"][0]["new"], new);
-            assert_eq!(a["restarts"], tries);
+            assert_eq!(a["port_tries"], tries);
             assert!(!ports.contains(&a["port"]));
             ports.push(a["port"].clone());
             port_taken(&host, &f.node, a, false).await;

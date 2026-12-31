@@ -48,7 +48,8 @@ fn the_slot_is_spent_across_restart_and_new_pins_but_scoped_to_the_network() -> 
             )
         })
     };
-    assert!(replay(network).is_err());
+    // A player who starts over reaches the slot again. Nothing moves.
+    assert!(replay(network)?.is_empty());
     let other = NetworkId::generate();
     replay(other)?;
     store.read(|tx| {
@@ -271,13 +272,10 @@ fn erasure_scrubs_only_the_selected_endpoints_and_cannot_reopen_spent_receipts()
             .write(|tx| { Ledger::new(network, PART, 10, 3).reverse(tx, "refund", &receipt) })
             .is_err()
     );
-    assert!(
-        store
-            .write(|tx| {
-                Ledger::new(network, PART, 10, 3).pay(tx, "entry", "coins", &id, &reward(10))
-            })
-            .is_err()
-    );
+    let again = store.write(|tx| {
+        Ledger::new(network, PART, 10, 3).pay(tx, "entry", "coins", &id, &reward(10))
+    })?;
+    assert!(again.is_empty());
     store.read(|tx| {
         assert_eq!(balance(tx, network, &buyer)?, Balance::default());
         assert_eq!(balance(tx, network, &seller)?.amount, 5);
@@ -312,6 +310,8 @@ fn pruning_at_the_cutoff_keeps_the_balance_and_prevents_repayment() -> Result<()
         assert_eq!(balance(tx, network, &wallet(player))?.amount, 10);
         Ok(())
     })?;
-    assert!(store.write(grant).is_err());
+    assert!(store.write(grant)?.is_empty());
+    let left = store.read(|tx| balance(tx, network, &wallet(player)))?;
+    assert_eq!(left.amount, 10);
     Ok(())
 }

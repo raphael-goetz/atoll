@@ -30,12 +30,12 @@ pub mod recipe;
 
 pub use catalogue::{Catalogue, HostItem, HostKind, catalogue, reserved};
 pub use commands::command_owner;
-pub use documents::{About, Definition, Documents, Operation, PublicEvent, Risk};
+pub use documents::{About, Definition, Documents, Operation, Pace, PublicEvent, Rhythm, Risk};
 #[cfg(unix)]
 pub use folder::{
     Checked, Draft, Lock, Pin, check, check_draft, check_files, check_set, check_with, read_folder,
 };
-pub use function::{Cutoff, Fact, FactUse, Function, Key, KeyKind, Read};
+pub use function::{Cutoff, Fact, FactUse, Function, Key, KeyKind, Read, followed};
 pub use manifest::{
     Contribution, Dependency, Git, Kind, Manifest, Replacement, StandIn, Word, parse,
 };
@@ -45,6 +45,10 @@ use serde::Serialize;
 
 /// Event of a click that carries a word and an entry.
 pub const CLICK: &str = "atoll.interaction.accepted";
+
+/// Event of a click on a character or a floating text, for the entries that
+/// the player has taken up and that name it.
+pub const FIGURE: &str = "atoll.figure.clicked";
 
 /// An author can fix independent problems together. Paths are relative to the
 /// part. Line one is used for a missing file or a binary.

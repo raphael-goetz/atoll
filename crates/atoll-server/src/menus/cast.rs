@@ -1,14 +1,17 @@
 //! Placed `atoll.npc` and `atoll.hologram` entries of the pinned release: who
 //! sees which text, dialogues, and the way from a click to its action.
 
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use anyhow::{Context, Result, anyhow, bail};
 use atoll_content::{
     ContentId, SoundPlacement,
     rich_text::{Kind, Value, Values},
 };
-use atoll_control::DIRECT_CLICK;
+use atoll_control::{DIRECT_CLICK, NAMED_CLICK};
 use atoll_kraken::{
     builtin::{
         BindingCatalog, Caption, DESTINATION_ONLINE, Hologram, Npc, Placement, Problem, Scope,
@@ -17,14 +20,15 @@ use atoll_kraken::{
 };
 use atoll_node::ArenaMap;
 use atoll_pumpkin::{
-    Body, Dialogue, DialogueToken, FigureContent, FigureError, FigureEvent, FigureId, FigureSpec,
-    Figures, Menus, RunningEngine, furniture::FurnitureUse,
+    Body, Dialogue, DialogueToken, EMIT_PERMISSION, FigureContent, FigureError, FigureEvent,
+    FigureId, FigureSpec, Figures, Menus, RunningEngine, furniture::FurnitureUse,
 };
 use atoll_types::{PlayerId, ReleaseId, TemplateId, Timestamp};
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
 use super::{Signal, Source, State, affected, bindings, same};
+use crate::network::Purpose;
 
 /// Blocks per pixel of a text display.
 const PIXEL: f32 = 0.025;
@@ -55,6 +59,23 @@ struct Member {
 }
 
 impl Member {
+    /// A text without an action of its own can be clicked while an entry of a
+    /// part names it. A character always can.
+    fn boxed(&self, named: bool) -> Vec<FigureSpec> {
+        let mut places = self.places.clone();
+        if let Role::Hologram(hologram) = &self.role
+            && hologram.on_click.is_none()
+            && named
+        {
+            for spec in &mut places {
+                if let Body::Text { clickable, .. } = &mut spec.body {
+                    *clickable = Some(extent(&self.caption, hologram.line_width));
+                }
+            }
+        }
+        places
+    }
+
     fn compile(role: Role, catalog: &BindingCatalog) -> Result<Self> {
         let types = catalog.types(Scope::Viewer);
         let caption = match &role {
@@ -90,12 +111,19 @@ struct Talk {
     node: usize,
 }
 
+/// The figures of each entry, shared with the games that show and hide them.
+type Placed = Arc<Mutex<BTreeMap<ContentId, Vec<FigureId>>>>;
+
 /// Every NPC and hologram of the release that has a place this server can have.
 #[derive(Default)]
 pub(super) struct Cast {
     figures: Option<Figures>,
+    template: Option<TemplateId>,
     members: BTreeMap<ContentId, Member>,
+    /// Entries of parts that hear a click on these.
+    named: BTreeSet<ContentId>,
     shown: BTreeMap<FigureId, ContentId>,
+    placed: Placed,
     readings: BTreeMap<(PlayerId, FigureId), Reading>,
     talks: HashMap<PlayerId, Talk>,
 }
@@ -209,13 +237,19 @@ impl Cast {
         if let Some(figures) = &self.figures {
             figures.repin(release, |player| self.talks.contains_key(&player));
         }
+        // New words can need a box of another size.
+        self.fit(self.named.iter().copied().collect());
     }
 
     /// Place the entries. One that cannot be shown is left out and logged: a
     /// release must not keep a server from starting.
     fn new(figures: Figures, roles: BTreeMap<ContentId, Role>, site: Site<'_>) -> Self {
         let catalog = BindingCatalog::default();
-        let mut cast = Self::default();
+        let mut cast = Self {
+            figures: Some(figures),
+            template: site.template,
+            ..Self::default()
+        };
         let (mut maps, mut templates) = (false, false);
         for (id, role) in roles {
             let member = match Member::compile(role, &catalog) {
@@ -225,30 +259,13 @@ impl Cast {
                     continue;
                 }
             };
-            let mut refused = None;
             for spec in &member.places {
                 match &spec.place {
                     SoundPlacement::Map { .. } => maps = true,
-                    SoundPlacement::Template { template } => {
-                        templates = true;
-                        // This server never becomes another template.
-                        if site.template != Some(*template) {
-                            continue;
-                        }
-                    }
-                }
-                match figures.show(spec.clone()) {
-                    Ok(figure) => {
-                        cast.shown.insert(figure, id);
-                    }
-                    Err(error) => {
-                        refused.get_or_insert((0_usize, error)).0 += 1;
-                    }
+                    SoundPlacement::Template { .. } => templates = true,
                 }
             }
-            if let Some((places, error)) = refused {
-                warn!(entry = %id, places, %error, "NPC or hologram not shown at some of its places");
-            }
+            cast.place(id, member.places.clone());
             cast.members.insert(id, member);
         }
         if templates && site.template.is_none() {
@@ -265,18 +282,70 @@ impl Cast {
                 "Permanent ID of the assigned map unknown. NPCs and holograms placed on a map ID do not appear"
             );
         }
-        cast.figures = Some(figures);
         cast
+    }
+
+    /// Show one entry at its places, in the place of what was there before.
+    fn place(&mut self, id: ContentId, places: Vec<FigureSpec>) {
+        let Some(figures) = &self.figures else { return };
+        let mut placed = self.placed.lock().unwrap_or_else(PoisonError::into_inner);
+        for figure in placed.remove(&id).unwrap_or_default() {
+            figures.remove(figure);
+            self.shown.remove(&figure);
+            self.readings.retain(|(_, shown), _| *shown != figure);
+        }
+        let mut refused = None;
+        for spec in places {
+            if let SoundPlacement::Template { template } = &spec.place
+                && self.template != Some(*template)
+            {
+                // This server never becomes another template.
+                continue;
+            }
+            match figures.show(spec) {
+                Ok(figure) => {
+                    self.shown.insert(figure, id);
+                    placed.entry(id).or_default().push(figure);
+                }
+                Err(error) => {
+                    refused.get_or_insert((0_usize, error)).0 += 1;
+                }
+            }
+        }
+        if let Some((places, error)) = refused {
+            warn!(entry = %id, places, %error, "NPC or hologram not shown at some of its places");
+        }
+    }
+
+    /// Follow what the entries of parts name now. A floating text without an
+    /// action of its own gets a box to click, or loses it again.
+    fn name(&mut self, named: &BTreeSet<ContentId>) {
+        if self.named == *named {
+            return;
+        }
+        let before = std::mem::replace(&mut self.named, named.clone());
+        self.fit(before.symmetric_difference(named).copied().collect());
+    }
+
+    /// Show these texts again, with a box in the size of their words or
+    /// without one.
+    fn fit(&mut self, texts: Vec<ContentId>) {
+        for id in texts {
+            if let Some(member) = self.members.get(&id)
+                && matches!(&member.role, Role::Hologram(text) if text.on_click.is_none())
+            {
+                let places = member.boxed(self.named.contains(&id));
+                self.place(id, places);
+            }
+        }
     }
 
     /// Lets a game show and hide figures by content ID in its match's world.
     pub(super) fn switch(&self) -> Option<crate::games::FigureSwitch> {
         let figures = self.figures.clone()?;
-        let mut entries: BTreeMap<ContentId, Vec<FigureId>> = BTreeMap::new();
-        for (figure, entry) in &self.shown {
-            entries.entry(*entry).or_default().push(*figure);
-        }
+        let entries = self.placed.clone();
         Some(Box::new(move |world, entry, shown| {
+            let entries = entries.lock().unwrap_or_else(PoisonError::into_inner);
             let entry = entry.parse().ok().and_then(|id| entries.get(&id));
             entry.is_some_and(|placed| {
                 placed.iter().for_each(|figure| {
@@ -341,11 +410,10 @@ impl Role {
                 Body::Text {
                     line_width: hologram.line_width,
                     follow_viewer: hologram.follow_viewer,
-                    clickable: hologram.on_click.is_some().then(|| {
-                        let (width, lines) = caption.extent(hologram.line_width);
-                        let width = (width as f32 * PIXEL).clamp(WIDTH.0, WIDTH.1);
-                        (width, lines as f32 * LINE * PIXEL)
-                    }),
+                    clickable: hologram
+                        .on_click
+                        .is_some()
+                        .then(|| extent(caption, hologram.line_width)),
                 },
                 hologram.view_range,
                 hologram.hidden,
@@ -361,6 +429,13 @@ impl Role {
             hidden,
         }
     }
+}
+
+/// Width and height of the box in front of a text, in blocks.
+fn extent(caption: &Caption, line_width: u16) -> (f32, f32) {
+    let (width, lines) = caption.extent(line_width);
+    let width = (width as f32 * PIXEL).clamp(WIDTH.0, WIDTH.1);
+    (width, lines as f32 * LINE * PIXEL)
 }
 
 /// A player can leave or walk away between an event and its answer.
@@ -398,6 +473,17 @@ impl State {
                     .shown
                     .get(&figure)
                     .context("figure not in the active release")?;
+                if self.cast.named.contains(&id) && menus.allows(player, EMIT_PERMISSION) {
+                    // In addition to what the figure does itself. A part that
+                    // misses a click must not take that away.
+                    let place = (id, 0, NAMED_CLICK);
+                    let told =
+                        self.network
+                            .click(player, arrival, self.release, place, Purpose::Named);
+                    if let Err(error) = told {
+                        debug!(%error, "The parts did not hear a click on a figure");
+                    }
+                }
                 let member = self.cast.members.get(&id).context("no such figure")?;
                 let action = match &member.role {
                     Role::Npc(npc) => npc.on_click.clone(),
@@ -537,6 +623,10 @@ impl State {
         let mut current: HashMap<PlayerId, (String, Values)> = HashMap::new();
         let mut due = Vec::new();
         let now = Timestamp::now();
+        // Without fresh values the last ones stay, like the commands.
+        if let Some(live) = self.network.current(now) {
+            self.cast.name(&live.figures);
+        }
         for (key, reading) in &self.cast.readings {
             let (player, figure) = *key;
             if let std::collections::hash_map::Entry::Vacant(entry) = current.entry(player) {

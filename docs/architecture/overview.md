@@ -53,7 +53,9 @@ A round never counts for an entry that a player took up after it. An event is
 given up when it fails for three days or when 64 later ones wait. If an update
 renames or removes a recipe, the events that still waited for it are given up
 as well. The owner sees how many until the part is updated or somebody takes
-the note away. An alarm stays until it works or the part cancels it.
+the note away. An alarm stays until it works or the part cancels it. When it
+rings and an update has removed the recipe that hears it, it is given up and
+counted in the same way.
 
 All steps read records, facts and balances from one snapshot. The
 [settlement code](../../crates/atoll-control/src/settlement/) lives with the
@@ -77,9 +79,11 @@ same checks as built-in operations. An operation can be
 for example when staff let a player start a quest over. It names both, and
 the [host](../../crates/atoll/src/up/parts/about.rs) looks for the player in
 this network and for the entry in the current content. Whoever has started
-an entry keeps the version from that time. The host looks again when it
-saves the change. The audit log names the player, and the player reads what
-was changed. On a page of a part, staff find the player by name.
+an entry keeps the version from that time. A record without a player, such
+as the stock of a shop, never holds anybody to an old version. The host looks
+again when it saves the change. The audit log names the player, and the
+player reads what was changed. On a page of a part, staff find the player by
+name.
 
 A part can ask for a right of another part only once that part is installed,
 so a new right and its first user take two changes. Parts installed by an

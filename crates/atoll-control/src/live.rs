@@ -37,12 +37,15 @@ pub const CLICK_LIFETIME_MS: u64 = 10_000;
 /// [`MenuClick::slot`] of a click on an NPC, a hologram or a placed piece of
 /// furniture itself.
 pub const DIRECT_CLICK: u8 = u8::MAX;
+/// [`MenuClick::slot`] of a click on an NPC or a hologram that an entry of a
+/// part names. The figure's own action or dialogue goes its usual way.
+pub const NAMED_CLICK: u8 = DIRECT_CLICK - 1;
 
 /// Rows that one server gets in one exchange, in bytes of their JSON. The
 /// others follow with the next exchange.
 pub const LISTS_PER_EXCHANGE: usize = 512 * 1024;
 /// Longest list for one player, in bytes of its JSON. Later rows are left out.
-pub const LIST_BYTES: usize = 48 * 1024;
+pub const LIST_BYTES: usize = 96 * 1024;
 
 /// Rows that a player opened, or a click on one of them.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -85,7 +88,8 @@ pub struct ListView {
 pub struct ListRow {
     /// Entry that a click belongs to.
     pub entry: ContentId,
-    /// Item of Minecraft that stands for it.
+    /// Item of Minecraft that stands for it, such as `minecraft:compass`, or
+    /// the ID of an item of the release.
     pub picture: String,
     /// First line.
     pub name: String,
@@ -137,7 +141,8 @@ pub struct MenuClick {
     /// Zero-based page of a menu, or node of an NPC's dialogue.
     pub page: u8,
     /// Slot on that page, zero-based reply of that node, or 255 for the NPC,
-    /// the hologram or the piece of furniture itself.
+    /// the hologram or the piece of furniture itself. 254 stands for an NPC or
+    /// a hologram too, for entries of parts that name it.
     pub slot: u8,
     /// When the player clicked, by the clock of the server's host.
     pub at: Timestamp,
@@ -191,8 +196,8 @@ pub struct LiveExchange {
     /// New clicks, at most [`CLICKS_PER_EXCHANGE`].
     #[serde(default)]
     pub clicks: Vec<MenuClick>,
-    /// This agent reads the chat commands of parts. An earlier version refuses
-    /// every answer that names them.
+    /// This agent reads what parts add to an answer, their chat commands and
+    /// the figures they listen to. An earlier version refuses such an answer.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub commands: bool,
 }
@@ -230,6 +235,11 @@ pub struct LiveValues {
     /// Only for an agent that asks for them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub commands: BTreeMap<String, String>,
+    /// NPCs and holograms of the server's release that entries of parts name.
+    /// Those parts want to hear about a click on them. Only for an agent that
+    /// asks for the commands.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub figures: BTreeSet<ContentId>,
     /// Clicks to resend with their original timestamps after the next report.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deferred: Vec<u64>,

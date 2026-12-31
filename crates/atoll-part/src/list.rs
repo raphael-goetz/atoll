@@ -9,9 +9,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::name;
 
-/// Most entries that one opening of a list asks for, in the order of their
-/// keys. Every entry costs one call of the function.
-pub const LIST_ENTRIES: usize = 128;
+/// Most entries that one opening of a list asks for: first those that the
+/// player has taken up, then the others in the order of their keys. Every
+/// entry costs one call of the function.
+pub const LIST_ENTRIES: usize = 256;
 /// Longest title, in characters. A window cuts more than this.
 pub const TITLE_CHARS: usize = 48;
 /// Longest message for a player without rows, in characters.

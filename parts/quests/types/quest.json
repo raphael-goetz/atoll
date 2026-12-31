@@ -1,0 +1,139 @@
+{
+  "version": 1,
+  "rhythm": {"field": "/often", "keep_while": "reef.quest_waits", "message": "reef.quest.new_day"},
+  "json_schema": {
+    "type": "object",
+    "title": "Quest",
+    "additionalProperties": false,
+    "required": ["title", "text", "picture", "steps", "often"],
+    "x-atoll-order": ["title", "text", "picture", "item", "steps", "often", "after", "reward"],
+    "x-atoll-row": ["title", "text"],
+    "properties": {
+      "title": {
+        "type": "string", "minLength": 1, "maxLength": 40,
+        "title": "Name", "default": "First round",
+        "description": "Players read it in the list."
+      },
+      "text": {
+        "type": "string", "minLength": 1, "maxLength": 160,
+        "title": "What it is about", "default": "Play one round of any game.",
+        "description": "One or two short sentences below the name."
+      },
+      "picture": {
+        "type": "string",
+        "title": "Picture",
+        "enum": [
+          "compass", "book", "iron_sword", "bow", "shield", "golden_apple", "emerald", "diamond",
+          "gold_ingot", "torch", "lantern", "bell", "clock", "map", "feather", "cookie", "cake",
+          "fishing_rod", "iron_pickaxe", "ender_pearl", "firework_rocket", "nether_star"
+        ],
+        "x-atoll-names": {
+          "compass": "Compass", "book": "Book", "iron_sword": "Sword", "bow": "Bow",
+          "shield": "Shield", "golden_apple": "Golden apple", "emerald": "Emerald",
+          "diamond": "Diamond", "gold_ingot": "Gold bar", "torch": "Torch", "lantern": "Lantern",
+          "bell": "Bell", "clock": "Clock", "map": "Map", "feather": "Feather", "cookie": "Cookie",
+          "cake": "Cake", "fishing_rod": "Fishing rod", "iron_pickaxe": "Pickaxe",
+          "ender_pearl": "Ender pearl", "firework_rocket": "Firework", "nether_star": "Star"
+        }
+      },
+      "item": {
+        "type": "string",
+        "title": "Own item as the picture",
+        "description": "Players see it in place of the picture above."
+      },
+      "steps": {
+        "type": "array", "minItems": 1, "maxItems": 10,
+        "title": "Steps, one after the other",
+        "items": {
+          "oneOf": [
+            {
+              "type": "object", "title": "Play rounds", "additionalProperties": false,
+              "required": ["kind", "goal"],
+              "x-atoll-order": ["kind", "goal", "game", "map", "text"],
+              "properties": {
+                "kind": {"const": "play", "title": "What to do"},
+                "goal": {"$ref": "#/$defs/rounds"},
+                "game": {"$ref": "#/$defs/game"},
+                "map": {"$ref": "#/$defs/map"},
+                "text": {"$ref": "#/$defs/hint"}
+              }
+            },
+            {
+              "type": "object", "title": "Win rounds", "additionalProperties": false,
+              "required": ["kind", "goal"],
+              "x-atoll-order": ["kind", "goal", "game", "map", "text"],
+              "properties": {
+                "kind": {"const": "win", "title": "What to do"},
+                "goal": {"$ref": "#/$defs/rounds"},
+                "game": {"$ref": "#/$defs/game"},
+                "map": {"$ref": "#/$defs/map"},
+                "text": {"$ref": "#/$defs/hint"}
+              }
+            },
+            {
+              "type": "object", "title": "Talk to somebody", "additionalProperties": false,
+              "required": ["kind", "goal", "who"],
+              "x-atoll-order": ["kind", "who", "goal", "text"],
+              "properties": {
+                "kind": {"const": "talk", "title": "What to do"},
+                "goal": {"$ref": "#/$defs/times"},
+                "who": {"type": "string", "title": "Who", "description": "A click on this character counts."},
+                "text": {"$ref": "#/$defs/hint"}
+              }
+            },
+            {
+              "type": "object", "title": "Find a place", "additionalProperties": false,
+              "required": ["kind", "goal", "place"],
+              "x-atoll-order": ["kind", "place", "goal", "text"],
+              "properties": {
+                "kind": {"const": "visit", "title": "What to do"},
+                "goal": {"$ref": "#/$defs/times"},
+                "place": {
+                  "type": "string", "title": "Where",
+                  "description": "A click on the floating text at this place counts."
+                },
+                "text": {"$ref": "#/$defs/hint"}
+              }
+            }
+          ]
+        }
+      },
+      "often": {
+        "type": "string", "enum": ["once", "day", "week"],
+        "title": "How often",
+        "x-atoll-names": {"once": "Once", "day": "Every day", "week": "Every week"},
+        "description": "A new day begins at midnight of your network."
+      },
+      "after": {
+        "type": "string",
+        "title": "Quest before this one",
+        "description": "Players see this quest once they have finished that one."
+      },
+      "reward": {
+        "type": "string",
+        "title": "Reward",
+        "description": "Players collect it with a click when every step is done."
+      }
+    },
+    "$defs": {
+      "rounds": {"type": "integer", "minimum": 1, "maximum": 1000, "default": 1, "title": "How many rounds"},
+      "times": {"type": "integer", "minimum": 1, "maximum": 1000, "default": 1, "title": "How many times"},
+      "game": {"type": "string", "title": "Game", "description": "Without one, every game counts."},
+      "map": {"type": "string", "title": "Map", "description": "Without one, every map counts."},
+      "hint": {
+        "type": "string", "minLength": 1, "maxLength": 160,
+        "title": "Sentence for this step",
+        "description": "Players read it in the list instead of what the quest is about."
+      }
+    }
+  },
+  "references": {
+    "/item": "atoll.item",
+    "/steps/*/game": "atoll.game",
+    "/steps/*/map": "atoll.map",
+    "/steps/*/who": "atoll.npc",
+    "/steps/*/place": "atoll.hologram",
+    "/after": "reef.quest",
+    "/reward": "atoll.reward"
+  }
+}

@@ -293,6 +293,15 @@ fn service_types(
             }),
         ),
         (
+            "atoll.figure.clicked",
+            HostKind::Event,
+            Some("interactions.read"),
+            json!({
+                "type":"object", "additionalProperties":false,
+                "required":["figure"], "properties":{"figure":id}
+            }),
+        ),
+        (
             "atoll.round.confirmed",
             HostKind::Event,
             Some(results_read),
@@ -300,7 +309,8 @@ fn service_types(
                 "type":"object", "additionalProperties":false,
                 "required":["map","outcome"],
                 "properties":{
-                    "map":id, "outcome":{"type":"string","enum":["win","loss","draw","aborted"]}
+                    "game":id, "map":id,
+                    "outcome":{"type":"string","enum":["win","loss","draw","aborted"]}
                 }
             }),
         ),

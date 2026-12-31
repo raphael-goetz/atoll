@@ -38,9 +38,12 @@ interfaces. Add a missing capability publicly or do without it.
   and authorized facts. Freeze the entire recipe's reads. Check every version
   and commit changes, receipts, audit and pending notifications together.
   Apply a delivery once per recipe and record. Pay once per enrolment and
-  slot, even across restores. Only the host moves money, within approved
-  prices and limits. It handles export, erasure and retention. Public events
-  carry only reviewed fields and a replay cursor.
+  slot, even across restores. A type can name the field that says how often
+  its entries start over: once, every day or every week. The host alone reads
+  the clock and the network's time zone, and pays once per enrolment, slot
+  and period. A service can neither name nor move a period. Only the host
+  moves money, within approved prices and limits. It handles export, erasure
+  and retention. Public events carry only reviewed fields and a replay cursor.
 - Give each operation its own name, schemas, risk and right in the shared
   registry. Check the intersection of caller, installation policy and part
   grants at execution. Dependencies confer no authority. An operation about

@@ -4,13 +4,14 @@ use serde_json::Value;
 use super::{Files, Scope, issue};
 use crate::{
     Definition, HostKind, Problems, Risk,
-    page::{Call, Field, Page, Widget},
+    page::{Call, Field, Page, Widget, cell},
 };
 
 struct Request<'a> {
     right: &'a str,
     risk: Risk,
     input: &'a Value,
+    output: &'a Value,
 }
 
 impl Scope<'_> {
@@ -20,6 +21,7 @@ impl Scope<'_> {
                 right: &op.right,
                 risk: op.risk,
                 input: &op.input,
+                output: &op.output,
             });
         }
         let item = self
@@ -30,7 +32,36 @@ impl Scope<'_> {
             right: item.right.as_deref()?,
             risk: item.risk?,
             input: &item.input,
+            output: &item.output,
         })
+    }
+
+    /// Studio joins the rows of the read to the entries by the first column.
+    fn listed(&self, page: &Page, block: &Widget, report: &mut impl FnMut(&str, &str)) {
+        let Widget::Table {
+            read,
+            rows,
+            entries: Some(id),
+            columns,
+        } = block
+        else {
+            return;
+        };
+        if !self.content(id) {
+            report(id, "Choose an editable content type");
+            return;
+        }
+        let read = page.reads.get(read);
+        let output = read.and_then(|call| Some(self.request(&call.operation)?.output));
+        let first = columns
+            .first()
+            .and_then(|column| cell(output?, rows.as_deref(), &column.field));
+        if first.is_none_or(|field| field["x-atoll-type"] != **id) {
+            report(
+                id,
+                &format!("Let the first column hold the entry, a field with the x-atoll-type {id}"),
+            );
+        }
     }
 
     fn authorize(
@@ -124,6 +155,7 @@ fn definition(schema: &Value) -> Definition {
         references: Default::default(),
         players: vec![],
         migrations: Default::default(),
+        rhythm: None,
     }
 }
 
@@ -149,7 +181,7 @@ fn pickers(ctx: &Scope<'_>, page: &Page, report: &mut impl FnMut(&str, &str)) {
         if used && !ctx.part.rights.contains(right) {
             report(
                 "picker",
-                &format!("Request {right} in part.toml to offer {what} in a form"),
+                &format!("Request {right} in part.toml to offer {what} on a page"),
             );
         }
     }
@@ -198,6 +230,7 @@ pub(super) fn check(ctx: &Scope<'_>, files: &Files, errors: &mut Problems) {
                     todo.extend(children)
                 }
                 Widget::Action { call, .. } => ctx.call(call, false, &mut report),
+                table @ Widget::Table { .. } => ctx.listed(page, table, &mut report),
                 _ => {}
             }
         }

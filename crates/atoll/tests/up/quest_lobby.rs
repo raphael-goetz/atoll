@@ -4,12 +4,12 @@
 
 use super::{
     calm_lobby::{OwnMap, move_in, release_map},
-    quest::{Town, forget, install, open_course, publish_course, publish_draft, win},
+    quest::{TRAIL, Town, forget, install, open_course, publish_course, publish_draft, win},
     *,
 };
 use atoll_testkit::{
     InteractionChange,
-    bedrock::{Bot as Phone, BotOptions as PhoneOptions},
+    bedrock::{Bot as Phone, BotOptions as PhoneOptions, State},
 };
 use atoll_wire::menus::{ClickMode, WindowPacket};
 use tokio::sync::broadcast::error::RecvError;
@@ -102,24 +102,19 @@ async fn start_over(staff: &Client, bot: &mut Bot, quest: &Value) -> Result<()> 
     Ok(())
 }
 
-/// The list on a phone, as soon as its first button reads like this.
-async fn button(phone: &Phone, line: &str) -> Result<u32> {
-    let shown = |form: &Value| {
-        let text = form["buttons"][0]["text"].as_str();
-        text.is_some_and(|text| text.contains(line))
+/// The list on a phone and the place of the button that reads like this.
+pub(super) async fn button(phone: &Phone, line: &str) -> Result<(u32, Value)> {
+    let shown = |seen: &State| {
+        let form = seen.form.as_ref()?;
+        let mut buttons = form.content["buttons"].as_array()?.iter();
+        let reads = |button: &Value| button["text"].as_str().is_some_and(|b| b.contains(line));
+        Some((form.id, json!(buttons.position(reads)?)))
     };
     phone
-        .wait_until(
-            |seen| {
-                let form = seen.form.as_ref();
-                form.is_some_and(|form| shown(&form.content))
-            },
-            WAIT,
-        )
+        .wait_until(|seen| shown(seen).is_some(), WAIT)
         .await
         .with_context(|| format!("waiting for {line:?} on the phone"))?;
-    let form = phone.state().form.as_ref().map(|form| form.id);
-    form.context("the form is gone")
+    shown(&phone.state()).context("the form is gone")
 }
 
 /// A Bedrock player accepts the quest and leaves.
@@ -138,8 +133,8 @@ async fn visit_with_a_phone(staff: &Client) -> Result<()> {
         );
     }
     phone.command("/quests").await?;
-    let offered = button(&phone, "2 steps").await?;
-    phone.answer_form(offered, Some(&json!(0))).await?;
+    let (offered, place) = button(&phone, "2 steps").await?;
+    phone.answer_form(offered, Some(&place)).await?;
     button(&phone, "0 of 2 steps done").await?;
     phone.disconnect().await?;
     Ok(())
@@ -180,7 +175,7 @@ async fn a_player_finds_a_quest_with_a_command_and_finishes_it_in_the_lobby() ->
     let [course, _] = publish_course(&staff).await?;
     let map = OwnMap::from_field(&ready, &staff).await?;
     let world = release_map(&staff, &map.id, &map.revision).await?;
-    install(&staff).await?;
+    install(&staff, TRAIL).await?;
     // No game brings the entry of this map, so nothing could point to it.
     let input = json!({"map": map.id, "release": world});
     let saved = change(&staff, "map.entry.save", input).await?;
@@ -211,7 +206,7 @@ async fn a_player_finds_a_quest_with_a_command_and_finishes_it_in_the_lobby() ->
     bot.wait_for(|event| completes(event, true), WAIT)
         .await
         .context("waiting for the command")?;
-    town.home().await?;
+    town.home(1).await?;
     for visit in 0..2 {
         let (window, state) = quests(&mut bot, "2 steps").await?;
         bot.click_window(window, state, 0, 0, ClickMode::Pickup)
@@ -233,8 +228,8 @@ async fn a_player_finds_a_quest_with_a_command_and_finishes_it_in_the_lobby() ->
         queue["matches"][0]["phase"] == "running"
     })
     .await?;
-    win(&mut bot).await?;
-    town.home().await?;
+    win(&mut bot, "Step complete.").await?;
+    town.home(1).await?;
     let sign = sign_in_the_lobby(wire).await?;
     let (window, _) = quests(&mut bot, "Return to the beacon for your reward").await?;
     bot.close_window(window).await?;

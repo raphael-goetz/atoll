@@ -95,12 +95,13 @@ async fn a_busy_port_can_move_only_to_an_unused_port_of_the_same_node() {
     node.change(control::NODE_REPORT, failure).await;
     let next = assigned(&f.node.poll(&host).await);
     assert_eq!(next["generation"], 2);
-    assert_eq!(next["restarts"], 1);
+    let counts = |a: &Value| (a["restarts"].as_u64(), a["port_tries"].as_u64());
+    assert_eq!(counts(&next), (Some(0), Some(1)));
     assert_eq!(next["port"], 24583);
     assert_eq!(next["node_id"], first["node_id"]);
 
-    // With no spare, the node retains its bounded retry policy and can
-    // never take the port of the sibling that is still starting.
+    // With no spare, the tries stay limited and can never take the port of
+    // the sibling that is still starting.
     let mut ports = f.node.reference();
     ports["ports"] = json!([{"first":24581,"last":24581}, {"first":24583,"last":24583}]);
     op.change("node.ports.set", ports).await;
@@ -111,7 +112,7 @@ async fn a_busy_port_can_move_only_to_an_unused_port_of_the_same_node() {
     node.change(control::NODE_REPORT, failure).await;
     let last = assigned(&f.node.poll(&host).await);
     assert_eq!(last["port"], 24583);
-    assert_eq!(last["restarts"], 2);
+    assert_eq!(counts(&last), (Some(0), Some(2)));
 }
 
 #[tokio::test]

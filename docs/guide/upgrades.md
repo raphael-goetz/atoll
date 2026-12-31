@@ -61,6 +61,10 @@ even for a copy taken before the update.
    reopening. If no compatible release can run the store, keep it offline
    and repair the current installation.
 
+If you have other machines, take them back first and the machine with Studio
+last, otherwise their servers show no live values and their menus send nobody
+to a game until they are back as well.
+
 For a problem limited to one world, see
 [Go back after a world upgrade](../architecture/store-versions.md#go-back-after-a-world-upgrade).
 

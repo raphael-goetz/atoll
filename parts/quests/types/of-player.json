@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "summary": "The quests that one player follows or has finished.",
+  "uses": "reef.quest_rules.of_player",
+  "right": "reef.quests.read",
+  "risk": "read",
+  "input": {
+    "type": "object", "additionalProperties": false,
+    "required": ["player"],
+    "properties": {
+      "player": {"type": "string", "x-atoll-type": "atoll.player"},
+      "cursor": {"type": "string"}
+    }
+  },
+  "output": {
+    "type": "object", "additionalProperties": false,
+    "required": ["quests", "next_cursor"],
+    "properties": {
+      "quests": {
+        "type": "array",
+        "items": {
+          "type": "object", "additionalProperties": false,
+          "required": ["quest", "state", "step", "count"],
+          "properties": {
+            "quest": {"type": "string", "x-atoll-type": "reef.quest"},
+            "state": {"type": "string"},
+            "step": {"type": "integer", "minimum": 1},
+            "count": {"type": "integer", "minimum": 0}
+          }
+        }
+      },
+      "next_cursor": {"type": ["string", "null"]}
+    }
+  }
+}

@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::{name, qualified};
 
@@ -16,6 +17,8 @@ pub(crate) const SENTENCE: usize = 200;
 /// A picker of this type finds a player by name. Others offer the entries of
 /// their type.
 pub const PLAYER: &str = "atoll.player";
+/// Whom staff choose above the page. Only a page that binds it has the field.
+const SELECTED_PLAYER: &str = "selection.player";
 
 /// Existing Studio destinations. A part cannot create a new top-level area.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, JsonSchema)]
@@ -152,12 +155,20 @@ pub enum Widget {
         /// Ordered controls.
         children: Vec<Block>,
     },
-    /// Rows from a single batched read.
+    /// Rows from a single batched read. A column whose field holds an entry,
+    /// marked with `x-atoll-type` in the output of the operation, shows its
+    /// name and leads to it.
     Table {
         /// Name in the page's reads.
         read: String,
         /// Collection within the result, defaulting to the whole result.
         rows: Option<String>,
+        /// Show every entry of this type, with its state and a button for a
+        /// new one, instead of only the rows of the read. The field of the
+        /// first column says which entry a row of the read is about. An entry
+        /// without a row has zero in every column of numbers.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entries: Option<String>,
         /// Visible columns in order.
         columns: Vec<Column>,
     },
@@ -214,6 +225,15 @@ pub struct Field {
     pub picker: Option<String>,
     /// Stable member key of a reorderable list.
     pub reorder_by: Option<String>,
+}
+
+/// Schema of a field in a table's rows, from the output of the operation that
+/// is read. A field with an entry is marked with `x-atoll-type`.
+pub fn cell<'a>(output: &'a Value, rows: Option<&str>, field: &str) -> Option<&'a Value> {
+    let step = |node: &'a Value, name: &str| node.get("properties")?.get(name);
+    let mut path = rows.into_iter().flat_map(|path| path.split('.'));
+    let row = path.try_fold(output, step)?.get("items")?;
+    field.split('.').try_fold(row, step)
 }
 
 /// Structural JSON Schema. Cross-file links are checked separately.
@@ -348,14 +368,34 @@ impl Page {
         })
     }
 
-    /// Whether a form lists other entries to choose from.
+    /// Whether the page lists other entries, in a form or in a table.
     pub fn picks_entries(&self) -> bool {
         self.picks(|family| family != PLAYER)
+            || all(&self.blocks).into_iter().any(|block| {
+                matches!(
+                    block.widget,
+                    Widget::Table {
+                        entries: Some(_),
+                        ..
+                    }
+                )
+            })
     }
 
-    /// Whether a form finds a player by name.
+    /// Whether staff find a player by name, in a form or above the page.
     pub fn picks_players(&self) -> bool {
-        self.picks(|family| family == PLAYER)
+        self.picks(|family| family == PLAYER) || self.about_player()
+    }
+
+    /// Whether the page is about one player, whom staff choose above it.
+    pub fn about_player(&self) -> bool {
+        let controls = all(&self.blocks).into_iter();
+        let actions = controls.filter_map(|block| match &block.widget {
+            Widget::Action { call, .. } => Some(call),
+            _ => None,
+        });
+        let mut calls = self.reads.values().chain(actions);
+        calls.any(|call| call.arguments.values().any(|path| path == SELECTED_PLAYER))
     }
 
     /// The page as somebody sees it who can use only some operations. Each
@@ -490,10 +530,14 @@ impl Page {
                 Widget::Table {
                     read,
                     rows,
+                    entries,
                     columns,
                 } => {
                     if !self.reads.contains_key(read) {
                         issue(read, "Name a read from this page");
+                    }
+                    if entries.as_ref().is_some_and(|id| !qualified(id)) {
+                        issue(id, "Name the type whose entries fill the table");
                     }
                     if rows.as_ref().is_some_and(|field| !binding(field)) {
                         issue(id, "Choose a list field for the table");

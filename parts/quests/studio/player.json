@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "address": "player_quests",
+  "title": "Quests of a player",
+  "area": "players",
+  "reads": {
+    "progress": {"operation": "reef.quests_of_player", "arguments": {
+      "player": "selection.player", "cursor": "selection.progress_cursor"
+    }}
+  },
+  "states": {
+    "empty": "This player has no quest under way and has finished none."
+  },
+  "blocks": [
+    {"id": "progress", "label": "Where they are", "widget": {
+      "kind": "table", "read": "progress", "rows": "quests",
+      "columns": [
+        {"id": "quest", "field": "quest", "label": "Quest"},
+        {"id": "state", "field": "state", "label": "State"},
+        {"id": "step", "field": "step", "label": "Step"},
+        {"id": "count", "field": "count", "label": "Done in this step"}
+      ]
+    }},
+    {"id": "again", "label": "Let them start over", "widget": {
+      "kind": "operation_form", "operation": "reef.quest_reset",
+      "fields": [{"path": "/quest", "label": "Quest", "picker": "reef.quest"}]
+    }},
+    {"id": "reset", "label": "Start this quest over", "widget": {
+      "kind": "action", "primary": true,
+      "call": {"operation": "reef.quest_reset", "arguments": {
+        "player": "selection.player", "quest": "again.quest"
+      }}
+    }}
+  ]
+}

@@ -66,8 +66,12 @@ pub(super) type Files = BTreeMap<String, Vec<u8>>;
 
 /// The example as an author hands it over.
 pub(super) fn folder() -> Files {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/parts/beacon-quests");
-    atoll_part::read_folder(&path).unwrap()
+    files("examples/parts/beacon-quests")
+}
+
+pub(super) fn files(folder: &str) -> Files {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    atoll_part::read_folder(&root.join(folder)).unwrap()
 }
 
 /// Somebody who has been on this network.
@@ -94,12 +98,62 @@ fn content(store: &Store, network: NetworkId) -> Kraken {
     with_part_check(cms, store.clone())
 }
 
-fn publish(cms: &Kraken, name: &str, edits: &[DraftEdit]) -> anyhow::Result<ReleaseId> {
+pub(super) fn publish(cms: &Kraken, name: &str, edits: &[DraftEdit]) -> anyhow::Result<ReleaseId> {
     let reviewer = AccountId::generate();
-    let draft = cms.create_draft("dev", name, reviewer)?;
-    let draft = cms.save_draft(draft.id, draft.edit_version, edits)?;
+    let mut draft = cms.create_draft("dev", name, reviewer)?;
+    for edits in edits.chunks(50) {
+        draft = cms.save_draft(draft.id, draft.edit_version, edits)?;
+    }
     let candidate = cms.submit_draft(draft.id, draft.edit_version)?;
     Ok(cms.publish(draft.id, candidate.digest, reviewer)?.release)
+}
+
+/// Install a part with every right that it asks for, publish what it brings
+/// and return the content of this network with the generation of its parts.
+pub(super) async fn install(
+    store: &Store,
+    network: NetworkId,
+    files: &Files,
+) -> anyhow::Result<(Kraken, u64)> {
+    let auth = Authenticator::new(store.clone());
+    let password = OperationId::generate().to_string();
+    auth.bootstrap("owner", "Owner", &password)?;
+    let session = auth.login("owner", &password, "test")?;
+    let staff = auth.authenticate(
+        &session.token,
+        PrincipalKind::Staff,
+        Some(Scope::Network(network)),
+    )?;
+    let ctx = auth.context(staff);
+    let registry = atoll_auth::registry()?;
+    let bytes = atoll_part::encode_folder(files)?;
+    let upload = Uploads::default().receive(
+        store,
+        &ctx.principal,
+        UploadKind::Part,
+        None,
+        bytes.as_slice(),
+    )?;
+    let mut call = Call {
+        mode: Mode::Plan,
+        input: json!({"upload":upload.upload.unwrap()}),
+        plan_id: None,
+    };
+    let plan: Plan = serde_json::from_value(
+        registry
+            .dispatch(&ctx.fresh(), "part.install", call.clone())
+            .await?,
+    )?;
+    call.mode = Mode::Apply;
+    call.plan_id = Some(plan.plan_id);
+    let approved = ctx.fresh().with_approval(&plan, &ctx.principal);
+    let installed = registry.dispatch(&approved, "part.install", call).await?;
+    let cms = content(store, network);
+    let import = cms.draft(serde_json::from_value(installed["draft_id"].clone())?)?;
+    let candidate = cms.submit_draft(import.id, import.edit_version)?;
+    cms.publish(import.id, candidate.digest, AccountId::generate())?;
+    cms.register_builtins(&BindingCatalog::default())?;
+    Ok((cms, installed["generation"].as_u64().unwrap()))
 }
 
 pub(super) struct Quest {
@@ -118,45 +172,7 @@ impl Quest {
         player: PlayerRef,
         files: Files,
     ) -> anyhow::Result<Self> {
-        let auth = Authenticator::new(store.clone());
-        let password = OperationId::generate().to_string();
-        auth.bootstrap("owner", "Owner", &password)?;
-        let session = auth.login("owner", &password, "test")?;
-        let staff = auth.authenticate(
-            &session.token,
-            PrincipalKind::Staff,
-            Some(Scope::Network(network)),
-        )?;
-        let ctx = auth.context(staff);
-        let registry = atoll_auth::registry()?;
-        let bytes = atoll_part::encode_folder(&files)?;
-        let upload = Uploads::default().receive(
-            store,
-            &ctx.principal,
-            UploadKind::Part,
-            None,
-            bytes.as_slice(),
-        )?;
-        let mut call = Call {
-            mode: Mode::Plan,
-            input: json!({"upload":upload.upload.unwrap()}),
-            plan_id: None,
-        };
-        let plan: Plan = serde_json::from_value(
-            registry
-                .dispatch(&ctx.fresh(), "part.install", call.clone())
-                .await?,
-        )?;
-        call.mode = Mode::Apply;
-        call.plan_id = Some(plan.plan_id);
-        let approved = ctx.fresh().with_approval(&plan, &ctx.principal);
-        let installed = registry.dispatch(&approved, "part.install", call).await?;
-        let cms = content(store, network);
-        let import = cms.draft(serde_json::from_value(installed["draft_id"].clone())?)?;
-        let candidate = cms.submit_draft(import.id, import.edit_version)?;
-        cms.publish(import.id, candidate.digest, AccountId::generate())?;
-
-        cms.register_builtins(&BindingCatalog::default())?;
+        let (cms, generation) = install(store, network, &files).await?;
         let world = reviewed_world(store, network);
         let map = cms.import_map(
             "reviewer",
@@ -188,7 +204,7 @@ impl Quest {
             player,
             map: map.id,
             place: place.id,
-            generation: installed["generation"].as_u64().unwrap(),
+            generation,
             pins: Pins {
                 release,
                 root: quest.reference(),
@@ -290,6 +306,6 @@ impl Quest {
     }
 }
 
-fn at() -> u64 {
+pub(super) fn at() -> u64 {
     u64::try_from(atoll_types::Timestamp::now().into_jiff().as_millisecond()).unwrap()
 }

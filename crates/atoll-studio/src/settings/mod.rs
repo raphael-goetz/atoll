@@ -3,6 +3,7 @@
 pub(crate) mod about;
 mod appearance;
 pub(crate) mod change;
+mod day;
 mod directory;
 pub(crate) mod host;
 pub(crate) mod joining;
@@ -265,6 +266,7 @@ fn Index(
         .iter()
         .filter(|op| crate::console::available(op))
         .count();
+    let can_choose_day = network.is_some() && day::available(&catalog);
     rsx! {
         nav { class:"settings-index", aria_label:"Settings",
             if allowed.contains(&Section::Joining) {
@@ -292,9 +294,12 @@ fn Index(
                 Row { title:"Developer console", href:link(Section::Console),
                     detail:atoll_ui::format_quantity(count, "operation", "operations") }
             }
-            if allowed.is_empty() && !can_manage_pictures {
+            if allowed.is_empty() && !can_manage_pictures && !can_choose_day {
                 p { "Your account has no settings to manage here. You can change the look of Studio in the account menu." }
             }
+        }
+        if can_choose_day {
+            day::NewDay {}
         }
         if can_manage_pictures {
             pictures::Pictures { client }

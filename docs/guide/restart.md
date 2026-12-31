@@ -49,6 +49,12 @@ players restarts too. Do it when nobody plays.
 Let shutdown finish so Atoll can save writable worlds. Check the log for
 save failures before you restart.
 
+## When a server stops by itself
+
+Atoll starts it again, up to three times. Once it has run for ten minutes
+without a break, it has all three tries again. If it stays down, open it
+under **Servers**, read the reason and choose **Start it again**.
+
 ## Next
 
 - [Run more servers](machine-limits.md) helps you make room for a replacement.

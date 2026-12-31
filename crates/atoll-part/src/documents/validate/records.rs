@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use crate::{
     Definition, Documents, Fact, FactUse, Function, Key, KeyKind, Kind, Manifest, Problem,
-    Problems, Read, Risk, name,
+    Problems, Read, Risk, followed, name,
     recipe::{Execution, Ports, Signature},
 };
 
@@ -103,6 +103,17 @@ fn bindings(keys: &[Key], values: &Ports, inputs: &Ports) -> bool {
         })
 }
 
+/// Whether a key names one player and one entry, so that leaving the entry
+/// out asks for how many entries of the player a fact holds.
+fn countable(keys: &[Key], fact: &Fact, values: &Ports) -> bool {
+    let player = keys.iter().find(|k| k.kind == KeyKind::Player);
+    keys.len() == 2
+        && keys.iter().any(|k| k.kind == KeyKind::Entry)
+        && fact.equals.is_some()
+        && values.len() == 1
+        && player.is_some_and(|player| values.contains_key(&player.name))
+}
+
 impl super::Scope<'_> {
     pub(super) fn function(&self, id: &str) -> Option<&Function> {
         let (component, function) = id.rsplit_once('.')?;
@@ -146,17 +157,80 @@ impl super::Scope<'_> {
         Ok(())
     }
 
-    fn require(&self, usage: &FactUse, inputs: &Ports) -> Result<(), &'static str> {
+    /// The type of the entry that a function is about, from its other keys
+    /// or from the list that calls it.
+    fn addressed(&self, id: &str, function: &Function, root: &str) -> Option<&str> {
+        if root == LIST_ENTRY {
+            let mut lists = self.local.lists.values();
+            return lists
+                .find(|list| list.uses == id)
+                .map(|list| list.entry.as_str());
+        }
+        let reads = function.reads.values();
+        let reads = reads.map(|read| (state_key(self.part, &read.state), &read.key));
+        let facts = function.facts.values();
+        let facts = facts.filter_map(|usage| {
+            let (owner, _, fact) = self.fact(&usage.fact)?;
+            Some((state_key(owner, &fact.state), &usage.key))
+        });
+        reads.chain(facts).find_map(|(keys, values)| {
+            let bound = |key: &&Key| values.get(&key.name).is_some_and(|source| source == root);
+            keys?.iter().find(bound)?.definition.as_deref()
+        })
+    }
+
+    /// Whether the entry of a key comes from a reference of the right type.
+    fn follows(&self, id: &str, function: &Function, key: &Key, source: &str) -> bool {
+        let event = function
+            .inputs
+            .get("event")
+            .is_some_and(|ty| ty == "atoll.delivery");
+        let target = followed(source).and_then(|(root, path)| {
+            let family = self.addressed(id, function, root)?;
+            let mut definitions = self.owners();
+            let definition =
+                definitions.find_map(|(_, documents)| documents.definitions.get(family))?;
+            let single = !path.split('/').any(|part| part == "*");
+            let reachable = root == LIST_ENTRY || event;
+            definition
+                .references
+                .get(path)
+                .filter(|_| single && reachable)
+        });
+        key.kind == KeyKind::Entry && target.is_some() && target == key.definition.as_ref()
+    }
+
+    fn require(&self, id: &str, function: &Function, usage: &FactUse) -> Result<(), &'static str> {
         let (owner, _, fact) = self
             .fact(&usage.fact)
             .ok_or("Name a fact from this part or a direct dependency")?;
         if !self.part.rights.contains(&fact.right) {
             return Err("Request the fact's read right in this part");
         }
-        let key =
+        let keys =
             state_key(owner, &fact.state).ok_or("Choose a fact backed by its owner's state")?;
-        if !bindings(key, &usage.key, inputs) {
-            return Err("Bind the complete fact key to inputs of the matching types");
+        // Reads change records and hand them out. Only a fact, which says
+        // yes or no, may look at another entry than the addressed one.
+        let known = |name: &String| keys.iter().any(|key| key.name == *name);
+        let mut complete = usage.key.keys().all(known);
+        for key in keys {
+            complete &= match usage.key.get(&key.name) {
+                Some(source) if source.contains('/') => {
+                    if !self.follows(id, function, key, source) {
+                        return Err(
+                            "Follow one reference of the addressed entry to an entry of the key's type, such as event.entry/after",
+                        );
+                    }
+                    true
+                }
+                Some(source) => bound(key, source, &function.inputs),
+                None => countable(keys, fact, &usage.key),
+            };
+        }
+        if !complete {
+            return Err(
+                "Bind the complete fact key to inputs of the matching types. Bind only the player to count the entries for which a fact with equals holds",
+            );
         }
         Ok(())
     }
@@ -269,7 +343,7 @@ impl super::Scope<'_> {
         for (alias, usage) in &function.facts {
             if !name(alias) {
                 report("facts", "Give each fact a short name");
-            } else if let Err(message) = self.require(usage, &function.inputs) {
+            } else if let Err(message) = self.require(id, function, usage) {
                 report(alias, &format!("{message} ({})", usage.fact));
             }
         }
@@ -298,7 +372,11 @@ fn entries(function: &Function) -> bool {
     let facts = function.facts.values().map(|usage| &usage.key);
     reads
         .chain(facts)
-        .any(|key| key.values().any(|source| source == LIST_ENTRY))
+        .any(|key| key.values().any(|source| of_list(source)))
+}
+
+fn of_list(source: &str) -> bool {
+    source == LIST_ENTRY || followed(source).is_some_and(|(root, _)| root == LIST_ENTRY)
 }
 
 fn paged(function: &Function) -> bool {

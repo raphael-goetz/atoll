@@ -52,7 +52,7 @@ the rights of the new step too. Only the author of the recipe does not.
 
 | Kind | File and extra fields |
 | --- | --- |
-| `type` | JSON with positive `version`, `json_schema`, optional `references`, `players` and `migrations` from earlier versions. A reference such as `/steps/*/map` crosses each array member. |
+| `type` | JSON with positive `version`, `json_schema`, optional `references`, `players`, [`rhythm`](#every-day-or-every-week) and `migrations` from earlier versions. A reference such as `/steps/*/map` crosses each array member. |
 | `state` | The same schema shape, with an ordered `key` and positive `retention_days` on the declaration. Mark fields holding player IDs in `players` so the host can export and erase them. A record with the ID of a person in another field or in a text key is not saved. `migrations` are not available here yet. An update with another version or key is refused while a network still has records of the old one. |
 | `fact` | JSON with `version`, `state`, a scalar `field`, a read `right` and optional `equals`. The host evaluates the projection privately. |
 | `event` | A versioned schema for reviewed public fields and a subscription `right`. Explicitly list and close each object. Omit private references and player fields. |
@@ -92,26 +92,62 @@ reads = { progress = { state="trail.progress", key={quest="event.entry", player=
 ```
 
 Use a typed input, the authenticated `caller`, the affected `subject` or a
-delivery field. The host resolves `event.entry` from the addressed entry
-or the enrolment being processed. A round can be delivered once to each
-matching enrolment. An optional `cutoff` names a bound entry key and a
-field of UTC milliseconds. An event at or after that time is too late.
+delivery field. The host resolves `event.entry` from the addressed entry or
+the enrolment being processed. A round can be delivered once to each
+matching enrolment. Its event names the `map`, the `outcome` for this player
+and the `game`, if exactly one entry of Content describes that game there.
+An optional `cutoff` names a bound entry key and a field of UTC
+milliseconds. An event at or after that time is too late.
 
-A record with an entry in its key keeps the version of the entry that it was
-first saved with. Clicks, lists and operations work with this version until
-the record is deleted, also if the key names no player, as for the stock of
-a shop.
+A record with a player and an entry in its key keeps the version of the entry
+that it was first saved with. Clicks, lists and operations work with this
+version until the record is deleted or its [day or week](#every-day-or-every-week)
+is over, so the terms of a player never change halfway.
 
-For an overview, bind only the beginning of a key and supply `limit`.
-The function must back a read operation. The host selects one page and
-supplies `next_cursor`. Use the optional string `cursor` on the next request.
-An account names a player or one exact record. A fact uses a complete
-key. For example, [finished](../../examples/parts/beacon-quests/types/finished.json)
-returns a boolean without disclosing progress. To act on the caller's own
-record, bind its player key to the authenticated caller.
+A record with an entry and no player, such as the stock of a shop, belongs to
+everybody and keeps no version. Whoever uses it brings the version, which is
+the one of their own records about this entry or else the current one. So a
+new price counts at once although the stock is older, and players with an old
+and a new version use the same stock. Put into such a record only what may go
+on under new terms, for example a number. Never copy terms into it, such as
+the price.
+
+An alarm keeps the version from when it was set. A shop that restocks by alarm
+has to set it again when it hears `atoll.entry.released`.
+
+For an overview, bind only the beginning of a key and supply `limit`. An
+empty key lists every record of the state, and a key that begins with a
+player lists what this player has about all entries. The function must back
+a read operation. The host selects one page and supplies `next_cursor`. Use
+the optional string `cursor` on the next request. An account names a player
+or one exact record. A fact uses a complete key. For example,
+[finished](../../examples/parts/beacon-quests/types/finished.json) returns a
+boolean without disclosing progress. To act on the caller's own record, bind
+its player key to the authenticated caller.
+
+A fact can also look beyond the addressed entry, in two ways:
+
+```toml
+facts = {
+    before={fact="trail.finished", key={quest="event.entry/after", player="subject"}},
+    running={fact="trail.running", key={player="subject"}}
+}
+```
+
+- `event.entry/after` follows the reference `/after` of the addressed entry
+  to another one, for example a quest that has to be finished first. In the
+  function of a list this is `list.entry/after`. An entry without that
+  reference makes the fact `null`.
+- Without the entry, a fact with `equals` is a number: for how many entries
+  of this player it holds. That way a part can limit how much somebody has
+  under way. What belongs to an earlier day or week no longer counts.
 
 The SDK's `service::Guest` receives the local function name, named JSON
 arguments, authenticated event, pinned definitions and permitted records.
+The definitions are the addressed entry and what it refers to, as far as
+their types are in the `definitions` of the service. An entry of another
+type is left out, with everything that only it leads to. So name the types
+that the service reads, and the ID of anything else is in the entry.
 The [advance recipe](../../examples/parts/beacon-quests/recipes/advance.json)
 connects the `eligible` decision to the action. The host must freeze every
 step's reads, check versions and record delivery receipts together with the
@@ -131,6 +167,27 @@ A field with a `picker` offers the published entries of that type. In an
 `operation_form` the picker `atoll.player` finds a player by name. Give the
 input the same type with `x-atoll-type` in the operation's schema. Entries
 need the right `content.read` and players the right `players.read`.
+
+A `table` shows the rows of a read. If the operation's output marks a field
+of these rows with `x-atoll-type`, its column shows the name of the entry and
+leads to its editor. With `"entries": "trail.quest"` the table lists every
+entry of that type with its state and a button for a new one, also an entry
+that the read does not know yet. Let the first column hold the entry then.
+
+A page about one player binds `selection.player`. Studio shows a field for
+the name above such a page and loads the page as soon as somebody is chosen.
+Both need the same rights as a `picker`.
+
+Studio builds the form of an entry from the `json_schema` of its type. Give
+a field a `title` in everyday words, and a `description` where a sentence
+helps. In a choice (`oneOf`) the `title` of `kind` is the question and the
+`title` of each shape one of the answers, so the form shows only the fields
+that belong to the answer. `x-atoll-names` has a word for each value of an
+`enum`, and `x-atoll-order` lists the fields in the order of the form. The
+start values are the `default` of each field. If players read some fields in
+a list, name them in `x-atoll-row`, the name of the row first. The form then
+shows them beside the fields as they look in the game.
+[A quest](../../parts/quests/types/quest.json) uses all of them.
 
 Studio names your part above its pages and in every window that a page
 opens. The form of an entry names the part that its fields come from. Do not
@@ -159,6 +216,14 @@ for the type of the clicked entry, and of parts that directly depend on it.
 If your part knows the word for several types, give a recipe an input of the
 type that it is for.
 
+An entry can also wait for a click on a character or a floating text of the
+network without any word. The type names it in its `references`, such as
+`"/steps/*/who": "atoll.npc"`, and a recipe waits for `atoll.figure.clicked`.
+The recipe runs once for each entry that the player has taken up and that
+names the clicked `figure` in the event's body. Nobody has to set anything on
+the figure. Its own action or conversation goes on as usual, and a floating
+text that an entry names can be clicked even if it has no action.
+
 A `list` shows a player one row for each entry of a type. It has a format
 of its own instead of using a page, because a page is made of operations,
 rights and forms, and a player has none of them. A list only needs a title,
@@ -186,10 +251,15 @@ Each call returns one row. `name` is its first line, and `look` picks one of
 the `looks` in the file. An empty `look` leaves the entry out. A look has a
 picture, messages below the name and the word that a click sends together
 with the entry. Write `{done}` in a message for the output of that name. An
-output `picture` of the type `atoll.item` can replace the picture. Rows
-follow the order of the looks and then of the names. Texts are shown as they
-are, without colours or other codes, in the player's language if your part
-has a file for it and in `en.json` otherwise.
+output `picture` of the type `atoll.item` can replace the picture with an
+item of Minecraft or with an own item, by its ID. Rows follow the order of
+the looks and then of the names. Texts are shown as they are, without
+colours or other codes, in the player's language if your part has a file for
+it and in `en.json` otherwise.
+
+The same holds for a message that a function sends with `atoll.notify`.
+`{title}` in it stands for the text or number of that name in the function's
+answer. An answer without it is refused, so test every message.
 
 An item that Minecraft does not have becomes paper, and an entry whose row
 cannot be read is left out without the others. The page of your part in
@@ -200,6 +270,47 @@ characters, floating texts and items open it like any other menu. The
 optional `command` opens it from the chat. A command that Atoll, Minecraft
 or another part already uses is refused at installation. The owner of the
 network can switch it off.
+
+## Every day or every week
+
+A reward is paid once for each player, entry and slot, for good. An entry
+that a player can do again needs a rhythm. The type names a text field that
+offers `once`, `day` and `week`, or some of them, so whoever writes an entry
+chooses for each one.
+
+```json
+"rhythm": {"field": "/often", "keep_while": "garden.gift_waits"}
+```
+
+The host reads the field from the version of the entry that the player takes
+up. It derives the day or the week from its own clock and the time zone of
+the network, saves it with the first record about this player and this entry
+and pays each slot once per day or week. A function sees neither of them and
+cannot change them. Weeks begin on Monday.
+
+Everything that the player has about the entry is over at the end. Its
+records read as absent, a round no longer counts for it, and the list shows
+the entry like a new one. The next change starts it again with the current
+version. `keep_while` names a [fact](#author-a-folder) of this part about
+one player and one entry of the type. While it is true, for example because
+a reward is still to be collected, the entry stays and pays the reward of
+its own day.
+
+`message` names a [text](#author-a-folder) of this part, such as "New gifts
+are waiting for you." Everybody who is online reads it when a new day or week
+begins and a published entry starts over with it. The part needs the right
+`messages.send` for that.
+
+An operation that lets a player start over never opens a second payment
+within one day or week. What was paid stays paid. The player goes through
+the entry again, and the paid slot is left out without an error.
+
+A record about the entry alone, such as a stock or a count, starts anew with
+each day or week too. A record that names more than one player has no rhythm.
+
+The owner of the network chooses the time zone in Settings. To see the next
+day without waiting for it, start a local network with
+`atoll up --offline-dev --days-ahead 1`.
 
 ## Help one player
 
@@ -273,7 +384,7 @@ the publisher.
 | 10 seconds to compile a component | Find out at the installation, not at the first click, that a component takes too long. |
 | 32 KiB per page, 16 reads, 128 controls, eight levels and 32 columns per table | Keep on-demand loading, layout and keyboard traversal manageable. |
 | 32 KiB per list description, 16 looks, eight lines per look, 48 characters per title, 80 per line and 120 per other message | Fit the window of a player in both editions. |
-| 128 entries and 128 rows per opened list | Each entry costs one call of the function. A window shows 45 rows and turns pages without asking again. |
+| 256 entries and 256 rows per opened list, first those that the player has taken up | Each entry costs one call of the function. A window shows 45 rows and turns pages without asking again. |
 | 80 characters per title or label, 200 per page message or operation summary | Keep navigation, tables and buttons readable, also on a small screen. |
 | Eight key fields, 96 bytes per text key, one page of at most 256 records | Bound index width and the host's read set. |
 | 128 functions per component, 128 inputs and 128 outputs per signature | Keep function lookup and argument review manageable. |

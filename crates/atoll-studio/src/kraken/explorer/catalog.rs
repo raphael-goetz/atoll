@@ -3,6 +3,7 @@
 //! for the version people see in this environment.
 
 use super::*;
+use crate::kraken::listing::{Listed, Shelf};
 use atoll_types::{ApiError, ErrorCode};
 use serde::{Deserialize, de::DeserializeOwned};
 
@@ -272,6 +273,44 @@ fn decode<T: DeserializeOwned>(v: Value) -> Result<T, ApiError> {
             ErrorCode::Internal,
             "Some content details are missing. Try refreshing Content.",
         )
+    })
+}
+
+/// The entries of one type for a page outside the library. A saved change
+/// stands in the row of its published entry.
+pub(in crate::kraken) async fn shelf(cms: Cms, schema: &str) -> Result<Shelf, ApiError> {
+    let catalog = Catalog::load(cms, false).await?;
+    let rows = || {
+        let rows = catalog.entries.iter();
+        rows.filter(move |row| row.pin.schema == schema)
+    };
+    let live: BTreeSet<_> = rows()
+        .filter(|row| row.draft.is_empty())
+        .map(|row| row.pin.id.as_str())
+        .collect();
+    let mut entries = BTreeMap::new();
+    // The catalog names the changes before what is published.
+    for row in rows() {
+        let id = row.pin.id.as_str();
+        let state = match (row.pin.tombstone, row.draft.is_empty()) {
+            (true, _) => "Marked for removal",
+            (_, true) => "Published",
+            _ if live.contains(id) => "Changed, not published",
+            _ => "Not published yet",
+        };
+        entries.entry(id).or_insert_with(|| Listed {
+            id: id.to_owned(),
+            name: words(&row.pin.key),
+            state,
+            open: row.edit(),
+        });
+    }
+    let mut entries: Vec<_> = entries.into_values().collect();
+    entries.sort_by_cached_key(|entry| entry.name.to_lowercase());
+    let versions = catalog.versions.get(schema);
+    Ok(Shelf {
+        entries,
+        newest: versions.and_then(|all| all.last().copied()),
     })
 }
 

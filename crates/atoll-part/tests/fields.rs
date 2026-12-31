@@ -76,6 +76,35 @@ file = "page.json"
 }
 
 #[test]
+fn a_choice_has_the_fields_of_all_its_shapes() {
+    let shape = |kind: &str, field: &str, value: serde_json::Value| {
+        json!({
+            "type": "object", "required": ["kind"],
+            "properties": {"kind": {"const": kind}, field: value}
+        })
+    };
+    let steps = json!([
+        shape("play", "map", json!({"type": "string"})),
+        shape("visit", "place", json!({"$ref": "#/$defs/place"}))
+    ]);
+    let definition: Definition = serde_json::from_value(json!({
+        "version": 1,
+        "json_schema": {
+            "$defs": {"place": {"type": "string", "maxLength": 9}},
+            "type": "object",
+            "properties": {"steps": {"type": "array", "items": {"oneOf": steps}}}
+        }
+    }))
+    .unwrap();
+    let field = |path: &str| definition.field(path).cloned();
+    assert_eq!(field("/steps/*/map").unwrap()["type"], "string");
+    assert_eq!(field("/steps/*/place").unwrap()["maxLength"], 9);
+    // The first shape decides where several have the field.
+    assert_eq!(field("/steps/*/kind").unwrap()["const"], "play");
+    assert!(field("/steps/*/other").is_none() && field("/steps/map").is_none());
+}
+
+#[test]
 fn local_field_lookup_is_bounded_even_for_cycles() {
     let mut schema = json!({
         "type":"object", "properties":{"id":{"$ref":"#/$defs/0"}},

@@ -123,7 +123,7 @@ fn an_operation_names_its_player_and_its_entry() {
         (
             Value::Null,
             &[
-                "keeps the version of its entry. Name the input that selects the entry in about",
+                "belongs to an entry. Name the input that selects the entry in about",
                 "belongs to a player. Name the input that selects the player in about",
             ][..],
         ),
@@ -280,6 +280,6 @@ fn a_form_offers_entries_and_players_for_the_inputs_of_an_operation() {
     fs::write(dir.path().join("part.toml"), quiet).unwrap();
     says(
         &dir,
-        &["Request players.read in part.toml to offer players in a form"],
+        &["Request players.read in part.toml to offer players on a page"],
     );
 }

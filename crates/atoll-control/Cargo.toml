@@ -19,6 +19,9 @@ atoll-world.workspace = true
 blake3.workspace = true
 getrandom.workspace = true
 hmac.workspace = true
+# The names of all time zones come along, so that a day begins at the same
+# moment on every machine.
+jiff = { workspace = true, features = ["tz-system", "tzdb-bundle-always"] }
 schemars.workspace = true
 uuid.workspace = true
 serde.workspace = true

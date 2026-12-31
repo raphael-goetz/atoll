@@ -2,8 +2,8 @@
 //! delimiter characters and numeric spelling must not select other records.
 
 use super::{
-    ApiError, BTreeSet, ErrorCode, KeyKind, Pins, PlayerRef, Result, Row, State, Value, digest,
-    invalid,
+    ApiError, BTreeSet, ErrorCode, KeyKind, Period, Pins, PlayerRef, Result, Row, State, Value,
+    digest, invalid,
 };
 use atoll_types::{
     ContentId,
@@ -87,7 +87,15 @@ impl State {
         }
     }
 
-    pub(super) fn enrolment(&self, key: &Value) -> Result<String> {
+    /// Whether the key names one entry and no player.
+    pub(super) fn alone(&self) -> bool {
+        let count = |kind| self.columns.iter().filter(|c| c.kind == kind).count();
+        count(KeyKind::Entry) == 1 && count(KeyKind::Player) == 0
+    }
+
+    /// The identity under which a reward is paid once. Every day or week has
+    /// its own, and a player who starts over within it gets the same again.
+    pub(super) fn enrolment(&self, key: &Value, period: Option<&Period>) -> Result<String> {
         let Some(owner) = self.owner(key)? else {
             return Ok(String::new());
         };
@@ -97,9 +105,23 @@ impl State {
             .find(|c| c.kind == KeyKind::Entry)
             .ok_or_else(|| invalid("Select an entry for enrolment"))?;
         let root = entry(&key[&column.name])?;
-        Ok(digest(&("enrolment", self.group.0, owner, root))?.to_string())
+        let network = self.group.0;
+        let id = match period {
+            Some(period) => digest(&("enrolment", network, owner, root, &period.name)),
+            None => digest(&("enrolment", network, owner, root)),
+        };
+        Ok(id?.to_string())
     }
 
+    /// Only a record with a player keeps the version of its entry. One for
+    /// everybody goes on under each version, or whoever starts after the next
+    /// publication could never use it together with a record of their own.
+    pub(super) fn personal(&self) -> bool {
+        self.columns.iter().any(|c| c.kind == KeyKind::Player)
+    }
+
+    /// The version to save with a record. The host has to know one of the
+    /// entry in the key, also for a record that does not keep it.
     pub(super) fn pins(&self, row: &Row, supplied: Option<&Pins>) -> Result<Option<Pins>> {
         let entries = self.columns.iter().filter(|c| c.kind == KeyKind::Entry);
         if entries.clone().next().is_none() {
@@ -118,7 +140,7 @@ impl State {
                 && entry(&row.key[&column.name])? == pins.root.id
                 && pins.root.revision > 0
             {
-                return Ok(Some(pins.clone()));
+                return Ok(self.personal().then(|| pins.clone()));
             }
         }
         Err(invalid("Pin the entry named in the record key"))

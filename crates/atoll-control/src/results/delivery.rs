@@ -118,6 +118,7 @@ struct Checked {
     notice: RoundNotice,
     player: PlayerId,
     map: ContentId,
+    game: Option<ContentId>,
     versions: (u64, u64),
 }
 
@@ -161,10 +162,10 @@ struct Projection {
     component: Option<BlobId>,
 }
 
-fn projected_map(
+fn projected_map<'a>(
     store: &Store,
     round: &Round,
-    entries: impl Iterator<Item = RevisionMetadata>,
+    entries: impl Iterator<Item = &'a RevisionMetadata>,
 ) -> Result<Option<ContentId>, ApiError> {
     let mut matched = None;
     let mut remaining = 4 * 1024 * 1024_u64;
@@ -212,6 +213,40 @@ fn projected_map(
     Ok(matched)
 }
 
+#[derive(Deserialize)]
+struct Program {
+    component: BlobId,
+}
+
+/// The entry of the game that was played on this map. Without one, or with
+/// two that run the same program there, the event names no game.
+fn projected_game<'a>(
+    store: &Store,
+    round: &Round,
+    map: ContentId,
+    entries: impl Iterator<Item = &'a RevisionMetadata>,
+) -> Result<Option<ContentId>, ApiError> {
+    let on_map = |item: &&RevisionMetadata| {
+        item.schema == builtin::GAME
+            && !item.tombstone
+            && item.dependencies.iter().any(|edge| edge.id == map)
+    };
+    let mut matched = None;
+    // One map has a handful of games. More of them name none.
+    for (index, item) in entries.filter(on_map).enumerate() {
+        let bytes = store.blobs().get(item.digest);
+        let bytes = bytes.map_err(atoll_store::Error::from)?;
+        let game: Program = serde_json::from_slice(&bytes).map_err(atoll_store::Error::from)?;
+        if game.component.to_string() != round.row.record.digest {
+            continue;
+        }
+        if index >= 64 || matched.replace(item.id).is_some() {
+            return Ok(None);
+        }
+    }
+    Ok(matched)
+}
+
 impl Round {
     fn players(&self) -> BTreeSet<PlayerId> {
         let record = &self.row.record;
@@ -236,13 +271,17 @@ impl Round {
         let id = BlobId::digest(
             format!("participant/{}/{}", checked.notice.digest, checked.player).as_bytes(),
         );
+        let mut body = json!({"map": checked.map, "outcome": outcome});
+        if let Some(game) = checked.game {
+            body["game"] = json!(game);
+        }
         Trigger {
             id: id.to_string(),
             kind: "atoll.round.confirmed".into(),
             version: 1,
             source: self.row.instance_id.to_string(),
             occurred_at: self.occurred_at,
-            body: json!({"map": checked.map, "outcome": outcome}),
+            body,
             proof: Some(Evidence {
                 kind: "atoll.round.result".into(),
                 version: 1,
@@ -255,7 +294,11 @@ impl Round {
         }
     }
 
-    fn deliveries(&self, notice: RoundNotice, map: ContentId) -> Vec<ConfirmedRound> {
+    fn deliveries(
+        &self,
+        notice: RoundNotice,
+        (map, game): (ContentId, Option<ContentId>),
+    ) -> Vec<ConfirmedRound> {
         self.players()
             .into_iter()
             .map(|player| {
@@ -263,6 +306,7 @@ impl Round {
                     notice,
                     player,
                     map,
+                    game,
                     versions: self.versions,
                 };
                 ConfirmedRound {
@@ -287,8 +331,11 @@ pub fn round_deliveries(
         return Ok(Vec::new());
     };
     let release = Kraken::new(store.clone(), notice.network).release(round.arena.content)?;
-    let map = projected_map(store, &round, release.content.into_values())?;
-    Ok(map.map_or_else(Vec::new, |map| round.deliveries(notice, map)))
+    let Some(map) = projected_map(store, &round, release.content.values())? else {
+        return Ok(Vec::new());
+    };
+    let game = projected_game(store, &round, map, release.content.values())?;
+    Ok(round.deliveries(notice, (map, game)))
 }
 
 /// Recheck the sealed result, subject and every supplied event field in

@@ -69,8 +69,11 @@ impl Prepared {
                 if request.subject.is_none() {
                     return Err(denied());
                 }
-                self.effects
-                    .notify(owner, args["message"].as_str().ok_or_else(invalid)?)?;
+                self.effects.notify(
+                    owner,
+                    args["message"].as_str().ok_or_else(invalid)?,
+                    &json!({}),
+                )?;
                 return Ok(json!({}));
             }
             if active
@@ -145,11 +148,11 @@ impl Host {
         let Some(pins) = kept else {
             return prepared;
         };
-        // A saved record comes before the version that the player started and
-        // the one of today, as it does for an operation. Otherwise a record
-        // of the entry alone, such as the stock of a shop, would be out of
-        // reach after the next publication. Start again, so that every step
-        // sees this version. Records of two versions still do not go together.
+        // A saved record comes before the version of the request, as it does
+        // for an operation. An alarm can be older than the record of a player
+        // that it names, and a record of two players has no enrolment. Start
+        // again, so that every step sees this version. Records of two versions
+        // still do not go together.
         let request = DeliveryRequest {
             pins: Some(pins),
             ..request.clone()

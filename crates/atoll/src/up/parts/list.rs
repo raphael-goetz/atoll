@@ -17,7 +17,9 @@ use atoll_part::{
     ActivePart, ActiveSet, Kind,
     list::{LIST_ENTRIES, List, item},
 };
+use atoll_proxy::suits;
 use atoll_store::{ReadTransaction, Result, Snapshot, Storage, parts::SETS};
+use atoll_types::ContentId;
 use serde_json::{Value, json};
 
 use super::{
@@ -30,44 +32,36 @@ use super::{
 
 /// Longest name and longest line, in characters. A window cuts more.
 const NAME: usize = 64;
-const LINE: usize = 160;
+pub(super) const LINE: usize = 160;
 /// Picture for a row whose own is no item of Minecraft.
 const PAPER: &str = "minecraft:paper";
 
-type Texts = BTreeMap<String, String>;
+pub(super) type Texts = BTreeMap<String, String>;
+
+/// The messages of a part by language, such as de for texts/de.json.
+pub(super) fn messages(owner: &ActivePart) -> Result<Vec<(String, Texts)>> {
+    let mut messages = Vec::new();
+    for (_, item) in &owner.manifest.provide {
+        if matches!(item.kind, Kind::Texts {}) {
+            let bytes = owner.file(&item.file).map_err(|_| unavailable())?;
+            let name = item.file.rsplit('/').next().unwrap_or_default();
+            let language = name.strip_suffix(".json").unwrap_or(name);
+            messages.push((language.to_owned(), serde_json::from_slice(&bytes)?));
+        }
+    }
+    Ok(messages)
+}
 
 /// The part's messages for one player: their language first, then English,
 /// then whatever language there is.
 fn texts(owner: &ActivePart, locale: &str) -> Result<Texts> {
-    let plain = |tag: &str| tag.to_lowercase().replace('_', "-");
-    let wanted = plain(locale);
-    let language = wanted.split('-').next().unwrap_or_default();
-    let mut files = Vec::new();
-    for (_, item) in &owner.manifest.provide {
-        if !matches!(item.kind, Kind::Texts {}) {
-            continue;
-        }
-        let name = item.file.rsplit('/').next().unwrap_or_default();
-        let tag = plain(name.strip_suffix(".json").unwrap_or(name));
-        let rank = match tag.split('-').next() {
-            _ if tag == wanted => 3,
-            Some(other) if other == language => 2,
-            Some("en") => 1,
-            _ => 0,
-        };
-        files.push((rank, item.file.as_str()));
-    }
-    files.sort_unstable();
-    let mut texts = Texts::new();
-    for (_, file) in files {
-        let bytes = owner.file(file).map_err(|_| unavailable())?;
-        texts.extend(serde_json::from_slice::<Texts>(&bytes)?);
-    }
-    Ok(texts)
+    let mut messages = messages(owner)?;
+    messages.sort_by_key(|(language, _)| suits(language, locale));
+    Ok(messages.into_iter().flat_map(|(_, texts)| texts).collect())
 }
 
 /// Text of the part or of an entry as a window shows it, without codes.
-fn clean(text: &str, longest: usize) -> String {
+pub(super) fn clean(text: &str, longest: usize) -> String {
     let mut clean: String = text
         .chars()
         .filter(|c| !c.is_control() && *c != '\u{a7}')
@@ -81,7 +75,7 @@ fn clean(text: &str, longest: usize) -> String {
 }
 
 /// Put the numbers and texts of a row into a message.
-fn fill(text: &str, row: &Value) -> Result<String> {
+pub(super) fn fill(text: &str, row: &Value) -> Result<String> {
     let mut line = String::new();
     let mut rest = text;
     while let Some((before, tail)) = rest.split_once('{') {
@@ -122,11 +116,14 @@ fn row(list: &List, texts: &Texts, pins: &Pins, answer: &Value) -> Result<Option
         let text = texts.get(id).ok_or_else(invalid)?;
         Ok(clean(&fill(text, answer)?, LINE))
     });
-    let own = answer["picture"].as_str().filter(|own| item(own));
+    // The servers draw an item of the release themselves.
+    let released = |own: &str| own.parse::<ContentId>().is_ok();
+    let own = answer["picture"].as_str();
+    let own = own.filter(|own| item(own) || released(own));
     let picture = own.unwrap_or(&look.picture);
     // The checker knows no items, and content can name any. The server would
     // not draw a window with an unknown one.
-    let known = atoll_pumpkin::game_kit_item(picture);
+    let known = released(picture) || atoll_pumpkin::game_kit_item(picture);
     Ok(Some(Drawn {
         order,
         row: ListRow {
@@ -159,7 +156,8 @@ impl Host {
     }
 
     /// Entries of the player's content, and those that this player started
-    /// with the graph from that time, in the order of their keys.
+    /// with the graph from that time. What somebody has started is never the
+    /// part that does not fit.
     fn entries(
         &self,
         tx: &impl ReadTransaction,
@@ -169,7 +167,7 @@ impl Host {
     ) -> Result<Vec<Pins>> {
         let cms = Kraken::new(self.store.clone(), self.network);
         let manifest = releases.get(&cms, reading.release)?;
-        let mut entries: BTreeMap<_, _> = manifest
+        let mut others: BTreeMap<_, _> = manifest
             .content
             .iter()
             .filter(|(_, row)| row.schema == family && !row.tombstone)
@@ -182,19 +180,16 @@ impl Host {
                 (*id, (row.key.to_string(), pins))
             })
             .collect();
-        for pins in records::enrolments(tx, self.network, reading.player)? {
-            if pins.family == family {
-                let id = pins.root.id;
-                let key = entries
-                    .remove(&id)
-                    .map_or_else(|| id.to_string(), |old| old.0);
-                entries.insert(id, (key, pins));
-            }
+        let mut entries = records::enrolments(tx, self.network, reading.player)?;
+        entries.retain(|pins| pins.family == family);
+        for pins in &entries {
+            others.remove(&pins.root.id);
         }
-        let mut entries: Vec<_> = entries.into_values().collect();
-        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut others: Vec<_> = others.into_values().collect();
+        others.sort_by(|a, b| a.0.cmp(&b.0));
+        entries.extend(others.into_iter().map(|(_, pins)| pins));
         entries.truncate(LIST_ENTRIES);
-        Ok(entries.into_iter().map(|(_, pins)| pins).collect())
+        Ok(entries)
     }
 
     fn rows(
@@ -237,7 +232,7 @@ impl Host {
         })?;
         let (provider, service, function) = access::function(active, &list.uses)?;
         let bytes = provider.file(&service.file).map_err(|_| unavailable())?;
-        let mut budget = self.sandbox()?.recipe();
+        let mut budget = self.sandbox()?.list(LIST_ENTRIES);
         // Each entry that could not be read, and why.
         let mut lost = Vec::new();
         let mut rows = self.store.read(|tx| {

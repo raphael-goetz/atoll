@@ -1,26 +1,32 @@
 //! Records owned by a network part. A guest receives a snapshot and opaque
 //! handles only. Every write and its secondary indexes share the settlement
 //! writer, including erasure, expiry and the last version of an absent key.
+//!
+//! What a player took up for one day or one week is over at its end. From
+//! then on its records read as absent, and the next change starts anew.
 
 mod index;
 mod key;
 mod privacy;
+mod tally;
 #[cfg(test)]
 mod tests;
 mod usage;
 
 use std::{collections::BTreeSet, ops::ControlFlow, time::Duration};
 
-use atoll_part::{Contribution, Definition, Key, KeyKind, Kind};
+use atoll_part::{Contribution, Definition, Key, KeyKind, Kind, Pace};
 use atoll_store::{BlobId, Error, ReadTransaction, Result, Table, WriteTransaction, WriteTx};
 use atoll_types::{ApiError, ErrorCode, NetworkId, Timestamp, players::PlayerRef};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::Pins;
-use index::{Index, VERSIONS, replace};
+use crate::calendar::{Calendar, Period};
+use index::{Index, Subject, VERSIONS, replace};
 pub use index::{enrolled, enrolments, retained_releases};
 pub use privacy::{TABLES, discover, erase, expired, export, retain};
+pub use tally::Tally;
 pub use usage::{full, saved};
 
 type Group = (NetworkId, String, String);
@@ -43,6 +49,9 @@ struct Saved {
     changed_at: Timestamp,
     owner: Option<PlayerRef>,
     pins: Option<Pins>,
+    /// The day or the week in which the player took the entry up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    period: Option<Period>,
 }
 
 /// One checked state declaration, scoped to its actual provider and network.
@@ -53,6 +62,8 @@ pub struct State {
     schema: u32,
     players: Vec<String>,
     retention: Duration,
+    pace: Pace,
+    keeps: Option<(String, Value)>,
 }
 
 /// Exact snapshot, including a version for a missing record.
@@ -68,8 +79,22 @@ pub struct Row {
     pub version: u64,
     /// Shared across records of this player and entry. Empty if ambiguous.
     pub enrolment: String,
-    /// The original published graph for an existing entry-bound record.
+    /// The original published graph for an existing record about a player and
+    /// an entry.
     pub pins: Option<Pins>,
+    term: Option<Term>,
+}
+
+/// The day or the week that a stored record belongs to.
+#[derive(Clone, Debug)]
+struct Term {
+    network: NetworkId,
+    period: Period,
+    /// It was over at the time of reading, so the row looks like an absent
+    /// record.
+    over: bool,
+    /// The day no longer counts, because something is still to be collected.
+    kept: bool,
 }
 
 impl Row {
@@ -83,7 +108,22 @@ impl Row {
         check(
             self.version,
             tx.get(VERSIONS, &self.id)?.map_or(0, |v| v.version),
-        )
+        )?;
+        // Midnight can come between a look at the record and the answer.
+        // Whoever reads it again sees that the day is over.
+        if let Some(term) = self.term.as_ref().filter(|term| !term.over && !term.kept)
+            && Calendar::read(tx, term.network)?.now() >= term.period.ends
+        {
+            return Err(Error::Conflict {
+                expected: self.version,
+                actual: self.version,
+            });
+        }
+        Ok(())
+    }
+
+    fn over(&self) -> bool {
+        self.term.as_ref().is_some_and(|term| term.over)
     }
 }
 
@@ -158,7 +198,23 @@ impl State {
             schema: definition.version,
             players: definition.players.clone(),
             retention: Duration::from_secs(u64::from(*retention_days) * 86_400),
+            pace: Pace::Once,
+            keeps: None,
         })
+    }
+
+    /// How often the entry of the next new record starts over. A record that
+    /// exists keeps the day or the week in which it began.
+    pub fn paced(mut self, pace: Pace) -> Self {
+        self.pace = pace;
+        self
+    }
+
+    /// A record stays after its day or week while this field has this value.
+    /// So does everything else that the player keeps about the same entry.
+    pub fn kept_while(mut self, field: String, equals: Value) -> Self {
+        self.keeps = Some((field, equals));
+        self
     }
 
     /// Qualified name of the declaration.
@@ -170,7 +226,7 @@ impl State {
     pub fn get(&self, tx: &impl ReadTransaction, key: &Value) -> Result<Row> {
         let address = (self.group.clone(), self.encode(key, false)?);
         if let Some(record) = tx.get(RECORDS, &address)? {
-            return self.snapshot(address, record.value);
+            return self.snapshot(tx, address, record.value);
         }
         let id = digest(&address)?;
         let version = tx.get(VERSIONS, &id)?.map_or(0, |v| v.version);
@@ -180,29 +236,57 @@ impl State {
             key: key.clone(),
             value: None,
             version,
-            enrolment: self.enrolment(key)?,
+            enrolment: self.enrolment(key, None)?,
             pins: None,
+            term: None,
         })
     }
 
-    fn snapshot(&self, address: Address, saved: Saved) -> Result<Row> {
+    fn snapshot(&self, tx: &impl ReadTransaction, address: Address, saved: Saved) -> Result<Row> {
         if saved.schema != self.schema || self.encode(&saved.key, false)? != address.1 {
             return Err(outdated());
         }
+        let term = self.term(tx, &saved)?;
+        let over = term.as_ref().is_some_and(|term| term.over);
+        let period = saved.period.filter(|_| !over);
         Ok(Row {
             id: digest(&address)?,
             address,
-            enrolment: self.enrolment(&saved.key)?,
+            enrolment: self.enrolment(&saved.key, period.as_ref())?,
             key: saved.key,
-            value: Some(saved.value),
+            value: (!over).then_some(saved.value),
             version: saved.version,
-            pins: saved.pins,
+            pins: saved.pins.filter(|_| !over && self.personal()),
+            term,
         })
     }
 
-    /// Read one page under a proper prefix of the declared columns. When
-    /// records belong to entries, bind the entry shown in each snapshot.
-    /// Continuations keep that scope without putting player keys in the cursor.
+    fn term(&self, tx: &impl ReadTransaction, saved: &Saved) -> Result<Option<Term>> {
+        let Some(period) = saved.period.clone() else {
+            return Ok(None);
+        };
+        let network = self.group.0;
+        let ended = Calendar::read(tx, network)?.now() >= period.ends;
+        let kept = ended
+            && match (&self.keeps, saved.owner, &saved.pins) {
+                (Some((field, equals)), ..) => saved.value.pointer(field) == Some(equals),
+                (None, Some(owner), Some(pins)) => {
+                    index::kept(tx, (network, owner), pins.root.id, &period)?
+                }
+                _ => false,
+            };
+        Ok(Some(Term {
+            network,
+            period,
+            over: ended && !kept,
+            kept,
+        }))
+    }
+
+    /// Read one page under a proper prefix of the declared columns, which can
+    /// span several entries. Continuations keep that scope without putting
+    /// player keys in the cursor.
+    /// Leave out what belongs to an earlier day or week.
     pub fn page(
         &self,
         tx: &impl ReadTransaction,
@@ -214,11 +298,6 @@ impl State {
             return Err(invalid("Choose a page of 1 to 256 records"));
         }
         let start = self.encode(prefix, true)?;
-        if let Some(entry) = self.columns.iter().find(|c| c.kind == KeyKind::Entry)
-            && prefix.get(&entry.name).is_none()
-        {
-            return Err(invalid("Select one entry before listing its records"));
-        }
         let scope = digest(&(&self.group, &start))?;
         let version = tx.get(PREFIXES, &scope)?.map_or(0, |v| v.version);
         let token = |id: BlobId| -> Result<String> {
@@ -249,6 +328,7 @@ impl State {
             next_cursor: None,
         };
         let mut bytes = 0;
+        let mut last = None;
         tx.visit_group_from(RECORDS, &self.group, Some(&from), |key, record| {
             if !key.starts_with(&start) {
                 return Ok(ControlFlow::Break(()));
@@ -258,15 +338,15 @@ impl State {
             }
             bytes += serde_json::to_vec(&record.value)?.len();
             if page.rows.len() == usize::from(limit) || bytes > MAX_PAGE_BYTES {
-                let last = page
-                    .rows
-                    .last()
-                    .ok_or(Error::Corrupt("oversized part record"))?;
-                page.next_cursor = Some(token(last.id)?);
+                let last = last.ok_or(Error::Corrupt("oversized part record"))?;
+                page.next_cursor = Some(token(last)?);
                 return Ok(ControlFlow::Break(()));
             }
-            page.rows
-                .push(self.snapshot((self.group.clone(), key), record.value)?);
+            let row = self.snapshot(tx, (self.group.clone(), key), record.value)?;
+            last = Some(row.id);
+            if !row.over() {
+                page.rows.push(row);
+            }
             Ok(ControlFlow::Continue(()))
         })?;
         Ok(page)
@@ -295,14 +375,28 @@ impl State {
             self.add_players(&value, &mut subjects)?;
             self.check_marks(&row.key, &value, &subjects)?;
             self.claim(tx)?;
+            let owner = self.owner(&row.key)?;
+            let pins = self.pins(row, pins)?;
+            let period = match (&row.term, owner, &pins) {
+                (Some(term), ..) if !term.over => Some(term.period.clone()),
+                (_, Some(owner), Some(pins)) if row.value.is_none() => {
+                    self.period(tx, (self.group.0, owner), pins)?
+                }
+                // A stock or a count of the entry itself starts over with it.
+                (_, None, _) if row.value.is_none() && self.alone() => {
+                    Calendar::read(tx, self.group.0)?.period(self.pace)?
+                }
+                _ => None,
+            };
             Some(Saved {
                 version: 0, // Assigned by the durable version index below.
                 schema: self.schema,
                 key: row.key.clone(),
                 value,
                 changed_at: now,
-                owner: self.owner(&row.key)?,
-                pins: self.pins(row, pins)?,
+                owner,
+                pins,
+                period,
             })
         } else {
             if row.value.is_none() {
@@ -318,7 +412,34 @@ impl State {
                 .checked_add(self.retention)
                 .ok_or_else(|| invalid("Choose a shorter retention period for this record"))?,
         };
-        replace(tx, row.id, row.version, Some(index), saved)
+        let (pins, paced, value) = match &saved {
+            Some(saved) => (&saved.pins, saved.period.is_some(), Some(&saved.value)),
+            None => (&row.pins, row.term.is_some(), None),
+        };
+        let mut keep = None;
+        if let (Some((field, equals)), true, Some(pins)) = (&self.keeps, paced, pins)
+            && let Some(owner) = self.owner(&row.key)?
+        {
+            let kept = value.and_then(|value| value.pointer(field)) == Some(equals);
+            keep = Some(((self.group.0, owner), pins.root.id, kept));
+        }
+        replace(tx, row.id, row.version, Some(index), saved, row.over())?;
+        if let Some((subject, root, kept)) = keep {
+            index::keep(tx, subject, root, kept)?;
+        }
+        Ok(())
+    }
+
+    /// All records of a player about one entry share one day or week. The
+    /// first of them sets it.
+    fn period(&self, tx: &WriteTx, subject: Subject, pins: &Pins) -> Result<Option<Period>> {
+        let calendar = Calendar::read(tx, subject.0)?;
+        Ok(
+            match index::running(tx, subject, pins.root.id, &calendar)? {
+                Some(period) => period,
+                None => calendar.period(self.pace)?,
+            },
+        )
     }
 }
 

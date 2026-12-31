@@ -80,6 +80,7 @@ fn quests() -> InstalledPart {
         offers: Offer {
             words: BTreeMap::from([("trail.quest".into(), words)]),
             lists: BTreeMap::from([("trail.list".into(), list)]),
+            figures: false,
         },
         muted: Default::default(),
     }
