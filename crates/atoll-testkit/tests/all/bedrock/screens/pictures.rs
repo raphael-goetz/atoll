@@ -2,13 +2,14 @@ use super::*;
 use crate::{proxy::bedrock::resources::screen_visit, sounds::id};
 use atoll_content::{HudCommand, HudHandle, HudHandleId, HudView, SoundChannel, SoundRequest};
 use atoll_pack::compiler::release_sound_registry;
-use atoll_pumpkin::{HudContent, HudScope, MenuStack, MenuView, SoundClock, SoundContent};
+use atoll_pumpkin::{Distro, HudContent, HudScope, MenuStack, MenuView, SoundClock, SoundContent};
 use atoll_wire::{hud::HudPacket, menus::WindowPacket, sounds::SoundPacket};
 use serde_json::json;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn chat_shifted_title_and_menu_use_their_own_published_pictures() -> Result<()> {
-    screen_visit(async |engine, java, bed, player, pack, release| {
+    // Exercise the real tellraw parser on a profile that provides commands.
+    screen_visit(Distro::Build, async |engine, java, bed, player, pack, release| {
         let index = &pack.bedrock.as_ref().context("missing companion")?.index;
         let allocations = &pack.manifest.allocations;
         let glyph = allocations.glyphs[&id(4)]["coin"];
@@ -55,7 +56,7 @@ async fn chat_shifted_title_and_menu_use_their_own_published_pictures() -> Resul
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_published_music_category_stops_without_stopping_the_same_effect() -> Result<()> {
-    screen_visit(async |engine, java, bed, player, pack, release| {
+    screen_visit(Distro::Lobby, async |engine, java, bed, player, pack, release| {
         let index = &pack.bedrock.as_ref().context("missing companion")?.index;
         let events = &index.sound_channels[&index.entries[&id(6)].name];
         let (music, effect) = (&events["music"], &events["blocks"]);

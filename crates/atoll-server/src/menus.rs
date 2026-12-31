@@ -1581,22 +1581,25 @@ mod tests {
         // own first frame, and the original viewer sees the new count.
         use atoll_testkit::bedrock;
         let bed = bedrock::Bot::connect(address, bedrock::BotOptions::named("Visitor")).await?;
+        // A placeholder is a separate component. Bedrock resets style
+        // between the caption and its value without drawing a character.
         bed.wait_until(
             |s| {
                 s.bars
                     .values()
-                    .any(|b| b.title.contains("Welcome Visitor") && b.title.contains("Online 2"))
+                    .any(|b| b.title.replace("§r", "") == "Welcome Visitor · Online 2")
                     && s.scores.get("atoll_hud").is_some_and(|rows| {
                         rows.values().any(|r| {
                             r.label
                                 .as_deref()
-                                .is_some_and(|t| t.contains("Shopper Visitor"))
+                                .is_some_and(|t| t.replace("§r", "") == "Shopper Visitor")
                         })
                     })
             },
             WAIT,
         )
-        .await?;
+        .await
+        .context("Bedrock visitor sees the released list captions and sidebar")?;
         bot.wait_for(
             |event| {
                 matches!(event, BotEvent::Hud(HudPacket::PlayerList { header, footer })
