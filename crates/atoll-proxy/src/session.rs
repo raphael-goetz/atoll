@@ -703,13 +703,10 @@ impl<'a> Session<'a> {
         };
         let result = match self.play.relay(prepare).await {
             Ok(Ok((target, checked))) => checked.map(|()| target),
+            // Only a player who picked a game from a menu has somewhere to
+            // return to. Everybody else reads why the server refused them.
             Ok(Err(ProxyError::Refused(reason)))
-                if request.is_none()
-                    && !self
-                        .play
-                        .waiting
-                        .as_ref()
-                        .is_some_and(|w| w.menu() || w.returning()) =>
+                if request.is_none() && !self.play.waiting.as_ref().is_some_and(Waiting::menu) =>
             {
                 return self.play.disconnect(&reason).await;
             }
@@ -2242,6 +2239,41 @@ mod tests {
         proxy.switches.start_drain();
         assert!(!session.reload_fallback(target).await?);
         assert_eq!(session.recent, vec![("lobby".to_owned(), 9)]);
+        Ok(())
+    }
+
+    /// Trying again would show the same refusal every eight seconds, and the
+    /// player in limbo would never read it.
+    #[tokio::test]
+    async fn a_lobby_that_refuses_a_returning_player_ends_the_visit() -> anyhow::Result<()> {
+        use crate::{Backend, StaticDirectory};
+        use atoll_wire::{FrameWriter, edge};
+        use std::{net::Ipv4Addr, sync::Arc};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let lobby = Backend::ready("lobby", 1, listener.local_addr()?, 4);
+        let mut proxy = queue_proxy().await?;
+        proxy.directory = Arc::new(StaticDirectory::new(vec![lobby])?);
+        let (mut session, _writer) = queue_session(&proxy).await?;
+        let mut waiting = Waiting::new(&proxy, true);
+        waiting.leave_game(QueueEnd::Cancelled).await?;
+        assert!(waiting.returning());
+        session.play.waiting = Some(waiting);
+        let refuse = async {
+            let mut server = FrameWriter::new(listener.accept().await?.0);
+            server
+                .write(edge::login_disconnect("Staff only today")?)
+                .await?;
+            // Keep the connection until the proxy has read the reason.
+            anyhow::Ok(server)
+        };
+        let (moved, server) = timeout(Duration::from_secs(10), async {
+            tokio::join!(session.move_to(None), refuse)
+        })
+        .await?;
+        server?;
+        assert!(matches!(moved, Err(ProxyError::Denied)), "{moved:?}");
         Ok(())
     }
 
