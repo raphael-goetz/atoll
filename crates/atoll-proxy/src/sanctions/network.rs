@@ -291,6 +291,15 @@ impl Network {
         }
         *self.0.counts.lock().map_err(|_| SeatError::Unavailable)? = survey.counts;
         self.0.receipts.store(survey.receipts, Ordering::Relaxed);
+        if !survey.receipts {
+            // An older control plane cannot take a hold back. Asking again would
+            // keep this listener closed. The hold ends with its own lease.
+            self.0
+                .closing
+                .lock()
+                .map_err(|_| SeatError::Unavailable)?
+                .retain(|close| !matches!(close, Close::Hold(..)));
+        }
         self.0
             .own_commands
             .store(survey.own_commands, Ordering::Relaxed);

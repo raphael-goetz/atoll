@@ -74,6 +74,7 @@ struct Control {
     lost_logins: Arc<AtomicU64>,
     lose_hold: Arc<AtomicBool>,
     lose_receipt: Arc<AtomicBool>,
+    rolled_back: Arc<AtomicBool>,
     registry: Registry,
     staff: Context,
     shutdown: oneshot::Sender<()>,
@@ -179,11 +180,14 @@ impl Control {
         let hold = lose_hold.clone();
         let lose_receipt = Arc::new(AtomicBool::new(false));
         let receipt = lose_receipt.clone();
+        let rolled_back = Arc::new(AtomicBool::new(false));
+        let older = rolled_back.clone();
         let router = router.layer(from_fn(move |request: Request, next: Next| {
             let cursor = cursor.clone();
             let losses = losses.clone();
             let hold = hold.clone();
             let receipt = receipt.clone();
+            let older = older.load(SeqCst);
             let unavailable = lost.load(SeqCst);
             async move {
                 if unavailable {
@@ -192,7 +196,8 @@ impl Control {
                 if (cursor.load(SeqCst) != u64::MAX
                     && losses.load(SeqCst) == 0
                     && !hold.load(SeqCst)
-                    && !receipt.load(SeqCst))
+                    && !receipt.load(SeqCst)
+                    && !older)
                     || request.uri().path() != "/sanctions"
                 {
                     return next.run(request).await;
@@ -203,19 +208,28 @@ impl Control {
                 };
                 let mut login = false;
                 let mut reserve = false;
+                let mut survey = false;
                 if let Ok(input) = serde_json::from_slice::<Value>(&bytes) {
                     if let Some(after) = input["read"]["after"].as_u64() {
                         let _ = cursor.compare_exchange(u64::MAX, after, SeqCst, SeqCst);
                     }
                     login = input["login"].is_object();
                     reserve = input["cluster"]["reserve"].is_object();
+                    survey = input["cluster"]["survey"].is_object();
                     if input["cluster"]["accept_queue"].is_object() && receipt.swap(false, SeqCst) {
                         return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                    }
+                    // The version before receipts cannot read this request.
+                    if older && input["cluster"]["abandon_hold"].is_object() {
+                        return StatusCode::BAD_REQUEST.into_response();
                     }
                 }
                 let response = next
                     .run(Request::from_parts(parts, Body::from(bytes)))
                     .await;
+                if older && survey && response.status().is_success() {
+                    return without_receipts(response).await;
+                }
                 if reserve && response.status().is_success() && hold.swap(false, SeqCst) {
                     return StatusCode::SERVICE_UNAVAILABLE.into_response();
                 }
@@ -247,6 +261,7 @@ impl Control {
                 lost_logins,
                 lose_hold,
                 lose_receipt,
+                rolled_back,
                 registry,
                 staff,
                 shutdown,
@@ -311,6 +326,21 @@ impl Control {
         timeout(WAIT, self.task).await???;
         Ok(())
     }
+}
+
+async fn without_receipts(response: axum::response::Response) -> axum::response::Response {
+    let (parts, body) = response.into_parts();
+    let answer = to_bytes(body, 1 << 20)
+        .await
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+    let Some(mut answer) = answer else {
+        return StatusCode::BAD_GATEWAY.into_response();
+    };
+    if let Some(survey) = answer.get_mut("Ok").and_then(Value::as_object_mut) {
+        survey.remove("receipts");
+    }
+    (parts.status, axum::Json(answer)).into_response()
 }
 
 async fn confirmed(
@@ -1451,6 +1481,44 @@ async fn a_lost_queue_receipt_keeps_the_place_in_line() -> Result {
     drop((first, second));
     edge.stop().await;
     control.stop().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_lost_hold_does_not_close_the_listener_after_a_rollback() -> Result {
+    let dir = tempfile::tempdir()?;
+    let key = secret()?;
+    let trusted = Ipv4Addr::LOCALHOST.into();
+    let first = forwarded_engine(&dir.path().join("first"), &key, trusted).await?;
+    let second = forwarded_engine(&dir.path().join("second"), &key, trusted).await?;
+    let routes = StaticDirectory::new(vec![route("first", &first), route("second", &second)])?;
+    let (control, [config]) = Control::open::<1>(dir.path(), Some(Arc::new(routes))).await?;
+    let cluster = control.cluster.as_ref().ok_or("missing cluster")?;
+    let edge = Gateway::open(config, &key, vec![], None, true).await?;
+    let bot = edge.connect("Visitor").await?;
+    wait_for_players(cluster, 1).await?;
+    // The hold is committed, its answer lost, and the control plane that
+    // answers from now on knows nothing about taking it back.
+    control.lose_hold.store(true, SeqCst);
+    control.rolled_back.store(true, SeqCst);
+    assert_eq!(
+        timeout(WAIT, edge.switches.quick_join(bot.uuid(), "second")).await?,
+        Err(SwitchError::Unavailable)
+    );
+    let guest = timeout(WAIT, async {
+        loop {
+            match edge.connect("Guest").await {
+                Ok(guest) => return guest,
+                Err(_) => sleep(Duration::from_millis(200)).await,
+            }
+        }
+    })
+    .await?;
+    drop((bot, guest));
+    edge.stop().await;
+    control.stop().await?;
+    first.shutdown().await?;
+    second.shutdown().await?;
     Ok(())
 }
 
