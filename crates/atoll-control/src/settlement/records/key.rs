@@ -1,8 +1,14 @@
 //! Build the ordered key once in declaration order. JSON object order,
 //! delimiter characters and numeric spelling must not select other records.
 
-use super::{BTreeSet, KeyKind, Pins, PlayerRef, Result, Row, State, Value, digest, invalid};
-use atoll_types::ContentId;
+use super::{
+    ApiError, BTreeSet, ErrorCode, KeyKind, Pins, PlayerRef, Result, Row, State, Value, digest,
+    invalid,
+};
+use atoll_types::{
+    ContentId,
+    players::{find_uuid, personal_ids},
+};
 
 fn player(value: &Value) -> Result<PlayerRef> {
     value
@@ -129,6 +135,46 @@ impl State {
             marked(value, pattern, subjects, &mut visits)?;
         }
         Ok(())
+    }
+
+    /// Export and erasure find a record by the players in its key and in its
+    /// marked fields. Nobody would find another ID in it, so refuse it.
+    pub(super) fn check_marks(
+        &self,
+        key: &Value,
+        value: &Value,
+        subjects: &BTreeSet<PlayerRef>,
+    ) -> Result<()> {
+        let hidden = |text: &str| {
+            find_uuid(text).is_some()
+                || personal_ids(text).any(|id| {
+                    !id.parse::<PlayerRef>()
+                        .is_ok_and(|player| subjects.contains(&player))
+                })
+        };
+        let mut texts = self.columns.iter().filter(|c| c.kind == KeyKind::Text);
+        if !texts.any(|c| key[&c.name].as_str().is_some_and(&hidden)) && !any(value, &hidden) {
+            return Ok(());
+        }
+        // Do not name the field. Its name can be the one of a player.
+        let text = format!(
+            "A record of {} holds the ID of a person outside its player fields. Mark the field in players or leave the ID out",
+            self.id()
+        );
+        // After a click the player only learns that it failed.
+        tracing::warn!(part = %self.group.1, "{text}. Nothing was saved.");
+        Err(ApiError::new(ErrorCode::InvalidInput, text).into())
+    }
+}
+
+fn any(value: &Value, test: &impl Fn(&str) -> bool) -> bool {
+    match value {
+        Value::String(text) => test(text),
+        Value::Array(items) => items.iter().any(|item| any(item, test)),
+        Value::Object(fields) => fields
+            .iter()
+            .any(|(name, item)| test(name) || any(item, test)),
+        _ => false,
     }
 }
 

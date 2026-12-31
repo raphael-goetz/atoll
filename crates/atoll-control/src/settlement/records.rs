@@ -293,6 +293,7 @@ impl State {
                 return Err(invalid("Keep a record within 64 KiB"));
             }
             self.add_players(&value, &mut subjects)?;
+            self.check_marks(&row.key, &value, &subjects)?;
             self.claim(tx)?;
             Some(Saved {
                 version: 0, // Assigned by the durable version index below.

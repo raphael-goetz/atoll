@@ -373,6 +373,61 @@ fn a_non_player_record_holds_its_graph_until_expiry() -> Result<()> {
 }
 
 #[test]
+fn an_id_outside_the_key_and_the_marked_fields_is_never_saved() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let store = Store::open(temp.path())?;
+    let network = NetworkId::generate();
+    let notes = state(
+        network,
+        "garden.notes",
+        &[("owner", KeyKind::Player), ("name", KeyKind::Text)],
+        &["/friends"],
+    );
+    let [owner, friend, other] = std::array::from_fn(|_| PlayerRef::generate());
+    let save = |name: &str, value: Value| -> std::result::Result<(), ApiError> {
+        Ok(store.write(|tx| {
+            let row = notes.get(tx, &json!({"owner":owner, "name":name}))?;
+            notes.change(tx, &row, Some(value), None, Timestamp::now())
+        })?)
+    };
+    let refused = |name: &str, value: Value| {
+        let error = save(name, value).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+        assert!(error.message.contains("Mark the field"), "{error}");
+    };
+    for id in [
+        other.to_string(),
+        AccountId::generate().to_string(),
+        "00000000-0000-4000-8000-000000000001".into(),
+        "00000000000040008000000000000001".into(),
+    ] {
+        refused("a", json!({"who":id}));
+        refused("a", json!({"note":format!("for {id}")}));
+        refused("a", json!({"rows":[1, {"who":id}], "friends":[friend]}));
+        refused("a", json!({"scores":{format!("day_{id}"):5}}));
+        refused(&id, json!({}));
+    }
+    assert!(!store.read(|tx| discover(tx, network, owner))?);
+
+    // The record goes with each of its own players, wherever they stand.
+    let operation = atoll_types::OperationId::generate();
+    let value = json!({
+        "friends":[friend], "note":format!("{owner} met {friend}"),
+        "met":{friend.to_string():3}, "receipt":BlobId::digest(b"x"), "operation":operation,
+    });
+    save("a", value)?;
+    save(&owner.to_string(), json!({}))?;
+    store.write(|tx| erase(tx, network, friend))?;
+    assert_eq!(
+        store
+            .read(|tx| export(tx, network, owner, Timestamp::now()))?
+            .len(),
+        1
+    );
+    Ok(())
+}
+
+#[test]
 fn privacy_follows_marked_lists_escaped_fields_and_changes_without_a_component() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = Store::open(temp.path())?;

@@ -7,10 +7,7 @@
 //! A content digest in the field `digest=` stays readable.
 //! Over-masking an operator log is preferred to disclosing a secret.
 
-use atoll_types::{
-    AccountId, TokenId,
-    players::{LinkId, PlayerRef, SessionEpoch},
-};
+use atoll_types::players::{find_uuid, personal_ids};
 
 const SECRET_KEYS: [&str; 12] = [
     "password",
@@ -37,32 +34,15 @@ fn secret_key(word: &str) -> bool {
 
 // Mask every 8-4-4-4-12 hex run inside a word.
 fn mask_uuids(word: &str) -> Option<String> {
-    let bytes = word.as_bytes();
     let mut out = String::new();
-    let mut last = 0;
-    let mut i = 0;
-    while i + 36 <= bytes.len() {
-        // Never slice a string on a byte offset until the entire match is
-        // known to be ASCII. Diagnostic text can contain any UTF-8.
-        if bytes[i..i + 36].iter().enumerate().all(|(j, b)| {
-            if matches!(j, 8 | 13 | 18 | 23) {
-                *b == b'-'
-            } else {
-                b.is_ascii_hexdigit()
-            }
-        }) {
-            out.push_str(&word[last..i]);
-            out.push_str("[uuid]");
-            i += 36;
-            last = i;
-        } else {
-            i += 1;
-        }
+    let mut rest = word;
+    // The match is ASCII, so both of its ends are safe to cut.
+    while let Some(at) = find_uuid(rest) {
+        out.push_str(&rest[..at]);
+        out.push_str("[uuid]");
+        rest = &rest[at + 36..];
     }
-    (last > 0).then(|| {
-        out.push_str(&word[last..]);
-        out
-    })
+    (rest.len() < word.len()).then(|| out + rest)
 }
 
 pub(crate) fn address(word: &str) -> bool {
@@ -80,18 +60,9 @@ pub(crate) fn address(word: &str) -> bool {
     })
 }
 
-// Some references are shorter than a generic opaque token. Parse complete
-// values at field and URL boundaries without masking operation IDs or digests.
+// Some references are shorter than a generic opaque token.
 pub(crate) fn personal_id(word: &str) -> bool {
-    word.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
-        .any(|value| {
-            (value.len() == 32 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
-                || value.parse::<PlayerRef>().is_ok()
-                || value.parse::<SessionEpoch>().is_ok()
-                || value.parse::<LinkId>().is_ok()
-                || value.parse::<AccountId>().is_ok()
-                || value.parse::<TokenId>().is_ok()
-        })
+    personal_ids(word).next().is_some()
 }
 
 fn email(word: &str) -> bool {
@@ -289,16 +260,21 @@ pub fn install_panic_hook() {
 
 #[cfg(test)]
 mod tests {
+    use atoll_types::{
+        AccountId, TokenId,
+        players::{LinkId, PlayerRef, SessionEpoch},
+    };
+
     use super::redact;
 
     #[test]
     fn masks_typed_references_and_compact_uuids_inside_fields() {
         for id in [
-            super::AccountId::generate().to_string(),
-            super::PlayerRef::generate().to_string(),
-            super::SessionEpoch::generate().to_string(),
-            super::LinkId::generate().to_string(),
-            super::TokenId::generate().to_string(),
+            AccountId::generate().to_string(),
+            PlayerRef::generate().to_string(),
+            SessionEpoch::generate().to_string(),
+            LinkId::generate().to_string(),
+            TokenId::generate().to_string(),
             "0".repeat(32),
         ] {
             let (masked, changed) = redact(&format!("field=/path/{id}?ok=1"));
