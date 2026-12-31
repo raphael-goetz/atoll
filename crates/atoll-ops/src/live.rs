@@ -1,15 +1,10 @@
 //! One immutable set of service bindings per active network generation.
 //! No component is opened for discovery. A request retains its own snapshot.
 
-use std::{
-    borrow::Cow,
-    collections::BTreeMap,
-    path::PathBuf,
-    sync::{Arc, Mutex},
-};
+use std::{borrow::Cow, collections::BTreeMap, path::PathBuf, sync::Arc};
 
 use atoll_part::{ActivePart, ActiveSet, Operation};
-use atoll_store::{ReadTransaction, Storage, View, WriteTx};
+use atoll_store::{ReadTransaction, Storage, Store, View, WriteTx};
 use atoll_types::{ApiError, ErrorCode, NetworkId};
 use serde_json::{Value, json};
 
@@ -17,7 +12,7 @@ use crate::{
     Call, Context, Contract, Descriptor, Entry, HandlerResult, Preview, ReadAccess, Registry,
     Response, ReviewRules, Risk, WriteServices, kraken, mutation,
     mutation::action::{Action, Identity},
-    parts::{self, Loaded},
+    parts::{self, Age, Latest, Loaded},
 };
 
 mod network;
@@ -298,8 +293,7 @@ impl Action for Binding {
 
 // Bound residency independently of how many networks a host serves. A cache
 // miss costs one checked assembly. Old generations drop with in-flight calls.
-#[derive(Default)]
-pub(super) struct Cache(Mutex<Option<Arc<Index>>>);
+pub(super) type Cache = Latest<Index>;
 
 pub(super) struct Index {
     directory: PathBuf,
@@ -335,14 +329,18 @@ impl Registry {
         let Some(generation) = generation else {
             return Ok(None);
         };
-        let mut cache = self.part_cache.0.lock().map_err(|_| unavailable())?;
-        if let Some(index) = &*cache
-            && index.network == network
-            && index.directory == store.data_dir()
-            && index.loaded.current(generation)
-        {
-            return Ok(Some(index.clone()));
-        }
+        let age = |index: &Index| {
+            if index.network == network && index.directory == store.data_dir() {
+                index.loaded.age(generation)
+            } else {
+                Age::Old
+            }
+        };
+        let read = || self.read_index(store, network);
+        self.part_cache.get(age, read).map(Some)
+    }
+
+    fn read_index(&self, store: &Store, network: NetworkId) -> Result<Index, ApiError> {
         let loaded = parts::loaded(store, network)?;
         let mut unbound = BTreeMap::new();
         let mut operations = BTreeMap::new();
@@ -355,15 +353,13 @@ impl Registry {
                 }
             }
         }
-        let index = Arc::new(Index {
+        Ok(Index {
             directory: store.data_dir().to_owned(),
             network,
             loaded,
             unbound,
             operations,
-        });
-        *cache = Some(index.clone());
-        Ok(Some(index))
+        })
     }
 
     /// All operations of one part, or the reason why it can offer none.

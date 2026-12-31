@@ -4,6 +4,7 @@ mod active;
 mod change;
 mod dependents;
 mod git;
+mod latest;
 mod studio;
 mod view;
 
@@ -22,6 +23,7 @@ use crate::{
 pub(crate) use active::damaged;
 pub use active::{Broken, Loaded, RECHECK, active, authorize, loaded};
 pub use atoll_part::encode_folder;
+pub use latest::{Age, Latest};
 pub(crate) use studio::Directory;
 pub(crate) use view::Problems;
 

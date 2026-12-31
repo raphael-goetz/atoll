@@ -14,12 +14,15 @@ mod worker;
 #[cfg(test)]
 mod tests;
 
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, OnceLock};
 
 use atoll_auth::Authenticator;
 use atoll_control::settlement::{DeliveryRequest, PreparedDelivery, Service};
 use atoll_game_host::service::{Sandbox, ServiceError};
-use atoll_ops::{Context, parts::Loaded};
+use atoll_ops::{
+    Context,
+    parts::{Latest, Loaded},
+};
 use atoll_part::{ActiveSet, Kind};
 use atoll_proxy::SwitchHandle;
 use atoll_store::{Error, ReadTransaction, Result, Storage, Store, parts::SETS};
@@ -63,7 +66,7 @@ pub(super) struct Host {
     context: Context,
     auth: Authenticator,
     switches: SwitchHandle,
-    index: RwLock<Option<Arc<Loaded>>>,
+    index: Latest<Loaded>,
     sandbox: OnceLock<std::result::Result<Sandbox, ServiceError>>,
     gate: Gate,
 }
@@ -82,7 +85,7 @@ impl Host {
             context,
             auth,
             switches,
-            index: RwLock::default(),
+            index: Latest::default(),
             sandbox: OnceLock::new(),
             gate: Gate::default(),
         }
@@ -98,20 +101,8 @@ impl Host {
                 .get(SETS, &self.network)?
                 .map_or(0, |r| r.value.generation))
         })?;
-        if let Some(loaded) = self.index.read().map_err(|_| unavailable())?.as_ref()
-            && loaded.current(generation)
-        {
-            return Ok(loaded.clone());
-        }
-        let loaded = Arc::new(atoll_ops::parts::loaded(&self.store, self.network)?);
-        let mut cache = self.index.write().map_err(|_| unavailable())?;
-        if cache
-            .as_ref()
-            .is_none_or(|old| old.active.generation() <= loaded.active.generation())
-        {
-            *cache = Some(loaded.clone());
-        }
-        Ok(loaded)
+        let read = || atoll_ops::parts::loaded(&self.store, self.network);
+        Ok(self.index.get(|loaded| loaded.age(generation), read)?)
     }
 
     fn sandbox(&self) -> Result<&Sandbox> {
