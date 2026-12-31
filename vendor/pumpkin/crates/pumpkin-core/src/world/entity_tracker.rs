@@ -54,7 +54,7 @@ use crate::world::chunker::get_view_distance;
 const ITEM_FRAME_MAP_UPDATE_INTERVAL: u32 = 10;
 
 /// Vanilla `VecDeltaCodec.encode`: Java `Math.round` on the 1/4096
-fn encode_pos(value: f64) -> i64 {
+pub(crate) fn encode_pos(value: f64) -> i64 {
     (value * 4096.0 + 0.5).floor() as i64
 }
 

@@ -90,6 +90,28 @@ fn assert_near(seen: Vector3<f64>, player: &Player) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn many_short_steps_leave_the_viewer_where_the_runner_stands() -> Result {
+    let f = Fixture::new().await?;
+    let runner = f.bot(2.)?;
+    let mut viewer = f.bot(5.)?;
+    let entity = runner.player.entity_id();
+    let mut seen = Vector3::new(2., 65., 4.);
+    // A tenth of a block has no exact encoding. Losing the rest of each step
+    // would leave the runner more than a hundredth of a block behind.
+    for step in 1..=100 {
+        let x = f64::from(step).mul_add(0.1, 2.);
+        runner.step(&f.server, Vector3::new(x, 65., 4.))?;
+        if step % 10 == 0 {
+            let moves = viewer.read().await?.moves;
+            assert_eq!(moves.len(), 10);
+            seen = drawn([seen.x, seen.y, seen.z], entity, &moves);
+            assert_near(seen, &runner.player);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_viewer_sees_a_rider_get_off_and_walk_on_from_there() -> Result {
     use pumpkin_core::entity::{EntityBase, r#type::from_type};
     use pumpkin_data::entity::EntityType;
