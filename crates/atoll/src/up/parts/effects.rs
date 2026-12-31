@@ -111,8 +111,8 @@ impl Effects {
         self.edits.is_empty() && self.actions.is_empty() && self.messages.is_empty()
     }
 
-    /// Say what the proposal does in the words of the manifest. Leave out
-    /// every name and value that only the guest supplied.
+    /// Say what the proposal does in the words of the manifest, with its
+    /// amounts. Leave out every name, key and text of the guest.
     pub(super) fn describe(&self) -> Value {
         let records = self.edits.iter().map(|edit| {
             json!({
