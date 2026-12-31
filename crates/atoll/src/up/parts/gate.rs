@@ -77,13 +77,20 @@ struct Place {
     part: String,
     /// A step in another part. Its recipe holds a place of the total already
     /// and does nothing else meanwhile. Counting it twice could leave every
-    /// recipe waiting for the others.
+    /// recipe waiting for the others. In that part the step has a place of
+    /// its own, because a recipe there can be waiting for this one's part.
     nested: bool,
+}
+
+impl Place {
+    fn key(&self) -> (Line, bool, String) {
+        (self.line, self.nested, self.part.clone())
+    }
 }
 
 #[derive(Default)]
 struct Places {
-    parts: BTreeMap<(Line, String), usize>,
+    parts: BTreeMap<(Line, bool, String), usize>,
     recipes: BTreeMap<Line, usize>,
     tickets: u64,
     waiting: BTreeMap<u64, Place>,
@@ -93,7 +100,7 @@ impl Places {
     fn free(&self, place: &Place) -> bool {
         let line = place.line;
         let taken = |n: Option<&usize>| n.copied().unwrap_or_default();
-        taken(self.parts.get(&(line, place.part.clone()))) < line.per_part()
+        taken(self.parts.get(&place.key())) < line.per_part()
             && (place.nested || taken(self.recipes.get(&line)) < line.total())
     }
 
@@ -124,8 +131,8 @@ impl Gate {
         self.wait(part, turn, false)
     }
 
-    /// A place for one step in a part that others share. Parts depend on each
-    /// other in one direction only, so this wait always ends.
+    /// A place for one step in a part that others share. Whoever has one
+    /// waits for nothing else, so this wait always ends.
     pub(super) fn step(&self, part: &str, turn: Turn) -> Result<Permit<'_>> {
         self.wait(part, turn, true)
     }
@@ -151,7 +158,7 @@ impl Gate {
         let place = places.waiting.remove(&ticket);
         let entered = place.filter(|_| !wait.timed_out());
         if let Some(place) = &entered {
-            *places.parts.entry((line, place.part.clone())).or_default() += 1;
+            *places.parts.entry(place.key()).or_default() += 1;
             if !nested {
                 *places.recipes.entry(line).or_default() += 1;
             }
@@ -171,16 +178,17 @@ pub(super) struct Permit<'a> {
 
 impl Drop for Permit<'_> {
     fn drop(&mut self) {
-        let Place { line, part, nested } = &self.place;
+        let key = self.place.key();
         let mut places = self.gate.lock();
-        let key = (*line, part.clone());
         if let Some(n) = places.parts.get_mut(&key) {
             *n -= 1;
             if *n == 0 {
                 places.parts.remove(&key);
             }
         }
-        if !nested && let Some(n) = places.recipes.get_mut(line) {
+        if !self.place.nested
+            && let Some(n) = places.recipes.get_mut(&self.place.line)
+        {
             *n -= 1;
         }
         drop(places);
@@ -265,6 +273,22 @@ mod tests {
         let recipes = recipes.into_iter().collect::<Result<Vec<_>>>()?;
         drop(gate.step("words", wait())?);
         drop(recipes);
+        Ok(())
+    }
+
+    // The owner of a network can put a recipe of either part into the other.
+    #[test]
+    fn two_parts_that_use_each_other_never_wait_for_each_other() -> Result<()> {
+        let gate = Gate::default();
+        let now = || turn(Line::Delivery, Duration::ZERO);
+        let recipes = [gate.enter("one", now())?, gate.enter("two", now())?];
+        let steps = [gate.step("two", now())?, gate.step("one", now())?];
+        // A part that many share still runs only so many steps at a time.
+        assert!(gate.step("one", now()).is_err_and(|error| busy(&error)));
+        drop(steps);
+        drop(gate.step("one", now())?);
+        drop(recipes);
+        assert!(gate.lock().parts.is_empty());
         Ok(())
     }
 }
