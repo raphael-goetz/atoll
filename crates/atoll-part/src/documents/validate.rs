@@ -5,6 +5,8 @@ mod records;
 mod references;
 mod rights;
 
+pub(crate) use bindings::{step, steps};
+
 use std::collections::BTreeMap;
 
 use jsonschema::{Retrieve, Uri};

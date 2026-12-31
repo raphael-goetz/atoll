@@ -11,6 +11,8 @@ pub(super) struct Folders {
     pub(super) handles: Handles,
     pub(super) files: BTreeMap<String, active::Files>,
     pub(super) pins: Pins,
+    /// Own versions of a recipe that the new folder leaves no room for.
+    pub(super) conflicts: Vec<String>,
     consumers: BTreeSet<String>,
     bytes: u64,
 }
@@ -95,6 +97,16 @@ impl Folders {
                 (view::kind(&item.kind).into(), fingerprint),
             );
         }
+        let recipes = match before {
+            Some(old) => {
+                let store = &ctx.service::<WriteServices>()?.store;
+                let network = network(ctx)?;
+                let (kept, conflicts) = recipe::carry(store, tx, network, old, &manifest, &files)?;
+                self.conflicts.extend(conflicts);
+                kept
+            }
+            None => BTreeMap::new(),
+        };
         let pins = files
             .iter()
             .filter(|(name, _)| name.as_str() != "part.lock")
@@ -116,6 +128,7 @@ impl Folders {
                 .map(|(_, dep)| (dep.id.clone(), None))
                 .collect(),
             choices: before.map(|p| p.choices.clone()).unwrap_or_default(),
+            recipes,
         };
         next.parts.insert(id.clone(), part);
         self.pins.insert(id.clone(), pins);

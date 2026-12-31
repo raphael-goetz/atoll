@@ -282,7 +282,7 @@ provide = [{{id="idle.words_{i}", kind="texts", file="en.json"}}]
                     ("part.toml".into(), header.into_bytes()),
                     ("en.json".into(), br#"{"hello":"Welcome"}"#.to_vec()),
                 ]);
-                atoll_part::check_files(files, &[], &[]).unwrap()
+                atoll_part::check_files(files, &[], &[], &BTreeMap::new()).unwrap()
             })
             .collect();
         let active = ActiveSet::from_checked(1, parts, &BTreeMap::new(), |_| {

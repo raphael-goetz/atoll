@@ -45,6 +45,8 @@ pub(super) struct Detail {
     defines: Vec<String>,
     contributions: Vec<Contribution>,
     replacements: Vec<Choice>,
+    /// Recipes of this part that run in a version of your own.
+    own_recipes: Vec<String>,
     requires: Vec<String>,
 }
 
@@ -161,6 +163,7 @@ pub(super) fn detail(id: &str, part: &InstalledPart) -> Detail {
                 kind: kind.clone(),
             })
             .collect(),
+        own_recipes: part.recipes.keys().cloned().collect(),
         replacements: choices(part)
             .into_iter()
             .map(|choice| Choice {

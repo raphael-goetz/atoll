@@ -1,6 +1,7 @@
 //! Preview and apply share one decision. Only the generation, upload handle,
 //! content references and live grants need checking in the exclusive writer.
 mod folders;
+mod recipe;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -33,6 +34,8 @@ use crate::{
     mutation::VerifiedReview,
     uploads::{self, FileUploadId},
 };
+
+pub(super) use recipe::fill;
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -97,6 +100,7 @@ enum Action<'a> {
     Enable(&'a str),
     Remove(&'a RemoveInput),
     Replace(&'a ReplaceInput),
+    Save(&'a recipe::SaveInput),
 }
 
 impl Action<'_> {
@@ -115,11 +119,12 @@ impl Action<'_> {
             Self::Disable(id) | Self::Enable(id) => Some(id),
             Self::Remove(i) => Some(&i.id),
             Self::Replace(i) => Some(&i.id),
+            Self::Save(i) => Some(&i.id),
         }
     }
 
     fn checks_entries(&self) -> bool {
-        !matches!(self, Self::Replace(_))
+        !matches!(self, Self::Replace(_) | Self::Save(_))
     }
 }
 
@@ -203,6 +208,8 @@ change!(Remove, "part.remove", "Remove a part and retain its data", Destructive,
     input: RemoveInput => Action::Remove(input));
 change!(Replace, "part.replace", "Replace or reset one recipe step", Write,
     input: ReplaceInput => Action::Replace(input));
+change!(Save, "part.recipe.save", "Save your own version of a recipe", Write,
+    input: recipe::SaveInput => Action::Save(input));
 
 pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
     registry.register_mutation(Install)?;
@@ -210,7 +217,8 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError>
     registry.register_mutation(Disable)?;
     registry.register_mutation(Enable)?;
     registry.register_mutation(Remove)?;
-    registry.register_mutation(Replace)
+    registry.register_mutation(Replace)?;
+    registry.register_mutation(Save)
 }
 
 #[derive(Default, Serialize, Clone)]
@@ -226,6 +234,9 @@ struct Changes {
     affected: Vec<String>,
     blocked: Vec<String>,
     coordinated: Vec<String>,
+    /// The lists name every changed step already.
+    #[serde(skip)]
+    saves_recipe: bool,
 }
 
 struct DisabledUpdate {
@@ -319,17 +330,22 @@ fn companion(
     line
 }
 
-fn replace(part: &mut InstalledPart, input: &ReplaceInput) -> Result<(), ApiError> {
+fn owns(part: &InstalledPart, recipe: &str) -> Result<(), ApiError> {
     if !part.enabled {
         return Err(invalid("Switch this part on before changing a recipe"));
     }
     if part
         .exports
-        .get(&input.recipe)
+        .get(recipe)
         .is_none_or(|(kind, _)| kind != "recipe")
     {
         return Err(invalid("Choose a recipe owned by this part"));
     }
+    Ok(())
+}
+
+fn replace(part: &mut InstalledPart, input: &ReplaceInput) -> Result<(), ApiError> {
+    owns(part, &input.recipe)?;
     if input.step.len() > 96 || input.with.as_ref().is_some_and(|id| id.len() > 96) {
         return Err(invalid("Use step and recipe IDs of at most 96 bytes"));
     }
@@ -384,9 +400,14 @@ impl Proposal {
                     next.parts.remove(&id);
                 }
                 Action::Replace(i) => replace(part, i)?,
+                Action::Save(i) => {
+                    recipe::save(store, tx, network, &previous, part, i, &mut changes)?;
+                    recipe::check_size(&next)?;
+                }
                 _ => return Err(invalid("Choose a part folder")),
             }
         }
+        changes.blocked.append(&mut folders.conflicts);
         if next.parts.len() > 256 {
             return Err(invalid("Install at most 256 parts in this network"));
         }
@@ -669,6 +690,14 @@ impl Proposal {
         if !self.grant {
             fields["data"] = json!("Keep entries and saved progress");
         }
+        let recovery = if changes.saves_recipe {
+            vec![
+                "The part keeps its original recipe. Save that one again to undo your changes."
+                    .to_owned(),
+            ]
+        } else {
+            vec![]
+        };
         if self.grant
             && changes.rights.contains("players.read")
             && ctx.principal.kind() != crate::PrincipalKind::Staff
@@ -687,6 +716,7 @@ impl Proposal {
                 changes: fields,
                 resources: self.members.iter().cloned().collect(),
                 warnings: changes.blocked,
+                recovery,
                 ..Default::default()
             },
         })
@@ -833,7 +863,16 @@ impl Changes {
                         .difference(&old.grants)
                         .map(|name| format!("right {name}")),
                 );
-                if old.choices != part.choices {
+                if old.version != part.version {
+                    for recipe in old.recipes.keys() {
+                        self.changed.push(if part.recipes.contains_key(recipe) {
+                            format!("{recipe} keeps your changes")
+                        } else {
+                            format!("{recipe} now contains your changes itself")
+                        });
+                    }
+                }
+                if old.choices != part.choices && !self.saves_recipe {
                     for (recipe, steps) in &old.choices {
                         for step in steps.keys() {
                             if !part

@@ -66,7 +66,7 @@ pub struct Signature {
 }
 
 /// A subscription is indexed without starting the guest.
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Subscription {
     /// Host or contributed event.
@@ -76,7 +76,7 @@ pub struct Subscription {
 }
 
 /// A versioned public signature and its replaceable implementation.
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Recipe {
     /// Positive contract revision.
@@ -100,7 +100,7 @@ pub struct Recipe {
 }
 
 /// A replaceable use of a declared signature.
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Step {
     /// Permanent within the recipe.
@@ -113,7 +113,7 @@ pub struct Step {
 }
 
 /// A single edge in an acyclic graph.
-#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Connection {
     /// Permanent within the recipe.
@@ -129,7 +129,79 @@ pub fn schema() -> schemars::Schema {
     schemars::schema_for!(Recipe)
 }
 
+fn rows<'a>(document: &'a Value, list: &str) -> BTreeMap<&'a str, &'a Value> {
+    document[list]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| Some((row["id"].as_str()?, row)))
+        .collect()
+}
+
+/// Replay local changes on a newer document, by step and connection ID.
+/// `base` is what the local document started from. Everything outside these
+/// lists comes from the newer document. Where both sides changed the same
+/// ID, nothing is merged and the error names it. Check the result like any
+/// other recipe, as the steps behind unchanged names may be new.
+pub fn rebase(base: &Value, local: &Value, incoming: &Value) -> Result<Value, String> {
+    let mut next = incoming.clone();
+    for list in ["steps", "connections"] {
+        let before = rows(base, list);
+        let edited = rows(local, list);
+        let current = rows(incoming, list);
+        for (id, old) in &before {
+            let edit = edited.get(id);
+            if edit == Some(old) || edit == current.get(id) {
+                continue;
+            }
+            if current.get(id) != Some(old) {
+                return Err(format!("The part also changed {id}."));
+            }
+            let rows = next[list]
+                .as_array_mut()
+                .ok_or_else(|| format!("Missing {list}."))?;
+            if let Some(value) = edit {
+                if let Some(row) = rows.iter_mut().find(|row| row["id"] == *id) {
+                    *row = (*value).clone();
+                }
+            } else {
+                rows.retain(|row| row["id"] != *id);
+            }
+        }
+        // Added wires have no old row. Preserve their order and never
+        // steal a new ID from an unrelated change in the incoming part.
+        for row in local[list].as_array().into_iter().flatten() {
+            let Some(id) = row["id"].as_str() else {
+                return Err("Missing step or connection ID.".into());
+            };
+            if before.contains_key(id) || current.get(id) == Some(&row) {
+                continue;
+            }
+            if current.contains_key(id) {
+                return Err(format!("The part now uses the name {id}."));
+            }
+            next[list]
+                .as_array_mut()
+                .ok_or_else(|| format!("Missing {list}."))?
+                .push(row.clone());
+        }
+    }
+    Ok(next)
+}
+
 impl Recipe {
+    /// Whether callers and events see no difference. An operator can change
+    /// how a recipe works, but not what starts it, takes it as a step or
+    /// supplies its inputs.
+    pub fn same_contract(&self, other: &Self) -> bool {
+        self.version == other.version
+            && self.scope == other.scope
+            && self.settings == other.settings
+            && self.on == other.on
+            && self.inputs == other.inputs
+            && self.outputs == other.outputs
+    }
+
     /// Look up each step's `uses` name and report invalid wiring or signatures
     /// as (field or ID, explanation).
     pub fn validate(

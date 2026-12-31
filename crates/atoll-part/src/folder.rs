@@ -9,13 +9,15 @@ use std::{
 use rustix::fs::{Dir, Mode, OFlags, open, openat};
 use semver::Version;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::{
-    Manifest, Problem, Resolution,
+    Kind, Manifest, Problem, Resolution,
     bundle::{MAX_BYTES, MAX_ENTRIES},
     documents::validate,
     manifest::{self, FORMAT},
     path,
+    recipe::Recipe,
     resolve::for_parts,
 };
 
@@ -170,7 +172,8 @@ fn inspect(
     dependencies: &[&Draft],
     verified: Option<&[Checked]>,
 ) -> Result<Checked, Vec<Problem>> {
-    inspect_scan(scan(folder)?, dependencies, verified, None, &[])
+    let recipes = BTreeMap::new();
+    inspect_scan(scan(folder)?, dependencies, verified, None, &[], &recipes)
 }
 
 /// Capture a terminal upload with the same no-follow and size checks as a
@@ -192,10 +195,13 @@ pub fn read_folder(folder: &Path) -> Result<BTreeMap<String, Vec<u8>>, Vec<Probl
 
 /// Check bytes from an upload or the blob store. Operator choices are
 /// validated as extra bindings, independently of the signed-off file pins.
+/// `recipes` holds the operator's own version of a recipe by its ID. It takes
+/// the place of the supplied document, while the lock still names the latter.
 pub fn check_files(
     files: BTreeMap<String, Vec<u8>>,
     checked: &[Checked],
     choices: &[crate::Replacement],
+    recipes: &BTreeMap<String, Value>,
 ) -> Result<Checked, Vec<Problem>> {
     crate::bundle::validate(&files).map_err(|e| vec![e])?;
     let drafts = checked.iter().map(|p| &p.draft).collect::<Vec<_>>();
@@ -203,7 +209,8 @@ pub fn check_files(
         files,
         ..Scan::default()
     };
-    inspect_scan((scan, true), &drafts, Some(checked), None, choices)
+    let scan = (scan, true);
+    inspect_scan(scan, &drafts, Some(checked), None, choices, recipes)
 }
 
 pub(super) fn capture(
@@ -212,7 +219,50 @@ pub(super) fn capture(
     blobs: &mut BTreeMap<String, Vec<u8>>,
 ) -> Result<Checked, Vec<Problem>> {
     let drafts = checked.iter().map(|p| &p.draft).collect::<Vec<_>>();
-    inspect_scan(scan(folder)?, &drafts, Some(checked), Some(blobs), &[])
+    let recipes = BTreeMap::new();
+    let scan = scan(folder)?;
+    inspect_scan(scan, &drafts, Some(checked), Some(blobs), &[], &recipes)
+}
+
+/// Check what runs. The supplied bytes only serve the lock from here on.
+fn edit(
+    part: &Manifest,
+    files: &mut BTreeMap<String, Vec<u8>>,
+    recipes: &BTreeMap<String, Value>,
+    errors: &mut crate::Problems,
+) {
+    for (id, document) in recipes {
+        let supplied = part
+            .provide
+            .iter()
+            .find(|(_, item)| item.id == *id && matches!(item.kind, Kind::Recipe {}))
+            .and_then(|(_, item)| Some((&item.file, files.get(&item.file)?)));
+        let Some((file, bytes)) = supplied else {
+            errors.push(Problem::manifest(
+                1,
+                format!("Recipe {id} is missing. Use its original before updating"),
+            ));
+            continue;
+        };
+        // An unreadable file is reported with its line below.
+        let Ok(supplied) = serde_json::from_slice::<Recipe>(bytes) else {
+            continue;
+        };
+        let own = Recipe::deserialize(document).ok();
+        if let Ok(bytes) = serde_json::to_vec(document)
+            && own.is_some_and(|own| supplied.same_contract(&own))
+        {
+            files.insert(file.clone(), bytes);
+        } else {
+            errors.push(Problem::new(
+                file,
+                1,
+                format!(
+                    "Change only the steps and connections of {id}. Its start, inputs and outputs belong to the part"
+                ),
+            ));
+        }
+    }
 }
 
 fn scan(folder: &Path) -> Result<(Scan, bool), Vec<Problem>> {
@@ -234,6 +284,7 @@ fn inspect_scan(
     verified: Option<&[Checked]>,
     capture: Option<&mut BTreeMap<String, Vec<u8>>>,
     choices: &[crate::Replacement],
+    recipes: &BTreeMap<String, Value>,
 ) -> Result<Checked, Vec<Problem>> {
     // Apply the installation bound before traversing dependency documents.
     if dependencies.len() >= 256 {
@@ -250,7 +301,7 @@ fn inspect_scan(
         ));
     }
     let Scan {
-        files,
+        mut files,
         mut errors,
         rejected,
         entries,
@@ -284,6 +335,12 @@ fn inspect_scan(
     }
     part.replace
         .extend(choices.iter().cloned().map(|choice| (1, choice)));
+    let digests = files
+        .iter()
+        .filter(|(p, _)| *p != "part.lock")
+        .map(|(p, b)| (p.clone(), blake3::hash(b).to_hex().to_string()))
+        .collect();
+    edit(&part, &mut files, recipes, &mut errors);
     let documents = validate::documents(
         &part,
         &files,
@@ -297,11 +354,7 @@ fn inspect_scan(
         id: part.id.clone(),
         version: part.version.clone(),
         dependencies: BTreeMap::new(),
-        files: files
-            .iter()
-            .filter(|(p, _)| *p != "part.lock")
-            .map(|(p, b)| (p.clone(), blake3::hash(b).to_hex().to_string()))
-            .collect(),
+        files: digests,
     };
     if let Some(set) = verified {
         verify_pins(&part, &mut lock, set, &mut errors);

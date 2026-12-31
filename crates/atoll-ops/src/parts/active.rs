@@ -11,6 +11,7 @@ use atoll_store::{
 };
 use atoll_types::{ApiError, ErrorCode, NetworkId};
 use serde::Serialize;
+use serde_json::Value;
 
 use super::invalid;
 use crate::{
@@ -91,6 +92,59 @@ fn get(store: &Store, id: BlobId) -> Result<Vec<u8>, ApiError> {
     Ok(bytes)
 }
 
+fn folder(
+    store: &Store,
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    part: &InstalledPart,
+) -> Result<(BTreeMap<String, BlobId>, Manifest), ApiError> {
+    let pins = tx
+        .get(FILES, &(network, part.release))?
+        .ok_or_else(damaged)?
+        .value;
+    let manifest = header(&get(store, *pins.get("part.toml").ok_or_else(damaged)?)?)?;
+    Ok((pins, manifest))
+}
+
+/// A recipe as the installed folder supplies it.
+pub(super) fn supplied(
+    store: &Store,
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    part: &InstalledPart,
+    recipe: &str,
+) -> Result<Value, ApiError> {
+    let (pins, manifest) = folder(store, tx, network, part)?;
+    let pin = manifest
+        .provide
+        .iter()
+        .find(|(_, item)| item.id == recipe)
+        .and_then(|(_, item)| pins.get(&item.file))
+        .ok_or_else(damaged)?;
+    serde_json::from_slice(&get(store, *pin)?).map_err(|_| damaged())
+}
+
+/// Steps of a recipe that an installed folder fills with another recipe.
+/// Each comes with that part and its recipe. Local choices are not among them.
+pub(super) fn filled(
+    store: &Store,
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    set: &InstalledSet,
+    recipe: &str,
+) -> Result<BTreeMap<String, (String, String)>, ApiError> {
+    let mut steps = BTreeMap::new();
+    for (id, part) in set.parts.iter().filter(|(_, part)| part.enabled) {
+        let (_, manifest) = folder(store, tx, network, part)?;
+        for (_, change) in manifest.replace {
+            if change.recipe == recipe {
+                steps.insert(change.step, (id.clone(), change.with));
+            }
+        }
+    }
+    Ok(steps)
+}
+
 /// Rebuild every edge in dependency order. Only explicitly uploaded folders
 /// and consumers included in the review may change their lock.
 pub(super) fn check(
@@ -108,13 +162,9 @@ pub(super) fn check(
         let manifest = if let Some(files) = incoming.get(id) {
             header(files.get("part.toml").ok_or_else(damaged)?)?
         } else if part.enabled {
-            let pins = tx
-                .get(FILES, &(network, part.release))?
-                .ok_or_else(damaged)?
-                .value;
-            let bytes = get(store, *pins.get("part.toml").ok_or_else(damaged)?)?;
+            let (pins, manifest) = folder(store, tx, network, part)?;
             stored.insert(id.clone(), pins);
-            header(&bytes)?
+            manifest
         } else {
             continue;
         };
@@ -153,7 +203,8 @@ pub(super) fn check(
                 .collect::<Result<Files, ApiError>>()?
         };
         let part =
-            atoll_part::check_files(files, &checked, &choices(installed)).map_err(problems)?;
+            atoll_part::check_files(files, &checked, &choices(installed), &installed.recipes)
+                .map_err(problems)?;
         if !incoming.contains_key(&id)
             && !relock.contains(&id)
             && digest(&part.lock)? != installed.release
@@ -241,6 +292,41 @@ pub(super) fn denied(right: &str) -> ApiError {
     )
 }
 
+/// The approved rights that still count, now that this account answers for
+/// them.
+fn held(
+    ctx: &Context,
+    tx: &WriteTx,
+    network: NetworkId,
+    part: &InstalledPart,
+    account: &str,
+) -> Result<BTreeSet<String>, ApiError> {
+    let grants = ctx
+        .service::<Arc<dyn PartAuthority>>()?
+        .grants(tx, account, network)?;
+    let mut rights = part.grants.clone();
+    rights.retain(|right| {
+        auth::delegable(right) && (grants.contains(right) || part.defines.contains(right))
+    });
+    Ok(rights)
+}
+
+/// Rights that this part can use at this moment. None are left once the
+/// person who approved it has lost the account.
+pub(super) fn usable(
+    ctx: &Context,
+    tx: &WriteTx,
+    network: NetworkId,
+    part: &InstalledPart,
+) -> Result<BTreeSet<String>, ApiError> {
+    match held(ctx, tx, network, part, &part.issuer) {
+        Err(error) if matches!(error.code, ErrorCode::Forbidden | ErrorCode::Unauthorized) => {
+            Ok(BTreeSet::new())
+        }
+        other => other,
+    }
+}
+
 fn live<'a>(
     ctx: &Context,
     tx: &WriteTx,
@@ -249,18 +335,11 @@ fn live<'a>(
     account: &str,
     rights: impl IntoIterator<Item = &'a str>,
 ) -> Result<(), ApiError> {
-    let grants = ctx
-        .service::<Arc<dyn PartAuthority>>()?
-        .grants(tx, account, network)?;
-    for right in rights {
-        if !part.grants.contains(right)
-            || !auth::delegable(right)
-            || !(grants.contains(right) || part.defines.contains(right))
-        {
-            return Err(denied(right));
-        }
+    let held = held(ctx, tx, network, part, account)?;
+    match rights.into_iter().find(|right| !held.contains(*right)) {
+        Some(right) => Err(denied(right)),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// Only a newly reviewed release can change the issuer. Switching a part

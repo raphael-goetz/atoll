@@ -119,7 +119,7 @@ provide=[
         step: "relay".into(),
         with: "demo.other".into(),
     };
-    let checked = check_files(files, &[], &[choice]).unwrap();
+    let checked = check_files(files, &[], &[choice], &BTreeMap::new()).unwrap();
     let grants = BTreeMap::from([(checked.manifest.id.clone(), checked.manifest.rights.clone())]);
     ActiveSet::from_checked(1, vec![checked], &grants, |_| None).unwrap()
 }

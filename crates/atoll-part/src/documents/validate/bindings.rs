@@ -1,5 +1,7 @@
 //! Bind uses to declarations in the caller's scope. A replacement has to
 //! match the original step, even if a different part supplies that step.
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde_json::Value;
 
 use super::{Files, Scope, issue, records};
@@ -57,6 +59,54 @@ fn action(item: &crate::HostItem) -> Option<Signature> {
         inputs: ports(&item.input)?,
         outputs: ports(&item.output)?,
     })
+}
+
+/// Every name that a recipe can use as a step, with its ports. The owners
+/// are the part of the recipe and its direct dependencies.
+pub(crate) fn steps<'a>(
+    owners: impl Iterator<Item = (&'a Manifest, &'a Documents)>,
+    rights: &BTreeSet<String>,
+) -> BTreeMap<String, Signature> {
+    let mut steps = BTreeMap::new();
+    for (part, docs) in owners {
+        let functions = part.provide.iter().flat_map(|(_, item)| {
+            let functions = match &item.kind {
+                Kind::Service { functions, .. } | Kind::Game { functions, .. } => Some(functions),
+                _ => None,
+            };
+            functions
+                .into_iter()
+                .flat_map(|map| map.keys())
+                .map(move |name| format!("{}.{name}", item.id))
+        });
+        let named = docs.recipes.keys().chain(docs.facts.keys()).cloned();
+        for id in named.chain(functions) {
+            if let Some(signature) = declared(part, docs, &id) {
+                steps.insert(id, signature);
+            }
+        }
+    }
+    for (id, item) in crate::catalogue().ok().into_iter().flatten() {
+        if item
+            .right
+            .as_ref()
+            .is_none_or(|right| rights.contains(right))
+            && let Some(signature) = action(item)
+        {
+            steps.insert(id.clone(), signature);
+        }
+    }
+    steps
+}
+
+/// The ports of one step, whichever part of the set supplies it.
+pub(crate) fn step<'a>(
+    mut owners: impl Iterator<Item = (&'a Manifest, &'a Documents)>,
+    id: &str,
+) -> Option<Signature> {
+    owners
+        .find_map(|(part, docs)| declared(part, docs, id))
+        .or_else(|| action(crate::catalogue().ok()?.get(id)?))
 }
 
 impl Scope<'_> {

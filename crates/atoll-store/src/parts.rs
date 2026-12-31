@@ -7,6 +7,7 @@ use std::{
 
 use atoll_types::NetworkId;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::{BlobId, Error, ReadTransaction, Result, Table, WriteTransaction, WriteTx};
 
@@ -79,7 +80,12 @@ pub struct InstalledPart {
     /// have no pin. Switching off a consumer retains the original selection.
     pub requires: BTreeMap<String, Option<DependencyPin>>,
     /// Operator choices by recipe ID, then step ID. Never edit the folder.
+    /// They count on top of an operator's own version of the recipe.
     pub choices: BTreeMap<String, BTreeMap<String, String>>,
+    /// Complete documents that operators run in place of supplied recipes.
+    /// The folder keeps the original for a comparison and the way back.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub recipes: BTreeMap<String, Value>,
 }
 
 /// The event carries no source, account or data from the installed part.
@@ -220,6 +226,7 @@ mod tests {
                 defines: Default::default(),
                 exports: Default::default(),
                 choices: Default::default(),
+                recipes: Default::default(),
                 requires: Default::default(),
                 git: None,
             },
@@ -251,6 +258,7 @@ mod tests {
             defines: rights.iter().map(|name| (*name).to_owned()).collect(),
             exports: Default::default(),
             choices: Default::default(),
+            recipes: Default::default(),
             requires: Default::default(),
             git: None,
         };
