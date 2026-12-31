@@ -2,7 +2,7 @@
 //! positions and installation generations. Neither the payload nor any guest
 //! error belongs in this table or the operator's summary.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use atoll_store::{ReadTransaction, Result, Storage, Store, Table, WriteTransaction, WriteTx};
 use atoll_types::{ApiError, ErrorCode, NetworkId};
@@ -160,8 +160,7 @@ pub fn failed(tx: &impl ReadTransaction, network: NetworkId, part: &str) -> Resu
     Ok(health(tx, network, part)? != Health::default())
 }
 
-/// On replay only retry the parts that failed to consume this event.
-pub fn contains(
+fn contains(
     tx: &impl ReadTransaction,
     network: NetworkId,
     part: &str,
@@ -172,24 +171,14 @@ pub fn contains(
         .is_some_and(|row| row.value.generation(sequence).is_some()))
 }
 
-/// Read each failed event once, in outbox order. The worker keeps the times
-/// of the next tries itself.
+/// The failed events of a part in outbox order. The worker keeps the times
+/// of the next tries itself. A part that is off or removed keeps its list
+/// with its other data.
 pub fn positions(tx: &impl ReadTransaction, network: NetworkId, part: &str) -> Result<Vec<u64>> {
     Ok(tx
         .get(FAILURES, &(network, part.to_owned()))?
         .map(|row| row.value.queued.into_keys().collect())
         .unwrap_or_default())
-}
-
-/// Read the distinct pending positions across the network.
-/// A removed or disabled part keeps its retry positions with its other data.
-pub fn pending(tx: &impl ReadTransaction, network: NetworkId) -> Result<Vec<u64>> {
-    let mut positions = BTreeSet::new();
-    tx.visit_group(FAILURES, &network, |_, row| {
-        positions.extend(row.value.queued.into_keys());
-        Ok(())
-    })?;
-    Ok(positions.into_iter().collect())
 }
 
 #[cfg(test)]
@@ -233,7 +222,10 @@ mod tests {
             })?;
         }
         let store = Store::open(dir.path())?;
-        assert_eq!(store.read(|tx| pending(tx, network))?, [9, 12]);
+        assert_eq!(
+            store.read(|tx| positions(tx, network, "demo.first"))?,
+            [9, 12]
+        );
         assert_eq!(store.read(|tx| positions(tx, network, "demo.second"))?, [9]);
         store.write(|tx| {
             record(tx, network, "demo.first", 3, Some(9))?;
@@ -241,10 +233,10 @@ mod tests {
             assert!(contains(tx, network, "demo.first", Some(9))?);
             clear(tx, network, "demo.first", 4, Some(9))?;
             assert!(!contains(tx, network, "demo.first", Some(9))?);
-            assert_eq!(pending(tx, network)?, [9, 12]);
-            clear(tx, network, "demo.second", 4, Some(9))?;
+            assert_eq!(positions(tx, network, "demo.first")?, [12]);
+            assert_eq!(positions(tx, network, "demo.second")?, [9]);
             clear(tx, network, "demo.first", 4, Some(12))?;
-            assert!(pending(tx, network)?.is_empty());
+            assert!(positions(tx, network, "demo.first")?.is_empty());
             let click = Health {
                 click: true,
                 ..Default::default()
@@ -252,7 +244,7 @@ mod tests {
             assert_eq!(health(tx, network, "demo.first")?, click);
             clear(tx, network, "demo.first", 4, None)?;
             assert!(!failed(tx, network, "demo.first")?);
-            assert_eq!(pending(tx, other)?, [7]);
+            assert_eq!(positions(tx, other, "demo.first")?, [7]);
             Ok(())
         })
     }
@@ -286,8 +278,12 @@ mod tests {
         });
         assert!(rollback.is_err());
         assert_eq!(
-            store.read(|tx| pending(tx, network))?,
-            (1..=next).collect::<Vec<_>>()
+            store.read(|tx| positions(tx, network, "demo.full"))?,
+            (1..next).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            store.read(|tx| positions(tx, network, "demo.other"))?,
+            [next]
         );
         Ok(())
     }
