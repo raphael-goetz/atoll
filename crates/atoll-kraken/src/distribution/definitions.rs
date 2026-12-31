@@ -50,13 +50,16 @@ fn missing() -> ApiError {
 impl PinnedDefinitions {
     // Limit a guest's input independently of the size of the network. The
     // stack holds identities, not paths, even for many repeated references.
+    // Follow only references to wanted types.
     pub(crate) fn resolve(
         release: ReleaseId,
         root: RevisionRef,
         family: &str,
+        wanted: impl Fn(&str) -> bool,
         mut load: impl FnMut(ContentId) -> Result<ContentRevision>,
     ) -> Result<Self> {
         let mut entries = BTreeMap::new();
+        let mut whole = true;
         let mut remaining = 4 * 1024 * 1024usize;
         let mut pending = BTreeMap::from([(root.id, family.to_owned())]);
         let too_large =
@@ -76,7 +79,9 @@ impl PinnedDefinitions {
             let bytes = serde_json::to_vec(&row).map_err(atoll_store::Error::from)?;
             remaining = remaining.checked_sub(bytes.len()).ok_or_else(too_large)?;
             for edge in &row.dependencies {
-                if !entries.contains_key(&edge.id) {
+                if !wanted(&edge.schema) {
+                    whole = false;
+                } else if !entries.contains_key(&edge.id) {
                     pending.insert(edge.id, edge.schema.clone());
                     if entries.len() + pending.len() > 1024 {
                         return Err(too_large());
@@ -85,7 +90,11 @@ impl PinnedDefinitions {
             }
             entries.insert(id, row);
         }
-        crate::graph::validate_graph(&entries)?;
+        // A published release was checked as a whole. Here some references
+        // can lead out of what the guest gets.
+        if whole {
+            crate::graph::validate_graph(&entries)?;
+        }
         Ok(Self {
             release,
             root,
@@ -114,8 +123,10 @@ impl PinnedDefinitions {
 
 impl Grant {
     /// Resolve only the requested entry's graph on demand. A component's
-    /// definitions declaration narrows the effective network grant. A
-    /// field-limited read cannot supply a whole definition to a service.
+    /// definitions declaration narrows the effective network grant: an entry
+    /// of a type that it does not name is left out, with everything that only
+    /// such an entry leads to. A field-limited read cannot supply a whole
+    /// definition to a service.
     /// The caller binds the grant, exact release and root to the authenticated
     /// delivery, and must recheck authorization before committing effects.
     pub fn service_definitions<S: Storage>(
@@ -135,9 +146,10 @@ impl Grant {
         if manifest.environment != self.environment {
             return Err(denied());
         }
-        let pins = PinnedDefinitions::resolve(release, root, family, |id| {
+        let named = |schema: &str| definitions.iter().any(|own| own == schema);
+        let pins = PinnedDefinitions::resolve(release, root, family, named, |id| {
             let row = manifest.content.get(&id).ok_or_else(denied)?;
-            if !definitions.contains(&row.schema)
+            if !named(&row.schema)
                 || !self
                     .matching(row, &hello)
                     .any(|rule| rule.fields.is_empty())
@@ -174,12 +186,18 @@ impl crate::client::View {
     /// the guest inputs outside the tick, then keep them for the whole match.
     pub fn pin(&self, root: RevisionRef, family: &str) -> Result<PinnedDefinitions> {
         let release = self.release_for(root.id).ok_or_else(missing)?;
-        PinnedDefinitions::resolve(release, root, family, |id| {
-            self.definition(id)
-                .filter(|_| self.release_for(id) == Some(release))
-                .cloned()
-                .ok_or_else(missing)
-        })
+        PinnedDefinitions::resolve(
+            release,
+            root,
+            family,
+            |_| true,
+            |id| {
+                self.definition(id)
+                    .filter(|_| self.release_for(id) == Some(release))
+                    .cloned()
+                    .ok_or_else(missing)
+            },
+        )
     }
 
     /// The settings family comes from the checked match contribution. The
