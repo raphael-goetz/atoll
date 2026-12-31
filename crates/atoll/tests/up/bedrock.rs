@@ -15,10 +15,21 @@ mod rollout;
 const GET: &str = "network.bedrock.get";
 const SET: &str = "network.bedrock.set";
 
+/// Holds a UDP port whose TCP twin is free. Other tests open TCP ports at the
+/// same time, so the first one the system offers can be half taken.
+async fn both_free() -> Result<(UdpSocket, SocketAddr)> {
+    for _ in 0..20 {
+        let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let address = udp.local_addr()?;
+        if TcpListener::bind(address).await.is_ok() {
+            return Ok((udp, address));
+        }
+    }
+    anyhow::bail!("found no port that is free for TCP and UDP")
+}
+
 pub(super) async fn enable(staff: &Client) -> Result<SocketAddr> {
-    let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-    let address = udp.local_addr()?;
-    drop(TcpListener::bind(address).await?);
+    let (udp, address) = both_free().await?;
     drop(udp);
     change(staff, SET, json!({"enabled":true, "port":address.port()})).await?;
     observe(staff, |v| v.listening).await?;
@@ -55,11 +66,8 @@ async fn bedrock_switch_keeps_java_and_bedrock_players_connected() -> Result<()>
     ready.occupied(&staff).await?;
 
     // Hold the UDP port to exercise a partial bind. Java must remain usable.
-    let busy = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-    let address = busy.local_addr()?;
+    let (busy, address) = both_free().await?;
     let port = address.port();
-    let tcp = TcpListener::bind(address).await?;
-    drop(tcp);
     change(&staff, SET, json!({"enabled":true, "port":port})).await?;
     observe(&staff, |v| {
         !v.listening && v.status.contains("port is in use")
