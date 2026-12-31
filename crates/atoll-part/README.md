@@ -126,9 +126,11 @@ input the same type with `x-atoll-type` in the operation's schema. Entries
 need the right `content.read` and players the right `players.read`.
 
 Studio names your part above its pages and in every window that a page
-opens. Do not ask for a password, a passphrase, a recovery code or a sign-in
-code in a title, a label or the summary of an operation. The checker refuses
-such words, also in the messages and the command of a list for players.
+opens. The form of an entry names the part that its fields come from. Do not
+ask for a password, a passphrase, a recovery code or a sign-in code in a
+title, a label, the description of a field or the summary of an operation.
+The checker refuses such words, also in the messages and the command of a
+list for players.
 
 ## Talk with players
 

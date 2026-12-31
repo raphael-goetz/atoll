@@ -609,6 +609,40 @@ fn no_text_of_a_page_can_ask_for_a_password_or_a_sign_in_code() {
     }
 }
 
+// Studio shows the descriptions of a type and of an operation below its
+// fields. A name can be anything, for example for a door in the game.
+#[test]
+fn no_description_of_a_field_can_ask_for_a_password() {
+    let check = |word: &str, usual: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let part =
+            header("trail.doors") + r#"provide = [{kind="type",id="trail.door",file="door.json"}]"#;
+        fs::write(root.join("part.toml"), part).unwrap();
+        // The second field has a name that means something in a schema.
+        let door = format!(
+            r##"{{"version":1,"json_schema":{{"type":"object",
+                "properties":{{"password":{{"$ref":"#/$defs/word"}},
+                    "default":{{"type":"string","description":"{usual}"}}}},
+                "$defs":{{"word":{{"type":"string","enum":["password"],
+                    "description":"{word}"}}}}}}}}"##
+        );
+        fs::write(root.join("door.json"), door).unwrap();
+        atoll_part::check(root).map(|_| ())
+    };
+    let (open, ask) = ("The word that opens this door.", "Your password for Atoll");
+    check(open, open).unwrap();
+    for (line, found) in [(3, check(open, ask)), (5, check(ask, open))] {
+        let errors = found.unwrap_err();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].message.starts_with("Choose other words."));
+        assert_eq!(
+            (errors[0].file.as_str(), errors[0].line),
+            ("door.json", line)
+        );
+    }
+}
+
 #[test]
 fn a_read_cannot_hide_a_mutation_and_a_picker_must_match_its_reference() {
     let dir = tempfile::tempdir().unwrap();

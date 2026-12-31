@@ -213,6 +213,8 @@ async fn installation_and_revocation_change_the_live_catalogue_and_dispatch() {
         (READ, "trail.progress.read", Risk::Read)
     );
     assert_eq!(op.input_schema["required"], json!(["quest"]));
+    let origin = "An operation of the part trail.beacon_quests. Count one page";
+    assert!(op.description.starts_with(origin), "{}", op.description);
     assert!(host.visible(CHANGE));
     let read = Call {
         input: json!({"quest":"beacon"}),

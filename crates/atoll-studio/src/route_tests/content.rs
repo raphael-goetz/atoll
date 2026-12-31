@@ -692,3 +692,51 @@ async fn choosing_a_game_next_to_search_hides_other_items_and_repeated_place_nam
     assert!(retained.contains("Deep sea compass") && retained.contains("Brass compass"));
     assert!(!retained.contains("Silver key"));
 }
+
+#[tokio::test]
+async fn the_form_of_an_entry_names_the_part_that_its_fields_come_from() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let (client, server) = serve(&store, Limits::default()).await;
+    let network = sample_network(&client, &store).await;
+    let staff = client.clone().with_scope(Scope::Network(network));
+    let part = r#"
+format = 1
+id = "test.doors"
+version = "1.0.0"
+host = "^1"
+provide = [{id="test.door",kind="type",file="door.json"}]
+"#;
+    let door = json!({"version":1,"json_schema":{"type":"object","required":["word"],
+        "properties":{"word":{"type":"string","description":"The word that opens this door."}}}});
+    let files = std::collections::BTreeMap::from([
+        ("part.toml".to_owned(), part.as_bytes().to_vec()),
+        ("door.json".to_owned(), door.to_string().into_bytes()),
+    ]);
+    let bytes = atoll_part::encode_folder(&files).unwrap();
+    let receipt = staff.upload::<Value>("part", None, bytes).await.unwrap();
+    let input = json!({"upload":receipt["upload"]});
+    crate::library::change(&staff, "part.install", input)
+        .await
+        .unwrap();
+    let entry = atoll_kraken::Kraken::new(store.clone(), network)
+        .create(
+            "hub:door".parse().unwrap(),
+            "test.door",
+            1,
+            json!({"word":"open"}),
+        )
+        .unwrap();
+    let page = Route::content_entry(Some(network), "dev", "test.door", 1, &entry.id.to_string());
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(page.to_string()));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(client.clone());
+    dom.rebuild_in_place();
+    settle(&mut dom, "the door and its origin", |html| {
+        html.contains("The word that opens this door.")
+            && html.contains("These fields come from the part test.doors.")
+    })
+    .await;
+    server.abort();
+}

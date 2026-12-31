@@ -116,16 +116,30 @@ impl Query for ListSchemas {
     }
 }
 
+/// A type and where it comes from.
+#[derive(Serialize, JsonSchema)]
+pub struct SchemaView {
+    #[serde(flatten)]
+    schema: Schema,
+    /// Installed part that brings this type and the texts of its fields.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    part: Option<String>,
+}
+
 impl Query for GetSchema {
-    type Output = Schema;
+    type Output = SchemaView;
     fn query(
         &self,
         tx: &impl ReadTransaction,
         cms: &Kraken,
         grant: Option<&Grant>,
-    ) -> Result<Schema> {
+    ) -> Result<SchemaView> {
         authoring(grant)?;
-        schema(tx, cms.network, &self.schema, self.version)
+        let mut owners = crate::parts::type_owners(tx, cms.network)?;
+        Ok(SchemaView {
+            schema: schema(tx, cms.network, &self.schema, self.version)?,
+            part: owners.remove(&self.schema),
+        })
     }
 }
 
@@ -153,7 +167,7 @@ impl Query for DescribeSchema {
         cms: &Kraken,
         grant: Option<&Grant>,
     ) -> Result<Description> {
-        let def = self.0.query(tx, cms, grant)?;
+        let def = self.0.query(tx, cms, grant)?.schema;
         let bindings = def
             .json_schema
             .get("x-atoll-bindings")

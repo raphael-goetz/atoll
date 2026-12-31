@@ -113,6 +113,8 @@ struct Binding {
     active: ActiveSet,
     owner: String,
     name: String,
+    // The author writes the summary, so Atoll puts the origin before it.
+    description: String,
     operation: Operation,
     // These are immutable for the generation. Compile outside the effect's
     // transaction, not while another caller is waiting to write.
@@ -141,7 +143,7 @@ impl Binding {
         Contract {
             name: &self.name,
             summary: &op.summary,
-            description: &op.summary,
+            description: &self.description,
             capability: &op.right,
             version: op.version,
             risk: op.risk,
@@ -383,6 +385,10 @@ impl Registry {
                 active: active.clone(),
                 owner: part.manifest.id.clone(),
                 name: name.clone(),
+                description: format!(
+                    "An operation of the part {}. {}",
+                    part.manifest.id, operation.summary
+                ),
                 operation: operation.clone(),
                 input: validator(&operation.input)?,
                 output: validator(&operation.output)?,

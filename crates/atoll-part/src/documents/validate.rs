@@ -58,6 +58,31 @@ pub(crate) fn json<T: DeserializeOwned>(
     }
 }
 
+/// Forms show these texts below a field. Look everywhere, because a reference
+/// can point to any place. The names of fields and their possible values stay
+/// free.
+fn descriptions(schema: &Value, report: &mut dyn FnMut(&str, &str)) {
+    let mut open = vec![schema];
+    while let Some(value) = open.pop() {
+        match value {
+            Value::Array(items) => open.extend(items),
+            Value::Object(fields) => {
+                for (key, value) in fields {
+                    match (key.as_str(), value) {
+                        ("title" | "description", Value::String(text))
+                            if page::credentials(text) =>
+                        {
+                            report(text, page::CREDENTIALS);
+                        }
+                        _ => open.push(value),
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 fn issue<'a>(
     item: &'a Contribution,
     data: &'a [u8],
@@ -172,6 +197,7 @@ pub(crate) fn documents(
                 if !schema(&t.json_schema) {
                     report("json_schema", "Provide a valid, self-contained JSON Schema");
                 }
+                descriptions(&t.json_schema, &mut report);
                 if matches!(item.kind, Kind::Event { .. }) && !t.closed_event() {
                     report(
                         "json_schema",
@@ -226,6 +252,7 @@ pub(crate) fn documents(
                 if !schema(&op.input) {
                     report("input", "Supply a self-contained request schema");
                 }
+                descriptions(&op.input, &mut report);
                 if !schema(&op.output) {
                     report("output", "Supply a self-contained response schema");
                 }
