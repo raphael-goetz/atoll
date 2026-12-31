@@ -6,8 +6,9 @@ use atoll_content::ContentId;
 use atoll_control::{ListRequest, ListRow, ListView, RowClick};
 use atoll_pumpkin::{
     EMIT_PERMISSION, MenuError, MenuEvent, MenuEventKind, MenuStack, MenuView, Menus,
+    OPEN_PERMISSION,
 };
-use atoll_types::PlayerId;
+use atoll_types::{PlayerId, Timestamp};
 use serde_json::{Value as Json, json};
 
 use super::{NEXT, NOT_ALLOWED, PREVIOUS, State, UNAVAILABLE, add_paging};
@@ -192,6 +193,24 @@ impl State {
                 }
             }
         }
+    }
+
+    /// Open the list behind a command that a player typed.
+    pub(super) fn command(&mut self, menus: &Menus, player: PlayerId, name: &str) -> Result<()> {
+        if !menus.allows(player, OPEN_PERMISSION) {
+            menus.tell(player, NOT_ALLOWED);
+            return Ok(());
+        }
+        let list = self
+            .network
+            .current(Timestamp::now())
+            .and_then(|live| live.commands.get(name).cloned());
+        let Some(list) = list else {
+            menus.tell(player, UNAVAILABLE);
+            return Ok(());
+        };
+        let locale = menus.viewer(player)?.locale.unwrap_or_else(|| "en".into());
+        self.open_list(menus, player, None, list, locale, false)
     }
 
     /// Forget the list of a player who left it.

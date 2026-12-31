@@ -1036,6 +1036,7 @@ fn start(
     let mut figures = clicks.unwrap_or_else(|| mpsc::unbounded_channel().1);
     let mut pieces = furniture.unwrap_or_else(|| mpsc::channel(1).1);
     let (menus, mut events) = engine.install_menus();
+    let (mut commands, mut typed) = engine.install_commands();
     let mut visits = engine.scene_visits();
     let (requests, mut uses) = mpsc::channel(256);
     engine.subscribe_items(Arc::new(ItemUse {
@@ -1096,9 +1097,19 @@ fn start(
                     let result = state.open_for(&pump, player, menu);
                     (player, result.context("menu item"))
                 }
+                Some((player, name)) = typed.recv() => {
+                    if !pump.admit(player) {
+                        continue;
+                    }
+                    let result = lock(&shared).command(&pump, player, &name);
+                    (player, result.context("command of a list"))
+                }
                 _ = refresh.tick() => {
                     let mut state = lock(&shared);
                     state.network.read();
+                    if let Some(live) = state.network.current(Timestamp::now()) {
+                        commands.set(live.commands.keys().map(String::as_str));
+                    }
                     state.answers(&pump);
                     state.refresh(&pump);
                     state.refresh_cast(&pump);
@@ -1214,6 +1225,7 @@ mod tests {
     use crate::content::{self, support};
 
     mod cast;
+    mod list;
     mod permissions;
 
     const WAIT: Duration = Duration::from_secs(20);
