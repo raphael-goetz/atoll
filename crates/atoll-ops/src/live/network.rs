@@ -20,7 +20,13 @@ pub struct NetworkParts;
 // The host opens its own transactions, so the component has to be finished
 // before the registry's writer begins. That writer then reviews and consumes
 // this one answer. A second run could see other records.
-type Staged = Mutex<Option<Box<dyn PreparedDelivery>>>;
+type Staged = Mutex<Work>;
+
+enum Work {
+    Prepared(Box<dyn PreparedDelivery>),
+    /// Who reads which messages once the writer has saved everything.
+    Settled(Option<PlayerRef>, Vec<String>),
+}
 
 fn host(ctx: &Context) -> Result<&dyn Service, ApiError> {
     Ok(ctx.service::<Arc<dyn Service>>()?.as_ref())
@@ -109,7 +115,8 @@ impl PartRuntime for NetworkParts {
         let caller = (&ctx.principal.id, &ctx.principal.scope, ctx.request_id);
         let id = BlobId::digest(&serde_json::to_vec(&caller).map_err(atoll_store::Error::from)?);
         let job = prepare(ctx, call, input, id.to_string())?;
-        Ok(ctx.clone().with_service::<Staged>(Mutex::new(Some(job))))
+        let work = Mutex::new(Work::Prepared(job));
+        Ok(ctx.clone().with_service::<Staged>(work))
     }
 
     fn preview(
@@ -124,24 +131,37 @@ impl PartRuntime for NetworkParts {
             return Ok(review(job.as_ref(), call, input));
         }
         let staged = ctx.service::<Staged>()?.lock().map_err(|_| unavailable())?;
-        let job = staged.as_deref().ok_or_else(unavailable)?;
-        Ok(review(job, call, input))
+        match &*staged {
+            Work::Prepared(job) => Ok(review(job.as_ref(), call, input)),
+            Work::Settled(..) => Err(unavailable()),
+        }
     }
 
     fn apply(
         &self,
         ctx: &Context,
-        _: PartCall<'_>,
-        _: &Value,
+        call: PartCall<'_>,
+        input: &Value,
         tx: &mut WriteTx,
     ) -> Result<Value, ApiError> {
-        let job = ctx
-            .service::<Staged>()?
-            .lock()
-            .map_err(|_| unavailable())?
-            .take()
-            .ok_or_else(unavailable)?;
-        Ok(job.commit(tx)?.output)
+        let mut staged = ctx.service::<Staged>()?.lock().map_err(|_| unavailable())?;
+        let done = Work::Settled(None, vec![]);
+        let Work::Prepared(job) = std::mem::replace(&mut *staged, done) else {
+            return Err(unavailable());
+        };
+        let answer = job.commit(tx)?;
+        *staged = Work::Settled(affected(call.operation, input), answer.messages);
+        Ok(answer.output)
+    }
+
+    fn committed(&self, ctx: &Context) {
+        if let Ok(host) = host(ctx)
+            && let Ok(staged) = ctx.service::<Staged>()
+            && let Ok(staged) = staged.lock()
+            && let Work::Settled(Some(player), messages) = &*staged
+        {
+            host.tell(*player, messages);
+        }
     }
 }
 

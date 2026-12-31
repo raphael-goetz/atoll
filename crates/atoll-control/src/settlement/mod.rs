@@ -104,6 +104,10 @@ pub trait Service: Send + Sync {
     /// that the arguments name, whatever the request says about them.
     fn prepare(&self, request: &DeliveryRequest) -> Result<Box<dyn PreparedDelivery>, ApiError>;
 
+    /// Show the player [Answer::messages] of an operation whose changes are
+    /// saved. A player who is offline misses them.
+    fn tell(&self, _player: PlayerRef, _messages: &[String]) {}
+
     /// Whether this host runs the code of parts at all.
     fn runs(&self) -> bool {
         true

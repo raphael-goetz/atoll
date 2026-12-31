@@ -83,6 +83,10 @@ pub trait PartRuntime: Send + Sync + 'static {
     ) -> Result<Value, ApiError> {
         Err(unavailable())
     }
+
+    /// The effects are saved. Runs once, with the context of [Self::prepare],
+    /// and not again for a repeated request.
+    fn committed(&self, _: &Context) {}
 }
 
 fn unavailable() -> ApiError {
@@ -285,6 +289,12 @@ impl Action for Binding {
 
     fn apply(&self, ctx: &Context, input: Value, tx: &mut WriteTx) -> Response {
         self.output(self.runtime()?.apply(ctx, self.call(), &input, tx)?)
+    }
+
+    fn committed(&self, ctx: &Context) {
+        if let Some(runtime) = &self.runtime {
+            runtime.committed(ctx);
+        }
     }
 
     fn target(&self, _: &Value, impact: &crate::Impact) -> String {

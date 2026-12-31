@@ -24,7 +24,7 @@ use atoll_ops::{Context, parts::Loaded};
 use atoll_part::{ActiveSet, Kind};
 use atoll_proxy::SwitchHandle;
 use atoll_store::{Error, ReadTransaction, Result, Storage, Store, parts::SETS};
-use atoll_types::{ApiError, ErrorCode, NetworkId};
+use atoll_types::{ApiError, ErrorCode, NetworkId, players::PlayerRef};
 
 use access::Access;
 use gate::{Gate, Turn};
@@ -141,5 +141,17 @@ impl Service for Host {
             .store
             .read(|tx| about::resolve(&self.store, tx, &active, request))?;
         self.prepare_in(&active, &request).map_err(Into::into)
+    }
+
+    fn tell(&self, player: PlayerRef, messages: &[String]) {
+        if messages.is_empty() {
+            return;
+        }
+        let subject = self
+            .store
+            .read(|tx| Ok(atoll_auth::players::resolve(tx, self.network, player)?));
+        if let (Ok(active), Ok(subject)) = (self.active(), subject) {
+            self.show(&active, subject.player, messages);
+        }
     }
 }
