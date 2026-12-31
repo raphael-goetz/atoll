@@ -166,26 +166,48 @@ impl Definition {
 
     /// Resolve a field through object properties and repeated members. A
     /// wildcard may only descend through a declared array, never an object.
-    /// Local JSON Pointer references are followed for up to 32 jumps.
+    /// A choice (`oneOf` or `anyOf`) has the fields of all its branches, and
+    /// the first branch that has the field counts. Follow at most 32 local
+    /// JSON Pointer references and branches.
     pub fn field(&self, pattern: &str) -> Option<&Value> {
         if !pointer(pattern) {
             return None;
         }
+        let parts: Vec<_> = pattern[1..].split('/').collect();
         let mut remaining = LOCAL_REF_LIMIT;
-        let mut node = self.local(&self.json_schema, &mut remaining)?;
-        for part in pattern[1..].split('/') {
-            let child = if part == "*" {
-                if node["type"] != "array" {
-                    return None;
-                }
-                node.get("items")?
-            } else {
-                node.get("properties")?
-                    .get(part.replace("~1", "/").replace("~0", "~"))?
-            };
-            node = self.local(child, &mut remaining)?;
+        self.descend(&self.json_schema, &parts, &mut remaining)
+    }
+
+    fn descend<'a>(
+        &'a self,
+        node: &'a Value,
+        parts: &[&str],
+        remaining: &mut usize,
+    ) -> Option<&'a Value> {
+        let node = self.local(node, remaining)?;
+        let Some((part, rest)) = parts.split_first() else {
+            return Some(node);
+        };
+        let child = if *part == "*" {
+            node.get("items").filter(|_| node["type"] == "array")
+        } else {
+            let name = part.replace("~1", "/").replace("~0", "~");
+            node.get("properties").and_then(|fields| fields.get(name))
+        };
+        if let Some(child) = child {
+            return self.descend(child, rest, remaining);
         }
-        Some(node)
+        for branch in ["oneOf", "anyOf"]
+            .into_iter()
+            .filter_map(|choice| node[choice].as_array())
+            .flatten()
+        {
+            *remaining = remaining.checked_sub(1)?;
+            if let Some(field) = self.descend(branch, parts, remaining) {
+                return Some(field);
+            }
+        }
+        None
     }
 
     #[cfg(unix)]
