@@ -67,7 +67,7 @@ These definitions describe the [planned product](vision.md). The source column l
 | **Backup** | A separate, recoverable copy of persistent data and the manifests and artifacts needed to use it. | [Cloud] |
 | **Baking** | Turning editable geometry, textures and transforms into client-ready models and atlases at build time. | [Content] |
 | **Ban** | A timed or permanent restriction denying access within its scope, including new logins, transfers and affected live sessions. | [Moderation] |
-| **Bedrock Edition** | A separate Minecraft client family outside Atoll’s initial Java Edition compatibility target. | [Vision] |
+| **Bedrock Edition** | The Minecraft client family for phones, tablets, Windows and consoles. Atoll accepts it next to Java Edition, except from consoles. | [Vision] |
 | **Benchmark scenario** | A repeatable workload with specified software, hardware, maps, player behavior, timing and measurements. | [Runtime] |
 | **Bin-packing** | A scheduling strategy that fits workloads onto as few suitable nodes as possible while respecting limits and placement rules. | [Cloud] |
 | **Binding** | A typed connection from an authored field or interaction to a permitted data source, operation or game event. | [CMS] |

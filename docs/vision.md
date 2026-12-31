@@ -64,7 +64,7 @@ The [roadmap](ROADMAP.md) gives acceptance checks for each step. The [glossary](
 
 ## Non-goals for v0.1
 
-- **Universal compatibility.** Target the latest Java Edition release supported by the Pumpkin pin. Exclude Bedrock bridging, loading JVM code and a guarantee of full vanilla parity.
+- **Universal compatibility.** Target the latest Java Edition release supported by the Pumpkin pin. Bedrock players join [without a bridge](adr/0016-native-bedrock.md). Exclude loading JVM code and a guarantee of full vanilla parity.
 - **A general hosting service.** Teams run their own networks. The node starts native processes. Container examples package Atoll, but there are no container or Kubernetes/Agones drivers. One machine carries no high-availability guarantee.
 - **Mandatory mods or AI.** The reference games must work with a standard Java client and their packs. Authors must be able to work with AI disabled.
 
